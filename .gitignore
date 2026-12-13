@@ -8,10 +8,9 @@ build/
 # Copyrighted ADOFAI assets (users extract from their own copy via scripts/extract_assets.py)
 assets/
 
-# Other tools, datasets, test charts, and internal debug docs
+# Other tools, datasets, and test charts
 tools/
 charts/
-docs/
 build_adofai_t5_gui.ps1
 build_wav2adofai.ps1
 
