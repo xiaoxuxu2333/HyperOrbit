@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="branding/icon.png" alt="HyperOrbit Icon" width="140" />
+</p>
+
 # HyperOrbit
 
 High-performance ADOFAI chart player & offline renderer written in **C++20 + Direct3D 12 (Triple-Buffered DXGI Flip-Discard + Persistent Upload StructuredBuffer) + Windows WASAPI**.

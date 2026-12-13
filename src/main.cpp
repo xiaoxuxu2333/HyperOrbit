@@ -634,6 +634,8 @@ int main() {
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = wnd_proc;
     wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(101));
+    wc.hIconSm = wc.hIcon;
     wc.hCursor = LoadCursorA(nullptr, IDC_ARROW);
     wc.lpszClassName = L"HyperOrbitWnd";
     RegisterClassExW(&wc);

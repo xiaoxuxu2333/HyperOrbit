@@ -30,8 +30,18 @@ $srcs = @(
     (Join-Path $root 'src\renderer.cpp')
 )
 
+$extraObjs = @()
+$rcFile = Join-Path $root 'src\hyperorbit.rc'
+$windres = Join-Path (Split-Path -Parent $clang) 'llvm-windres.exe'
+if ((Test-Path $rcFile) -and (Test-Path $windres)) {
+    $resObj = Join-Path $outDir 'hyperorbit_res.o'
+    & $windres -O coff $rcFile $resObj
+    if ($LASTEXITCODE -ne 0) { throw "Resource compile failed with exit code $LASTEXITCODE" }
+    $extraObjs += $resObj
+}
+
 & $clang -std=c++20 -O3 -march=native -DNDEBUG -static -flto -Wall -Wextra -Wno-unused-parameter `
-    @srcs `
+    @srcs @extraObjs `
     -o $outExe `
     -ld3d12 -ldxgi -ld3dcompiler -lole32 -lcomdlg32 -luuid -lgdi32 -luser32 -lshell32 -lwindowscodecs -lwinmm
 
