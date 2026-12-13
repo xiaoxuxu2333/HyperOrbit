@@ -2,6 +2,10 @@
   <img src="branding/icon.png" alt="HyperOrbit Icon" width="140" />
 </p>
 
+<p align="center">
+  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
+</p>
+
 # HyperOrbit
 
 High-performance ADOFAI chart player & offline renderer written in **C++20 + Direct3D 12 (Triple-Buffered DXGI Flip-Discard + Persistent Upload StructuredBuffer) + Windows WASAPI**.
