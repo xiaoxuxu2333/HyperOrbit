@@ -62,3 +62,6 @@ $env:HYPERORBIT_W = "1920"; $env:HYPERORBIT_H = "1080"
 - `F4`: Cycle FPS Cap
 - `F7`: Toggle Track Animations
 - `Esc`: Exit
+
+## Credits
+- Developed and reverse-engineered with assistance from **Google Gemini** and **豆包 (Doubao)**.
