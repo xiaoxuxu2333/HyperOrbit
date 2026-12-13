@@ -1,0 +1,665 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+#include "easing.h"
+
+enum class CamRelativeTo : uint8_t {
+    Unset = 0,
+    Player = 1,
+    Tile = 2,
+    Global = 3,
+    LastPosition = 4,
+};
+
+enum class TrackStyle : uint8_t {
+    Standard = 0,
+    Neon = 1,
+    NeonLight = 2,
+    Basic = 3,
+    Gems = 4,     // 与 ADOFAI TrackStyle 顺序一致（Basic, Gems, Minimal）
+    Minimal = 5,
+};
+
+enum class FilterType : uint8_t {
+    None = 0,
+    Grayscale,
+    Sepia,
+    Invert,
+    Contrast,
+    Posterize,
+    Aberration,
+    Blur,
+    VHS,
+    Glitch,
+    Fisheye,
+    Waves,
+    Pixelate,
+    Grain,
+    WideScreenH,
+    WideScreenV,
+    Vignette,
+    HueRotate,
+    NoiseTV3,   // CameraFilterPack_Noise_TV_2/3、TV_Noise 家族（电视雪花转场）
+    GlowColor,  // CameraFilterPack_Glow_Glow_Color（红雾来源，HORB0038）
+    Glow,       // CameraFilterPack_Glow_Glow
+    Arcade,     // CameraFilterPack_TV_ARCADE（CRT 桶形+扫描线，floor 4316 起）
+    RadialBlur, // CameraFilterPack_Blur_Radial_Fast（radial_fast_0_1.dxbc）
+    Count
+};
+
+enum TileIconFlags : uint8_t {
+    ICON_NONE          = 0,
+    ICON_TWIRL         = 1 << 0,
+    ICON_SPEED_UP      = 1 << 1,
+    ICON_SPEED_DOWN    = 1 << 2,
+    ICON_THREE_PLANETS = 1 << 3,
+    ICON_TWO_PLANETS   = 1 << 4,
+    ICON_CAMERA        = 1 << 5,
+    ICON_PAUSE         = 1 << 6,
+};
+
+// Compact POD struct for cache-friendly & mmap-friendly storage (~48 bytes/tile)
+struct Tile {
+    double x;
+    double y;
+    double bpm;          // signed: >0 CW, <0 CCW
+    int64_t t_ns;        // cumulative arrival timestamp in nanoseconds (countdown starts at 0, first hit at countdown_ns)
+    int64_t dt_ns;       // duration from previous tile to this tile
+    float angle_deg;     // 0..360 or 999 for midspin
+    float start_deg;     // orbiting planet start angle when leaving previous tile
+    float scale;         // 1.0 = 100%
+    float opacity;       // 1.0 = 100%
+    // HORB0030：本砖是 Hold 时，长条在世界里的砖数长度；0 = 普通砖
+    // SRC: scnGame.cs:488-500 `holdDistance=(duration*2+1)*distanceMultiplier/100`（砖），
+    //      `holdLength=duration`（拍）。原版把 Hold 砖的砖体沿出口方向拉长这么多格。
+    float hold_tiles;
+    float rot_deg;       // visual tile rotation
+    uint8_t planets;      // 2 or 3
+    uint8_t is_midspin;   // 0 or 1
+    uint8_t icon_flags;   // TileIconFlags bitmask
+    uint8_t pivot_parity; // 0 or 1 (Red/Blue pivot parity)
+    uint32_t track_color; // RGBA/ABGR color from settings / ColorTrack
+    uint8_t track_style;  // TrackStyle
+    uint8_t hide_icon;    // 0 or 1 from Hide.hideTileIcon
+    // 0 = 用 settings 里的全局轨道颜色；k>0 = color_segs[k-1]（ChangeTrack 逐段换色）。
+    // 原来这里是 pad_tile[2]，长度不变，Tile 仍是 72 字节。
+    uint16_t color_seg;
+    // HORB0050：轨道手性（= scrFloor.isCCW 的取反，Twirl 处翻转）。
+    // SRC: scrFloor.cs:504 `isCCW=false` 默认；scnGame.cs:1616 `planetarySystem.isCW = !isCCW`；
+    //      scrPlanet.cs:383 `angle = snappedLastAngle + (songpos-lastHit)/crotchet*PI*speed*(isCW?1:-1)`。
+    //      渲染层用 dir = sign(bpm) * chir 决定绕砖扫角方向。
+    int8_t chir;
+};
+
+struct CameraEvent {
+    int32_t floor;
+    int64_t t_ns;
+    int64_t duration_ns;
+    CamRelativeTo relative_to;
+    EaseType ease;
+    uint8_t has_pos;
+    uint8_t has_rot;
+    uint8_t has_zoom;
+    uint8_t pad[3];
+    double pos_x;
+    double pos_y;
+    double rot;
+    double zoom;
+};
+
+struct FlashEvent {
+    int64_t t_ns;
+    int64_t duration_ns;
+    uint32_t start_color;
+    uint32_t end_color;
+    float start_opacity;
+    float end_opacity;
+    uint8_t plane; // 0 = Background, 1 = Foreground
+    EaseType ease;
+    uint8_t pad[2];
+};
+
+struct ShakeEvent {
+    int64_t t_ns;
+    int64_t duration_ns;
+    float strength;
+    float intensity;
+    uint8_t fade_out;
+    EaseType ease;
+    uint8_t pad[2];
+};
+
+struct BgColorEvent {
+    int64_t t_ns;
+    uint32_t color;
+    uint32_t pad;
+};
+
+struct BloomEvent {
+    int64_t t_ns;
+    int64_t duration_ns;
+    float threshold;
+    float intensity;
+    uint32_t color;
+    uint8_t enabled;
+    EaseType ease;
+    uint8_t pad[2];
+};
+
+struct ScalePlanetEvent {
+    int64_t t_ns;
+    int64_t duration_ns;
+    float scale;
+    uint8_t target; // 0=All, 1=Fire, 2=Ice, 3=Green
+    EaseType ease;
+    uint8_t pad[2];
+};
+
+struct ScaleRadiusEvent {
+    int64_t t_ns;
+    float scale;
+    uint32_t pad;
+};
+
+struct MoveTrackEvent {
+    int64_t t_ns;
+    int64_t duration_ns;
+    int32_t start_floor;
+    int32_t end_floor;
+    float dx;
+    float dy;
+    float rot_deg;
+    float scale;
+    float opacity;
+    uint8_t has_dx;
+    uint8_t has_dy;
+    uint8_t has_rot;
+    uint8_t has_scale;
+    uint8_t has_opacity;
+    EaseType ease;
+    uint8_t pad[2];
+};
+
+// 原版 ChangeTrack（scnGame L608-624）：从事件那块砖起，整套"轨道颜色状态"被换掉，
+// 一直延续到下一个 ChangeTrack —— 等价于把 settings 里那组 trackColor* 字段
+// 在谱面中途重新赋值一遍（trackColor/secondaryTrackColor/trackColorType/
+// trackColorAnimDuration/trackColorPulse/trackPulseLength/trackStyle）。
+// startOfColorChange = 事件砖的 seqID，Stripes 的奇偶从这里重新开始数。
+struct ColorSeg {
+    int32_t first;            // 起始砖（含）
+    int32_t start_of_change;  // 原版 startOfColorChange
+    uint32_t color1;          // ABGR，和 ChartSettings::track_color 同序
+    uint32_t color2;          // 原版 secondaryTrackColor
+    float anim_dur;           // trackColorAnimDuration（秒）
+    float pulse_len;          // trackPulseLength（砖数）
+    uint8_t type;             // TrackColorType（0 Solid/1 Stripes/2 Glow/3 Blink/4 Switch/5 Rainbow/6 Volume）
+    uint8_t pulse;            // TrackColorPulse（0 None/1 Forward/2 Backward）
+    uint8_t style;            // TrackStyle
+    uint8_t pad[3];
+    // 原版 ChangeTrack 的 trackTexture / trackTextureScale：0 = 用默认砖面贴图，
+    // k>0 = Chart::track_textures[k-1]。比例含义同原版 customTextureScale（1 = 一砖一次重复）。
+    int32_t tex_index;
+    float tex_scale;
+    float glow = 100.0f;      // trackGlowIntensity（百分比）
+};
+
+struct RecolorTrackEvent {
+    int64_t t_ns;
+    int64_t duration_ns;
+    int32_t start_floor;
+    int32_t end_floor;
+    uint32_t color;
+    uint8_t style;
+    uint8_t has_color;
+    uint8_t has_style;
+    EaseType ease;
+    float glow;
+    uint8_t has_glow;
+    uint8_t pad_rc[3];
+};
+
+struct FilterEvent {
+    int64_t t_ns;
+    int64_t duration_ns;
+    float intensity;
+    uint8_t filter_id;
+    uint8_t enabled;
+    uint8_t disable_others;
+    EaseType ease;
+    // CameraFilterPack_Blur_Movie 的真实参数（filterProperties 原始值，未做单位换算）
+    float cp_radius;   // filter_Radius（float 字段，单位 %）→ 用时 /100
+    float cp_factor;   // filter_Factor（float 字段，单位 %）→ 用时 /100
+    int32_t cp_fast;   // filter_FastFilter（int 字段，原样）
+    uint8_t cp_movie;  // 1 = 这一条是 Blur_Movie
+    // HORB0029：CameraFilterPack_TV_Chromatical2 的真实参数（filterProperties 原始值，未换算）
+    // 原版 ffxSetFilterAdvancedPlus.cs:195 对 float 字段统一 /100（RDEditorUtils.UnitMultiplier("%")），
+    // 所以这里存原始百分比，运行时再 /100。
+    float cp_aber;       // filter_Aberration
+    float cp_fade;       // filter_Fade
+    float cp_zoomfade;   // filter_ZoomFade
+    float cp_zoomspeed;  // filter_ZoomSpeed
+    uint8_t cp_chroma;   // 1 = 这一条是 TV_Chromatical2（色差是它的 _Value 字段，不是 legacy Offset）
+    // CameraFilterPack_Noise_TV_3（电视雪花）：filterProperties 原始百分比，未换算。
+    // shader 端语义（noise_tv3_p1.asm）：
+    //   out = lerp(noise, main, _Value) + _Value2*main   （_Value=Fade, _Value2=Fade_Additive）
+    //   uv.x += main.r * _Value3 / 32                    （_Value3=Fade_Distortion）
+    float cp_tvfade;    // filter_Fade
+    float cp_tvadd;     // filter_Fade_Additive
+    float cp_tvdist;    // filter_Fade_Distortion
+    uint8_t cp_tvnoise; // 1 = Noise_TV_2 / Noise_TV_3 / TV_Noise 家族
+    // HORB0038：CameraFilterPack_Glow_Glow_Color / Glow_Glow
+    // SRC: il_all.txt:15887（组件 IL）——OnRenderImage 把 Amount / Threshold / Intensity /
+    //      Precision / GlowColor 原样 SetFloat 到 `_Amount` / `_Value1` / `_Value2` / `_Value3` / `_GlowColor`；
+    //      `_ScreenResolution = (Screen.width/FastFilter, Screen.height/FastFilter)`，
+    //      `_Amount` 在 shader 里除的是这个**降采样宽**（ggc_1/ggc_3：`div r1.y, cb0[2].y, cb1[6].x`）。
+    //      filter_* 的浮点字段按 ffxSetFilterAdvancedPlus.cs:195 统一 /100（单位 %），
+    //      但 Amount 是像素量（谱面 2000 / 701），不除 100。
+    float cp_amount;    // filter_Amount（像素）
+    float cp_thr;       // filter_Threshold（%）
+    float cp_prec;      // filter_Precision（%）
+    float cp_glowint;   // filter_Intensity（%）
+    uint32_t cp_rgb;    // filter_GlowColor 的 RRGGBB（缺省 0xFFFFFF）
+    uint8_t cp_glow;    // 1 = 这一条是 Glow 家族
+    // HORB0040：CameraFilterPack_TV_WideScreen* 的 filter_Smooth（%，<0 = 该字段没出现）
+    // SRC: ffxSetFilterAdvancedPlus.cs:446-451（filter_Smooth → 组件字段 Smooth）
+    //      + temp\ws_h.asm（shader 用 cb0[2].z 当过渡宽度 Y）
+    float cp_smooth;
+    // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
+    // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
+    //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的
+    //   SuperComputer(false, disableOthers) 属于 advanced 模块 ⇒ 会关掉 advanced 的 V/H，
+    //   而 86.2-87.6 那串 legacy Fisheye(disableOthers) 不会碰 V（Mod DumpFx: 86.500 V 仍 enabled=True）。
+    uint8_t advanced;
+    uint8_t pad_f[2];
+    float cp_movx;
+    float cp_movy;
+};
+
+struct ScreenTileEvent {
+    int64_t t_ns;
+    int64_t duration_ns;
+    float tile_x;
+    float tile_y;
+    EaseType ease;
+    uint8_t pad[3];
+};
+
+struct HallOfMirrorsEvent {
+    int64_t t_ns;
+    uint8_t enabled;
+    uint8_t pad[7];
+};
+
+// SetFrameRate（HORB0031）
+// SRC: ffxSetFrameRatePlus.cs —— `enableCustomFrameRate = evnt.GetBool("enabled")`、
+//      `frameRate = evnt.GetFloat("frameRate")`、`StartEffect → cam.SetCustomFrameRate(enable, frameRate)`；
+// scrCamera.cs:587-616 —— 启用时把**相机 RT 的刷新**锁到 1/frameRate（`Time.time - lastCustomFPSUpdate >= 1/frameRate`
+//      才 `Graphics.Blit(camRT → camQuad)`），也就是画面按 frameRate 更新，UI/HUD 仍按真实帧率走；
+//      `enabled=false` 时把 camQuad 贴回 camRT，恢复满帧。
+// 事件按时间生效、持续到下一个 SetFrameRate 事件（原版没有"自动恢复"）。
+struct FpsEv {
+    int64_t t_ns;
+    uint8_t enabled;
+    uint8_t pad[3];
+    float fps;
+};
+
+// ---------- 2.9 事件补充（HORB0023） ----------
+
+// 原版 CustomFloorIcon（scrFloor.floorIcon）：SetFloorIcon / Checkpoint 用。
+// 只保留我们能画出来的那些，其余归到 FI_OTHER（画默认圆形点子）。
+enum FloorIconId : uint8_t {
+    FI_NONE = 0,
+    FI_CHECKPOINT,
+    FI_TWIRL,
+    FI_SWIRL,
+    FI_SPEED_UP,
+    FI_SPEED_DOWN,
+    FI_TWO_PLANETS,
+    FI_THREE_PLANETS,
+    FI_CAMERA,
+    FI_PAUSE,
+    FI_HOLD,
+    FI_MULTITAP,
+    FI_OTHER,
+};
+
+// SetFloorIcon / Checkpoint：从该砖起换图标（原版 customFloorIcon，区间到下一个事件为止）
+struct FloorIconEv {
+    int32_t floor = 0;
+    uint8_t icon = FI_NONE;
+    uint8_t flipped = 0;
+    uint8_t gray = 0;
+    uint8_t pad = 0;
+    float angle_deg = 0.0f;
+};
+
+// Multitap：这块砖要敲 taps 下
+struct TapEv {
+    int32_t floor = 0;
+    uint8_t taps = 1;
+    uint8_t pad[3]{};
+};
+
+// TileDimensions：从该砖起砖的长/宽倍率（原版 lengthMult / widthMult，区间延续）
+struct DimSeg {
+    int32_t first = 0;
+    int32_t last = -1;
+    float len = 1.0f;
+    float wid = 1.0f;
+};
+
+// ScreenScroll：原版是屏幕空间的 UV 滚动（ScreenScroll.scrollOffset += scrollSpeed*dt），
+// 单位是"屏幕每秒"，这里存成百分比/秒（原版 scroll/100 * pitch）。
+struct ScrollEv {
+    int64_t t_ns = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+// SetPlanetRotation：行星起始朝向（原版给 player 的 planet 设旋转角）
+struct PlanetRotEv {
+    int64_t t_ns = 0;
+    float rot_deg = 0.0f;
+    uint8_t relative = 1;   // 1 = Relative（在现有角度上加），0 = Absolute
+    uint8_t pad[3]{};
+};
+
+// Checkpoint：原版存档点（复活 + 闪白 + 图标）。自动播放里只做视觉。
+struct CheckpointEv {
+    int64_t t_ns = 0;
+    int32_t floor = 0;
+    int32_t tile_offset = 0;
+};
+
+// SetHitsound / SetHoldsound：从该砖起改击打音（gameSound 索引 + hitsound 索引 + 音量）
+struct HitsoundEv {
+    int64_t t_ns = 0;
+    int32_t floor = 0;
+    int16_t hitsound = -1;   // 原版 HitSound 枚举下标，-1 = 不改
+    int16_t game_sound = -1;
+    float volume = 1.0f;
+    float hold_len = -1.0f;  // SetHoldsound 用：hold 时长（拍），-1 = 不是 hold 事件
+};
+
+// PlaySound：在事件时间播放一个采样（hitsound 名或谱面目录里的自定义音频）
+struct PlaySoundEv {
+    int64_t t_ns = 0;
+    std::string key;         // 自定义音频文件名（相对谱面目录），空 = 用内置 hitsound
+    int16_t hitsound = -1;
+    float volume = 0.5f;
+    float pitch = 1.0f;
+    int64_t offset_ns = 0;
+    int64_t dur_ns = 0;
+};
+
+// 可被 tag 触发的事件（SetConditionalEvents / SetInputEvent 手动执行时的动作）
+// kind 决定 f[]/i[]/a/b 的含义，见 vfx.cpp 的 apply_tag_action。
+enum TfxKind : uint8_t {
+    TFX_NONE = 0,
+    TFX_FLASH,
+    TFX_SHAKE,
+    TFX_BLOOM,
+    TFX_FILTER,
+    TFX_BGCOLOR,
+    TFX_SCREENTILE,
+    TFX_SCROLL,
+    TFX_HALL,
+    TFX_CAMERA,
+    TFX_MOVETRACK,
+    TFX_RECOLOR,
+    TFX_SCALE_PLANETS,
+    TFX_SCALE_RADIUS,
+    TFX_TEXT,
+    TFX_SOUND,
+    TFX_MOVE_DECO,
+};
+
+struct TaggedAction {
+    std::string tag;
+    uint8_t kind = TFX_NONE;
+    EaseType ease = EaseType::Linear;
+    int64_t dur_ns = 0;
+    float f[6] = {0, 0, 0, 0, 0, 0};
+    uint32_t color = 0xFFFFFFFF;
+    uint8_t i[6] = {0, 0, 0, 0, 0, 0};
+    int32_t a = 0, b = 0;
+};
+
+// SetConditionalEvents：按判定结果跑别的 tag 事件。自动播放恒 Perfect。
+struct ConditionalEv {
+    int64_t t_ns = 0;
+    int32_t floor = 0;
+    std::string perfect, early, late, very_early, very_late, too_early, too_late, loss;
+};
+
+// SetInputEvent：把某个按键动作映射到 tag 事件
+struct InputEv {
+    int64_t t_ns = 0;
+    int32_t floor = 0;
+    uint8_t target = 0;   // 原版 InputEventTarget（0=PlayerOne…）
+    uint8_t state = 0;    // 原版 InputEventState（Press/Release/Hold/…）
+    uint8_t pad[2]{};
+    std::string tag;
+};
+
+// SetDefaultText / SetText：HUD 文字（标题、congrats 等）
+struct HudTextEv {
+    int64_t t_ns = 0;
+    int64_t dur_ns = 0;
+    EaseType ease = EaseType::Linear;
+    std::string title;
+    uint32_t title_color = 0xFFFFFFFF;
+    uint8_t has_title = 0;
+    uint8_t has_color = 0;
+    uint8_t pad[2]{};
+    float pos_x = 0.0f, pos_y = 0.0f;
+    uint8_t has_pos = 0;
+};
+
+struct Decoration {
+    int32_t floor = 0;
+    int32_t image_id = -1;
+    std::string tag;
+    uint8_t rel_to = 0;     // 0=Tile, 1=Camera, 2=Global
+    uint8_t visible = 1;
+    uint8_t blend_mode = 0; // 0=Alpha, 1=Additive
+    uint8_t lock_rot = 0;
+    uint8_t lock_scale = 0;
+    float pos_x = 0.0f, pos_y = 0.0f;
+    float pivot_x = 0.0f, pivot_y = 0.0f;
+    float rot_deg = 0.0f;
+    float scale_x = 100.0f, scale_y = 100.0f;
+    float tile_x = 1.0f, tile_y = 1.0f;
+    float opacity = 100.0f;
+    float parallax_x = 0.0f, parallax_y = 0.0f;
+    float parallax_ox = 0.0f, parallax_oy = 0.0f;
+    uint32_t color = 0xFFFFFFFF;
+    int32_t depth = 0;
+    // ---- 2.9：装饰类型（HORB0023）----
+    //   0 = 图片（原有行为）、1 = 文字（AddText/SetText）、2 = 粒子（AddParticle/SetParticle/EmitParticle）
+    uint8_t kind = 0;
+    uint8_t text_align = 0;    // 0 左 1 中 2 右
+    uint8_t pad2[2]{};
+    std::string text;          // 文字内容（UTF-8）
+    float font_size = 40.0f;
+    // 粒子参数（周期的持续发射）
+    float p_rate = 10.0f;      // 每秒发射数
+    float p_life = 1.0f;       // 寿命（秒）
+    float p_size = 10.0f;      // 初始大小（像素）
+    float p_size_end = 0.0f;   // 末态大小（0 = 同初始）
+    float p_vx = 0.0f, p_vy = 0.0f;         // 速度（像素/秒，世界坐标）
+    float p_vx2 = 0.0f, p_vy2 = 0.0f;       // 速度随机上界
+    float p_gravity = 0.0f;
+    float p_spread = 1.0f;     // 形状半径（像素）
+    uint8_t p_shape = 0;       // 0 圆 1 矩形
+    uint8_t p_auto = 0;        // autoPlay：原版默认 false（本谱 62 个 AddParticle 全是 false）
+    uint8_t pad4[2]{};
+    float p_start = 0.0f;      // 实际开始发射的时刻（秒）：由 SetParticle targetMode=Start 解析出
+    float p_stop = 1.0e9f;     // 停止发射的时刻（秒）：由 SetParticle targetMode=Stop/Clear 解析出
+};
+
+struct MoveDecoEvent {
+    int64_t t_ns = 0;
+    int64_t duration_ns = 0;
+    std::string tag;
+    int32_t image_id = -1;
+    float pos_x = 0.0f, pos_y = 0.0f;
+    float rot_deg = 0.0f;
+    float scale_x = 100.0f, scale_y = 100.0f;
+    float opacity = 100.0f;
+    float parallax_x = 0.0f, parallax_y = 0.0f;
+    float parallax_ox = 0.0f, parallax_oy = 0.0f;
+    uint32_t color = 0xFFFFFFFF;
+    int32_t depth = 0;
+    uint8_t visible = 1;
+    EaseType ease = EaseType::Linear;
+    uint16_t mask = 0; // bitmask: 0=vis,1=px,2=py,3=rot,4=sx,5=sy,6=col,7=opac,8=depth,9=parx,10=pary,11=parox,12=paroy,13=img
+};
+
+struct ChartSettings {
+    std::string song_filename;
+    std::string chart_dir;
+    double bpm = 100.0;
+    double offset_ms = 0.0;
+    int countdown_ticks = 4;
+    CamRelativeTo cam_relative_to = CamRelativeTo::Player;
+    double cam_pos_x = 0.0;
+    double cam_pos_y = 0.0;
+    double cam_rot = 0.0;
+    double cam_zoom = 100.0;
+    double beats_ahead = 32.0;
+    double beats_behind = 0.0;
+    uint32_t bg_color = 0xFF000000;
+    uint32_t track_color = 0xFF7BBADE; // ABGR or RGBA handled by renderer
+    uint32_t sec_track_color = 0xFFFFFFFF;
+    TrackStyle track_style = TrackStyle::Standard;
+    // 原版 TrackColorType + Glow/Blink/Switch 的时间参数（scrFloor.ColorFloor / Update）
+    //   0 Single, 1 Stripes, 2 Glow, 3 Blink, 4 Switch, 5 Rainbow, 6 Volume
+    uint8_t track_color_type = 0;
+    uint8_t track_pulse_type = 0;      // 0 None, 1 Forward, 2 Backward
+    double track_pulse_len = 1.0;      // trackPulseLength（整数，>=1）
+    double track_anim_dur = 1.0;       // trackColorAnimDuration（秒）
+    double track_glow_intensity = 0.0; // trackGlowIntensity（0..100）
+    // 原版 level settings 里的砖块出现/消失动画（scnGame L321-326）
+    uint8_t track_animation = 0;           // TrackAnimationType
+    uint8_t track_disappear_animation = 0; // TrackAnimationType2
+    double track_beats_ahead = 3.0;        // trackBeatsAhead
+    double track_beats_behind = 4.0;       // trackBeatsBehind
+    // 原版 level settings 的 trackTexture / trackTextureScale（全局砖面贴图，可被
+    // ChangeTrack 覆盖）。0 = 默认砖面。
+    int32_t track_tex_index = 0;
+    float track_tex_scale = 1.0f;
+    // 原版默认背景（scnGame.cs L1949-1958）：没有自定义背景图时按 Overview 里的这几项生成。
+    //   可见条件 = bgShowDefaultBGIfNoImage && (bgShowDefaultBGTile || showBGShape)
+    //   tutorialBackground.tile.SetActive(bgShowDefaultBGTile)，SetTileColor(bgDefaultBGTileColor)
+    //   tutorialBackground.SetShapeColor(bgDefaultBGShapeColor)，形状取 bgDefaultBGShapeType
+    bool bg_show_default_if_no_image = true;
+    bool bg_default_tile = false;
+    uint32_t bg_default_tile_color = 0xFFFFFFFF;
+    uint8_t bg_default_shape_type = 0;   // 0 Default（其余形状先按 Default 处理）
+    uint32_t bg_default_shape_color = 0xFFFFFFFF;
+};
+
+// 原版 AnimateTrack（以及 level settings 的同名项）驱动的砖块出现/消失动画。
+// 原版实现：ffxChangeTrack 给该砖挂 ffxFloorAppearPlus / ffxFloorDisappearPlus，
+// 状态从事件所在砖一直延续到下一个 AnimateTrack 之前，所以这里按"区间"存。
+//   type_appear（TrackAnimationType）：0 None 1 Assemble 2 Assemble_Far 3 Extend
+//                                      4 Grow 5 Grow_Spin 6 Fade 7 Drop 8 Rise
+//   type_disp  （TrackAnimationType2）：0 None 1 Scatter 2 Scatter_Far 3 Retract
+//                                      4 Shrink 5 Shrink_Spin 6 Fade
+struct AnimSeg {
+    int32_t first = 0;      // 起始砖下标（含）
+    int32_t last = -1;      // 结束砖下标（含）
+    // 事件处那一拍的长度（ns）。原版 tilesAhead = beatsAhead * (speed/speed_ev)，
+    // 再乘本砖的拍长，正好化简成 beatsAhead * 事件拍长，与逐砖速度无关。
+    int64_t beat_ev_ns = 0;
+    float beats_ahead = 3.0f;
+    float beats_behind = 4.0f;
+    uint8_t type_appear = 0;
+    uint8_t type_disp = 0;
+    uint8_t pad[2]{};
+};
+
+struct Chart {
+    // 每 256 块砖的包围盒（只含砖心坐标），用于渲染时整块跳过屏幕外区段
+    struct TileBlock { float minx, miny, maxx, maxy; };
+    static constexpr size_t TILE_BLOCK_SHIFT = 8;
+    std::vector<TileBlock> tile_blocks;
+    // 每 4096 块砖的二级包围盒：每帧只测 1/16 的块，避免全谱逐块扫描
+    static constexpr size_t TILE_BLOCK2_SHIFT = 12;
+    std::vector<TileBlock> tile_blocks2;
+    // 全谱包围盒与砖密度（build_tile_blocks 填充）
+    float bbox_minx = 0.0f, bbox_miny = 0.0f, bbox_maxx = 0.0f, bbox_maxy = 0.0f;
+    double tile_density = 1.0;
+
+    ChartSettings settings;
+    std::vector<Tile> tiles;
+    std::vector<CameraEvent> camera_events;
+    std::vector<FlashEvent> flash_events;
+    std::vector<ShakeEvent> shake_events;
+    std::vector<BgColorEvent> bg_color_events;
+    std::vector<BloomEvent> bloom_events;
+    std::vector<ScalePlanetEvent> scale_planet_events;
+    std::vector<ScaleRadiusEvent> scale_radius_events;
+    std::vector<MoveTrackEvent> move_track_events;
+    std::vector<RecolorTrackEvent> recolor_track_events;
+    std::vector<ColorSeg> color_segs;
+    // ChangeTrack 里出现过的自定义砖面贴图（去重，相对谱面目录），ColorSeg::tex_index 索引它
+    std::vector<std::string> track_textures;
+    std::vector<FilterEvent> filter_events;
+    std::vector<ScreenTileEvent> screen_tile_events;
+    std::vector<HallOfMirrorsEvent> hall_of_mirrors_events;
+    std::vector<FpsEv> fps_events;   // HORB0031：SetFrameRate，按 t_ns 升序
+
+    // 当前时刻生效的画面帧率上限（0 = 不限）。二分最后一个 t_ns <= t 的事件。
+    double frame_rate_limit_ns(int64_t t_ns) const {
+        if (fps_events.empty()) return 0.0;
+        size_t lo = 0, hi = fps_events.size();
+        while (lo < hi) {
+            const size_t mid = (lo + hi) / 2;
+            if (fps_events[mid].t_ns <= t_ns) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo == 0) return 0.0;
+        const FpsEv& e = fps_events[lo - 1];
+        if (!e.enabled || e.fps <= 0.0f) return 0.0;
+        return static_cast<double>(e.fps);
+    }
+    std::vector<std::string> image_names;
+    std::vector<Decoration> decorations;
+    std::vector<MoveDecoEvent> move_deco_events;
+    // 砖块出现/消失动画区间（空 = 全谱没有动画，渲染走常驻砖实例缓存）
+    std::vector<AnimSeg> anim_segs;
+    // ---- 2.9 事件（HORB0023）----
+    std::vector<FloorIconEv> floor_icons;     // SetFloorIcon / Checkpoint
+    std::vector<TapEv> taps;                  // Multitap
+    std::vector<DimSeg> dim_segs;             // TileDimensions
+    std::vector<ScrollEv> scroll_events;      // ScreenScroll
+    std::vector<PlanetRotEv> planet_rot_events;  // SetPlanetRotation
+    std::vector<CheckpointEv> checkpoints;    // Checkpoint
+    std::vector<HitsoundEv> hitsound_events;  // SetHitsound / SetHoldsound
+    std::vector<PlaySoundEv> play_sound_events;  // PlaySound
+    std::vector<TaggedAction> tagged_actions; // 所有带 eventTag 的可重放事件
+    std::vector<ConditionalEv> cond_events;   // SetConditionalEvents
+    std::vector<InputEv> input_events;        // SetInputEvent
+    std::vector<HudTextEv> hud_text_events;   // SetDefaultText
+    std::vector<int32_t> hide_judge_floors;   // Hide.hideJudgment 命中的砖（升序）
+    int64_t countdown_ns = 0;
+    int64_t total_duration_ns = 0;
+    double parse_ms = 0.0;
+    bool loaded_from_cache = false;
+
+    // 可玩（可判定）砖数 = 全部砖（6.305 起不再补"终点砖"，tiles 就是 angleData 的 N 块，
+    // 每块都要踩、都要发声；原版多出来的那一块是**起始砖/pad**，目前还没复刻，见台账 6.305）。
+    size_t playable() const { return tiles.size(); }
+};
+
+// Loads from .horb binary cache if up-to-date, otherwise parses .adofai in O(N) and writes .horb cache.
+bool load_or_build_chart(const std::string& adofai_path, Chart& out, bool force_reparse = false);
+
+// 重新计算 chart.tile_blocks（加载/缓存后调用）
+void build_tile_blocks(Chart& c);bool load_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t src_mtime, Chart& out);
+bool save_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t src_mtime, const Chart& chart);

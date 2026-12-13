@@ -1,0 +1,342 @@
+#include "camera.h"
+
+#include "config.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+namespace {
+constexpr double PI = 3.14159265358979323846;
+}
+
+void CameraController::init(const Chart& chart) {
+    user_zoom_ = 1.0;
+    reset(chart);
+}
+
+void CameraController::reset(const Chart& chart) {
+    base_rel_ = (chart.settings.cam_relative_to == CamRelativeTo::Unset)
+        ? CamRelativeTo::Player
+        : chart.settings.cam_relative_to;
+
+    follow_x_ = chart.tiles.empty() ? 0.0 : chart.tiles[0].x;
+    follow_y_ = chart.tiles.empty() ? 0.0 : chart.tiles[0].y;
+    base_anchor_x_ = 0.0;
+    base_anchor_y_ = 0.0;
+
+    offset_x_ = chart.settings.cam_pos_x;
+    offset_y_ = chart.settings.cam_pos_y;
+
+    current_.rot_deg = chart.settings.cam_rot;
+    base_zoom_ = (chart.settings.cam_zoom > 1.0) ? chart.settings.cam_zoom : 100.0;
+    base_bpm_ = (std::abs(chart.settings.bpm) > 1.0) ? std::abs(chart.settings.bpm) : 100.0;
+    current_.zoom = base_zoom_;
+    current_.world_x = (base_rel_ == CamRelativeTo::Player ? follow_x_ : 0.0) + offset_x_;
+    current_.world_y = (base_rel_ == CamRelativeTo::Player ? follow_y_ : 0.0) + offset_y_;
+
+    pos_tween_ = {};
+    rot_tween_ = {};
+    zoom_tween_ = {};
+    follow_from_x_ = follow_to_x_ = follow_x_;
+    follow_from_y_ = follow_to_y_ = follow_y_;
+    follow_timer_ = 0.0;
+    follow_tile_ = -1;
+    follow_inited_ = false;
+    next_ev_idx_ = 0;
+    last_t_ns_ = -1;
+}
+
+void CameraController::adjust_user_zoom(double factor) {
+    user_zoom_ = std::clamp(user_zoom_ * factor, 0.02, 20.0);
+}
+
+void CameraController::toggle_free_cam() {
+    free_cam_ = !free_cam_;
+    if (!free_cam_) {
+        // 退出自由视角：强制让下一帧从 0 重放相机事件，回到谱面正确的运镜
+        last_t_ns_ = -1;
+    }
+}
+
+void CameraController::free_pan(double right, double up) {
+    const double r = current_.rot_deg * (PI / 180.0);
+    const double cs = std::cos(r);
+    const double sn = std::sin(r);
+    current_.world_x += right * cs + up * sn;
+    current_.world_y += -right * sn + up * cs;
+}
+
+void CameraController::free_rotate(double ddeg) {
+    current_.rot_deg += ddeg;
+    if (current_.rot_deg > 180.0) current_.rot_deg -= 360.0;
+    if (current_.rot_deg < -180.0) current_.rot_deg += 360.0;
+}
+
+void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, double player_x, double player_y, double cur_bpm, int cur_tile) {
+    if (free_cam_) {  // 自由视角下不接受谱面运镜，位置完全由用户控制
+        last_t_ns_ = t_ns;
+        return;
+    }
+    // If user sought backwards, replay events from 0 up to t_ns
+    if (t_ns < last_t_ns_) {
+        double saved_uz = user_zoom_;
+        bool saved_lock = locked_follow_;
+        reset(chart);
+        user_zoom_ = saved_uz;
+        locked_follow_ = saved_lock;
+        follow_x_ = player_x;
+        follow_y_ = player_y;
+        follow_from_x_ = follow_to_x_ = follow_x_;
+        follow_from_y_ = follow_to_y_ = follow_y_;
+        follow_timer_ = 0.0;
+        follow_inited_ = false;
+    }
+    last_t_ns_ = t_ns;
+
+    // BPM-scaled smooth follow for Player anchor (or zero-lag locked follow)
+    if (locked_follow_) {
+        follow_x_ = player_x;
+        follow_y_ = player_y;
+        follow_from_x_ = follow_to_x_ = follow_x_;
+        follow_from_y_ = follow_to_y_ = follow_y_;
+        follow_timer_ = 0.0;
+        follow_tile_ = cur_tile;
+        follow_inited_ = true;
+    } else if (EngineConfig::get().camexp) {
+        // 旧路径（指数平滑）—— 仅供 A/B，默认不走
+        double speed = std::max(8.5, (std::abs(cur_bpm) / 60.0) * 3.0);
+        double alpha = (dt_sec > 0.0 && dt_sec < 0.25) ? (1.0 - std::exp(-speed * dt_sec)) : 1.0;
+        follow_x_ += (player_x - follow_x_) * alpha;
+        follow_y_ += (player_y - follow_y_) * alpha;
+
+        double max_lag = 1.5 * std::max(1.0, current_.zoom / 100.0);
+        double dx = player_x - follow_x_;
+        double dy = player_y - follow_y_;
+        double dist = std::hypot(dx, dy);
+        if (dist > max_lag) {
+            double s = (dist - max_lag) / dist;
+            follow_x_ += dx * s;
+            follow_y_ += dy * s;
+        }
+    } else {
+        // SRC: scrCamera.cs:628-666（UpdateFollowCam）—— 每次命中/换砖：from=当前相机、to=行星位置、timer=0
+        // SRC: scrCamera.cs:339-377（Update）—— cam = Lerp(from, to+offset, timer/(camspeed/num5))
+        //   customLevel: camspeed = (60/bpm)*2（两拍）；num5 只在 |to-from|>5 时放大到 1.5。
+        //   注意：这里是从「上一帧相机」起跑、2 拍内线性走完并停在 to，不是指数平滑；
+        //   两者的稳态滞后完全不同（平滑 = v/speed，原版 = 最多 2 拍的位移量）。
+        if (!follow_inited_ || cur_tile != follow_tile_) {
+            follow_from_x_ = follow_x_;
+            follow_from_y_ = follow_y_;
+            follow_to_x_ = player_x;
+            follow_to_y_ = player_y;
+            follow_timer_ = 0.0;
+            follow_tile_ = cur_tile;
+            follow_inited_ = true;
+        }
+        if (dt_sec > 0.0 && dt_sec < 0.25) follow_timer_ += dt_sec;
+        const double beat = 60.0 / std::max(1.0, std::abs(cur_bpm));
+        const double camspeed = beat * 2.0;
+        const double fdx = follow_to_x_ - follow_from_x_;
+        const double fdy = follow_to_y_ - follow_from_y_;
+        const double dist2 = fdx * fdx + fdy * fdy;
+        double num5 = 1.0;
+        if (dist2 > 25.0) {
+            const double dist = std::sqrt(dist2);
+            num5 = std::min(1.0, (dist - 5.0) * 0.2) * 0.5 + 1.0;
+        }
+        const double u = std::clamp(follow_timer_ / (camspeed / num5), 0.0, 1.0);
+        follow_x_ = follow_from_x_ + (follow_to_x_ - follow_from_x_) * u;
+        follow_y_ = follow_from_y_ + (follow_to_y_ - follow_from_y_) * u;
+    }
+
+    // Trigger any camera events whose start time <= t_ns
+    const auto& evs = chart.camera_events;
+    while (next_ev_idx_ < evs.size() && evs[next_ev_idx_].t_ns <= t_ns) {
+        const CameraEvent& ev = evs[next_ev_idx_++];
+        CamRelativeTo rel = (ev.relative_to == CamRelativeTo::Unset) ? base_rel_ : ev.relative_to;
+        EaseType ease = (ev.ease == EaseType::Unset) ? EaseType::Linear : ev.ease;
+        int64_t end_ns = ev.t_ns + std::max<int64_t>(0, ev.duration_ns);
+        // **6.237 实测：原版相机 tween 比谱面时刻晚一整帧（60 fps ⇒ 16.67 ms）才起跑。**
+        //   证据（temp\o865_rot\rottrace.csv，86.48/86.72 两个 dur0+8 组）：
+        //     谱面 floor4325 的 `dur0 zoom311` + `dur16 zoom366` 在 JSON 里 t=86.4631，
+        //     而原版 ortho 直到 86.460 仍是 18.300(=366)，**86.480 才出现 311**，
+        //     之后按同一 OutExpo 曲线回升（用 D=0.47s 反解起点：三段独立解出 86.480/86.478/86.482）。
+        //     ⇒ 曲线形状（duration≈0.47 s）与我方完全一致，只是**整体平移 +17 ms**；
+        //     17 ms ≈ 1 帧 @60fps —— 原版 MoveCamera 走 scrFloor onHit 的下一帧 Update 才建 DOTween。
+        //   当前砖号不受影响（86.76 我方 tile=4346、原版 86.762 curFloor=4346），所以这不是全局时钟偏差，
+        //   只作用在「动作生效」这一侧。
+        const int64_t kActionLatencyNs = 16666667;   // 1 帧 @60fps
+        const int64_t t0_ns = ev.t_ns + kActionLatencyNs;
+
+        if (ev.has_pos) {
+            base_rel_ = rel;
+            double ax = 0.0, ay = 0.0;
+            if (rel == CamRelativeTo::Tile) {
+                size_t fl = static_cast<size_t>(std::clamp<int32_t>(ev.floor, 0, static_cast<int32_t>(chart.tiles.size() - 1)));
+                ax = chart.tiles[fl].x;
+                ay = chart.tiles[fl].y;
+            } else if (rel == CamRelativeTo::LastPosition) {
+                ax = current_.world_x;
+                ay = current_.world_y;
+            }
+            base_anchor_x_ = ax;
+            base_anchor_y_ = ay;
+
+            // SRC: ffxCameraPlus.cs:105-115 —— 只 Kill「本事件真正给了值」的那条轴 tween：
+            //   if (!IsNaN(targetPos.x)) moveXTween.Kill();  if (!IsNaN(targetPos.y)) moveYTween.Kill();
+            // 也就是说 `position:[null,-4]` 这种单轴事件绝不能顺带把另一轴的进行中 tween 掐掉，
+            // 否则像本谱 floor1 那条 dur=29.4s 的横向平移会被 floor1@10.767 的纯 y 事件提前终止
+            // （实测相机 x 在 12s 就冻在 125.49，而原版此刻还在往 350 走）。
+            if (ev.has_pos & 1) {
+                double target_x = ev.pos_x;
+                // SRC: ffxCameraPlus.cs:107-110 `moveXTween?.Kill(complete: true)`
+                if (pos_tween_.active) {
+                    offset_x_ = pos_tween_.to_a;
+                    pos_tween_.active = false;
+                }
+                if (end_ns <= ev.t_ns) {
+                    offset_x_ = target_x;
+                    pos_tween_.active = false;
+                } else {
+                    pos_tween_.active = true;
+                    pos_tween_.start_ns = t0_ns;
+                    pos_tween_.end_ns = end_ns + kActionLatencyNs;
+                    pos_tween_.ease = ease;
+                    pos_tween_.rel = rel;
+                    pos_tween_.anchor_x = ax;
+                    pos_tween_.anchor_y = ay;
+                    pos_tween_.from_a = offset_x_;
+                    pos_tween_.to_a = target_x;
+                }
+            }
+            if (ev.has_pos & 2) {
+                double target_y = ev.pos_y;
+                if (pos_ty_.active) {
+                    offset_y_ = pos_ty_.to_a;
+                    pos_ty_.active = false;
+                }
+                if (end_ns <= ev.t_ns) {
+                    offset_y_ = target_y;
+                    pos_ty_.active = false;
+                } else {
+                    pos_ty_.active = true;
+                    pos_ty_.start_ns = t0_ns;
+                    pos_ty_.end_ns = end_ns + kActionLatencyNs;
+                    pos_ty_.ease = ease;
+                    pos_ty_.rel = rel;
+                    pos_ty_.anchor_x = ax;
+                    pos_ty_.anchor_y = ay;
+                    pos_ty_.from_a = offset_y_;
+                    pos_ty_.to_a = target_y;
+                }
+            }
+        } else if (ev.relative_to != CamRelativeTo::Unset) {
+            base_rel_ = rel;
+            if (rel == CamRelativeTo::Tile) {
+                size_t fl = static_cast<size_t>(std::clamp<int32_t>(ev.floor, 0, static_cast<int32_t>(chart.tiles.size() - 1)));
+                base_anchor_x_ = chart.tiles[fl].x;
+                base_anchor_y_ = chart.tiles[fl].y;
+            } else if (rel == CamRelativeTo::Global) {
+                base_anchor_x_ = 0.0;
+                base_anchor_y_ = 0.0;
+            }
+        }
+
+        if (ev.has_rot) {
+            // HYPERORBIT_ROTDBG=1：把真正触发的地面/时间/目标角打出来，用来和原版录屏拟合角同轴对比
+            static const bool rotdbg = EngineConfig::get().rotdbg;
+            if (rotdbg && ev.t_ns >= 80000000000LL && ev.t_ns <= 87000000000LL) {
+                std::fprintf(stderr, "[CamFire] t=%.4f floor=%d dur=%.4f ease=%d from=%.2f to=%.2f\n",
+                             ev.t_ns / 1e9, ev.floor, ev.duration_ns / 1e9, static_cast<int>(ease),
+                             current_.rot_deg, ev.rot);
+            }
+            // SRC: ffxCameraPlus.cs:116-119 —— 新旋转事件到来时 `rotationTween?.Kill(complete: true)`：
+            //   DOTween 的 complete=true 会先把旧 tween **补到终点值**，再从终点值起新 tween。
+            //   旧实现直接拿「tween 中间值」当新起点，高速段（本谱 2025 BPM，事件间隔 0.1–0.5 s）
+            //   会累积出十几度的相位差 —— 84.0 s 的砖链整整偏了 24° 就是这么来的。
+            if (rot_tween_.active) {
+                current_.rot_deg = rot_tween_.to_a;
+                rot_tween_.active = false;
+            }
+            if (end_ns <= ev.t_ns) {
+                current_.rot_deg = ev.rot;
+                rot_tween_.active = false;
+            } else {
+                rot_tween_.active = true;
+                rot_tween_.start_ns = t0_ns;
+                rot_tween_.end_ns = end_ns + kActionLatencyNs;
+                rot_tween_.ease = ease;
+                rot_tween_.from_a = current_.rot_deg;
+                rot_tween_.to_a = ev.rot;
+            }
+        }
+
+        if (ev.has_zoom) {
+            // 同上：ffxCameraPlus.cs:120-123 `zoomTween?.Kill(complete: true)`
+            if (zoom_tween_.active) {
+                current_.zoom = zoom_tween_.to_a;
+                zoom_tween_.active = false;
+            }
+            double z = std::max(1.0, ev.zoom);
+            if (end_ns <= ev.t_ns) {
+                current_.zoom = z;
+                zoom_tween_.active = false;
+            } else {
+                zoom_tween_.active = true;
+                zoom_tween_.start_ns = t0_ns;
+                zoom_tween_.end_ns = end_ns + kActionLatencyNs;
+                zoom_tween_.ease = ease;
+                zoom_tween_.from_a = current_.zoom;
+                zoom_tween_.to_a = z;
+            }
+        }
+    }
+
+    auto eval_tween = [&](PropTween& tw, double& a, double* b = nullptr) {
+        if (!tw.active) return;
+        if (t_ns >= tw.end_ns) {
+            a = tw.to_a;
+            if (b) *b = tw.to_b;
+            tw.active = false;
+            return;
+        }
+        double u = static_cast<double>(t_ns - tw.start_ns) / static_cast<double>(tw.end_ns - tw.start_ns);
+        if (u < 0.0) u = 0.0;   // 6.237：动作延迟一帧起跑 ⇒ 触发后、起跑前停在起点值
+        if (u > 1.0) u = 1.0;
+        double k = eval_ease(tw.ease, u);
+        a = tw.from_a + (tw.to_a - tw.from_a) * k;
+        if (b) *b = tw.from_b + (tw.to_b - tw.from_b) * k;
+    };
+
+    eval_tween(pos_tween_, offset_x_);
+    eval_tween(pos_ty_, offset_y_);
+    eval_tween(rot_tween_, current_.rot_deg);
+    eval_tween(zoom_tween_, current_.zoom);
+
+    // If chart has no MoveCamera events, dynamically scale zoom with current BPM
+    if (evs.empty()) {
+        double ratio = std::max(0.25, std::abs(cur_bpm) / std::max(1.0, base_bpm_));
+        double zoom_mult = std::clamp(1.0 + 0.28 * std::log2(ratio), 0.72, 2.80);
+        double target_zoom = std::max(20.0, base_zoom_ * zoom_mult);
+        double z_alpha = (dt_sec > 0.0 && dt_sec < 0.25) ? (1.0 - std::exp(-4.0 * dt_sec)) : 1.0;
+        current_.zoom += (target_zoom - current_.zoom) * z_alpha;
+    }
+
+    double ax = (base_rel_ == CamRelativeTo::Player) ? follow_x_ : base_anchor_x_;
+    double ay = (base_rel_ == CamRelativeTo::Player) ? follow_y_ : base_anchor_y_;
+    current_.world_x = ax + offset_x_;
+    current_.world_y = ay + offset_y_;
+
+    // HYPERORBIT_CAMDBG=1：把「相机 - 行星」拆开打出来，用来判断取景偏移是
+    //   follow 平滑滞后，还是 MoveCamera 的 offset 残留/未清零。
+    static const bool camdbg = EngineConfig::get().camdbg;
+    if (camdbg) {
+        std::fprintf(stderr,
+                     "[Cam] t=%.3f player=(%.3f,%.3f) follow=(%.3f,%.3f) anchor=(%.3f,%.3f) "
+                     "off=(%.3f,%.3f) cam=(%.3f,%.3f) zoom=%.1f rel=%d locked=%d\n",
+                     t_ns / 1e9, player_x, player_y, follow_x_, follow_y_, base_anchor_x_, base_anchor_y_,
+                     offset_x_, offset_y_, current_.world_x, current_.world_y, current_.zoom,
+                     static_cast<int>(base_rel_), locked_follow_ ? 1 : 0);
+    }
+}

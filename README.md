@@ -1,0 +1,64 @@
+# HyperOrbit
+
+High-performance ADOFAI chart player & offline renderer written in **C++20 + Direct3D 12 (Triple-Buffered DXGI Flip-Discard + Persistent Upload StructuredBuffer) + Windows WASAPI**.
+
+## Features
+- **Zero-Wait Streaming Parser + `.horb` Binary Cache**: Parses multi-line or single-line `.adofai` charts (including multi-million-tile charts) and caches them into a compact binary `.horb` file for sub-100ms reloads.
+- **Direct3D 12 Instanced Renderer**: Renders track tiles, planets/orbits, midspin tiles, holds, decorations, and post-processing VFX (`Bloom`, `Flash`, `Blur_Movie`, `Blur_Radial_Fast`, `Fisheye`, `Chromatical2`, `Noise_TV_3`, `WideScreen`, `HallOfMirrors`, `ScreenTile`, etc.).
+- **ADOFAI Camera & VFX System**: Supports `MoveCamera` tweens (`Player` / `Tile` / `Global` / `LastPosition`), `MoveTrack`, `RecolorTrack`, `AnimateTrack`, `MoveDecorations`, and standard ADOFAI easing functions.
+- **Native WASAPI Real-Time Audio & Offline Render**: Decodes `.ogg`/`.mp3`/`.wav` via `ffmpeg` directly into memory, mixes countdown + 27 hitsounds in real time, and supports `--render` (MP4), `--snap`, and `--bench`.
+
+## Prerequisites
+- Windows 10 / 11 (x64, Direct3D 12)
+- [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw) (`clang++` with UCRT)
+- `ffmpeg` in `PATH` (for BGM decoding and `--render` video/audio muxing)
+- Python 3.10+ with `UnityPy` and `Pillow` (optional, only for extracting assets from your own ADOFAI installation)
+
+## Assets (Important)
+This repository does **not** redistribute copyrighted textures or audio from *A Dance of Fire and Ice*.  
+If you own the game on Steam, you can extract the required sprites, textures, and hitsounds locally into `assets/` using the included script:
+
+```powershell
+pip install UnityPy pillow
+python .\scripts\extract_assets.py
+```
+
+If your game is installed in a custom location, pass `--game-dir`:
+
+```powershell
+python .\scripts\extract_assets.py --game-dir "D:\SteamLibrary\steamapps\common\A Dance of Fire and Ice"
+```
+
+(Without `assets/`, HyperOrbit still runs using built-in procedural fallback geometry and synthesized click audio.)
+
+## Build
+```powershell
+.\build.ps1
+```
+
+## Usage
+```powershell
+# Launch interactive AutoPlay & Camera showcase
+.\build\HyperOrbit.exe "path\to\chart.adofai"
+
+# Render 1920x1080 snapshots at specific timestamps (seconds)
+$env:HYPERORBIT_W = "1920"; $env:HYPERORBIT_H = "1080"
+.\build\HyperOrbit.exe "path\to\chart.adofai" --snap "3.00,10.00" ".\out_dir"
+
+# Run headless parse + cache + simulation benchmark
+.\build\HyperOrbit.exe --bench "path\to\chart.adofai"
+```
+
+## Controls
+- `Space`: Pause / Resume
+- `R`: Restart
+- `Left` / `Right`: Seek ±5s
+- `Up` / `Down`: User Zoom In / Out
+- `V`: Toggle VSync / Uncapped FPS
+- `H`: Toggle Real-time Hitsound
+- `C`: Toggle Locked Camera Follow
+- `F`: Toggle Free Camera (Drag to Pan)
+- `F3`: Toggle HUD
+- `F4`: Cycle FPS Cap
+- `F7`: Toggle Track Animations
+- `Esc`: Exit

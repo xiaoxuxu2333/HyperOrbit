@@ -1,0 +1,487 @@
+#pragma once
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <cstdint>
+#include <deque>
+#include <string>
+#include <unordered_map>
+#include <vector>
+#include <atomic>
+#include <functional>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+
+#include "camera.h"
+#include "chart.h"
+#include "vfx.h"
+#include "keyviewer.h"
+
+struct AutoPlayState {
+    size_t cur_tile = 0;
+    double pivot_x = 0.0;
+    double pivot_y = 0.0;
+    // 行星绕转的圆心 = 当前砖心（蓝球所在位置），红球绕它转。
+    double orbit_cx = 0.0;
+    double orbit_cy = 0.0;
+    double orbit_deg = 0.0;
+    double bpm = 100.0;
+    uint8_t planets = 2;
+    uint8_t pivot_parity = 0;
+};
+
+// Evaluated per frame in O(log N)
+AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns);
+
+struct HudStats {
+    double fps = 0.0;
+    double frame_ms = 0.0;
+    double fps_limit = 0.0;   // 0 = 不限帧；>0 时显示在 FPS 行（来自 SetFrameRate 事件或 HYPERORBIT_MAXFPS）
+    size_t cur_tile = 0;
+    size_t total_tiles = 0;
+    double tbpm = 0.0;
+    double cbpm = 0.0;
+    double progress_pct = 0.0;
+    double time_sec = 0.0;
+    double total_sec = 0.0;
+    bool cam_locked = false;
+    bool cam_free = false;
+    bool vsync = false;
+    bool hitsound = true;
+    bool paused = false;
+    bool show_hud = true;
+    // 跳转计数器（AudioEngine::seek_epoch）。变了 = 这一帧是玩家跳出来的，不算判定；
+    // 没变 = 哪怕一帧跨了 166 块（10fps × 100000BPM），也是真过去了，要照实判。
+    uint64_t seek_epoch = 0;
+    const AutoPlayKeyViewer* kv = nullptr;
+};
+
+struct InstanceData {
+    float x, y;
+    float rot_rad;
+    float half_w, half_h;
+    float shape_type; // 0 = tile, 1 = planet, 2 = orbit ring, 3 = event icon, 4 = HUD panel, 5 = HUD glyph
+    float corner_r;
+    float in_rot_rad;
+    float r, g, b, a;
+    float br, bg, bb, ba;
+};
+
+class D3D12Renderer {
+public:
+    ~D3D12Renderer();
+
+    bool init(HWND hwnd, int width, int height);
+    void shutdown();
+    void resize(int width, int height);
+    // SetInputEvent：键盘按下/抬起时派发当前生效的 input 事件 tag
+    // state: 0 = Down（原版 InputEventState.Down），1 = Up
+    void input_event(int state) { pending_input_[state & 1]++; }
+    // F7：轨道动画（trackAnimation / trackDisappearAnimation：Fade / Grow / Assemble / Drop…）
+    // 的实时开关。关掉后每块砖直接按"动画跑完的终态"绘制，只影响运行时，不改谱面数据。
+    bool track_anim() const { return track_anim_on_; }
+    bool toggle_track_anim() { track_anim_on_ = !track_anim_on_; return track_anim_on_; }
+    void render(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud);
+    bool render_and_capture(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, const HudStats& hud, std::vector<uint8_t>& out_rgba);
+
+    const char* adapter_name() const { return adapter_name_; }
+    int width() const { return width_; }
+    int height() const { return height_; }
+
+private:
+    int pending_input_[2] = {0, 0};   // 待派发的按下/抬起次数（每帧消费）
+    bool track_anim_on_ = true;       // F7 切换：轨道动画实时开关（默认开）
+    static constexpr UINT FRAME_COUNT = 3;
+    // 实例容量：起步 262144，视口里砖更多时按需翻倍扩容（不再硬性砍掉多余的砖）
+    static constexpr size_t MAX_INSTANCES = 262144;
+    // 砖数不再设上限：实例缓冲按“视口里实际有多少块”按需扩容，这里只是防止
+    // 异常情况下把显存吃光的最后一道保险（逐砖范围已限制在默认视角窗口内，
+    // 正常最多几十万块，碰不到这个值）。
+    static constexpr size_t MAX_INSTANCES_HARD = 4194304;
+    size_t inst_cap_ = MAX_INSTANCES;
+    bool wcb_bench_done_ = false;
+    size_t last_tile_need_ = 0;   // 上一帧实测需要多少实例（判断预算够不够，别被 est 骗）
+    bool ensure_inst_capacity(size_t need);
+    static constexpr UINT MAX_DECO_TEXTURES = 512;
+    static constexpr UINT MAX_TEXT_TEXTURES = 192;   // AddText/SetText 的真字形纹理缓存条目数
+
+    enum BuiltinSprite {
+        BS_TWIRL = 0,     // 原版 sprIconSwirlRed（num < π）
+        BS_SWIRL_BLUE,    // 原版 sprIconSwirlBlue（num ≥ π）
+        BS_SWIRL_OUTLINE, // 原版 sprOutlineSwirl：白色剪影，垫在图标下面染黑当描边
+        BS_SPEED_UP,
+        BS_SPEED_DOWN,
+        BS_THREE_PLANETS,
+        BS_TWO_PLANETS,
+        BS_CAMERA,
+        BS_PAUSE,
+        BS_PLANET,
+        BS_PLANET_BODY,   // 原版 orb_fill：实心圆
+        BS_PLANET_RING,   // 原版 white-ring：虚线轨道圈
+        BS_TILE_TEX,      // 原版 tex_floorTileDefault（_TileTex：白色大理石裂纹贴图）
+        BS_PERLIN,        // 原版 perlin.png：砖面大尺度明暗（_PerlinTex）
+        BS_MIDSPIN,       // 原版 midspinWhite：中旋砖上的白色五边形标记
+        BS_GLOW,          // 原版 topGlow/bottomGlow 用的方形柔光（bottomglow_E2.png，纯白软边）
+        BS_GLOW_LW,       // 原版 light_white.png（128²、ppu50）：Neon 系 topGlow 的大光晕，Standard 也用它但缩小
+        BS_CHECKPOINT,    // 原版 Checkpoint.png（存档点图标）
+        BS_MULTITAP,      // 原版 Multitap.png
+        BS_HOLD,          // 原版 Hold.png
+        BS_TILE_UNLIT,    // 原版 tile_unlit.png（SetFloorIcon 的 Unlit 变体用不到，先占位）
+        BS_CHECKPOINT_OUTLINE,  // 原版 outline_diamond.png：存档点菱形图标的描边剪影
+        BS_TILE_CEMENT,   // 原版 tex_floorTileNone（非 Standard 风格的 _TileTex，实测均值 0.48 的水泥面）
+        // 原版行星：PlanetRenderer.EnableDefaultFireAndIceColor → sprite = gc.tex_planetRed / tex_planetBlue，
+        // planet-red/blue.png 是 1024×93 的 11 帧动画条，取第 0 帧 93×93 作静态本体（帧间差异极小，P2 再补动画）
+        BS_PLANET_RED,
+        BS_PLANET_BLUE,
+        BS_PLANET_GLOW,   // 原版 PlanetRenderer.glow（glow.png：白心红晕，按行星色着色）
+        BS_BG_SQUARE,     // 默认背景贴图 tutorialBackground.tile 的单个方块（白底，靠 tint 上色）
+        // 原版终点门（scrLevelMaker.cs:412/552 → isportal + Portal.EndOfLevel → SpawnPortalParticles）：
+        //   animatedPortalPrefab = cap（灰白实心圆盘）+ glowSprite（紫光环）
+        BS_PORTAL_CAP,    // 原版 tiles_portal_cap_slight_glow.png（177×176，不透明白盘，运行时 tint ×0.70）
+        BS_PORTAL_GLOW,   // 原版 tiles_portal_circle_lit.png（84×84，白心 + 紫环）
+        BS_COUNT
+    };
+
+    // 全谱概览层：极端缩出时用整谱烘焙的世界空间贴图，代替逐砖绘制
+    static constexpr UINT OVERVIEW_MAX_PIXELS = 12u * 1024u * 1024u;  // 纹理像素总量上限
+    static constexpr UINT OVERVIEW_MAX_DIM = 8192;
+    static constexpr UINT TEXT_SRV_SLOT = 2 + BS_COUNT + MAX_DECO_TEXTURES;
+    static constexpr UINT OVERVIEW_SRV_SLOT = TEXT_SRV_SLOT + MAX_TEXT_TEXTURES;   // 连续占 OVERVIEW_LEVELS 个槽位
+    static constexpr UINT OVERVIEW_LEVELS = 3;   // 概览层档位：0=最细（原始烘焙），逐级 2× 降采样
+    // Blur_Movie 的低分辨率靶放在 SRV 堆最后（post 的 t1）
+    static constexpr UINT HALF_SRV_SLOT = OVERVIEW_SRV_SLOT + OVERVIEW_LEVELS;
+    // CameraFilterPack_Noise_TV_3 用的噪点贴图（原版 Resources/CameraFilterPack_TV_Noise3，256×256）
+    static constexpr UINT NOISE_SRV_SLOT = HALF_SRV_SLOT + 1;
+    // VideoBloom 的 352×198 降采样亮部靶（post 的 t3）。
+    // 原版 VideoBloom.cs:210-215 先把源降到 704×396 再降到 352×198，每个靶像素 = 5.45²
+    // 全屏像素的盒平均；缺这一层就是 84 s「雾弱、满屏椒盐」的根因。
+    static constexpr UINT BLOOM_SRV_SLOT = NOISE_SRV_SLOT + 1;
+    // 6.89：背景装饰（depth>=0）单渲一层，post 的 t4。原版 VideoBloom 挂在 camobj 上，
+    // 它的源里没有 bg 相机画的那层云（docs\原版对齐台账.md 6.88），所以亮部提取只能吃前景。
+    static constexpr UINT BG_SRV_SLOT = BLOOM_SRV_SLOT + 1;
+    // 6.176：两段后处理的中间靶（= 合成+滤镜+Arcade+Glow 之后的整幅画面，post 的 t5）。
+    //   原版 VideoBloom 是滤镜链之后的组件，它的源就是这张图；把 bloom 与暗角放到第二段，
+    //   才能让「bloom 加在衰减之前、衰减同时作用在两者上」这件事成立（见台账 6.173/6.174）。
+    static constexpr UINT POST_SRV_SLOT = BG_SRV_SLOT + 1;
+    // 判定弹字独立实例缓冲（不跟砖块抢）：起步 262144 个实例，弹字更多时按需扩容
+    static constexpr size_t POPUP_MAX = 262144;
+    static constexpr size_t POPUP_MAX_HARD = 4194304;   // 最后一道显存保险（4M 实例 = 128MB/帧）
+
+    bool create_pipeline();
+    bool create_post_pipeline();
+    bool create_sprite_pipeline();
+    bool create_instance_upload_buffer();
+    bool create_popup_upload_buffer();
+    bool ensure_popup_capacity(size_t need);
+    bool create_scene_rt();
+    bool ensure_readback_buf();
+    void create_rtvs();
+    void wait_for_gpu();
+    struct GpuTexture {
+        ID3D12Resource* res = nullptr;
+        UINT orig_w = 0;
+        UINT orig_h = 0;
+        UINT srv_slot = 0;
+        bool tried = false;
+    };
+    // gen_mips=true 时按 2×2 盒式生成完整 mip 链（原版 Unity 贴图默认开 mipmap；
+    // 砖面 2048² 贴在 163 px 的砖上缩到 1/125，没有 mip 就必然走样成噪点）。
+    bool load_png_to_gpu(const std::wstring& wpath, UINT srv_slot, UINT frame_idx, GpuTexture& out,
+                         bool gen_mips = false);
+    void ensure_builtin_sprites(UINT frame_idx);
+    int ensure_deco_texture(const Chart& chart, int32_t image_id, UINT frame_idx, int& budget);
+    // ChangeTrack 的 trackTexture：按 chart.track_textures 下标取 GPU 纹理（0-based）
+    int ensure_track_texture(const Chart& chart, int32_t tex_id, UINT frame_idx, int& budget);
+    void ensure_overview(const Chart& chart);
+    void release_overview();
+
+    // 全谱概览层状态
+    ID3D12Resource* overview_tex_[OVERVIEW_LEVELS] = {};
+    UINT ov_level_ = 0;            // 本帧选用的概览档位
+    double ov_l0_world_per_texel_ = 1.0;   // 0 档一个 texel 覆盖的世界长度
+    bool overview_tried_ = false;
+    bool overview_ready_ = false;
+    bool overview_wanted_ = false;
+    bool ov_full_alpha_ = true;
+    bool ov_clamped_ = false;   // 当前视口超出默认视角（逐砖只画默认视角那块，外面交给概览层）
+    const Chart* overview_chart_ = nullptr;
+    double ov_cx_ = 0.0, ov_cy_ = 0.0;
+    double ov_half_w_ = 0.0, ov_half_h_ = 0.0;
+    UINT ov_resx_ = 0, ov_resy_ = 0;
+
+    ID3D12Device* device_ = nullptr;
+    ID3D12CommandQueue* queue_ = nullptr;
+    IDXGISwapChain3* swapchain_ = nullptr;
+    ID3D12DescriptorHeap* rtv_heap_ = nullptr;
+    ID3D12DescriptorHeap* srv_heap_ = nullptr;
+    UINT rtv_inc_ = 0;
+    UINT srv_inc_ = 0;
+    ID3D12Resource* backbuffers_[FRAME_COUNT]{};
+    // 场景靶格式：原版相机 target 是 ARGBHalf。实测（台账 6.64）我们的场景从不超过 1.0，
+    // 换 HDR 对 84.0/84.3/78/80.9/82 的数值几乎无变化（23.28→23.65 等），故默认仍 8-bit；
+    // HYPERORBIT_SCENEHDR=1 可切到 R16G16B16A16_FLOAT 做实验。
+    DXGI_FORMAT scene_format_ = DXGI_FORMAT_R8G8B8A8_UNORM;
+    ID3D12Resource* scene_rt_ = nullptr;
+    ID3D12Resource* feedback_rt_ = nullptr;
+    // 原版 CameraFilterPack_Blur_Movie 在 1/FastFilter 分辨率上做 pass（IL: RenderTexture.GetTemporary(w/ff,h/ff)）
+    ID3D12Resource* half_rt_ = nullptr;
+    bool half_in_srv_ = false;
+    // VideoBloom 的亮部靶（≈352×198），两 pass：bright-pass 写它、合成 pass 读它
+    ID3D12Resource* bloom_rt_ = nullptr;
+    UINT bloom_tw_ = 0, bloom_th_ = 0;
+    bool bloom_in_srv_ = false;
+    // 6.89：背景装饰层（含背景色清屏）。bg_rt_ 是最终画面的底，scene_rt_ 只放前景，
+    // 这样 bloom 的 bright-pass 取 scene_rt_ 时不带云层，post 里再按 alpha 合成回 bg。
+    ID3D12Resource* bg_rt_ = nullptr;
+    bool bg_in_srv_ = false;
+    // 6.210：HOM 背景累积。原版 `Bgcamstatic.clearFlags = Depth`（只清深度不清颜色），
+    // 背景层逐帧叠上去、永不擦除，Background Flash 黑罩再按 (1-a) 在背景层内擦掉一部分。
+    // 我方按同一模型：HOM 开时 bg_rt_ 不 clear Color，上一帧内容留在里面继续叠。
+    bool bg_valid_ = false;
+    // 6.176：两段后处理的中间靶（R8G8B8A8_UNORM，全屏）。第一段写它，第二段读它 + bloom。
+    ID3D12Resource* post_rt_ = nullptr;
+    bool post_in_srv_ = false;
+    bool feedback_valid_ = false;
+
+    ID3D12CommandAllocator* allocators_[FRAME_COUNT]{};
+    ID3D12GraphicsCommandList* cmd_ = nullptr;
+
+    ID3D12RootSignature* root_sig_ = nullptr;
+    ID3D12PipelineState* pso_ = nullptr;
+    ID3D12RootSignature* post_root_sig_ = nullptr;
+    ID3D12PipelineState* post_pso_ = nullptr;
+    ID3D12RootSignature* sprite_root_sig_ = nullptr;
+    ID3D12PipelineState* sprite_pso_alpha_ = nullptr;
+    ID3D12PipelineState* sprite_pso_add_ = nullptr;
+    ID3D12PipelineState* sprite_pso_screen_ = nullptr;
+    ID3D12PipelineState* sprite_pso_mul_ = nullptr;
+    ID3D12PipelineState* sprite_pso_diff_ = nullptr;
+    // ---- 精灵实例化（批量绘制连续同槽位/同混合模式的精灵）----
+    // EX4096 上 world_sprites_ 一帧两万多条（弹字），逐条 SetPipelineState + Draw 是 record
+    // 段的主要成本。这里把“连续相同 (slot, blend)”的精灵合成一次 DrawInstanced，
+    // 实例按原顺序写入，混合顺序不变 ⇒ 逐像素相同。HYPERORBIT_SPRBATCH=0 可回退旧路径。
+    // 布局与 HLSL StructuredBuffer 的打包规则一致（按标量对齐，float4 tint 紧跟在 sin_v 后，共 40 字节）
+    struct SpriteInst {
+        float x, y, half_w, half_h, cos_v, sin_v;
+        float r, g, b, a;
+    };
+    ID3D12RootSignature* sprite_i_root_sig_ = nullptr;
+    ID3D12PipelineState* sprite_i_pso_alpha_ = nullptr;
+    ID3D12PipelineState* sprite_i_pso_add_ = nullptr;
+    ID3D12Resource* sprite_i_upload_ = nullptr;
+    SpriteInst* sprite_i_mapped_ = nullptr;
+    size_t sprite_i_cap_ = 0;
+    bool sprite_i_ready_ = false;
+    bool sprite_batch_off_ = false;
+    bool create_sprite_inst_pipeline();
+    bool ensure_sprite_inst_capacity(size_t need);
+    ID3D12Resource* inst_upload_ = nullptr;
+    uint8_t* inst_mapped_ = nullptr;
+    // ---- 常驻砖实例缓存（只用于远景砖海：no icons / no color wave / no vfx / 无投影）----
+    // 砖的实例数据与世界坐标、缩放无关，是纯粹的谱面静态量，没必要每帧推 23MB 过 PCIe。
+    // 每块砖固定槽位 = 砖下标，第一次进视口时上传一次；每帧只传"槽位表"（4B/条）。
+    bool ensure_tile_cache(size_t n_tiles);
+    void release_tile_cache();
+    bool ensure_quad_ib();
+    bool ensure_identity_slots(size_t cap);
+    ID3D12Resource* tile_cache_vram_ = nullptr;   // DEFAULT 堆：n_tiles 条 InstanceData
+    size_t tile_cache_n_ = 0;
+    bool tile_cache_ready_ = false;
+    ID3D12Resource* tile_slots_up_ = nullptr;     // UPLOAD：每帧槽位表（FRAME_COUNT 切片）
+    uint32_t* tile_slots_mapped_ = nullptr;
+    size_t tile_slots_cap_ = 0;
+    ID3D12Resource* ident_slots_ = nullptr;       // UPLOAD：恒等槽位表（0,1,2,...）
+    uint32_t* ident_slots_mapped_ = nullptr;
+    size_t ident_slots_cap_ = 0;
+    ID3D12Resource* quad_ib_ = nullptr;           // 4 个 uint16 {0,1,2,3}
+    ID3D12Resource* blk_stage_ = nullptr;         // UPLOAD：新砖块实例数据暂存
+    uint8_t* blk_stage_mapped_ = nullptr;
+    size_t blk_stage_cap_ = 0;
+    std::vector<uint8_t> blk_up_;                 // 每 4096 砖 1 字节：该块是否已上传
+    size_t blk_up_chart_ = 0;                     // blk_up_ 对应的谱面砖数（换谱时重置）
+    // 紧凑剔除数组（槽位表那一步只做剔除，用不着 72 字节的完整 Tile）：
+    // x/y 保持 double 原值（逐位一致，剔除判定不会因精度改变），标志位压成 1 字节。
+    bool ensure_compact_tiles(const Chart& chart);
+    std::vector<double> tc_cx_, tc_cy_;
+    std::vector<uint8_t> tc_flags_;
+    const void* tc_compact_ptr_ = nullptr;        // 这份紧凑数组对应的 tiles 数组
+    size_t tc_compact_n_ = 0;
+    // 诊断：把刚上传的某个大块从显存回读，和 CPU 暂存区逐字节对比
+    std::vector<uint8_t> tc_verify_bytes_;
+    size_t tc_verify_block_ = static_cast<size_t>(-1);
+    bool tc_verify_done_ = false;
+    int64_t boost_slot_prev_ = -1;                // 上一帧做过 1.25 高亮的砖（复位用）
+    // 色波颜色表（Glow/Blink/Switch）：色波只取决于 seq = 砖下标 % pulseLength，
+    // 而 pulseLength 很小（EX4096 = 50），所以整张颜色表每帧只有 P 个 float4。
+    // 砖实例因此可以常驻显存、逐字节静态，颜色在顶点阶段查表补上。
+    bool ensure_color_lut(size_t entries);        // entries = pulseLength
+    ID3D12Resource* col_lut_up_ = nullptr;        // UPLOAD：FRAME_COUNT 切片
+    float* col_lut_mapped_ = nullptr;
+    size_t col_lut_cap_ = 0;                      // 每切片可容纳的 float4 条数
+    bool tile_color_uniform_ = false;             // 全谱所有砖的 track_color 是否一致
+    size_t tile_color_uniform_chart_ = 0;         // 该判断对应的谱面砖数（换谱重算）
+    const void* tile_color_uniform_ptr_ = nullptr; // 该判断对应的 tiles 数组（换谱重算）
+    uint32_t tile_uniform_color_ = 0;             // 一致时那个颜色（ABGR）
+    size_t lut_len_ = 0;                          // 本帧色波表条数（0 = 不用表）
+    bool scene_rt_cleared_ = false;
+    ID3D12Resource* readback_buf_ = nullptr;
+    UINT64 readback_size_ = 0;
+    UINT readback_row_pitch_ = 0;
+    // 6.254 调试：bloom_rt_ 的 CPU 回读（HYPERORBIT_DUMPBLOOM=1 时落 temp\bloom_rt.ppm）
+    ID3D12Resource* bloom_readback_ = nullptr;
+    UINT bloom_rb_pitch_ = 0;
+    UINT bloom_rb_w_ = 0;
+    UINT bloom_rb_h_ = 0;
+    bool ensure_bloom_readback();
+    std::vector<uint8_t>* capture_dst_ = nullptr;
+
+    struct BuiltinSpriteDraw {
+        int slot;
+        float x, y, half_w, half_h, rot_rad, r, g, b, a;
+        uint8_t blend_mode;
+    };
+    GpuTexture builtin_sprites_[BS_COUNT]{};
+    GpuTexture noise_tex_;   // Noise_TV_3 的噪点贴图（NOISE_SRV_SLOT）
+    bool builtin_sprites_loaded_ = false;
+    std::vector<BuiltinSpriteDraw> world_sprites_;    std::vector<BuiltinSpriteDraw> overlay_sprites_;   // 行星本体：画在拖尾之上
+    // 弹字构建的中间结果（复用容量）：阶段 1 串行解析纹理，阶段 2 并行算几何。
+    struct PopupPre { int slot; UINT tw, th; float sz_show, alpha; int g; int rpx; };
+    std::vector<PopupPre> popup_pre_;
+    // 事件图标：按“所属砖块在实例流里的位置”穿插绘制，pos 之后的砖块会盖住它
+    std::vector<std::pair<size_t, BuiltinSpriteDraw>> icon_draws_;
+    // 每块砖的 isCCW（原版 scnGame L1116/L1143：flag14 初始 false，每个 Twirl 事件翻转一次，
+    // 然后 floor.isCCW = flag14）。图标镜像、红/蓝选择、图标角都靠它。
+    // 原版 isCCW：Twirl 事件的运行奇偶位。只存 Twirl 砖的下标（稀疏），查奇偶用二分，
+    // 避免在 6709 万块的谱面上每帧建一张全量表。
+    std::vector<uint32_t> twirl_idx_;
+    const Chart* twirl_chart_ = nullptr;
+    size_t twirl_n_ = 0;
+    uint64_t twirl_sig_ = 0;
+    std::vector<GpuTexture> deco_textures_;
+    std::vector<GpuTexture> track_textures_;
+    // 真字形文字纹理缓存（GDI 光栅化 UTF-16 → RGBA8）
+    struct TextTex {
+        std::wstring text;
+        int px = 0;
+        GpuTexture tex;
+        UINT w = 0, h = 0;
+    };
+    std::vector<TextTex> text_textures_;
+    // ensure_text_texture 的哈希索引：key = "<px>|<utf8>"，value = text_textures_ 下标。
+    // 每帧上万次调用，线性扫描 192 项曾是 hud 段最大单项（2.8ms）。
+    std::unordered_map<uint64_t, int> text_tex_idx_;
+    bool upload_rgba_texture(const uint8_t* rgba, UINT w, UINT h, UINT srv_slot, UINT frame_idx, GpuTexture& gt);
+    int ensure_text_texture(const std::string& utf8, int px, UINT frame_idx, UINT* out_w, UINT* out_h);
+    // 本帧的砖面贴图 run（只在谱面真的用了 trackTexture 时非空）：
+    // {实例槽位起点, 终点, tex_index}，槽位按发射顺序连续，相邻同贴图的 run 合并。
+    struct TileTexRun { uint32_t b; uint32_t e; int32_t tex; float scale; };
+    std::vector<TileTexRun> tex_runs_;
+    const Chart* tex_chart_ = nullptr;
+    UINT next_srv_slot_ = 2 + BS_COUNT;
+    std::vector<ID3D12Resource*> upload_trash_[FRAME_COUNT];
+    void* wic_factory_ = nullptr;
+
+    ID3D12Fence* fence_ = nullptr;
+    HANDLE fence_event_ = nullptr;
+    uint64_t fence_values_[FRAME_COUNT]{};
+    uint64_t next_fence_ = 1;
+
+    int width_ = 1600;
+    int height_ = 900;
+    bool allow_tearing_ = false;
+    char adapter_name_[128] = "D3D12 GPU";
+    std::vector<InstanceData> instances_;
+    std::vector<InstanceData> popup_instances_;
+    size_t popup_cap_ = POPUP_MAX;   // 当前弹字实例容量（按需扩容）
+    size_t dbg_tiles_ = 0;      // 本帧实际画出的砖数
+    bool dbg_full_ = false;     // 本帧砖预算是否被吃满（吃满=远处砖被丢弃）
+    int dbg_par_ = 0;           // 本帧砖块发射用了几个线程（1 = 单线程）
+    double dbg_par_emit_ = 0.0, dbg_par_merge_ = 0.0;   // 并行发射 / 合流耗时
+    double dbg_slot_ms_ = 0.0;                          // 缓存路径：槽位表发射耗时
+    // 并行发射用的每线程实例缓冲：跨帧保留容量，避免每帧重新 mmap 二十多 MB 造成缺页
+    std::vector<std::vector<InstanceData>> par_buf_;
+
+    // ---- 常驻工作线程池 ----
+    // 每帧 create/join 六条 std::thread 在 Windows 上是 60~200µs 的系统调用 + 调度抖动
+    // （p95/p99 那几毫秒的毛刺主要来自这里），改成常驻线程 + 自旋等待，派遣只有几微秒。
+    std::vector<std::thread> pool_th_;
+    std::atomic<uint32_t> pool_gen_{0};
+    std::atomic<uint32_t> pool_done_{0};
+    std::atomic<uint32_t> pool_active_{0};   // 本次派活参与计算的 worker 数（线程池只增不减）
+    std::atomic<bool> pool_quit_{false};
+    std::mutex pool_mu_;
+    std::condition_variable pool_cv_;
+    std::function<void(unsigned)> pool_job_;
+    void pool_worker(unsigned idx, uint32_t seen);
+    void pool_ensure(unsigned nworkers);
+    void run_parallel(unsigned n, const std::function<void(unsigned)>& fn);
+    void pool_stop();
+    bool dbg_ov_ = false;       // 本帧是否启用了概览底图
+    ID3D12Resource* popup_upload_ = nullptr;
+    uint8_t* popup_mapped_ = nullptr;
+
+    struct TrailPoint {
+        float x = 0.0f;
+        float y = 0.0f;
+        double time_sec = 0.0;
+    };
+    std::deque<TrailPoint> trails_[3]; // 0 = Fire (Red), 1 = Ice (Blue), 2 = Green
+    double last_trail_time_ = -1.0;
+    size_t last_trail_tile_ = 0;
+
+    // 6.292：行星虚线圈（原版 scrRing）
+    //   SRC: scrRing.cs Update/UpdateScale/Switch —— 环半径 = tileSize（= 两球距离），
+    //   `scalePercent` 在 chosen→1 / 未chosen→0 之间用 DOTween 线性 0.1 s 过渡；
+    //   整圈每帧自转 `eulerAngles.z = -(isCW?1:-1) * timeSinceLevelLoad * 30`。
+    //   每颗行星各一份（Fire/Ice/Green），互不共享。
+    float ring_scale_[3] = {1.0f, 0.0f, 0.0f};
+    double ring_rot_deg_ = 0.0;
+    double last_ring_time_ = -1.0;
+
+    // 判定弹字（"完美!"）的存储：三个平行数组 + 头部游标，逻辑区间是 [popup_head_, size)。
+    // 原来是 std::deque<JudgePopup>，30 万条存活时每帧扫描要在块之间追指针；
+    // 换成连续数组后扫描只读连续内存，布局变了、数值不变。
+    // 老实现保留在 HYPERORBIT_POPUP_OLD=1 下，只为了在同一个二进制里做逐字节 A/B。
+    struct JudgePopup {
+        float x = 0.0f;
+        float y = 0.0f;
+        double time_sec = 0.0;
+    };
+    std::deque<JudgePopup> judge_popups_;
+    std::vector<float> popup_x_;
+    std::vector<float> popup_y_;
+    std::vector<double> popup_t_;
+    // 判定档位（宏行为）：0=完美(≤XPerfect) 1=PERFECT 2=GREAT 3=GOOD 4=MISS。
+    // 按下时刻 = 渲染帧时刻，误差 = 帧时刻 - 砖时刻（只会「晚」），帧率越低误差越大、档位自然往下掉。
+    std::vector<uint8_t> popup_g_;
+    size_t popup_head_ = 0;
+    uint64_t last_seek_epoch_ = 0;   // 上一帧看到的 seek_epoch；不同 = 这一帧是跳转
+    uint8_t last_grade_ = 0;         // 最近一次判定的档位（顶部中间的判定文字用它，原版那里写的是判定结果）
+    std::vector<uint32_t> popup_hits_;   // 本帧可见弹字的下标（升序），发射时倒着走
+    std::vector<std::vector<uint32_t>> popup_scan_buf_;   // 并行扫描的分段缓冲（跨帧保留容量）
+    size_t popup_alive() const { return popup_x_.size() - popup_head_; }
+    void popup_clear() {
+        judge_popups_.clear();
+        popup_x_.clear();
+        popup_y_.clear();
+        popup_t_.clear();
+        popup_g_.clear();
+        popup_head_ = 0;
+        // 回退/重播时档位统计一起清零（HUD 的 XAccuracy 与四档计数跟弹字同源）
+        for (auto& c : judge_count_) c = 0;
+        for (auto& c : margin_count_) c = 0;
+        last_grade_ = 0;
+    }    size_t last_judge_tile_ = 0;
+    double last_judge_time_ = -1.0;
+    // 判定档位累计（0=完美 1=PERFECT 2=GREAT 3=GOOD 4=MISS），供 HUD 的 XAccuracy 与档位计数用。
+    // 与 popup_g_ 同源累加：同一块砖只在一帧里被判定一次（越过时才 spawn），跳转/重播时清零。
+    uint64_t judge_count_[5] = {0, 0, 0, 0, 0};
+    // Timing Scale 下面的 9 个 margin 计数（0=TooEarly … 4=Perfect … 8=TooLate），与 judge_count_ 同源、同时清零。
+    uint64_t margin_count_[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    VfxState vfx_;
+};

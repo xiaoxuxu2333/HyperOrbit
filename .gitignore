@@ -1,0 +1,28 @@
+# Build outputs & binaries
+build/
+*.exe
+*.obj
+*.pdb
+*.dll
+
+# Copyrighted ADOFAI assets (users extract from their own copy via scripts/extract_assets.py)
+assets/
+
+# Other tools, datasets, test charts, and internal debug docs
+tools/
+charts/
+docs/
+build_adofai_t5_gui.ps1
+build_wav2adofai.ps1
+
+# Runtime caches, renders & temporary files
+*.horb
+*.ppm
+*.raw
+*.wav
+*.mp4
+*.log
+__pycache__/
+*.pyc
+.vscode/
+.vs/

@@ -1,0 +1,80 @@
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <string>
+#include <thread>
+#include <vector>
+#include "chart.h"
+
+class AudioEngine {
+public:
+    ~AudioEngine();
+
+    bool init(const Chart& chart);
+    void shutdown();
+
+    // Offline 48kHz stereo mix to 16-bit PCM WAV for --render muxing
+    bool render_mix_wav(const Chart& chart, const std::string& out_wav_path, double start_sec, double end_sec);
+
+    void play();
+    void pause();
+    void toggle_pause();
+    void restart();
+    void seek_delta_sec(double delta_sec);
+    void toggle_hitsound();
+
+    bool is_paused() const { return paused_.load(std::memory_order_relaxed); }
+    bool hitsound_enabled() const { return hitsound_on_.load(std::memory_order_relaxed); }
+    int64_t get_time_ns() const;
+    size_t music_frame_count() const { return music_pcm_.size() / 2; }
+
+    // 诊断用：写游标 / 出声游标 / 音频线程填充次数，用来判断"时钟慢"是设备拉得慢还是线程被饿死
+    int64_t diag_play_frame() const { return play_frame_.load(std::memory_order_relaxed); }
+    int64_t diag_audible_frame() const { return audible_frame_.load(std::memory_order_relaxed); }
+    int64_t diag_fill_calls() const { return fill_calls_.load(std::memory_order_relaxed); }
+    int64_t diag_buffer_frames() const { return buf_frames_diag_.load(std::memory_order_relaxed); }
+
+    // 跳转/重播计数器：每次 seek_delta_sec / restart 自增。
+    // 渲染端用它区分"这一帧的时间跨度是玩家用方向键跳出来的"和"低帧率下一帧真的过去了这么多砖"——
+    // 只有后者才算判定。之前靠"一帧跨 >64 块"猜，10fps 每帧 166 块会全被当跳转（见 docs\待做清单.md T19）。
+    uint64_t seek_epoch() const { return seek_epoch_.load(std::memory_order_relaxed); }
+
+private:
+    void audio_thread_func();
+    bool decode_song_ffmpeg(const std::string& song_path);
+    void load_or_synth_sfx();
+    void build_hit_frames(const Chart& chart);
+
+    std::vector<float> music_pcm_; // interleaved stereo 48kHz float32
+    std::vector<float> hit_pcm_;   // interleaved stereo 48kHz float32
+    std::vector<float> ready_pcm_; // interleaved stereo 48kHz float32
+
+    std::vector<int64_t> ready_frames_;
+    std::vector<int64_t> hit_frames_;
+    // HORB0023：SetHitsound / PlaySound
+    std::vector<float> hit_gain_;            // 与 hit_frames_ 一一对应的增益
+    std::vector<int8_t> hit_sound_;          // 与 hit_frames_ 一一对应的 HitSound 枚举下标（-1 = 默认）
+    std::vector<std::vector<float>> hs_samples_;   // 原版 28 个击打音采样（assets\hitsounds）
+    std::vector<int8_t> extra_hs_;           // PlaySound 用内置采样时的枚举下标
+    std::vector<int64_t> extra_frames_;      // PlaySound 的时间点（采样帧）
+    std::vector<uint16_t> extra_bank_;       // 0 = 内置击打音，1.. = banks_
+    std::vector<float> extra_gain_;
+    std::vector<std::vector<float>> banks_;  // 谱面目录里的自定义采样
+    bool pseudo_bgm_mode_ = false;
+    int64_t countdown_frames_ = 0;
+    int64_t offset_frames_ = 0;
+
+    std::atomic<int64_t> play_frame_{0};    // write cursor in audio thread (0 = start of countdown)
+    std::atomic<int64_t> audible_frame_{0}; // frame currently leaving DAC
+    std::atomic<int64_t> audible_qpc_{0};   // QPC timestamp when audible_frame_ was sampled
+    mutable std::atomic<int64_t> last_time_ns_{0};
+    int64_t qpc_freq_ = 1;
+    std::atomic<bool> paused_{false};
+    std::atomic<bool> hitsound_on_{true};
+    std::atomic<bool> running_{false};
+    std::atomic<int64_t> fill_calls_{0};
+    std::atomic<int64_t> buf_frames_diag_{0};
+    std::atomic<uint64_t> seek_epoch_{0};
+    std::thread thread_;
+};

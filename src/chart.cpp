@@ -1,0 +1,3542 @@
+#include "chart.h"
+
+#include "config.h"
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <sys/stat.h>
+#include <unordered_map>
+
+#ifndef _WIN32
+#define _stat64 stat
+#endif
+
+namespace {
+
+constexpr double PI = 3.14159265358979323846;
+
+// 加载进度日志：统一 "[Load  1234 ms] " 前缀，走 stderr（无缓冲，重定向到文件也能实时看到）。
+// 4.8GB 的 .horb 读一次要几十秒，没有进度的话控制台看着像卡死。
+double load_now_ms() {
+    using clock = std::chrono::steady_clock;
+    static const clock::time_point t0 = clock::now();
+    return std::chrono::duration<double, std::milli>(clock::now() - t0).count();
+}
+
+void load_log(const char* fmt, ...) {
+    std::fprintf(stderr, "[Load %8.0f ms] ", load_now_ms());
+    va_list ap;
+    va_start(ap, fmt);
+    std::vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    std::fputc('\n', stderr);
+    std::fflush(stderr);
+}
+
+#ifdef _WIN32
+inline std::wstring utf8_to_wide(const std::string& s) {
+    if (s.empty()) return {};
+    int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+    if (len <= 0) return {};
+    std::wstring w(static_cast<size_t>(len - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), len);
+    return w;
+}
+
+inline FILE* open_utf8(const std::string& path, const wchar_t* mode) {
+    std::wstring wp = utf8_to_wide(path);
+    return wp.empty() ? nullptr : _wfopen(wp.c_str(), mode);
+}
+#else
+inline FILE* open_utf8(const std::string& path, const char* mode) {
+    return std::fopen(path.c_str(), mode);
+}
+#endif
+
+inline bool get_file_info(const std::string& path, uint64_t& size_out, uint64_t& mtime_out) {
+    struct _stat64 st{};
+#ifdef _WIN32
+    std::wstring wp = utf8_to_wide(path);
+    if (wp.empty() || _wstat64(wp.c_str(), &st) != 0) return false;
+#else
+    if (_stat64(path.c_str(), &st) != 0) return false;
+#endif
+    size_out = static_cast<uint64_t>(st.st_size);
+    mtime_out = static_cast<uint64_t>(st.st_mtime);
+    return true;
+}
+
+inline uint32_t parse_hex_color(const char* s, size_t len, uint32_t fallback) {
+    if (len < 6) return fallback;
+    auto hex = [](char c) -> uint32_t {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+        if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+        return 0;
+    };
+    uint32_t r = (hex(s[0]) << 4) | hex(s[1]);
+    uint32_t g = (hex(s[2]) << 4) | hex(s[3]);
+    uint32_t b = (hex(s[4]) << 4) | hex(s[5]);
+    uint32_t a = 255;
+    if (len >= 8) {
+        a = (hex(s[6]) << 4) | hex(s[7]);
+    }
+    return (a << 24) | (b << 16) | (g << 8) | r; // ABGR for D3D11 R8G8B8A8_UNORM
+}
+
+inline CamRelativeTo parse_rel_to(std::string_view s) {
+    if (s == "Player") return CamRelativeTo::Player;
+    if (s == "Tile") return CamRelativeTo::Tile;
+    if (s == "Global") return CamRelativeTo::Global;
+    if (s == "LastPosition") return CamRelativeTo::LastPosition;
+    return CamRelativeTo::Unset;
+}
+
+inline TrackStyle parse_track_style(std::string_view s) {
+    if (s == "Neon") return TrackStyle::Neon;
+    if (s == "NeonLight") return TrackStyle::NeonLight;
+    if (s == "Basic") return TrackStyle::Basic;
+    if (s == "Minimal") return TrackStyle::Minimal;
+    if (s == "Gems") return TrackStyle::Gems;
+    return TrackStyle::Standard;
+}
+
+// 原版 TrackColorType（scrFloor.ColorFloor 里那套枚举）
+inline uint8_t parse_track_color_type(std::string_view s) {
+    if (s == "Stripes") return 1;
+    if (s == "Glow") return 2;
+    if (s == "Blink") return 3;
+    if (s == "Switch") return 4;
+    if (s == "Rainbow") return 5;
+    if (s == "Volume") return 6;
+    return 0;
+}
+
+// 原版 TrackAnimationType / TrackAnimationType2（ffxFloorAppearPlus / ffxFloorDisappearPlus）
+// 同名项合起来编号是因为两边共用 0=None，渲染时按 type_appear / type_disp 分开解释。
+inline uint8_t parse_anim_type(std::string_view s) {
+    if (s == "Assemble") return 1;
+    if (s == "Assemble_Far") return 2;
+    if (s == "Extend") return 3;
+    if (s == "Grow") return 4;
+    if (s == "Grow_Spin") return 5;
+    if (s == "Fade") return 6;
+    if (s == "Drop") return 7;
+    if (s == "Rise") return 8;
+    if (s == "Scatter") return 1;      // TrackAnimationType2 段
+    if (s == "Scatter_Far") return 2;
+    if (s == "Retract") return 3;
+    if (s == "Shrink") return 4;
+    if (s == "Shrink_Spin") return 5;
+    return 0;
+}
+
+inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std::string_view sub) { return s.find(sub) != std::string_view::npos; };
+    // TV 雪花在下面 Grain 的 has("Noise") 之前判掉，否则 Noise_TV_3 会被当成普通颗粒
+    if (has("Noise_TV") || has("TV_Noise")) return FilterType::NoiseTV3;
+    if (has("Grayscale")) return FilterType::Grayscale;
+    if (has("Sepia")) return FilterType::Sepia;
+    if (has("Invert")) return FilterType::Invert;
+    if (has("Contrast") || has("Brightness") || has("BleachBypass")) return FilterType::Contrast;
+    if (has("Posterize")) return FilterType::Posterize;
+    if (has("Aberration") || has("Chromatical")) return FilterType::Aberration;
+    if (has("WideScreenHorizontal")) return FilterType::WideScreenH;
+    if (has("WideScreenVertical")) return FilterType::WideScreenV;
+    if (has("WideScreenCircle") || has("WideScreenHV") || has("Tunnel") || has("BlurHole") || has("Tilt_Shift")) return FilterType::Vignette;
+    if (has("Blur_Radial")) return FilterType::RadialBlur;
+    if (has("Blur") || has("GaussianBlur") || has("MotionBlur") || has("BlurFocus")) return FilterType::Blur;
+    // CameraFilterPack/TV_ARCADE（CRT 桶形+扫描线）：名字里带 ARCADE / Arcade 的都走这里，
+    // 与 VHS（Real_VHS / Old_Movie / Vintage）区分。SRC: scrVfxPlus.cs:122 把 Filter.Arcade 绑到
+    // CameraFilterPackLegacy_TV_ARCADE，SetFilterAdvanced 里是 CameraFilterPack_TV_ARCADE，
+    // 两者的 shader 公式相同（temp\ov\sh\arcade_1.asm）。
+    if (has("ARCADE") || has("Arcade")) return FilterType::Arcade;
+    if (has("VHS") || has("Old_Movie") || has("Vintage")) return FilterType::VHS;
+    if (has("Glitch") || has("Artefact") || has("Psycho") || has("SuperComputer")) return FilterType::Glitch;
+    if (has("Fisheye")) return FilterType::Fisheye;
+    if (has("Wave") || has("Dream") || has("LightWater") || has("Flag") || has("Distorted")) return FilterType::Waves;
+    if (has("Pixel")) return FilterType::Pixelate;
+    if (has("Glow_Glow_Color")) return FilterType::GlowColor;
+    if (has("Glow")) return FilterType::Glow;
+    if (has("Grain") || has("Noise") || has("Static")) return FilterType::Grain;
+    if (has("HUE_Rotate")) return FilterType::HueRotate;
+    return FilterType::None;
+}
+
+inline double path_char_to_angle(char c) {
+    switch (c) {
+        case 'R': return 0.0;
+        case 'p': return 15.0;
+        case 'J': return 30.0;
+        case 'E': return 45.0;
+        case 'T': case 't': return 60.0;
+        case 'o': return 75.0;
+        case 'U': return 90.0;
+        case 'q': return 105.0;
+        case 'G': case 'h': return 120.0;
+        case 'Q': return 135.0;
+        case 'H': return 150.0;
+        case 'W': return 165.0;
+        case 'L': return 180.0;
+        case 'x': return 195.0;
+        case 'N': return 210.0;
+        case 'Z': return 225.0;
+        case 'F': case 'j': return 240.0;
+        case 'V': return 255.0;
+        case 'D': return 270.0;
+        case 'Y': return 285.0;
+        case 'B': case 'y': return 300.0;
+        case 'C': return 315.0;
+        case 'M': return 330.0;
+        case 'A': return 345.0;
+        case '!': return 999.0;
+        default: return 0.0;
+    }
+}
+
+struct FastScanner {
+    FILE* fp = nullptr;
+    std::vector<char> buf;
+    size_t pos = 0;
+    size_t len = 0;
+    bool eof = false;
+    // 进度日志用：file_size > 0 时每读满一块（默认 8MB）打一行百分比
+    uint64_t file_size = 0;
+    uint64_t bytes_read = 0;
+    double t_first_ms = 0.0;
+
+    explicit FastScanner(FILE* f, size_t buf_sz = 8 * 1024 * 1024) : fp(f), buf(buf_sz) {}
+
+    inline bool refill() {
+        pos = 0;
+        len = std::fread(buf.data(), 1, buf.size(), fp);
+        if (len == 0) {
+            eof = true;
+            return false;
+        }
+        if (file_size > 0) {
+            const double now = load_now_ms();
+            if (bytes_read == 0) t_first_ms = now;
+            bytes_read += len;
+            const double pct = 100.0 * static_cast<double>(bytes_read) / static_cast<double>(file_size);
+            const double dt_ms = std::max(1e-3, now - t_first_ms);
+            const double mb_s = (static_cast<double>(bytes_read) / 1048576.0) / (dt_ms / 1000.0);
+            const double left_mb = static_cast<double>(file_size - std::min(bytes_read, file_size)) / 1048576.0;
+            load_log("解析 JSON %6.2f%%  (%llu / %llu MB, %5.1f MB/s, 预计还需 %4.1f s)",
+                     pct, static_cast<unsigned long long>(bytes_read / 1048576ull),
+                     static_cast<unsigned long long>(file_size / 1048576ull), mb_s,
+                     mb_s > 0.01 ? left_mb / mb_s : 0.0);
+        }
+        return true;
+    }
+
+    inline int peek() {
+        if (pos >= len) {
+            if (!refill()) return -1;
+        }
+        return static_cast<unsigned char>(buf[pos]);
+    }
+
+    inline int next() {
+        if (pos >= len) {
+            if (!refill()) return -1;
+        }
+        return static_cast<unsigned char>(buf[pos++]);
+    }
+
+    inline void skip_ws() {
+        while (true) {
+            int c = peek();
+            if (c < 0) return;
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ',') {
+                pos++;
+            } else {
+                return;
+            }
+        }
+    }
+
+    inline void skip_ws_only() {
+        while (true) {
+            int c = peek();
+            if (c < 0) return;
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                pos++;
+            } else {
+                return;
+            }
+        }
+    }
+
+    inline bool read_string(std::string& out) {
+        out.clear();
+        if (peek() != '"') return false;
+        pos++;
+        while (true) {
+            int c = next();
+            if (c < 0) return false;
+            if (c == '"') return true;
+            if (c == '\\') {
+                int e = next();
+                if (e < 0) return false;
+                if (e == 'n') out.push_back('\n');
+                else if (e == 'r') out.push_back('\r');
+                else if (e == 't') out.push_back('\t');
+                else out.push_back(static_cast<char>(e));
+            } else {
+                out.push_back(static_cast<char>(c));
+            }
+        }
+    }
+
+    inline double read_number() {
+        skip_ws_only();
+        char tmp[64];
+        size_t n = 0;
+        while (n < sizeof(tmp) - 1) {
+            int c = peek();
+            if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') {
+                tmp[n++] = static_cast<char>(c);
+                pos++;
+            } else {
+                break;
+            }
+        }
+        tmp[n] = '\0';
+        if (n == 0) return 0.0;
+        return std::strtod(tmp, nullptr);
+    }
+
+    inline int64_t read_int() {
+        skip_ws_only();
+        int64_t sign = 1;
+        int c = peek();
+        if (c == '-') { sign = -1; pos++; }
+        else if (c == '+') { pos++; }
+        int64_t v = 0;
+        while (true) {
+            c = peek();
+            if (c >= '0' && c <= '9') {
+                v = v * 10 + (c - '0');
+                pos++;
+            } else {
+                break;
+            }
+        }
+        return sign * v;
+    }
+
+    inline bool read_bool() {
+        skip_ws_only();
+        int c = peek();
+        if (c == '"') {
+            std::string s;
+            read_string(s);
+            return (s == "Enabled" || s == "enabled" || s == "true" || s == "True");
+        }
+        bool val = (c == 't' || c == 'T');
+        while (true) {
+            c = peek();
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) pos++;
+            else break;
+        }
+        return val;
+    }
+
+    inline bool read_tile_ref(int32_t& out_off, uint8_t& out_rel) {
+        skip_ws_only();
+        if (peek() != '[') { skip_value(); return false; }
+        next();
+        skip_ws();
+        out_off = static_cast<int32_t>(read_int());
+        skip_ws();
+        out_rel = 0;
+        if (peek() == '"') {
+            std::string r;
+            read_string(r);
+            if (r == "Start") out_rel = 1;
+            else if (r == "End") out_rel = 2;
+        }
+        while (peek() >= 0 && next() != ']');
+        return true;
+    }
+
+    // 2026-12-12（6.159）：旧实现漏吃 null 之后的逗号 ⇒ "[null,700]" 里 skip_value 停在 ','
+    //   于是 y 走到 read_number() 读 ',' 得 0，且把真正的 700 吞进 while(...!=']') 丢掉：
+    //   结果 scale 变成 (默认,0)，整层装饰被判 scale≈0 直接丢弃（86.5 s 的背景云/文字/光斑全没了）。
+    //   谱面 1253 条 MoveDecorations 里大量是这种半 null 写法（[null,x] / [x,null]），必须按元素吃逗号。
+    inline void read_nullable_vec2(double& x, double& y, uint8_t& has_x, uint8_t& has_y) {
+        skip_ws_only();
+        if (peek() != '[') { skip_value(); return; }
+        next();
+        skip_ws();
+        if (peek() == 'n') { skip_value(); has_x = 0; }
+        else { x = read_number(); has_x = 1; }
+        skip_ws();
+        if (peek() == ',') { next(); skip_ws(); }
+        if (peek() == 'n') { skip_value(); has_y = 0; }
+        else if (peek() == ']') { has_y = 0; }
+        else { y = read_number(); has_y = 1; }
+        while (peek() >= 0 && next() != ']');
+    }
+
+    // Skips any JSON value (string, number, bool, null, array, object)
+    inline void skip_value() {
+        skip_ws_only();
+        int c = peek();
+        if (c < 0) return;
+        if (c == '"') {
+            std::string dummy;
+            read_string(dummy);
+        } else if (c == '{' || c == '[') {
+            char open = static_cast<char>(c);
+            char close = (open == '{') ? '}' : ']';
+            pos++;
+            int depth = 1;
+            while (depth > 0) {
+                int ch = next();
+                if (ch < 0) break;
+                if (ch == '"') {
+                    while (true) {
+                        int sc = next();
+                        if (sc < 0 || sc == '"') break;
+                        if (sc == '\\') next();
+                    }
+                } else if (ch == open) {
+                    depth++;
+                } else if (ch == close) {
+                    depth--;
+                }
+            }
+        } else {
+            while (true) {
+                int ch = peek();
+                if (ch < 0 || ch == ',' || ch == '}' || ch == ']' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') break;
+                pos++;
+            }
+        }
+    }
+};
+
+struct SetSpeedEv {
+    int32_t floor;
+    uint8_t is_mult;
+    double val;
+    double angle_offset;
+};
+
+// AnimateTrack 的枚举字段既可能写成字符串（"Fade"）也可能写成数字（6），两种都吃
+inline uint8_t read_anim_type(FastScanner& sc, std::string& tmp) {
+    if (sc.peek() == '"') {
+        sc.read_string(tmp);
+        return parse_anim_type(tmp);
+    }
+    return static_cast<uint8_t>(sc.read_int());
+}
+
+
+struct MultiPlanetEv {
+    int32_t floor;
+    uint8_t planets;
+};
+
+struct PauseEv {
+    int32_t floor;
+    double duration_beats;
+};
+
+// HORB0030：Hold 事件（scnGame.cs:488-500）
+//   beats = duration（拍，决定这条 Hold 用掉多少时间、砖体走多远的时间）
+//   dist_mult = distanceMultiplier/100（砖体长度的倍率，100 → ×1）
+struct HoldEv {
+    int32_t floor;
+    double dist_tiles;   // holdDistance（砖）：既是砖体长度，也是这条 Hold 占用多少拍
+};
+
+struct PosTrackEv {
+    int32_t floor;
+    double dx, dy;
+    double rot;
+    double scale;
+    double opacity;
+    uint8_t just_this_tile;
+    uint8_t editor_only;
+    uint8_t has_scale;
+    uint8_t has_opacity;
+    uint8_t has_rot;
+};
+
+struct ColorTrackEv {
+    int32_t floor;
+    uint8_t has_color;
+    uint8_t has_style;
+    uint32_t color;
+    TrackStyle style;
+};
+
+struct HideEv {
+    int32_t floor;
+    uint8_t has_hide_icon;
+    uint8_t hide_icon;
+    uint8_t hide_judgment;   // 1 = 该砖不弹判定字
+};
+
+struct RawCamEv {
+    int32_t floor = 0;
+    CamRelativeTo rel = CamRelativeTo::Unset;
+    EaseType ease = EaseType::Unset;
+    uint8_t has_pos = 0;
+    uint8_t has_rot = 0;
+    uint8_t has_zoom = 0;
+    double pos_x = 0.0;
+    double pos_y = 0.0;
+    double rot = 0.0;
+    double zoom = 100.0;
+    double duration_beats = 0.0;
+    double angle_offset = 0.0;
+    std::string event_tag;
+};
+
+struct RawFlashEv {
+    int32_t floor = 0;
+    double duration_beats = 0.0;
+    double angle_offset = 0.0;
+    uint32_t start_color = 0xFFFFFFFF;
+    uint32_t end_color = 0xFFFFFFFF;
+    double start_opacity = 100.0;
+    double end_opacity = 0.0;
+    uint8_t plane = 1;
+    EaseType ease = EaseType::Linear;
+    std::string event_tag;
+};
+
+struct RawShakeEv {
+    int32_t floor = 0;
+    double duration_beats = 0.0;
+    double angle_offset = 0.0;
+    double strength = 100.0;
+    double intensity = 100.0;
+    uint8_t fade_out = 1;
+    EaseType ease = EaseType::Linear;
+    std::string event_tag;
+};
+
+struct RawBgEv {
+    int32_t floor = 0;
+    double angle_offset = 0.0;
+    uint32_t color = 0xFF000000;
+    std::string event_tag;
+};
+
+struct RawFpsEv {   // SetFrameRate（ffxSetFrameRatePlus.cs）
+    int32_t floor = 0;
+    double angle_offset = 0.0;
+    uint8_t enabled = 0;
+    float fps = 0.0f;
+};
+
+struct RawBloomEv {
+    int32_t floor = 0;
+    double duration_beats = 0.0;
+    double angle_offset = 0.0;
+    double threshold = 50.0;
+    double intensity = 100.0;
+    uint32_t color = 0xFFFFFFFF;
+    uint8_t enabled = 1;
+    EaseType ease = EaseType::Linear;
+    std::string event_tag;
+};
+
+struct RawScalePlanetEv {
+    int32_t floor = 0;
+    double duration_beats = 0.0;
+    double angle_offset = 0.0;
+    double scale = 100.0;
+    uint8_t target = 0;
+    EaseType ease = EaseType::Linear;
+    std::string event_tag;
+};
+
+struct RawScaleRadiusEv {
+    int32_t floor = 0;
+    double scale = 100.0;
+};
+
+// SetParticle：按 tag 启动/停止某个粒子发射器（原版语义：autoPlay=false 的发射器只有在 Start 之后才发）
+struct RawSetParticleEv {
+    int32_t floor = 0;
+    std::string tag;
+    uint8_t mode = 0;   // 0=Start 1=Stop/Clear（原版 targetMode 是 Start/Stop/Clear）
+};
+
+struct RawMoveTrackEv {
+    int32_t floor = 0;
+    double duration_beats = 0.0;
+    double angle_offset = 0.0;
+    int32_t start_off = 0, end_off = 0;
+    uint8_t start_rel = 0, end_rel = 0;
+    double dx = 0.0, dy = 0.0, rot_deg = 0.0, scale = 100.0, opacity = 100.0;
+    uint8_t has_dx = 0, has_dy = 0, has_rot = 0, has_scale = 0, has_opacity = 0;
+    EaseType ease = EaseType::Linear;
+    std::string event_tag;
+};
+
+struct RawRecolorTrackEv {
+    int32_t floor = 0;
+    double duration_beats = 0.0;
+    double angle_offset = 0.0;
+    int32_t start_off = 0, end_off = 0;
+    uint8_t start_rel = 0, end_rel = 0;
+    uint32_t color = 0xFFFFFFFF;
+    uint8_t style = 0;
+    uint8_t has_color = 0, has_style = 0;
+    EaseType ease = EaseType::Linear;
+    std::string event_tag;
+    // SRC: ffxRecolorFloorPlus.cs:137-151 —— RecolorTrack 与 ChangeTrack 用同一组
+    //   trackColor* 字段（secondaryTrackColor / trackColorType / trackColorPulse /
+    //   trackPulseLength / trackColorAnimDuration）。原版 ColorFloor 把它们整组换掉，
+    //   这里必须一起存，否则 Blink 双色与色波全部丢失（只剩单色）。
+    uint32_t color2 = 0xFFFFFFFF;
+    uint8_t has_color2 = 0;
+    uint8_t type = 0, has_type = 0;
+    uint8_t pulse = 0, has_pulse = 0;
+    float anim_dur = 0.0f, pulse_len = 0.0f;
+    uint8_t has_anim_dur = 0, has_pulse_len = 0;
+    float glow = 100.0f;
+    uint8_t has_glow = 0;
+};
+
+struct RawColorEv {
+    int32_t floor = 0;
+    uint32_t color1 = 0xFFFFFFFF, color2 = 0xFFFFFFFF;
+    uint8_t has_color1 = 0, has_color2 = 0;
+    uint8_t type = 0, has_type = 0;
+    uint8_t pulse = 0, has_pulse = 0;
+    float anim_dur = 0.0f;
+    float pulse_len = 0.0f;
+    uint8_t has_anim_dur = 0, has_pulse_len = 0;
+    uint8_t style = 0, has_style = 0;
+    // 原版 trackTexture / trackTextureScale：空字符串 = 恢复默认砖面贴图
+    std::string tex;
+    float tex_scale = 1.0f;
+    uint8_t has_tex = 0, has_tex_scale = 0;
+    // 原版 trackGlowIntensity（百分比，100 = 默认）
+    float glow = 100.0f;
+    uint8_t has_glow = 0;
+};
+
+struct RawFilterEv {
+    int32_t floor = 0;
+    double duration_beats = 0.0;
+    double angle_offset = 0.0;
+    double intensity = 100.0;
+    FilterType filter = FilterType::None;
+    uint8_t enabled = 1;
+    uint8_t disable_others = 0;
+    EaseType ease = EaseType::Linear;
+    double cp_radius = -1.0;
+    double cp_factor = -1.0;
+    int32_t cp_fast = 1;
+    uint8_t cp_movie = 0;
+    double cp_aber = -1.0;
+    double cp_fade = -1.0;
+    double cp_zoomfade = -1.0;
+    double cp_zoomspeed = -1.0;
+    uint8_t cp_chroma = 0;
+    double cp_tvfade = -1.0;
+    double cp_tvadd = -1.0;
+    double cp_tvdist = -1.0;
+    uint8_t cp_tvnoise = 0;
+    double cp_glow_amount = 0.0;
+    double cp_glow_thr = 0.0;
+    double cp_glow_prec = 0.0;
+    double cp_glow_int = 0.0;
+    uint32_t cp_glow_rgb = 0xFFFFFFu;
+    uint8_t cp_glow = 0;
+    double cp_smooth = -1.0;
+    uint8_t advanced = 0;   // 1 = SetFilterAdvanced（见 chart.h FilterEvent）
+    std::string event_tag;
+    double cp_movx = 0.5, cp_movy = 0.5;
+};
+
+struct RawScreenTileEv {
+    int32_t floor = 0;
+    double duration_beats = 0.0;
+    double angle_offset = 0.0;
+    double tile_x = 1.0, tile_y = 1.0;
+    EaseType ease = EaseType::Linear;
+    std::string event_tag;
+};
+
+struct RawHallEv {
+    int32_t floor = 0;
+    double angle_offset = 0.0;
+    uint8_t enabled = 1;
+    std::string event_tag;
+};
+
+struct RawMoveDecoEv {
+    int32_t floor = 0;
+    double duration_beats = 0.0;
+    double angle_offset = 0.0;
+    std::string tag;
+    std::string event_tag;
+    int32_t image_id = -1;
+    double px = 0.0, py = 0.0, rot_deg = 0.0, sx = 100.0, sy = 100.0, opacity = 100.0;
+    double par_x = 0.0, par_y = 0.0, par_ox = 0.0, par_oy = 0.0;
+    uint32_t color = 0xFFFFFFFF;
+    int32_t depth = 0;
+    uint8_t visible = 1;
+    EaseType ease = EaseType::Linear;
+    uint16_t mask = 0;
+};
+
+struct RawRepeatEv {
+    int32_t floor = 0;
+    uint8_t is_floor = 0; // 0=Beat, 1=Floor
+    int32_t repetitions = 0;
+    int32_t floor_count = 0;
+    double interval = 1.0;
+    uint8_t exec_cur = 1;
+    std::string tag;
+};
+
+// 原版 AnimateTrack 事件（scnGame L466-483）：只记"这段区间用什么动画"，其余交给渲染
+struct RawAnimEv {
+    int32_t floor = 0;
+    uint8_t has_ap = 0, ap = 0;   // trackAnimation / 已按 disabled 归零
+    uint8_t has_dp = 0, dp = 0;   // trackDisappearAnimation
+    float ba = 3.0f, bb = 4.0f;   // beatsAhead / beatsBehind
+};
+
+// ---- 2.9 新增事件的原始记录（HORB0023）----
+struct RawScrollEv {
+    int32_t floor = 0;
+    double angle_offset = 0.0;
+    double sx = 0.0, sy = 0.0;
+    std::string event_tag;
+};
+struct RawPlanetRotEv {
+    int32_t floor = 0;
+    double angle_offset = 0.0;
+    double rot = 0.0;
+    uint8_t relative = 1;
+    std::string event_tag;
+};
+struct RawCondEv {
+    int32_t floor = 0;
+    double angle_offset = 0.0;
+    std::string perfect, early, late, very_early, very_late, too_early, too_late, loss;
+};
+struct RawInputEv {
+    int32_t floor = 0;
+    double angle_offset = 0.0;
+    uint8_t target = 0, state = 0;
+    std::string tag;
+};
+struct RawSoundEv {
+    int32_t floor = 0;
+    double angle_offset = 0.0;
+    double duration_beats = 0.0;
+    std::string hitsound;      // 名字（"Kick"/"Snare"/自定义键）
+    int32_t hitsound_id = -1;  // 若是内置枚举名，映射到下标
+    float volume = 1.0f;
+    float pitch = 1.0f;
+    double offset_ms = 0.0;
+    double dur_ms = 0.0;
+    uint8_t is_hold = 0;
+    std::string event_tag;
+};
+struct RawDimEv {
+    int32_t floor = 0;
+    double len = 100.0, wid = 100.0;
+};
+struct RawTapEv {
+    int32_t floor = 0;
+    int32_t taps = 1;
+};
+struct RawIconEv {
+    int32_t floor = 0;
+    uint8_t icon = FI_NONE;
+    uint8_t flip = 0, gray = 0;
+    float angle = 0.0f;
+};
+struct RawHudTextEv {
+    int32_t floor = 0;
+    double duration_beats = 0.0;
+    double angle_offset = 0.0;
+    std::string title;
+    uint32_t color = 0xFFFFFFFF;
+    uint8_t has_title = 0, has_color = 0, has_pos = 0;
+    double px = 0.0, py = 0.0;
+    EaseType ease = EaseType::Linear;
+};
+
+// 原版 HitSound 枚举 → 索引（我们只用来区分"有没有换击打音"，音色按索引映射）
+// 原版 HitSound 枚举顺序（temp\adofai_src\HitSound.cs）
+inline int hit_sound_index(const std::string& s) {
+    static const char* kNames[] = {
+        "Hat", "Kick", "Shaker", "Sizzle", "Chuck", "ShakerLoud", "None", "Hammer",
+        "KickChroma", "SnareAcoustic2", "Sidestick", "Stick", "ReverbClack", "Squareshot",
+        "PowerDown", "PowerUp", "KickHouse", "KickRupture", "HatHouse", "SnareHouse",
+        "SnareVapor", "ClapHit", "ClapHitEcho", "ReverbClap", "FireTile", "IceTile",
+        "VehiclePositive", "VehicleNegative",
+    };
+    for (int i = 0; i < static_cast<int>(sizeof(kNames) / sizeof(kNames[0])); ++i) {
+        if (s == kNames[i]) return i;
+    }
+    return -1;
+}
+constexpr int HITSOUND_COUNT = 28;
+
+inline uint8_t parse_floor_icon(const std::string& s) {    if (s == "Checkpoint") return FI_CHECKPOINT;
+    if (s == "Twirl") return FI_TWIRL;
+    if (s == "Swirl") return FI_SWIRL;
+    if (s == "SpeedUp") return FI_SPEED_UP;
+    if (s == "SpeedDown") return FI_SPEED_DOWN;
+    if (s == "TwoPlanets") return FI_TWO_PLANETS;
+    if (s == "ThreePlanets") return FI_THREE_PLANETS;
+    if (s == "Camera") return FI_CAMERA;
+    if (s == "Pause") return FI_PAUSE;
+    if (s == "Hold") return FI_HOLD;
+    if (s == "Multitap") return FI_MULTITAP;
+    return FI_OTHER;
+}
+
+inline int32_t intern_image(std::vector<std::string>& names, std::unordered_map<std::string, int32_t>& map, const std::string& fn) {    if (fn.empty()) return -1;
+    auto it = map.find(fn);
+    if (it != map.end()) return it->second;
+    int32_t id = static_cast<int32_t>(names.size());
+    names.push_back(fn);
+    map.emplace(fn, id);
+    return id;
+}
+
+inline bool has_tag_token(std::string_view tag_str, std::string_view target) {
+    if (tag_str.empty() || target.empty()) return false;
+    size_t i = 0;
+    while (i < tag_str.size()) {
+        while (i < tag_str.size() && (tag_str[i] == ' ' || tag_str[i] == '\t')) ++i;
+        size_t j = i;
+        while (j < tag_str.size() && tag_str[j] != ' ' && tag_str[j] != '\t') ++j;
+        if (j > i && tag_str.substr(i, j - i) == target) return true;
+        i = j;
+    }
+    return false;
+}
+
+} // namespace
+
+bool save_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t src_mtime, const Chart& chart) {
+#ifdef _WIN32
+    FILE* f = open_utf8(horb_path, L"wb");
+#else
+    FILE* f = open_utf8(horb_path, "wb");
+#endif
+    if (!f) return false;
+
+    // 版本号必须在“摆砖/时间/砖形等影响 Tile 内容的代码”改动时 +1，否则旧的 .horb
+    // 会被继续当成有效缓存读回来，改动等于没生效（EX4096 的 wing 偏移就是这么复现的）。
+    const char magic[8] = {'H','O','R','B','0','0','6','1'};  // HORB0061: RecolorTrack glow + RadialBlur MovX/MovY
+    std::fwrite(magic, 1, 8, f);
+    std::fwrite(&src_size, sizeof(uint64_t), 1, f);
+    std::fwrite(&src_mtime, sizeof(uint64_t), 1, f);
+
+    auto write_str = [&](const std::string& s) {
+        uint32_t n = static_cast<uint32_t>(s.size());
+        std::fwrite(&n, sizeof(uint32_t), 1, f);
+        if (n > 0) std::fwrite(s.data(), 1, n, f);
+    };
+
+    write_str(chart.settings.song_filename);
+    std::fwrite(&chart.settings.bpm, sizeof(double), 1, f);
+    std::fwrite(&chart.settings.offset_ms, sizeof(double), 1, f);
+    std::fwrite(&chart.settings.countdown_ticks, sizeof(int), 1, f);
+    std::fwrite(&chart.settings.cam_relative_to, sizeof(CamRelativeTo), 1, f);
+    std::fwrite(&chart.settings.cam_pos_x, sizeof(double), 1, f);
+    std::fwrite(&chart.settings.cam_pos_y, sizeof(double), 1, f);
+    std::fwrite(&chart.settings.cam_rot, sizeof(double), 1, f);
+    std::fwrite(&chart.settings.cam_zoom, sizeof(double), 1, f);
+    std::fwrite(&chart.settings.beats_ahead, sizeof(double), 1, f);
+    std::fwrite(&chart.settings.beats_behind, sizeof(double), 1, f);
+    std::fwrite(&chart.settings.bg_color, sizeof(uint32_t), 1, f);
+    std::fwrite(&chart.settings.track_color, sizeof(uint32_t), 1, f);
+    std::fwrite(&chart.settings.sec_track_color, sizeof(uint32_t), 1, f);
+    std::fwrite(&chart.settings.track_style, sizeof(TrackStyle), 1, f);
+    std::fwrite(&chart.settings.track_color_type, sizeof(uint8_t), 1, f);
+    std::fwrite(&chart.settings.track_pulse_type, sizeof(uint8_t), 1, f);
+    std::fwrite(&chart.settings.track_pulse_len, sizeof(double), 1, f);
+    std::fwrite(&chart.settings.track_anim_dur, sizeof(double), 1, f);
+    std::fwrite(&chart.settings.track_glow_intensity, sizeof(double), 1, f);
+    std::fwrite(&chart.settings.track_tex_index, sizeof(int32_t), 1, f);
+    std::fwrite(&chart.settings.track_tex_scale, sizeof(float), 1, f);
+    // HORB0049：默认背景五项（showDefaultBGIfNoImage / showDefaultBGTile /
+    //   defaultBGTileColor / defaultBGShapeType / defaultBGShapeColor）
+    std::fwrite(&chart.settings.bg_show_default_if_no_image, sizeof(bool), 1, f);
+    std::fwrite(&chart.settings.bg_default_tile, sizeof(bool), 1, f);
+    std::fwrite(&chart.settings.bg_default_tile_color, sizeof(uint32_t), 1, f);
+    std::fwrite(&chart.settings.bg_default_shape_type, sizeof(uint8_t), 1, f);
+    std::fwrite(&chart.settings.bg_default_shape_color, sizeof(uint32_t), 1, f);
+    std::fwrite(&chart.countdown_ns, sizeof(int64_t), 1, f);
+    std::fwrite(&chart.total_duration_ns, sizeof(int64_t), 1, f);
+
+    uint64_t nt = chart.tiles.size();
+    uint64_t nc = chart.camera_events.size();
+    std::fwrite(&nt, sizeof(uint64_t), 1, f);
+    std::fwrite(&nc, sizeof(uint64_t), 1, f);
+    if (nt > 0) {
+        // 写 4.8GB 同样要几十秒，分段写并打进度
+        const uint64_t tile_bytes = static_cast<uint64_t>(nt) * sizeof(Tile);
+        constexpr uint64_t kChunk = 256ull << 20;
+        const char* src = reinterpret_cast<const char*>(chart.tiles.data());
+        uint64_t done = 0;
+        const auto t_wr = std::chrono::steady_clock::now();
+        while (done < tile_bytes) {
+            const uint64_t n = std::min<uint64_t>(kChunk, tile_bytes - done);
+            if (std::fwrite(src + done, 1, static_cast<size_t>(n), f) != n) { std::fclose(f); return false; }
+            done += n;
+            if (tile_bytes > kChunk) {
+                const double el = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_wr).count();
+                const double mb = static_cast<double>(done) / 1048576.0;
+                load_log("写出砖块 %6.2f%%  (%.0f / %.0f MB, %.1f MB/s)",
+                         100.0 * static_cast<double>(done) / static_cast<double>(tile_bytes),
+                         mb, static_cast<double>(tile_bytes) / 1048576.0,
+                         mb / std::max(1e-3, el / 1000.0));
+            }
+        }
+        load_log("砖块写出完成 %.0f MB, 用时 %.0f ms",
+                 static_cast<double>(tile_bytes) / 1048576.0,
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_wr).count());
+    }
+    if (nc > 0) std::fwrite(chart.camera_events.data(), sizeof(CameraEvent), nc, f);
+
+    auto write_vec = [&](const auto& v) {
+        uint64_t n = v.size();
+        std::fwrite(&n, sizeof(uint64_t), 1, f);
+        if (n > 0) std::fwrite(v.data(), sizeof(v[0]), n, f);
+    };
+    write_vec(chart.flash_events);
+    write_vec(chart.shake_events);
+    write_vec(chart.bg_color_events);
+    write_vec(chart.bloom_events);
+    write_vec(chart.scale_planet_events);
+    write_vec(chart.scale_radius_events);
+    write_vec(chart.move_track_events);
+    write_vec(chart.recolor_track_events);
+    write_vec(chart.filter_events);
+    write_vec(chart.screen_tile_events);
+    write_vec(chart.hall_of_mirrors_events);
+    write_vec(chart.fps_events);
+
+    uint64_t n_imgs = chart.image_names.size();
+    std::fwrite(&n_imgs, sizeof(uint64_t), 1, f);
+    for (const auto& s : chart.image_names) write_str(s);
+
+    uint64_t n_decos = chart.decorations.size();
+    std::fwrite(&n_decos, sizeof(uint64_t), 1, f);
+    for (const auto& d : chart.decorations) {
+        std::fwrite(&d.floor, sizeof(int32_t), 1, f);
+        std::fwrite(&d.image_id, sizeof(int32_t), 1, f);
+        write_str(d.tag);
+        std::fwrite(&d.rel_to, sizeof(uint8_t), 1, f);
+        std::fwrite(&d.visible, sizeof(uint8_t), 1, f);
+        std::fwrite(&d.blend_mode, sizeof(uint8_t), 1, f);
+        std::fwrite(&d.lock_rot, sizeof(uint8_t), 1, f);
+        std::fwrite(&d.lock_scale, sizeof(uint8_t), 1, f);
+        std::fwrite(&d.pos_x, sizeof(float), 14, f); // pos_x..parallax_oy (14 floats)
+        std::fwrite(&d.color, sizeof(uint32_t), 1, f);
+        std::fwrite(&d.depth, sizeof(int32_t), 1, f);
+        // HORB0023：文字/粒子装饰
+        std::fwrite(&d.kind, sizeof(uint8_t), 1, f);
+        std::fwrite(&d.text_align, sizeof(uint8_t), 1, f);
+        write_str(d.text);
+        std::fwrite(&d.font_size, sizeof(float), 1, f);
+        std::fwrite(&d.p_rate, sizeof(float), 1, f);
+        std::fwrite(&d.p_life, sizeof(float), 1, f);
+        std::fwrite(&d.p_size, sizeof(float), 1, f);
+        std::fwrite(&d.p_size_end, sizeof(float), 1, f);
+        std::fwrite(&d.p_vx, sizeof(float), 1, f);
+        std::fwrite(&d.p_vy, sizeof(float), 1, f);
+        std::fwrite(&d.p_vx2, sizeof(float), 1, f);
+        std::fwrite(&d.p_vy2, sizeof(float), 1, f);
+        std::fwrite(&d.p_gravity, sizeof(float), 1, f);
+        std::fwrite(&d.p_spread, sizeof(float), 1, f);
+        std::fwrite(&d.p_shape, sizeof(uint8_t), 1, f);
+        std::fwrite(&d.p_auto, sizeof(uint8_t), 1, f);
+        std::fwrite(&d.p_start, sizeof(float), 1, f);
+        std::fwrite(&d.p_stop, sizeof(float), 1, f);
+    }
+
+    uint64_t n_mdecos = chart.move_deco_events.size();
+    std::fwrite(&n_mdecos, sizeof(uint64_t), 1, f);
+    for (const auto& md : chart.move_deco_events) {
+        std::fwrite(&md.t_ns, sizeof(int64_t), 1, f);
+        std::fwrite(&md.duration_ns, sizeof(int64_t), 1, f);
+        write_str(md.tag);
+        std::fwrite(&md.image_id, sizeof(int32_t), 1, f);
+        std::fwrite(&md.pos_x, sizeof(float), 10, f); // pos_x..parallax_oy (10 floats)
+        std::fwrite(&md.color, sizeof(uint32_t), 1, f);
+        std::fwrite(&md.depth, sizeof(int32_t), 1, f);
+        std::fwrite(&md.visible, sizeof(uint8_t), 1, f);
+        std::fwrite(&md.ease, sizeof(EaseType), 1, f);
+        std::fwrite(&md.mask, sizeof(uint16_t), 1, f);
+    }
+
+    // 砖块出现/消失动画（HORB0018 新增，追加在末尾）
+    std::fwrite(&chart.settings.track_animation, sizeof(uint8_t), 1, f);
+    std::fwrite(&chart.settings.track_disappear_animation, sizeof(uint8_t), 1, f);
+    std::fwrite(&chart.settings.track_beats_ahead, sizeof(double), 1, f);
+    std::fwrite(&chart.settings.track_beats_behind, sizeof(double), 1, f);
+    write_vec(chart.anim_segs);
+    write_vec(chart.color_segs);
+    // HORB0022：ChangeTrack 的 trackTexture 列表（顺序就是 ColorSeg::tex_index - 1）
+    {
+        uint64_t n_tex = chart.track_textures.size();
+        std::fwrite(&n_tex, sizeof(uint64_t), 1, f);
+        for (const auto& s : chart.track_textures) write_str(s);
+    }
+    // HORB0023：2.9 新事件
+    write_vec(chart.floor_icons);
+    write_vec(chart.taps);
+    write_vec(chart.dim_segs);
+    write_vec(chart.scroll_events);
+    write_vec(chart.planet_rot_events);
+    write_vec(chart.checkpoints);
+    write_vec(chart.hitsound_events);
+    {
+        uint64_t n = chart.play_sound_events.size();
+        std::fwrite(&n, sizeof(uint64_t), 1, f);
+        for (const auto& e : chart.play_sound_events) {
+            std::fwrite(&e.t_ns, sizeof(int64_t), 1, f);
+            write_str(e.key);
+            std::fwrite(&e.hitsound, sizeof(int16_t), 1, f);
+            std::fwrite(&e.volume, sizeof(float), 1, f);
+            std::fwrite(&e.pitch, sizeof(float), 1, f);
+            std::fwrite(&e.offset_ns, sizeof(int64_t), 1, f);
+            std::fwrite(&e.dur_ns, sizeof(int64_t), 1, f);
+        }
+    }
+    {
+        uint64_t n = chart.tagged_actions.size();
+        std::fwrite(&n, sizeof(uint64_t), 1, f);
+        for (const auto& a : chart.tagged_actions) {
+            write_str(a.tag);
+            std::fwrite(&a.kind, sizeof(uint8_t), 1, f);
+            std::fwrite(&a.ease, sizeof(EaseType), 1, f);
+            std::fwrite(&a.dur_ns, sizeof(int64_t), 1, f);
+            std::fwrite(&a.f, sizeof(float), 6, f);
+            std::fwrite(&a.color, sizeof(uint32_t), 1, f);
+            std::fwrite(&a.i, sizeof(uint8_t), 6, f);
+            std::fwrite(&a.a, sizeof(int32_t), 1, f);
+            std::fwrite(&a.b, sizeof(int32_t), 1, f);
+        }
+    }
+    {
+        uint64_t n = chart.cond_events.size();
+        std::fwrite(&n, sizeof(uint64_t), 1, f);
+        for (const auto& e : chart.cond_events) {
+            std::fwrite(&e.t_ns, sizeof(int64_t), 1, f);
+            std::fwrite(&e.floor, sizeof(int32_t), 1, f);
+            write_str(e.perfect); write_str(e.early); write_str(e.late);
+            write_str(e.very_early); write_str(e.very_late);
+            write_str(e.too_early); write_str(e.too_late); write_str(e.loss);
+        }
+    }
+    {
+        uint64_t n = chart.input_events.size();
+        std::fwrite(&n, sizeof(uint64_t), 1, f);
+        for (const auto& e : chart.input_events) {
+            std::fwrite(&e.t_ns, sizeof(int64_t), 1, f);
+            std::fwrite(&e.floor, sizeof(int32_t), 1, f);
+            std::fwrite(&e.target, sizeof(uint8_t), 1, f);
+            std::fwrite(&e.state, sizeof(uint8_t), 1, f);
+            write_str(e.tag);
+        }
+    }
+    {
+        uint64_t n = chart.hud_text_events.size();
+        std::fwrite(&n, sizeof(uint64_t), 1, f);
+        for (const auto& e : chart.hud_text_events) {
+            std::fwrite(&e.t_ns, sizeof(int64_t), 1, f);
+            std::fwrite(&e.dur_ns, sizeof(int64_t), 1, f);
+            std::fwrite(&e.ease, sizeof(EaseType), 1, f);
+            write_str(e.title);
+            std::fwrite(&e.title_color, sizeof(uint32_t), 1, f);
+            std::fwrite(&e.has_title, sizeof(uint8_t), 1, f);
+            std::fwrite(&e.has_color, sizeof(uint8_t), 1, f);
+            std::fwrite(&e.has_pos, sizeof(uint8_t), 1, f);
+            std::fwrite(&e.pos_x, sizeof(float), 1, f);
+            std::fwrite(&e.pos_y, sizeof(float), 1, f);
+        }
+    }
+    // HORB0029：Hide.hideJudgment 命中的砖
+    write_vec(chart.hide_judge_floors);
+
+    std::fclose(f);
+    return true;
+}
+
+bool load_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t src_mtime, Chart& out) {
+#ifdef _WIN32
+    FILE* f = open_utf8(horb_path, L"rb");
+#else
+    FILE* f = open_utf8(horb_path, "rb");
+#endif
+    if (!f) return false;
+
+    char magic[8]{};
+    uint64_t fsize = 0, fmtime = 0;
+    if (std::fread(magic, 1, 8, f) != 8 || std::memcmp(magic, "HORB0061", 8) != 0) {
+        std::fclose(f);
+        return false;
+    }
+    if (std::fread(&fsize, sizeof(uint64_t), 1, f) != 1 ||
+        std::fread(&fmtime, sizeof(uint64_t), 1, f) != 1 ||
+        fsize != src_size || fmtime != src_mtime) {
+        std::fclose(f);
+        return false;
+    }
+
+    auto read_str = [&](std::string& s) -> bool {
+        uint32_t n = 0;
+        if (std::fread(&n, sizeof(uint32_t), 1, f) != 1) return false;
+        s.resize(n);
+        if (n > 0 && std::fread(s.data(), 1, n, f) != n) return false;
+        return true;
+    };
+
+    if (!read_str(out.settings.song_filename)) { std::fclose(f); return false; }
+    std::fread(&out.settings.bpm, sizeof(double), 1, f);
+    std::fread(&out.settings.offset_ms, sizeof(double), 1, f);
+    std::fread(&out.settings.countdown_ticks, sizeof(int), 1, f);
+    std::fread(&out.settings.cam_relative_to, sizeof(CamRelativeTo), 1, f);
+    std::fread(&out.settings.cam_pos_x, sizeof(double), 1, f);
+    std::fread(&out.settings.cam_pos_y, sizeof(double), 1, f);
+    std::fread(&out.settings.cam_rot, sizeof(double), 1, f);
+    std::fread(&out.settings.cam_zoom, sizeof(double), 1, f);
+    std::fread(&out.settings.beats_ahead, sizeof(double), 1, f);
+    std::fread(&out.settings.beats_behind, sizeof(double), 1, f);
+    std::fread(&out.settings.bg_color, sizeof(uint32_t), 1, f);
+    std::fread(&out.settings.track_color, sizeof(uint32_t), 1, f);
+    std::fread(&out.settings.sec_track_color, sizeof(uint32_t), 1, f);
+    std::fread(&out.settings.track_style, sizeof(TrackStyle), 1, f);
+    std::fread(&out.settings.track_color_type, sizeof(uint8_t), 1, f);
+    std::fread(&out.settings.track_pulse_type, sizeof(uint8_t), 1, f);
+    std::fread(&out.settings.track_pulse_len, sizeof(double), 1, f);
+    std::fread(&out.settings.track_anim_dur, sizeof(double), 1, f);
+    std::fread(&out.settings.track_glow_intensity, sizeof(double), 1, f);
+    std::fread(&out.settings.track_tex_index, sizeof(int32_t), 1, f);
+    std::fread(&out.settings.track_tex_scale, sizeof(float), 1, f);
+    std::fread(&out.settings.bg_show_default_if_no_image, sizeof(bool), 1, f);
+    std::fread(&out.settings.bg_default_tile, sizeof(bool), 1, f);
+    std::fread(&out.settings.bg_default_tile_color, sizeof(uint32_t), 1, f);
+    std::fread(&out.settings.bg_default_shape_type, sizeof(uint8_t), 1, f);
+    std::fread(&out.settings.bg_default_shape_color, sizeof(uint32_t), 1, f);
+    std::fread(&out.countdown_ns, sizeof(int64_t), 1, f);
+    std::fread(&out.total_duration_ns, sizeof(int64_t), 1, f);
+
+    uint64_t nt = 0, nc = 0;
+    std::fread(&nt, sizeof(uint64_t), 1, f);
+    std::fread(&nc, sizeof(uint64_t), 1, f);
+    load_log("缓存内容: %llu 砖 (%.1f MB), %llu 相机事件",
+             static_cast<unsigned long long>(nt),
+             static_cast<double>(nt * sizeof(Tile)) / 1048576.0,
+             static_cast<unsigned long long>(nc));
+    const auto t_alloc = std::chrono::steady_clock::now();
+    out.tiles.resize(nt);
+    out.camera_events.resize(nc);
+    load_log("分配砖块数组 %.1f MB, 用时 %.0f ms",
+             static_cast<double>(nt * sizeof(Tile)) / 1048576.0,
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_alloc).count());
+    // 4.8GB 一次性 fread 会静默几十秒，改成 256MB 一段并按段打进度
+    if (nt > 0) {
+        const uint64_t tile_bytes = static_cast<uint64_t>(nt) * sizeof(Tile);
+        constexpr uint64_t kChunk = 256ull << 20;
+        char* dst = reinterpret_cast<char*>(out.tiles.data());
+        uint64_t done = 0;
+        const auto t_rd = std::chrono::steady_clock::now();
+        while (done < tile_bytes) {
+            const uint64_t n = std::min<uint64_t>(kChunk, tile_bytes - done);
+            if (std::fread(dst + done, 1, static_cast<size_t>(n), f) != n) { std::fclose(f); return false; }
+            done += n;
+            if (tile_bytes > kChunk) {
+                const double el = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_rd).count();
+                const double mb = static_cast<double>(done) / 1048576.0;
+                load_log("读入砖块 %6.2f%%  (%.0f / %.0f MB, %.1f MB/s)",
+                         100.0 * static_cast<double>(done) / static_cast<double>(tile_bytes),
+                         mb, static_cast<double>(tile_bytes) / 1048576.0,
+                         mb / std::max(1e-3, el / 1000.0));
+            }
+        }
+        load_log("砖块读入完成 %.0f MB, 用时 %.0f ms",
+                 static_cast<double>(tile_bytes) / 1048576.0,
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_rd).count());
+    }
+    if (nc > 0 && std::fread(out.camera_events.data(), sizeof(CameraEvent), nc, f) != nc) { std::fclose(f); return false; }
+
+    auto read_vec = [&](auto& v) -> bool {
+        uint64_t n = 0;
+        if (std::fread(&n, sizeof(uint64_t), 1, f) != 1) return false;
+        v.resize(n);
+        if (n > 0 && std::fread(v.data(), sizeof(v[0]), n, f) != n) return false;
+        return true;
+    };
+    if (!read_vec(out.flash_events) || !read_vec(out.shake_events) ||
+        !read_vec(out.bg_color_events) || !read_vec(out.bloom_events) ||
+        !read_vec(out.scale_planet_events) || !read_vec(out.scale_radius_events) ||
+        !read_vec(out.move_track_events) || !read_vec(out.recolor_track_events) ||
+        !read_vec(out.filter_events) || !read_vec(out.screen_tile_events) ||
+        !read_vec(out.hall_of_mirrors_events) || !read_vec(out.fps_events)) {
+        std::fclose(f);
+        return false;
+    }
+
+    uint64_t n_imgs = 0;
+    if (std::fread(&n_imgs, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
+    out.image_names.resize(n_imgs);
+    for (uint64_t i = 0; i < n_imgs; ++i) {
+        if (!read_str(out.image_names[i])) { std::fclose(f); return false; }
+    }
+
+    uint64_t n_decos = 0;
+    if (std::fread(&n_decos, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
+    out.decorations.resize(n_decos);
+    for (uint64_t i = 0; i < n_decos; ++i) {
+        auto& d = out.decorations[i];
+        if (std::fread(&d.floor, sizeof(int32_t), 1, f) != 1 ||
+            std::fread(&d.image_id, sizeof(int32_t), 1, f) != 1 ||
+            !read_str(d.tag) ||
+            std::fread(&d.rel_to, sizeof(uint8_t), 1, f) != 1 ||
+            std::fread(&d.visible, sizeof(uint8_t), 1, f) != 1 ||
+            std::fread(&d.blend_mode, sizeof(uint8_t), 1, f) != 1 ||
+            std::fread(&d.lock_rot, sizeof(uint8_t), 1, f) != 1 ||
+            std::fread(&d.lock_scale, sizeof(uint8_t), 1, f) != 1 ||
+            std::fread(&d.pos_x, sizeof(float), 14, f) != 14 ||
+            std::fread(&d.color, sizeof(uint32_t), 1, f) != 1 ||
+            std::fread(&d.depth, sizeof(int32_t), 1, f) != 1 ||
+            std::fread(&d.kind, sizeof(uint8_t), 1, f) != 1 ||
+            std::fread(&d.text_align, sizeof(uint8_t), 1, f) != 1 ||
+            !read_str(d.text) ||
+            std::fread(&d.font_size, sizeof(float), 1, f) != 1 ||
+            std::fread(&d.p_rate, sizeof(float), 1, f) != 1 ||
+            std::fread(&d.p_life, sizeof(float), 1, f) != 1 ||
+            std::fread(&d.p_size, sizeof(float), 1, f) != 1 ||
+            std::fread(&d.p_size_end, sizeof(float), 1, f) != 1 ||
+            std::fread(&d.p_vx, sizeof(float), 1, f) != 1 ||
+            std::fread(&d.p_vy, sizeof(float), 1, f) != 1 ||
+            std::fread(&d.p_vx2, sizeof(float), 1, f) != 1 ||
+            std::fread(&d.p_vy2, sizeof(float), 1, f) != 1 ||
+            std::fread(&d.p_gravity, sizeof(float), 1, f) != 1 ||
+            std::fread(&d.p_spread, sizeof(float), 1, f) != 1 ||
+            std::fread(&d.p_shape, sizeof(uint8_t), 1, f) != 1 ||
+            std::fread(&d.p_auto, sizeof(uint8_t), 1, f) != 1 ||
+            std::fread(&d.p_start, sizeof(float), 1, f) != 1 ||
+            std::fread(&d.p_stop, sizeof(float), 1, f) != 1) {
+            std::fclose(f); return false;
+        }
+    }
+
+    uint64_t n_mdecos = 0;
+    if (std::fread(&n_mdecos, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
+    out.move_deco_events.resize(n_mdecos);
+    for (uint64_t i = 0; i < n_mdecos; ++i) {
+        auto& md = out.move_deco_events[i];
+        if (std::fread(&md.t_ns, sizeof(int64_t), 1, f) != 1 ||
+            std::fread(&md.duration_ns, sizeof(int64_t), 1, f) != 1 ||
+            !read_str(md.tag) ||
+            std::fread(&md.image_id, sizeof(int32_t), 1, f) != 1 ||
+            std::fread(&md.pos_x, sizeof(float), 10, f) != 10 ||
+            std::fread(&md.color, sizeof(uint32_t), 1, f) != 1 ||
+            std::fread(&md.depth, sizeof(int32_t), 1, f) != 1 ||
+            std::fread(&md.visible, sizeof(uint8_t), 1, f) != 1 ||
+            std::fread(&md.ease, sizeof(EaseType), 1, f) != 1 ||
+            std::fread(&md.mask, sizeof(uint16_t), 1, f) != 1) {
+            std::fclose(f); return false;
+        }
+    }
+
+    // 砖块出现/消失动画（HORB0018 新增，追加在末尾）
+    if (std::fread(&out.settings.track_animation, sizeof(uint8_t), 1, f) != 1 ||
+        std::fread(&out.settings.track_disappear_animation, sizeof(uint8_t), 1, f) != 1 ||
+        std::fread(&out.settings.track_beats_ahead, sizeof(double), 1, f) != 1 ||
+        std::fread(&out.settings.track_beats_behind, sizeof(double), 1, f) != 1) {
+        std::fclose(f); return false;
+    }
+    {
+        uint64_t n_seg = 0;
+        if (std::fread(&n_seg, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
+        out.anim_segs.resize(n_seg);
+        if (n_seg > 0 && std::fread(out.anim_segs.data(), sizeof(AnimSeg), n_seg, f) != n_seg) {
+            std::fclose(f); return false;
+        }
+    }
+    {
+        uint64_t n_cseg = 0;
+        if (std::fread(&n_cseg, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
+        out.color_segs.resize(n_cseg);
+        if (n_cseg > 0 && std::fread(out.color_segs.data(), sizeof(ColorSeg), n_cseg, f) != n_cseg) {
+            std::fclose(f); return false;
+        }
+    }
+    {
+        uint64_t n_tex = 0;
+        if (std::fread(&n_tex, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
+        out.track_textures.resize(static_cast<size_t>(n_tex));
+        for (auto& s : out.track_textures) {
+            if (!read_str(s)) { std::fclose(f); return false; }
+        }
+    }
+    // HORB0023：2.9 新事件
+    if (!read_vec(out.floor_icons) || !read_vec(out.taps) || !read_vec(out.dim_segs) ||
+        !read_vec(out.scroll_events) || !read_vec(out.planet_rot_events) ||
+        !read_vec(out.checkpoints) || !read_vec(out.hitsound_events)) {
+        std::fclose(f);
+        return false;
+    }
+    {
+        uint64_t n = 0;
+        if (std::fread(&n, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
+        out.play_sound_events.resize(static_cast<size_t>(n));
+        for (auto& e : out.play_sound_events) {
+            if (std::fread(&e.t_ns, sizeof(int64_t), 1, f) != 1 ||
+                !read_str(e.key) ||
+                std::fread(&e.hitsound, sizeof(int16_t), 1, f) != 1 ||
+                std::fread(&e.volume, sizeof(float), 1, f) != 1 ||
+                std::fread(&e.pitch, sizeof(float), 1, f) != 1 ||
+                std::fread(&e.offset_ns, sizeof(int64_t), 1, f) != 1 ||
+                std::fread(&e.dur_ns, sizeof(int64_t), 1, f) != 1) {
+                std::fclose(f); return false;
+            }
+        }
+    }
+    {
+        uint64_t n = 0;
+        if (std::fread(&n, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
+        out.tagged_actions.resize(static_cast<size_t>(n));
+        for (auto& a : out.tagged_actions) {
+            if (!read_str(a.tag) ||
+                std::fread(&a.kind, sizeof(uint8_t), 1, f) != 1 ||
+                std::fread(&a.ease, sizeof(EaseType), 1, f) != 1 ||
+                std::fread(&a.dur_ns, sizeof(int64_t), 1, f) != 1 ||
+                std::fread(&a.f, sizeof(float), 6, f) != 6 ||
+                std::fread(&a.color, sizeof(uint32_t), 1, f) != 1 ||
+                std::fread(&a.i, sizeof(uint8_t), 6, f) != 6 ||
+                std::fread(&a.a, sizeof(int32_t), 1, f) != 1 ||
+                std::fread(&a.b, sizeof(int32_t), 1, f) != 1) {
+                std::fclose(f); return false;
+            }
+        }
+    }
+    {
+        uint64_t n = 0;
+        if (std::fread(&n, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
+        out.cond_events.resize(static_cast<size_t>(n));
+        for (auto& e : out.cond_events) {
+            if (std::fread(&e.t_ns, sizeof(int64_t), 1, f) != 1 ||
+                std::fread(&e.floor, sizeof(int32_t), 1, f) != 1 ||
+                !read_str(e.perfect) || !read_str(e.early) || !read_str(e.late) ||
+                !read_str(e.very_early) || !read_str(e.very_late) ||
+                !read_str(e.too_early) || !read_str(e.too_late) || !read_str(e.loss)) {
+                std::fclose(f); return false;
+            }
+        }
+    }
+    {
+        uint64_t n = 0;
+        if (std::fread(&n, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
+        out.input_events.resize(static_cast<size_t>(n));
+        for (auto& e : out.input_events) {
+            if (std::fread(&e.t_ns, sizeof(int64_t), 1, f) != 1 ||
+                std::fread(&e.floor, sizeof(int32_t), 1, f) != 1 ||
+                std::fread(&e.target, sizeof(uint8_t), 1, f) != 1 ||
+                std::fread(&e.state, sizeof(uint8_t), 1, f) != 1 ||
+                !read_str(e.tag)) {
+                std::fclose(f); return false;
+            }
+        }
+    }
+    {
+        uint64_t n = 0;
+        if (std::fread(&n, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
+        out.hud_text_events.resize(static_cast<size_t>(n));
+        for (auto& e : out.hud_text_events) {
+            if (std::fread(&e.t_ns, sizeof(int64_t), 1, f) != 1 ||
+                std::fread(&e.dur_ns, sizeof(int64_t), 1, f) != 1 ||
+                std::fread(&e.ease, sizeof(EaseType), 1, f) != 1 ||
+                !read_str(e.title) ||
+                std::fread(&e.title_color, sizeof(uint32_t), 1, f) != 1 ||
+                std::fread(&e.has_title, sizeof(uint8_t), 1, f) != 1 ||
+                std::fread(&e.has_color, sizeof(uint8_t), 1, f) != 1 ||
+                std::fread(&e.has_pos, sizeof(uint8_t), 1, f) != 1 ||
+                std::fread(&e.pos_x, sizeof(float), 1, f) != 1 ||
+                std::fread(&e.pos_y, sizeof(float), 1, f) != 1) {
+                std::fclose(f); return false;
+            }
+        }
+    }
+    // HORB0029：Hide.hideJudgment
+    {
+        uint64_t n = 0;
+        if (std::fread(&n, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
+        out.hide_judge_floors.resize(static_cast<size_t>(n));
+        if (n && std::fread(out.hide_judge_floors.data(), sizeof(int32_t), static_cast<size_t>(n), f) != n) {
+            std::fclose(f); return false;
+        }
+    }
+
+    std::fclose(f);
+    return true;
+}
+
+void build_tile_blocks(Chart& c) {
+    const size_t BS = size_t(1) << Chart::TILE_BLOCK_SHIFT;
+    const size_t n = c.tiles.size();
+    c.tile_blocks.clear();
+    if (n == 0) return;
+    const size_t nb = (n + BS - 1) / BS;
+    c.tile_blocks.resize(nb);
+    for (size_t b = 0; b < nb; ++b) {
+        const size_t lo = b * BS;
+        const size_t hi = (std::min)(n, lo + BS);
+        float mnx = 3.0e38f, mny = 3.0e38f, mxx = -3.0e38f, mxy = -3.0e38f;
+        for (size_t i = lo; i < hi; ++i) {
+            const float x = static_cast<float>(c.tiles[i].x);
+            const float y = static_cast<float>(c.tiles[i].y);
+            if (x < mnx) mnx = x;
+            if (x > mxx) mxx = x;
+            if (y < mny) mny = y;
+            if (y > mxy) mxy = y;
+        }
+        c.tile_blocks[b] = {mnx, mny, mxx, mxy};
+    }
+
+    // 二级包围盒（每 4096 砖一组），供渲染时两层级空间裁剪
+    const size_t BS2_BLOCKS = size_t(1) << (Chart::TILE_BLOCK2_SHIFT - Chart::TILE_BLOCK_SHIFT);
+    const size_t nb2 = (nb + BS2_BLOCKS - 1) / BS2_BLOCKS;
+    c.tile_blocks2.resize(nb2);
+    for (size_t b2 = 0; b2 < nb2; ++b2) {
+        const size_t lo = b2 * BS2_BLOCKS;
+        const size_t hi = (std::min)(nb, lo + BS2_BLOCKS);
+        float mnx = 3.0e38f, mny = 3.0e38f, mxx = -3.0e38f, mxy = -3.0e38f;
+        for (size_t b = lo; b < hi; ++b) {
+            const Chart::TileBlock& t = c.tile_blocks[b];
+            if (t.minx < mnx) mnx = t.minx;
+            if (t.miny < mny) mny = t.miny;
+            if (t.maxx > mxx) mxx = t.maxx;
+            if (t.maxy > mxy) mxy = t.maxy;
+        }
+        c.tile_blocks2[b2] = {mnx, mny, mxx, mxy};
+    }
+
+    // 全谱包围盒 + 砖密度（砖数 / 平方世界单位），用于按可视面积自适应砖索引窗口
+    float gmnx = 3.0e38f, gmny = 3.0e38f, gmxx = -3.0e38f, gmxy = -3.0e38f;
+    for (const auto& b : c.tile_blocks) {
+        if (b.minx < gmnx) gmnx = b.minx;
+        if (b.miny < gmny) gmny = b.miny;
+        if (b.maxx > gmxx) gmxx = b.maxx;
+        if (b.maxy > gmxy) gmxy = b.maxy;
+    }
+    c.bbox_minx = gmnx;
+    c.bbox_miny = gmny;
+    c.bbox_maxx = gmxx;
+    c.bbox_maxy = gmxy;
+    const double area = static_cast<double>(gmxx - gmnx) * static_cast<double>(gmxy - gmny);
+    c.tile_density = (area > 1e-6) ? (static_cast<double>(n) / area) : 1.0;
+}
+
+// 只读 dump：HYPERORBIT_BLOOMDUMP=1 打印 75-95 s 的 Bloom 事件（定位"事件没触发/时刻偏晚"用）
+static void dump_bloom_events(const Chart& c) {
+    if (!EngineConfig::get().dumpbloom) return;
+    std::fprintf(stderr, "[BloomEv] count=%zu\n", c.bloom_events.size());
+    for (size_t i = 0; i < c.bloom_events.size(); ++i) {
+        const auto& b = c.bloom_events[i];
+        if (b.t_ns >= static_cast<int64_t>(75.0e9) && b.t_ns <= static_cast<int64_t>(95.0e9))
+            std::fprintf(stderr, "[BloomEv] %zu t=%.3f dur=%.3f int=%.2f thr=%.2f col=%08x en=%d\n",
+                         i, static_cast<double>(b.t_ns) / 1e9, static_cast<double>(b.duration_ns) / 1e9,
+                         static_cast<double>(b.intensity), static_cast<double>(b.threshold), b.color, static_cast<int>(b.enabled));
+    }
+}
+
+// 只读 dump：HYPERORBIT_TIMEDUMP=<路径> 导出全砖到达时刻，用于与原版 floors[].entryTime 逐砖对表
+static void dump_tile_times(const Chart& c) {
+    const char* p = EngineConfig::get().raw("HYPERORBIT_TIMEDUMP");
+    if (!p || !*p) return;
+    FILE* f = std::fopen(p, "wb");
+    if (!f) { std::fprintf(stderr, "[TD] 无法写 %s\n", p); return; }
+    std::fprintf(f, "#i\tt_sec\tbpm\n");
+    for (size_t i = 0; i < c.tiles.size(); ++i)
+        std::fprintf(f, "%zu\t%.6f\t%.4f\n", i, static_cast<double>(c.tiles[i].t_ns) * 1e-9,
+                     static_cast<double>(c.tiles[i].bpm));
+    std::fclose(f);
+    std::fprintf(stderr, "[TD] 已导出 %zu 砖 -> %s\n", c.tiles.size(), p);
+}
+
+bool load_or_build_chart(const std::string& adofai_path, Chart& out, bool force_reparse) {
+    auto t_start = std::chrono::high_resolution_clock::now();
+    uint64_t src_size = 0, src_mtime = 0;
+    if (!get_file_info(adofai_path, src_size, src_mtime)) {
+        load_log("找不到谱面文件: %s", adofai_path.c_str());
+        return false;
+    }
+    load_log("谱面: %s  (%.1f MB, mtime %llu)",
+             adofai_path.c_str(), static_cast<double>(src_size) / 1048576.0,
+             static_cast<unsigned long long>(src_mtime));
+
+    // Extract directory
+    size_t slash = adofai_path.find_last_of("/\\");
+    out.settings.chart_dir = (slash != std::string::npos) ? adofai_path.substr(0, slash) : ".";
+
+    std::string horb_path = adofai_path;
+    size_t dot = horb_path.find_last_of('.');
+    if (dot != std::string::npos) horb_path.resize(dot);
+    horb_path += ".horb";
+
+    load_log("查缓存: %s", horb_path.c_str());
+    if (!force_reparse && load_horb_cache(horb_path, src_size, src_mtime, out)) {
+        auto t_end = std::chrono::high_resolution_clock::now();
+        out.parse_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
+        out.loaded_from_cache = true;
+        dump_bloom_events(out);
+        load_log("缓存命中: %llu 砖, %zu 相机事件, %.2f s 时长",
+                 static_cast<unsigned long long>(out.tiles.size()), out.camera_events.size(),
+                 static_cast<double>(out.total_duration_ns) / 1e9);
+        const auto t_blk = std::chrono::steady_clock::now();
+        build_tile_blocks(out);
+        load_log("砖块分块索引: %zu 块, 用时 %.0f ms",
+                 out.tile_blocks.size(),
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_blk).count());
+        dump_tile_times(out);
+        return true;
+    }
+    load_log("缓存不可用，改为解析 .adofai（这一步比读缓存慢很多）");
+
+#ifdef _WIN32
+    FILE* fp = open_utf8(adofai_path, L"rb");
+#else
+    FILE* fp = open_utf8(adofai_path, "rb");
+#endif
+    if (!fp) return false;
+
+    FastScanner sc(fp);
+    sc.file_size = src_size;   // 打开解析进度日志（每读满 8MB 打一行）
+    // Skip UTF-8 BOM if present
+    if (sc.peek() == 0xEF) {
+        sc.next(); sc.next(); sc.next();
+    }
+
+    std::vector<double> raw_angles;
+    raw_angles.reserve(1024);
+
+    std::vector<int32_t> twirl_floors;
+    std::vector<SetSpeedEv> setspeeds;
+    std::vector<MultiPlanetEv> multiplanets;
+    std::vector<PauseEv> pauses;
+std::vector<HoldEv> holds;
+    std::vector<PosTrackEv> postracks;
+    std::vector<ColorTrackEv> colortracks;
+    std::vector<HideEv> hides;
+    std::vector<RawCamEv> raw_cams;
+    std::vector<RawFlashEv> raw_flashes;
+    std::vector<RawShakeEv> raw_shakes;
+    std::vector<RawBgEv> raw_bgs;
+    std::vector<RawSetParticleEv> raw_setparticles;
+    std::vector<RawBloomEv> raw_blooms;
+    std::vector<RawFpsEv> raw_fps;   // HORB0033：SetFrameRate
+    std::vector<RawScalePlanetEv> raw_scale_planets;
+    std::vector<RawScaleRadiusEv> raw_scale_radii;
+    std::vector<RawMoveTrackEv> raw_moves;
+    std::vector<RawRecolorTrackEv> raw_recolors;
+    std::vector<RawFilterEv> raw_filters;
+    std::vector<RawScreenTileEv> raw_screen_tiles;
+    std::vector<RawHallEv> raw_halls;
+    std::vector<RawMoveDecoEv> raw_move_decos;
+    std::vector<RawRepeatEv> raw_repeats;
+    std::vector<RawAnimEv> raw_anims;
+    std::vector<RawColorEv> raw_colors;
+    // 2.9 新事件
+    std::vector<RawScrollEv> raw_scrolls;
+    std::vector<RawPlanetRotEv> raw_planrots;
+    std::vector<RawCondEv> raw_conds;
+    std::vector<RawInputEv> raw_inputs;
+    std::vector<RawSoundEv> raw_sounds;
+    std::vector<RawDimEv> raw_dims;
+    std::vector<RawTapEv> raw_taps;
+    std::vector<RawIconEv> raw_icons;
+    std::vector<RawHudTextEv> raw_hudtexts;
+    struct RawChk { int32_t floor; double ao; int32_t off; };
+    std::vector<RawChk> raw_checks;
+    std::unordered_map<std::string, int32_t> img_map;
+
+    std::string key, val_str;
+    sc.skip_ws();
+    if (sc.next() != '{') {
+        std::fclose(fp);
+        return false;
+    }
+
+    while (true) {
+        sc.skip_ws();
+        int c = sc.peek();
+        if (c < 0 || c == '}') break;
+        if (c != '"') { sc.next(); continue; }
+        sc.read_string(key);
+        sc.skip_ws_only();
+        if (sc.peek() == ':') sc.next();
+        sc.skip_ws_only();
+
+        if (key == "angleData") {
+            if (sc.next() == '[') {
+                while (true) {
+                    sc.skip_ws();
+                    int ch = sc.peek();
+                    if (ch < 0 || ch == ']') { sc.next(); break; }
+                    double a = sc.read_number();
+                    raw_angles.push_back(a == 999.0 ? 999.0 : std::fmod(std::fmod(a, 360.0) + 360.0, 360.0));
+                }
+            }
+        } else if (key == "pathData") {
+            sc.read_string(val_str);
+            if (raw_angles.empty()) {
+                raw_angles.reserve(val_str.size());
+                for (char ch : val_str) {
+                    raw_angles.push_back(path_char_to_angle(ch));
+                }
+            }
+        } else if (key == "settings") {
+            if (sc.next() == '{') {
+                while (true) {
+                    sc.skip_ws();
+                    int ch = sc.peek();
+                    if (ch < 0 || ch == '}') { sc.next(); break; }
+                    if (ch != '"') { sc.next(); continue; }
+                    sc.read_string(key);
+                    sc.skip_ws_only();
+                    if (sc.peek() == ':') sc.next();
+                    sc.skip_ws_only();
+
+                    if (key == "songFilename") sc.read_string(out.settings.song_filename);
+                    else if (key == "bpm") out.settings.bpm = sc.read_number();
+                    else if (key == "offset") out.settings.offset_ms = sc.read_number();
+                    else if (key == "countdownTicks") out.settings.countdown_ticks = static_cast<int>(sc.read_int());
+                    else if (key == "relativeTo") { sc.read_string(val_str); out.settings.cam_relative_to = parse_rel_to(val_str); }
+                    else if (key == "position") {
+                        if (sc.next() == '[') {
+                            sc.skip_ws(); out.settings.cam_pos_x = sc.read_number();
+                            sc.skip_ws(); out.settings.cam_pos_y = sc.read_number();
+                            while (sc.peek() >= 0 && sc.next() != ']');
+                        }
+                    }
+                    else if (key == "rotation") out.settings.cam_rot = sc.read_number();
+                    else if (key == "zoom") out.settings.cam_zoom = sc.read_number();
+                    // 原版 trackSettings 里"砖块动画提前量"用的就是 beatsAhead/beatsBehind 这两个键
+                    // （EditorConstants.key_trackBeatsAhead = "beatsAhead"），和相机那套同名不同义
+                    else if (key == "beatsAhead") { out.settings.beats_ahead = sc.read_number(); out.settings.track_beats_ahead = out.settings.beats_ahead; }
+                    else if (key == "beatsBehind") { out.settings.beats_behind = sc.read_number(); out.settings.track_beats_behind = out.settings.beats_behind; }
+                    else if (key == "backgroundColor") { sc.read_string(val_str); out.settings.bg_color = parse_hex_color(val_str.data(), val_str.size(), out.settings.bg_color); }
+                    else if (key == "trackColor") { sc.read_string(val_str); out.settings.track_color = parse_hex_color(val_str.data(), val_str.size(), out.settings.track_color); }
+                    else if (key == "secondaryTrackColor") { sc.read_string(val_str); out.settings.sec_track_color = parse_hex_color(val_str.data(), val_str.size(), out.settings.sec_track_color); }
+                    else if (key == "trackStyle") { sc.read_string(val_str); out.settings.track_style = parse_track_style(val_str); }
+                    else if (key == "trackColorType") { sc.read_string(val_str); out.settings.track_color_type = parse_track_color_type(val_str); }
+                    else if (key == "trackColorPulse") { sc.read_string(val_str); out.settings.track_pulse_type = (val_str == "Forward") ? 1 : (val_str == "Backward" ? 2 : 0); }
+                    else if (key == "trackPulseLength") out.settings.track_pulse_len = sc.read_number();
+                    else if (key == "trackColorAnimDuration") out.settings.track_anim_dur = sc.read_number();
+                    else if (key == "trackGlowIntensity") out.settings.track_glow_intensity = sc.read_number();
+                    else if (key == "trackAnimation") out.settings.track_animation = read_anim_type(sc, val_str);
+                    else if (key == "trackDisappearAnimation") out.settings.track_disappear_animation = read_anim_type(sc, val_str);
+                    else if (key == "trackBeatsAhead") out.settings.track_beats_ahead = sc.read_number();
+                    else if (key == "trackBeatsBehind") out.settings.track_beats_behind = sc.read_number();
+                    // 原版全局砖面贴图（LevelData.trackTexture）：空串 = 默认，相对谱面目录
+                    else if (key == "trackTexture") {
+                        sc.read_string(val_str);
+                        if (!val_str.empty()) {
+                            auto it = std::find(out.track_textures.begin(), out.track_textures.end(), val_str);
+                            if (it == out.track_textures.end() && out.track_textures.size() < 60) {
+                                out.track_textures.push_back(val_str);
+                                out.settings.track_tex_index = static_cast<int32_t>(out.track_textures.size());
+                            } else if (it != out.track_textures.end()) {
+                                out.settings.track_tex_index =
+                                    static_cast<int32_t>(it - out.track_textures.begin()) + 1;
+                            }
+                        }
+                    }
+                    else if (key == "trackTextureScale") {
+                        out.settings.track_tex_scale = static_cast<float>(sc.read_number());
+                        if (out.settings.track_tex_scale <= 0.0f) out.settings.track_tex_scale = 1.0f;
+                    }
+                    // 原版默认背景（LevelData.bgShowDefaultBGIfNoImage / bgShowDefaultBGTile /
+                    //   bgDefaultBGTileColor / bgDefaultBGShapeType / bgDefaultBGShapeColor）
+                    else if (key == "showDefaultBGIfNoImage") out.settings.bg_show_default_if_no_image = sc.read_bool();
+                    else if (key == "showDefaultBGTile") out.settings.bg_default_tile = sc.read_bool();
+                    else if (key == "defaultBGTileColor") { sc.read_string(val_str); out.settings.bg_default_tile_color = parse_hex_color(val_str.data(), val_str.size(), out.settings.bg_default_tile_color); }
+                    else if (key == "defaultBGShapeType") { sc.read_string(val_str); out.settings.bg_default_shape_type = (val_str == "Default") ? 0 : 1; }
+                    else if (key == "defaultBGShapeColor") { sc.read_string(val_str); out.settings.bg_default_shape_color = parse_hex_color(val_str.data(), val_str.size(), out.settings.bg_default_shape_color); }
+                    else sc.skip_value();
+                }
+            }
+        } else if (key == "actions") {
+            if (sc.next() == '[') {
+                while (true) {
+                    sc.skip_ws();
+                    int ch = sc.peek();
+                    if (ch < 0 || ch == ']') { sc.next(); break; }
+                    if (ch != '{') { sc.next(); continue; }
+                    sc.next(); // '{'
+
+                    int32_t floor = 0;
+                    std::string et;
+                    uint8_t is_mult = 1;
+                    double bpm_val = 100.0, mult_val = 1.0, dur_val = 0.0, ao_val = 0.0;
+                    double dm_val = 0.0;
+                    uint8_t pl_val = 2;
+                    double px = 0.0, py = 0.0, prot = 0.0, pscale = 100.0, popac = 100.0;
+                    uint8_t pjust = 0, pedit = 0;
+                    uint8_t phas_x = 0, phas_y = 0, phas_scale = 0, phas_opac = 0, phas_rot = 0;
+                    uint8_t c_has_col = 0, c_has_style = 0;
+                    uint32_t c_col = out.settings.track_color;
+                    TrackStyle c_style = out.settings.track_style;
+                    uint8_t h_has_icon = 0, h_icon = 0, h_judge = 0;
+                    CamRelativeTo cam_rel = CamRelativeTo::Unset;
+                    EaseType cam_ease = EaseType::Unset;
+                    uint8_t has_pos = 0, has_rot = 0, has_zoom = 0;
+                    double cam_x = 0.0, cam_y = 0.0, cam_rot = 0.0, cam_zoom = 100.0;
+                    int32_t st_off = 0, en_off = 0;
+                    uint8_t st_rel = 0, en_rel = 0;
+                    uint32_t fl_scol = 0xFFFFFFFF, fl_ecol = 0xFFFFFFFF, ev_col = 0xFFFFFFFF;
+                    double fl_sop = 100.0, fl_eop = 0.0;
+                    uint8_t fl_plane = 1, sh_fade = 1, bl_en = 1, sp_target = 0;
+                    // SetFrameRate（ffxSetFrameRatePlus.cs）：enabled + frameRate
+                    uint8_t fps_en = 0;
+                    double fps_val = 0.0;
+                    double sh_str = 100.0, ev_int = 100.0, bl_thresh = 50.0;
+                    // 谱面 JSON 里根本没有 "intensity" 字段时，原版 event.intensity = 0（C# 字段默认值），
+                    // ffxSetFilterPlus.StartEffect 在 duration==0 时直接 `SetFilter(filter, en, intensity)`，
+                    // duration>0 时 tween 到 0。我们的 ev_int 默认 100 会凭空给滤镜一个满强度。
+                    bool has_ev_int = false;
+                    FilterType f_type = FilterType::None;
+                    uint8_t f_dis_others = 0;
+                    // SetFilterAdvanced 的实际强度都塞在 filterProperties 字符串里
+                    double fp_radius = -1.0, fp_intensity = -1.0;
+                    double fp_factor = -1.0;
+                    // HORB0040：filter_Smooth（TV_WideScreen 的过渡宽度，%）。缺省 -1 = 该字段没出现。
+                    double fp_smooth = -1.0;
+                    int32_t fp_fast = 1;
+                    uint8_t f_movie = 0;
+                    // TV_Chromatical2 的四个字段（原始百分比，-1 = 该字段没出现）
+                    double cp_aber = -1.0, cp_fade = -1.0, cp_zoomfade = -1.0, cp_zoomspeed = -1.0;
+                    // Noise_TV_3 的三个字段（原始百分比，-1 = 没出现）
+                    double tv_fade = -9999.0, tv_add = -9999.0, tv_dist = -9999.0;
+                    // CameraFilterPack_Color_Noise 的 Noise 字段（原始百分比，-9999 = 没出现）
+                    double cp_noise = -9999.0;
+                    // CameraFilterPack_Glow_Glow_Color / Glow_Glow（原始值，-9999 = 没出现）
+                    double gp_amount = -9999.0, gp_thr = -9999.0, gp_prec = -9999.0, gp_int = -9999.0;
+                    uint32_t gp_rgb = 0xFFFFFFu;
+                    uint8_t f_tvnoise = 0;
+                    double cp_movx = 0.5, cp_movy = 0.5;
+                    double st_x = 1.0, st_y = 1.0;
+                    std::string ev_tag, deco_tag, deco_img, ev_target_mode;
+                    double d_sx = 100.0, d_sy = 100.0;
+                    uint8_t d_has_sx = 0, d_has_sy = 0, d_vis = 1;
+                    double par_x = 0.0, par_y = 0.0, par_ox = 0.0, par_oy = 0.0;
+                    int32_t d_depth = 0;
+                    uint16_t md_mask = 0;
+                    uint8_t rep_is_floor = 0, rep_exec = 1;
+                    int32_t rep_cnt = 0, rep_fcount = 0;
+                    double rep_interval = 1.0;
+                    // AnimateTrack（原版 ffxChangeTrack + ffxFloorAppear/DisappearPlus）
+                    uint8_t an_has_ap = 0, an_ap = 0, an_has_dp = 0, an_dp = 0;
+                    double an_ba = 3.0, an_bb = 4.0;
+                    uint8_t dis_ap = 0, dis_dp = 0;
+                    // ChangeTrack（原版 scnGame L608：整段换轨道颜色状态）
+                    uint8_t cs_has_c2 = 0, cs_has_type = 0, cs_has_pulse = 0, cs_has_dur = 0, cs_has_plen = 0;
+                    uint32_t cs_c2 = 0xFFFFFFFF;
+                    uint8_t cs_type = 0, cs_pulse = 0;
+                    double cs_dur = 0.0, cs_plen = 0.0;
+                    uint8_t cs_has_tex = 0, cs_has_txs = 0, dis_tex = 0, dis_txs = 0;
+                    std::string cs_tex;
+                    double cs_txs = 1.0;
+                    double cs_glow = 100.0; uint8_t cs_has_glow = 0;
+                    // 2.9 新事件（HORB0023）
+                    double sc_x = 0.0, sc_y = 0.0;
+                    uint8_t sc_has_x = 0, sc_has_y = 0;
+                    double pr_rot = 0.0; uint8_t pr_rel = 1;
+                    std::string cond_p, cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl, cond_loss;
+                    std::string in_tag; uint8_t in_target = 0, in_state = 0;
+                    std::string snd_hitsound, hold_start, hold_loop, hold_end, hold_mid;
+                    double snd_vol = 100.0, snd_pitch = 100.0, snd_off = 0.0, snd_dur = 0.0, hold_vol = 100.0;
+                    double dim_len = 100.0, dim_wid = 100.0;
+                    int32_t tap_cnt = 0, chk_off = 0;
+                    uint8_t fi_icon = FI_NONE, fi_flip = 0, fi_gray = 0;
+                    double fi_angle = 0.0;
+                    std::string hud_title; uint32_t hud_col = 0xFFFFFFFF;
+                    uint8_t hud_has_title = 0, hud_has_col = 0;
+                    double dim_has_len = 0.0, dim_has_wid = 0.0;
+
+                    while (true) {
+                        sc.skip_ws();
+                        int kch = sc.peek();
+                        if (kch < 0 || kch == '}') { sc.next(); break; }
+                        if (kch != '"') { sc.next(); continue; }
+                        sc.read_string(key);
+                        sc.skip_ws_only();
+                        if (sc.peek() == ':') sc.next();
+                        sc.skip_ws_only();
+
+                        if (key == "floor") floor = static_cast<int32_t>(sc.read_int());
+                        else if (key == "eventType") sc.read_string(et);
+                        else if (key == "eventTag") sc.read_string(ev_tag);
+                        else if (key == "tag") sc.read_string(deco_tag);
+                        else if (key == "targetMode") sc.read_string(ev_target_mode);
+                        else if (key == "visible") { d_vis = sc.read_bool() ? 1 : 0; md_mask |= (1u << 0); }
+                        else if (key == "decorationImage") { sc.read_string(deco_img); if (!deco_img.empty()) md_mask |= (1u << 13); }
+                        else if (key == "depth") { d_depth = static_cast<int32_t>(sc.read_int()); md_mask |= (1u << 8); }
+                        else if (key == "repeatType") { sc.read_string(val_str); rep_is_floor = (val_str == "Floor") ? 1 : 0; }
+                        else if (key == "repetitions") rep_cnt = static_cast<int32_t>(sc.read_int());
+                        else if (key == "floorCount") rep_fcount = static_cast<int32_t>(sc.read_int());
+                        else if (key == "interval") rep_interval = sc.read_number();
+                        else if (key == "executeOnCurrentFloor") rep_exec = sc.read_bool() ? 1 : 0;
+                        else if (key == "parallax") {
+                            uint8_t hx = 0, hy = 0;
+                            sc.read_nullable_vec2(par_x, par_y, hx, hy);
+                            if (hx) md_mask |= (1u << 9);
+                            if (hy) md_mask |= (1u << 10);
+                        }
+                        else if (key == "parallaxOffset") {
+                            uint8_t hx = 0, hy = 0;
+                            sc.read_nullable_vec2(par_ox, par_oy, hx, hy);
+                            if (hx) md_mask |= (1u << 11);
+                            if (hy) md_mask |= (1u << 12);
+                        }
+                        else if (key == "speedType") { sc.read_string(val_str); is_mult = (val_str == "Multiplier") ? 1 : 0; }
+                        else if (key == "beatsPerMinute") bpm_val = sc.read_number();
+                        else if (key == "bpmMultiplier") mult_val = sc.read_number();
+                        else if (key == "planets") { sc.read_string(val_str); pl_val = (val_str == "ThreePlanets") ? 3 : 2; }
+                        else if (key == "duration") dur_val = sc.read_number();
+                        else if (key == "distanceMultiplier") dm_val = sc.read_number();
+                        else if (key == "angleOffset") ao_val = sc.read_number();
+                        else if (key == "positionOffset" || key == "position") {
+                            sc.read_nullable_vec2(px, py, phas_x, phas_y);
+                            cam_x = px; cam_y = py;
+                            has_pos = (phas_x ? 1 : 0) | (phas_y ? 2 : 0);
+                            if (phas_x) md_mask |= (1u << 1);
+                            if (phas_y) md_mask |= (1u << 2);
+                        }
+                        else if (key == "rotation" || key == "rotationOffset") { prot = cam_rot = sc.read_number(); has_rot = 1; phas_rot = 1; md_mask |= (1u << 3); }
+                        else if (key == "scale") {
+                            if (sc.peek() == '[') {
+                                sc.read_nullable_vec2(d_sx, d_sy, d_has_sx, d_has_sy);
+                                if (d_has_sx) md_mask |= (1u << 4);
+                                if (d_has_sy) md_mask |= (1u << 5);
+                            } else {
+                                pscale = sc.read_number(); phas_scale = 1;
+                                d_sx = d_sy = pscale; d_has_sx = d_has_sy = 1;
+                                md_mask |= (1u << 4) | (1u << 5);
+                            }
+                        }
+                        else if (key == "opacity") { popac = sc.read_number(); phas_opac = 1; md_mask |= (1u << 7); }
+                        else if (key == "justThisTile") pjust = sc.read_bool() ? 1 : 0;
+                        else if (key == "editorOnly") pedit = sc.read_bool() ? 1 : 0;
+                        else if (key == "trackColor") { sc.read_string(val_str); c_col = parse_hex_color(val_str.data(), val_str.size(), c_col); c_has_col = 1; }
+                        else if (key == "trackStyle") { sc.read_string(val_str); c_style = parse_track_style(val_str); c_has_style = 1; }
+                        else if (key == "hideTileIcon") { h_icon = sc.read_bool() ? 1 : 0; h_has_icon = 1; }
+                        else if (key == "hideJudgment") { h_judge = sc.read_bool() ? 1 : 0; }
+                        else if (key == "relativeToPrev") { pr_rel = sc.read_bool() ? 1 : 0; }
+                        else if (key == "startTile") sc.read_tile_ref(st_off, st_rel);
+                        else if (key == "endTile") sc.read_tile_ref(en_off, en_rel);
+                        else if (key == "startColor") { sc.read_string(val_str); fl_scol = parse_hex_color(val_str.data(), val_str.size(), fl_scol); }
+                        else if (key == "endColor") { sc.read_string(val_str); fl_ecol = parse_hex_color(val_str.data(), val_str.size(), fl_ecol); }
+                        else if (key == "color") { sc.read_string(val_str); ev_col = parse_hex_color(val_str.data(), val_str.size(), ev_col); md_mask |= (1u << 6); }
+                        else if (key == "startOpacity") fl_sop = sc.read_number();
+                        else if (key == "endOpacity") fl_eop = sc.read_number();
+                        else if (key == "plane") { sc.read_string(val_str); fl_plane = (val_str == "Background") ? 0 : 1; }
+                        else if (key == "strength") sh_str = sc.read_number();
+                        else if (key == "intensity") { ev_int = sc.read_number(); has_ev_int = true; }
+                        else if (key == "fadeOut") sh_fade = sc.read_bool() ? 1 : 0;
+                        else if (key == "enabled") {
+                            bl_en = sc.read_bool() ? 1 : 0;
+                            fps_en = bl_en;   // 同一字段，SetFrameRate 也用它
+                        }
+                        else if (key == "disableOthers") f_dis_others = sc.read_bool() ? 1 : 0;
+                        else if (key == "filter") {
+                            sc.read_string(val_str);
+                            f_type = parse_filter_type(val_str);
+                            f_movie = (val_str.find("Blur_Movie") != std::string::npos) ? 1 : 0;
+                            f_tvnoise = (val_str.find("Noise_TV") != std::string::npos ||
+                                         val_str.find("TV_Noise") != std::string::npos) ? 1 : 0;
+                        }
+                        else if (key == "filterProperties") {
+                            sc.read_string(val_str);
+                            // 形如 "\"filter_Radius\": 200000, \"filter_Factor\": 20000"
+                            auto grab = [&](const char* name) -> double {
+                                size_t p = val_str.find(name);
+                                if (p == std::string::npos) return -1.0;
+                                p += std::strlen(name);
+                                while (p < val_str.size() && (val_str[p] == ' ' || val_str[p] == '"' || val_str[p] == ':')) ++p;
+                                return std::atof(val_str.c_str() + p);
+                            };
+                            fp_radius = grab("filter_Radius");
+                            if (fp_radius < 0.0) fp_radius = grab("filter_Size");
+                            fp_smooth = grab("filter_Smooth");
+                            fp_intensity = grab("filter_Intensity");
+                            if (fp_intensity < 0.0) fp_intensity = grab("filter_Fuzz");
+                            // CameraFilterPack_Blur_Movie 的另外两个字段：Factor(float,%) 与 FastFilter(int)
+                            fp_factor = grab("filter_Factor");
+                            double fp_fast_d = grab("filter_FastFilter");
+                            if (fp_fast_d >= 1.0) fp_fast = static_cast<int32_t>(fp_fast_d);
+                            // CameraFilterPack_TV_Chromatical2：字段是 Aberration/Fade/ZoomFade/ZoomSpeed
+                            // （见 il_all.txt 22504-22638 的 OnRenderImage：_Value=Aberration、Fade、
+                            //  ZoomFade、ZoomSpeed，浮点字段在 ffxSetFilterAdvancedPlus 里统一 /100）
+                            cp_aber = grab("filter_Aberration");
+                            cp_fade = grab("filter_Fade");
+                            cp_zoomfade = grab("filter_ZoomFade");
+                            cp_zoomspeed = grab("filter_ZoomSpeed");
+                            {
+                                double mx = grab("filter_MovX");
+                                double my = grab("filter_MovY");
+                                if (mx >= 0.0) cp_movx = mx / 100.0;
+                                if (my >= 0.0) cp_movy = my / 100.0;
+                            }
+                            // CameraFilterPack_Colors_HUE_Rotate：唯一参数是 Speed（% 原始值），
+                            // shader 里角度 = _TimeX * _Speed（hue_1.asm）。复用到 cp_zoomspeed 承载。
+                            if (f_type == FilterType::HueRotate && cp_zoomspeed < 0.0)
+                                cp_zoomspeed = grab("filter_Speed");
+                            // Noise_TV_3：filter_Fade 是 filter_Fade_Additive / _Fade_Distortion 的前缀，
+                            // 这里要求名字后面不能紧跟 '_'，否则会抓成 Additive 那一项
+                            auto grab2 = [&](const char* name) -> double {
+                                const size_t nl = std::strlen(name);
+                                size_t p = val_str.find(name);
+                                while (p != std::string::npos) {
+                                    const size_t q = p + nl;
+                                    if (q >= val_str.size() || val_str[q] != '_') break;
+                                    p = val_str.find(name, q);
+                                }
+                                if (p == std::string::npos) return -1.0;
+                                size_t q = p + nl;
+                                while (q < val_str.size() && (val_str[q] == ' ' || val_str[q] == '"' || val_str[q] == ':')) ++q;
+                                return std::atof(val_str.c_str() + q);
+                            };
+                            tv_fade = grab2("filter_Fade");
+                            tv_add = grab2("filter_Fade_Additive");
+                            tv_dist = grab2("filter_Fade_Distortion");
+                            cp_noise = grab("filter_Noise");
+                            // Glow 家族（HORB0038）：Amount 是像素量（不 /100），其余是 %
+                            if (f_type == FilterType::Glow || f_type == FilterType::GlowColor) {
+                                gp_amount = grab("filter_Amount");
+                                gp_thr    = grab("filter_Threshold");
+                                gp_prec   = grab("filter_Precision");
+                                gp_int    = grab("filter_Intensity");
+                                size_t pc = val_str.find("filter_GlowColor");
+                                if (pc != std::string::npos) {
+                                    size_t q = val_str.find('"', val_str.find(':', pc));
+                                    if (q != std::string::npos) {
+                                        size_t q2 = val_str.find('"', q + 1);
+                                        if (q2 != std::string::npos && q2 > q + 1) {
+                                            std::string hexs = val_str.substr(q + 1, q2 - q - 1);
+                                            if (hexs.size() >= 6)
+                                                gp_rgb = static_cast<uint32_t>(std::strtoul(hexs.substr(0, 6).c_str(), nullptr, 16));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else if (key == "tile") {
+                            uint8_t hx = 0, hy = 0;
+                            double tx = 1.0, ty = 1.0;
+                            sc.read_nullable_vec2(tx, ty, hx, hy);
+                            if (hx) st_x = tx;
+                            if (hy) st_y = ty;
+                        }
+                        else if (key == "threshold") bl_thresh = sc.read_number();
+                        else if (key == "trackAnimation") { an_ap = read_anim_type(sc, val_str); an_has_ap = 1; }
+                        else if (key == "trackDisappearAnimation") { an_dp = read_anim_type(sc, val_str); an_has_dp = 1; }
+                        else if (key == "beatsAhead") an_ba = sc.read_number();
+                        else if (key == "beatsBehind") an_bb = sc.read_number();
+                        else if (key == "secondaryTrackColor") { sc.read_string(val_str); cs_c2 = parse_hex_color(val_str.data(), val_str.size(), cs_c2); cs_has_c2 = 1; }
+                        else if (key == "trackColorType") { sc.read_string(val_str); cs_type = parse_track_color_type(val_str); cs_has_type = 1; }
+                        else if (key == "trackColorPulse") { sc.read_string(val_str); cs_pulse = (val_str == "Forward") ? 1 : (val_str == "Backward" ? 2 : 0); cs_has_pulse = 1; }
+                        else if (key == "trackPulseLength") { cs_plen = sc.read_number(); cs_has_plen = 1; }
+                        else if (key == "trackColorAnimDuration") { cs_dur = sc.read_number(); cs_has_dur = 1; }
+                        // 原版 scnGame L420-440：trackTexture 是相对谱面目录的贴图路径，
+                        // 空串 = 恢复默认砖面；trackTextureScale 只在有自定义贴图时生效。
+                        else if (key == "trackTexture") { sc.read_string(cs_tex); cs_has_tex = 1; }
+                        else if (key == "trackTextureScale") { cs_txs = sc.read_number(); cs_has_txs = 1; }
+                        else if (key == "trackGlowIntensity") { cs_glow = sc.read_number(); cs_has_glow = 1; }
+                        else if (key == "disabled") {
+                            // 原版事件的 disabled 表：字段虽然写在 JSON 里，但标记为禁用就不该生效
+                            if (sc.next() == '{') {
+                                while (true) {
+                                    sc.skip_ws();
+                                    const int dch = sc.peek();
+                                    if (dch < 0 || dch == '}') { sc.next(); break; }
+                                    if (dch != '"') { sc.next(); continue; }
+                                    sc.read_string(val_str);
+                                    sc.skip_ws_only();
+                                    if (sc.peek() == ':') sc.next();
+                                    sc.skip_ws_only();
+                                    if (sc.read_bool()) {
+                                        if (val_str == "trackAnimation") dis_ap = 1;
+                                        else if (val_str == "trackDisappearAnimation") dis_dp = 1;
+                                        else if (val_str == "trackTexture") dis_tex = 1;
+                                        else if (val_str == "trackTextureScale") dis_txs = 1;
+                                        else if (val_str == "trackGlowIntensity") cs_has_glow = 0;
+                                    }
+                                }
+                            } else {
+                                sc.skip_value();
+                            }
+                        }
+                        else if (key == "targetPlanet") {
+                            sc.read_string(val_str);
+                            if (val_str == "FirePlanet") sp_target = 1;
+                            else if (val_str == "IcePlanet") sp_target = 2;
+                            else if (val_str == "GreenPlanet") sp_target = 3;
+                            else sp_target = 0;
+                        }
+                        else if (key == "relativeTo") {
+                            if (sc.peek() == '"') {
+                                sc.read_string(val_str);
+                                cam_rel = parse_rel_to(val_str);
+                            } else {
+                                sc.skip_value(); // PositionTrack's relativeTo is [0, "ThisTile"]
+                            }
+                        }
+                        else if (key == "zoom") { cam_zoom = sc.read_number(); has_zoom = 1; }
+                        else if (key == "ease") { sc.read_string(val_str); cam_ease = parse_ease(val_str); }
+                        // ---- 2.9 新事件字段 ----
+                        else if (key == "scroll") {
+                            sc.read_nullable_vec2(sc_x, sc_y, sc_has_x, sc_has_y);
+                        }
+                        else if (key == "taps") { tap_cnt = static_cast<int32_t>(sc.read_int()); }
+                        else if (key == "tileOffset") { chk_off = static_cast<int32_t>(sc.read_int()); }
+                        else if (key == "hitsound") {
+                            if (sc.peek() == '"') sc.read_string(snd_hitsound);
+                            else { snd_hitsound = std::to_string(sc.read_int()); }
+                        }
+                        else if (key == "hitsoundVolume") { snd_vol = sc.read_number(); }
+                        else if (key == "gameSound") { if (sc.peek() == '"') sc.read_string(val_str); else sc.skip_value(); }
+                        else if (key == "holdStartSound") sc.read_string(hold_start);
+                        else if (key == "holdLoopSound") sc.read_string(hold_loop);
+                        else if (key == "holdEndSound") sc.read_string(hold_end);
+                        else if (key == "holdMidSound") sc.read_string(hold_mid);
+                        else if (key == "holdSoundVolume") hold_vol = sc.read_number();
+                        else if (key == "perfectTag") sc.read_string(cond_p);
+                        else if (key == "earlyPerfectTag") sc.read_string(cond_e);
+                        else if (key == "latePerfectTag") sc.read_string(cond_l);
+                        else if (key == "veryEarlyTag") sc.read_string(cond_ve);
+                        else if (key == "veryLateTag") sc.read_string(cond_vl);
+                        else if (key == "tooEarlyTag") sc.read_string(cond_te);
+                        else if (key == "tooLateTag") sc.read_string(cond_tl);
+                        else if (key == "lossTag") sc.read_string(cond_loss);
+                        else if (key == "targetEventTag") sc.read_string(in_tag);
+                        else if (key == "ignoreInput") { (void)sc.read_bool(); }
+                        else if (key == "target") {
+                            // 原版 InputEventTarget：Any/Action1/Action2/Confirm/Up/Down/Left/Right
+                            sc.read_string(val_str);
+                            in_target = static_cast<uint8_t>(val_str == "Action1" ? 1 :
+                                                             val_str == "Action2" ? 2 :
+                                                             val_str == "Confirm" ? 3 :
+                                                             val_str == "Up" ? 4 :
+                                                             val_str == "Down" ? 5 :
+                                                             val_str == "Left" ? 6 :
+                                                             val_str == "Right" ? 7 : 0);
+                        }
+                        else if (key == "state") {
+                            // 原版 InputEventState：Down=0, Up=1
+                            sc.read_string(val_str);
+                            in_state = static_cast<uint8_t>(val_str == "Up" ? 1 : 0);
+                        }
+                        else if (key == "icon") { sc.read_string(val_str); fi_icon = parse_floor_icon(val_str); }
+                        else if (key == "iconFlipped") fi_flip = sc.read_bool() ? 1 : 0;
+                        else if (key == "iconGray") fi_gray = sc.read_bool() ? 1 : 0;
+                        else if (key == "iconAngle") fi_angle = sc.read_number();
+                        else if (key == "length") { dim_len = sc.read_number(); dim_has_len = 1.0; }
+                        else if (key == "width") { dim_wid = sc.read_number(); dim_has_wid = 1.0; }
+                        else if (key == "pitch") snd_pitch = sc.read_number();
+                        else if (key == "playDuration") snd_dur = sc.read_number();
+                        else if (key == "offset") snd_off = sc.read_number();
+                        else if (key == "levelTitleText") { sc.read_string(hud_title); hud_has_title = 1; }
+                        else if (key == "defaultTextColor") { sc.read_string(val_str); hud_col = parse_hex_color(val_str.data(), val_str.size(), hud_col); hud_has_col = 1; }
+                        else if (key == "method" || key == "component" || key == "properties") sc.read_string(val_str);
+                        else if (key == "frameRate") fps_val = sc.read_number();
+                        else sc.skip_value();
+                    }
+
+                    if (et == "Twirl") {
+                        twirl_floors.push_back(floor);
+                    } else if (et == "SetSpeed") {
+                        setspeeds.push_back({floor, is_mult, is_mult ? mult_val : bpm_val, ao_val});
+                    } else if (et == "MultiPlanet") {
+                        multiplanets.push_back({floor, pl_val});
+                    } else if (et == "Pause") {
+                        pauses.push_back({floor, dur_val});
+                    } else if (et == "Hold") {
+                        // SRC: scnGame.cs:488-500
+                        //   holdDistance = 角度退化(≈0 或 ≈2π) ? 0 : (duration*2+1) * distanceMultiplier/100
+                        //   holdLength   = duration
+                        // 退化角度的 Hold 不绕圈（holdDistance=0），只按 holdLength 计时。
+                        // **时长口径见 scrLevelMaker.CalculateFloorEntryTimes:644-649**：
+                        //   entry = 自身扫角(退化→2 拍) + holdLength*2 拍 + extraBeats 拍
+                        // 本谱 floor2：duration=23、speed=0.5、bpm=200 ⇒ 2 拍 + 46 拍 = 48 拍 = 28.8 s。
+                        // 旧实现用 (2*23+1)=47 拍 = 28.2 s，少 1 拍 ⇒ 全谱砖时间早 0.6 s（台账 6.122）。
+                        const double hold_dist_tiles = (dur_val * 2.0 + 1.0) * (dm_val > 0.0 ? dm_val : 100.0) / 100.0;
+                        // 负号 = Hold（按 holdLength*2 拍计时），正号 = Pause（按 extraBeats 拍累加）
+                        pauses.push_back({floor, -dur_val});
+                        holds.push_back({floor, hold_dist_tiles});
+                    } else if (et == "PositionTrack") {
+                        if (!pedit) {
+                            postracks.push_back({floor, px, py, prot, pscale, popac, pjust, pedit, phas_scale, phas_opac, phas_rot});
+                        }
+                    } else if (et == "ColorTrack") {
+                        colortracks.push_back({floor, c_has_col, c_has_style, c_col, c_style});
+                    } else if (et == "Hide") {
+                        hides.push_back({floor, h_has_icon, h_icon, h_judge});
+                    } else if (et == "MoveCamera") {
+                        raw_cams.push_back({floor, cam_rel, cam_ease, has_pos, has_rot, has_zoom, cam_x, cam_y, cam_rot, cam_zoom, dur_val, ao_val, ev_tag});
+                    } else if (et == "Flash") {
+                        raw_flashes.push_back({floor, dur_val, ao_val, fl_scol, fl_ecol, fl_sop, fl_eop, fl_plane, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                    } else if (et == "ShakeScreen") {
+                        raw_shakes.push_back({floor, dur_val, ao_val, sh_str, ev_int, sh_fade, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                    } else if (et == "CustomBackground") {
+                        raw_bgs.push_back({floor, ao_val, ev_col, ev_tag});
+                    } else if (et == "Bloom") {
+                        raw_blooms.push_back({floor, dur_val, ao_val, bl_thresh, ev_int, ev_col, bl_en, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                    } else if (et == "SetFrameRate") {
+                        // SRC: ffxSetFrameRatePlus.cs:15-19 + scrCamera.cs:587-616
+                        raw_fps.push_back({floor, ao_val, fps_en, static_cast<float>(fps_val)});
+                    } else if (et == "ScalePlanets") {
+                        raw_scale_planets.push_back({floor, dur_val, ao_val, pscale, sp_target, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                    } else if (et == "ScaleRadius") {
+                        raw_scale_radii.push_back({floor, pscale});
+                    } else if (et == "SetParticle") {
+                        // 原版 AddParticle 的 autoPlay 默认 false：只有被 SetParticle（targetMode=Start）点名的发射器才开火
+                        // 2026-12-10 修正：targetMode 的取值是 Start / Stop / Clear，原实现只排除了 "Stop"，
+                        // 于是谱面大量 `Clear`（清除并停发）被误判成"开火"，发射器只增不减，
+                        // 258 s 累积到 1072 个 24 格粒子把整屏刷白（见台账 6.37）。改成白名单：只有 Start 才开。
+                        raw_setparticles.push_back({floor, deco_tag,
+                                                    static_cast<uint8_t>((ev_target_mode.empty() || ev_target_mode == "Start") ? 0 : 1)});
+                    } else if (et == "MoveTrack") {
+                        raw_moves.push_back({floor, dur_val, ao_val, st_off, en_off, st_rel, en_rel, px, py, prot, pscale, popac, phas_x, phas_y, phas_rot, phas_scale, phas_opac, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                    } else if (et == "RecolorTrack") {
+                        raw_recolors.push_back({floor, dur_val, ao_val, st_off, en_off, st_rel, en_rel, c_col, static_cast<uint8_t>(c_style), c_has_col, c_has_style, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag,
+                                                cs_c2, cs_has_c2, cs_type, cs_has_type, cs_pulse, cs_has_pulse,
+                                                static_cast<float>(cs_dur), static_cast<float>(cs_plen), cs_has_dur, cs_has_plen,
+                                                static_cast<float>(cs_glow), cs_has_glow});
+                    } else if (et == "SetFilter" || et == "SetFilterAdvanced") {
+                        // Grain 的 intensity 在谱面里常常整个省略（例如 floor 4115 的
+                        // `{"filter":"Grain","enabled":true}`）。原版 event.intensity 默认 0、
+                        // Filter.Grain 是 `Value = 32*fIntensity` ⇒ 实际无颗粒。
+                        // 我们旧的 ev_int 默认 100 会让 84 s 整帧叠一层 ±0.16 的噪声，
+                        // 实测把亮部靶从 0.0435 压到 0.0184（less 2.4 倍）。
+                        // Grain 的强度口径（ffxSetFilterPlus.cs:137-139 `Value = 32*fIntensity`）：
+                        //   · SetFilterAdvanced 的 CameraFilterPack_Color_Noise 唯一字段是 filter_Noise（-5 ⇒ -0.05）
+                        //   · legacy SetFilter 没写 intensity ⇒ 原版 event.intensity = 0
+                        // 我们旧代码统一给 ev_int=100（grain=1.0），84 s 的亮部靶因此从 0.0435 掉到 0.0184。
+                        if (f_type == FilterType::Grain) {
+                            if (cp_noise > -9998.0) ev_int = std::fabs(cp_noise);
+                            else if (!has_ev_int) ev_int = 0.0;
+                        }
+                        // Glow 家族的强度全在 filterProperties 里（事件本身没有 intensity）
+                        if (f_type == FilterType::Glow || f_type == FilterType::GlowColor) {
+                            ev_int = (gp_int > -9998.0) ? gp_int : 0.0;
+                        }
+                        // 模糊类滤镜（Blur_Movie / Blur_Radial / GaussianBlur …）的强度从 filterProperties 取
+                        if (f_type == FilterType::RadialBlur) {
+                            ev_int = (fp_intensity >= 0.0) ? fp_intensity : 12.5;
+                        }
+                        if (f_type == FilterType::Blur) {
+                            if (f_movie) {
+                                // Blur_Movie 用真实字段（Radius/Factor/FastFilter）走精确 shader 复刻，
+                                // filter_val 只当开关用
+                                ev_int = 100.0;
+                            } else if (fp_radius >= 0.0) {
+                                ev_int = std::min(120.0, std::sqrt(fp_radius) * 2.4);
+                            } else if (fp_intensity >= 0.0) {
+                                ev_int = std::min(120.0, fp_intensity * 40.0);
+                            }
+                        }
+                        raw_filters.push_back({floor, dur_val, ao_val, ev_int, f_type, bl_en, f_dis_others,
+                                               cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease,
+                                               fp_radius, fp_factor, fp_fast, f_movie,
+                                               std::max(0.0, cp_aber), std::max(0.0, cp_fade),
+                                               std::max(0.0, cp_zoomfade), std::max(0.0, cp_zoomspeed),
+                                               static_cast<uint8_t>(f_type == FilterType::Aberration && cp_aber >= 0.0 ? 1 : 0),
+                                               // Noise_TV 的 Fade 允许负值：floor 6718 用的是 -100
+                                               // （-1 = 满雪花，0 = 无效果，+100 = 反向）。不能 clamp 到 0。
+                                               tv_fade, tv_add, tv_dist,
+                                               f_tvnoise,
+                                               static_cast<float>(gp_amount < -9998.0 ? 0.0 : gp_amount),
+                                               static_cast<float>(gp_thr < -9998.0 ? 0.0 : gp_thr),
+                                               static_cast<float>(gp_prec < -9998.0 ? 0.0 : gp_prec),
+                                               static_cast<float>(gp_int < -9998.0 ? 0.0 : gp_int),
+                                               gp_rgb,
+                                               static_cast<uint8_t>((f_type == FilterType::Glow || f_type == FilterType::GlowColor) ? 1 : 0),
+                                               fp_smooth,
+                                               static_cast<uint8_t>(et == "SetFilterAdvanced" ? 1 : 0),
+                                               ev_tag, cp_movx, cp_movy});
+                    } else if (et == "ScreenTile") {
+                        raw_screen_tiles.push_back({floor, dur_val, ao_val, st_x, st_y, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                    } else if (et == "HallOfMirrors") {
+                        raw_halls.push_back({floor, ao_val, bl_en, ev_tag});
+                    } else if (et == "MoveDecorations") {
+                        int32_t img_id = intern_image(out.image_names, img_map, deco_img);
+                        raw_move_decos.push_back({floor, dur_val, ao_val, deco_tag, ev_tag, img_id, px, py, prot, d_sx, d_sy, popac, par_x, par_y, par_ox, par_oy, ev_col, d_depth, d_vis, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, md_mask});
+                    } else if (et == "RepeatEvents") {
+                        raw_repeats.push_back({floor, rep_is_floor, rep_cnt, rep_fcount, rep_interval, rep_exec, deco_tag});
+                    } else if (et == "AnimateTrack") {
+                        raw_anims.push_back({floor,
+                                             dis_ap ? static_cast<uint8_t>(0) : an_has_ap,
+                                             dis_ap ? static_cast<uint8_t>(0) : an_ap,
+                                             dis_dp ? static_cast<uint8_t>(0) : an_has_dp,
+                                             dis_dp ? static_cast<uint8_t>(0) : an_dp,
+                                             static_cast<float>(an_ba), static_cast<float>(an_bb)});
+                    } else if (et == "ChangeTrack") {
+                        RawColorEv ce;
+                        ce.floor = floor;
+                        ce.color1 = c_col;         ce.has_color1 = c_has_col;
+                        ce.color2 = cs_c2;         ce.has_color2 = cs_has_c2;
+                        ce.type = cs_type;         ce.has_type = cs_has_type;
+                        ce.pulse = cs_pulse;       ce.has_pulse = cs_has_pulse;
+                        ce.style = static_cast<uint8_t>(c_style); ce.has_style = c_has_style;
+                        ce.anim_dur = static_cast<float>(cs_dur);   ce.has_anim_dur = cs_has_dur;
+                        ce.pulse_len = static_cast<float>(cs_plen); ce.has_pulse_len = cs_has_plen;
+                        ce.tex = cs_tex;                            ce.has_tex = dis_tex ? 0 : cs_has_tex;
+                        ce.tex_scale = static_cast<float>(cs_txs);  ce.has_tex_scale = dis_txs ? 0 : cs_has_txs;
+                        ce.glow = static_cast<float>(cs_glow);       ce.has_glow = cs_has_glow;
+                        raw_colors.push_back(ce);
+                        // 原版 ChangeTrack 也顺手改 trackAnimation / beatsAhead（L617-622）
+                        if (an_has_ap || an_has_dp) {
+                            raw_anims.push_back({floor,
+                                                 dis_ap ? static_cast<uint8_t>(0) : an_has_ap,
+                                                 dis_ap ? static_cast<uint8_t>(0) : an_ap,
+                                                 dis_dp ? static_cast<uint8_t>(0) : an_has_dp,
+                                                 dis_dp ? static_cast<uint8_t>(0) : an_dp,
+                                                 static_cast<float>(an_ba), static_cast<float>(an_bb)});
+                        }
+                    } else if (et == "ScreenScroll") {
+                        raw_scrolls.push_back({floor, ao_val, sc_has_x ? sc_x : 0.0, sc_has_y ? sc_y : 0.0, ev_tag});
+                    } else if (et == "SetPlanetRotation") {
+                        raw_planrots.push_back({floor, ao_val, prot, pr_rel, ev_tag});
+                    } else if (et == "SetConditionalEvents") {
+                        raw_conds.push_back({floor, ao_val, cond_p, cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl, cond_loss});
+                    } else if (et == "SetInputEvent") {
+                        raw_inputs.push_back({floor, ao_val, in_target, in_state, in_tag});
+                    } else if (et == "SetHitsound") {
+                        raw_sounds.push_back({floor, ao_val, 0.0, snd_hitsound, -1,
+                                              static_cast<float>(snd_vol / 100.0), 1.0f, 0.0, 0.0, 0, ev_tag});
+                    } else if (et == "SetHoldsound") {
+                        raw_sounds.push_back({floor, ao_val, dur_val, hold_start, -1,
+                                              static_cast<float>(hold_vol / 100.0), 1.0f, 0.0, 0.0, 1, ev_tag});
+                    } else if (et == "PlaySound") {
+                        raw_sounds.push_back({floor, ao_val, 0.0, snd_hitsound, -1,
+                                              static_cast<float>(snd_vol / 100.0), static_cast<float>(snd_pitch / 100.0),
+                                              snd_off, snd_dur, 0, ev_tag});
+                    } else if (et == "SetFloorIcon") {
+                        raw_icons.push_back({floor, fi_icon, fi_flip, fi_gray, static_cast<float>(fi_angle)});
+                    } else if (et == "Checkpoint") {
+                        raw_icons.push_back({floor, FI_CHECKPOINT, 0, 0, 0.0f});
+                        raw_checks.push_back({floor, ao_val, chk_off});
+                    } else if (et == "Multitap") {
+                        raw_taps.push_back({floor, tap_cnt});
+                    } else if (et == "TileDimensions") {
+                        raw_dims.push_back({floor, dim_has_len > 0.0 ? dim_len : 100.0,
+                                            dim_has_wid > 0.0 ? dim_wid : 100.0});
+                    } else if (et == "SetDefaultText" || et == "SetText") {
+                        raw_hudtexts.push_back({floor, dur_val, ao_val, hud_title, hud_col,
+                                                hud_has_title, hud_has_col, 0, 0.0, 0.0,
+                                                cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease});
+                    }
+                }
+            }
+        } else if (key == "decorations") {
+            if (sc.next() == '[') {
+                while (true) {
+                    sc.skip_ws();
+                    int ch = sc.peek();
+                    if (ch < 0 || ch == ']') { sc.next(); break; }
+                    if (ch != '{') { sc.next(); continue; }
+                    sc.next();
+
+                    Decoration d{};
+                    std::string et, img_fn;
+                    // SRC: scrVisualDecoration.cs:434-435
+                    //   spriteRenderer.enabled = !isMask() && visible;
+                    //   spriteMask.enabled     =  isMask() && visible;
+                    // maskingType == "Mask" 的装饰**本身不画**，它只作为 SpriteMask 去裁剪
+                    // 其它 VisibleInside/OutsideMask 的装饰。把它当普通 sprite 画出来就是
+                    // 「158s 起屏幕中央出现巨型彩虹色轮」这类事故（4_31 rainbow.png 正是 Mask）。
+                    bool is_mask_deco = false;
+                    // 粒子：sizeOverLifetime（百分比，[起始,结束]）与 color 渐变里的平均 alpha
+                    double sol0 = 100.0, sol1 = 100.0;
+                    float par_alpha = -1.0f;
+                    // AddParticle 的数值字段可能是 [min,max] 也可能是单个数字：取第一个数
+                    auto scalar_or_first = [&]() -> double {
+                        if (sc.peek() == '[') {
+                            sc.next();
+                            sc.skip_ws();
+                            double a = 0.0;
+                            if (sc.peek() == '[') {
+                                sc.next();
+                                sc.skip_ws();
+                                a = sc.read_number();
+                            } else if (sc.peek() >= 0 && sc.peek() != ']') {
+                                a = sc.read_number();
+                            }
+                            int guard = 0;
+                            while (sc.peek() >= 0 && guard < 4096) { if (sc.next() == ']') break; ++guard; }
+                            return a;
+                        }
+                        return sc.read_number();
+                    };
+                    // 同一字段可能是 [min,max]（随机区间）：取两数平均值，贴近原版 Unity MinMaxCurve 的期望
+                    auto scalar_avg = [&]() -> double {
+                        if (sc.peek() == '[') {
+                            sc.next();
+                            sc.skip_ws();
+                            double a = 0.0, b = 0.0;
+                            if (sc.peek() == '[') {
+                                sc.next(); sc.skip_ws(); a = sc.read_number(); sc.skip_ws();
+                                while (sc.peek() >= 0 && sc.peek() != ']' && sc.peek() != ',') sc.next();
+                                if (sc.peek() == ',') sc.next();
+                                sc.skip_ws(); b = sc.read_number();
+                            } else if (sc.peek() >= 0 && sc.peek() != ']') {
+                                a = sc.read_number(); b = a;
+                            }
+                            int guard = 0;
+                            while (sc.peek() >= 0 && guard < 4096) { if (sc.next() == ']') break; ++guard; }
+                            return 0.5 * (a + b);
+                        }
+                        return sc.read_number();
+                    };
+                    while (true) {
+                        sc.skip_ws();
+                        int kch = sc.peek();
+                        if (kch < 0 || kch == '}') { sc.next(); break; }
+                        if (kch != '"') { sc.next(); continue; }
+                        sc.read_string(key);
+                        sc.skip_ws_only();
+                        if (sc.peek() == ':') sc.next();
+                        sc.skip_ws_only();
+
+                        if (key == "floor") d.floor = static_cast<int32_t>(sc.read_int());
+                        else if (key == "eventType") sc.read_string(et);
+                        else if (key == "decorationImage") { if (sc.peek() == '"') sc.read_string(img_fn); else sc.skip_value(); }
+                        else if (key == "tag") { if (sc.peek() == '"') sc.read_string(d.tag); else sc.skip_value(); }
+                        else if (key == "visible") d.visible = sc.read_bool() ? 1 : 0;
+                        else if (key == "maskingType") {
+                            if (sc.peek() == '"') {
+                                sc.read_string(val_str);
+                                if (val_str == "Mask") is_mask_deco = true;
+                            } else sc.skip_value();
+                        }
+                        else if (key == "autoPlay") d.p_auto = sc.read_bool() ? 1 : 0;
+                        else if (key == "relativeTo") {
+                            if (sc.peek() == '"') {
+                                sc.read_string(val_str);
+                                if (val_str == "Camera") d.rel_to = 1;
+                                else if (val_str == "Global") d.rel_to = 2;
+                                else d.rel_to = 0;
+                            } else sc.skip_value();
+                        }
+                        else if (key == "blendMode") {
+                            if (sc.peek() == '"') {
+                                sc.read_string(val_str);
+                                if (val_str == "LinearDodge" || val_str == "Additive") d.blend_mode = 1;
+                                else if (val_str == "Screen" || val_str == "Overlay" || val_str == "SoftLight") d.blend_mode = 2;
+                                else if (val_str == "Multiply") d.blend_mode = 3;
+                                else if (val_str == "Difference") d.blend_mode = 4;
+                                else d.blend_mode = 0;
+                            } else sc.skip_value();
+                        }
+                        else if (key == "lockRotation") d.lock_rot = sc.read_bool() ? 1 : 0;
+                        else if (key == "lockScale") d.lock_scale = sc.read_bool() ? 1 : 0;
+                        else if (key == "position") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.pos_x=static_cast<float>(x); if(hy) d.pos_y=static_cast<float>(y); }
+                        else if (key == "pivotOffset") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.pivot_x=static_cast<float>(x); if(hy) d.pivot_y=static_cast<float>(y); }
+                        else if (key == "scale") { double x=100,y=100; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.scale_x=static_cast<float>(x); if(hy) d.scale_y=static_cast<float>(y); }
+                        else if (key == "tile") { double x=1,y=1; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.tile_x=static_cast<float>(x); if(hy) d.tile_y=static_cast<float>(y); }
+                        else if (key == "parallax") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.parallax_x=static_cast<float>(x); if(hy) d.parallax_y=static_cast<float>(y); }
+                        else if (key == "parallaxOffset") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.parallax_ox=static_cast<float>(x); if(hy) d.parallax_oy=static_cast<float>(y); }
+                        else if (key == "rotation") d.rot_deg = static_cast<float>(sc.read_number());
+                        else if (key == "opacity") d.opacity = static_cast<float>(sc.read_number());
+                        // ---- 2.9：文字 / 粒子 装饰 ----
+                        else if (key == "decText") { sc.read_string(d.text); }
+                        else if (key == "fontSize") d.font_size = static_cast<float>(sc.read_number());
+                        else if (key == "alignment") {
+                            sc.read_string(val_str);
+                            d.text_align = static_cast<uint8_t>(val_str == "Center" ? 1 : val_str == "Right" ? 2 : 0);
+                        }
+                        else if (key == "objectType") sc.read_string(val_str);
+                        else if (key == "emissionRate") d.p_rate = static_cast<float>(scalar_avg());
+                        else if (key == "particleLifetime") d.p_life = static_cast<float>(scalar_avg());
+                        else if (key == "particleSize") d.p_size = static_cast<float>(scalar_avg());
+                        else if (key == "velocity") { d.p_vx = static_cast<float>(scalar_or_first()); d.p_vy = 0.0f; }
+                        else if (key == "shapeRadius") d.p_spread = static_cast<float>(scalar_or_first());
+                        else if (key == "gravity") d.p_gravity = static_cast<float>(scalar_or_first());
+                        else if (key == "sizeOverLifetime") {
+                            double a = 100.0, b = 100.0;
+                            if (sc.peek() == '[') {
+                                sc.next(); sc.skip_ws();
+                                if (sc.peek() >= 0 && sc.peek() != ']') a = sc.read_number();
+                                sc.skip_ws();
+                                while (sc.peek() >= 0 && sc.peek() != ']' && sc.peek() != ',') sc.next();
+                                if (sc.peek() == ',') { sc.next(); sc.skip_ws(); b = sc.read_number(); }
+                                int guard = 0;
+                                while (sc.peek() >= 0 && guard < 4096) { if (sc.next() == ']') break; ++guard; }
+                            } else sc.skip_value();
+                            sol0 = a; sol1 = b;
+                        }
+                        else if (key == "depth") d.depth = static_cast<int32_t>(sc.read_int());
+                        else if (key == "color") {
+                            if (sc.peek() == '"') {
+                                sc.read_string(val_str);
+                                d.color = parse_hex_color(val_str.data(), val_str.size(), d.color);
+                            } else if (sc.peek() == '{') {
+                                // 原版 color 是 Unity MinMaxGradient：{"mode","color1","gradient1":{"alphaKeys":[...],"colorKeys":[...]}}
+                                // 这里取平均 alpha 与颜色，避免整颗粒子被当成不透明纯白
+                                auto read_key_arrays = [&]() {
+                                    double acc_a = 0.0; int na = 0;
+                                    double cr = 0, cg = 0, cb = 0; int nc = 0;
+                                    while (true) {
+                                        sc.skip_ws();
+                                        int ch = sc.peek();
+                                        if (ch < 0) break;
+                                        if (ch == '}') { sc.next(); break; }
+                                        if (ch == ',') { sc.next(); continue; }
+                                        std::string k2;
+                                        if (!sc.read_string(k2)) break;
+                                        sc.skip_ws();
+                                        if (sc.peek() == ':') sc.next();
+                                        sc.skip_ws();
+                                        if ((k2 == "alphaKeys" || k2 == "colorKeys") && sc.peek() == '[') {
+                                            sc.next();
+                                            while (true) {
+                                                sc.skip_ws();
+                                                int c2 = sc.peek();
+                                                if (c2 < 0) break;
+                                                if (c2 == ']') { sc.next(); break; }
+                                                if (c2 == ',') { sc.next(); continue; }
+                                                if (c2 != '{') { sc.skip_value(); continue; }
+                                                sc.next();
+                                                double av = -1.0; std::string cv;
+                                                while (true) {
+                                                    sc.skip_ws();
+                                                    int c3 = sc.peek();
+                                                    if (c3 < 0) break;
+                                                    if (c3 == '}') { sc.next(); break; }
+                                                    if (c3 == ',') { sc.next(); continue; }
+                                                    std::string k3;
+                                                    if (!sc.read_string(k3)) break;
+                                                    sc.skip_ws();
+                                                    if (sc.peek() == ':') sc.next();
+                                                    sc.skip_ws();
+                                                    if (k3 == "alpha") av = sc.read_number();
+                                                    else if (k3 == "color") { if (sc.peek() == '"') sc.read_string(cv); else sc.skip_value(); }
+                                                    else sc.skip_value();
+                                                }
+                                                if (av >= 0.0) { acc_a += av; ++na; }
+                                                if (!cv.empty()) {
+                                                    uint32_t c8 = parse_hex_color(cv.data(), cv.size(), 0xFFFFFFFFu);
+                                                    cr += (c8 & 0xFF); cg += ((c8 >> 8) & 0xFF); cb += ((c8 >> 16) & 0xFF); ++nc;
+                                                }
+                                            }
+                                        } else if (k2 == "color1" && sc.peek() == '"') {
+                                            std::string v; sc.read_string(v);
+                                            d.color = parse_hex_color(v.data(), v.size(), d.color);
+                                        } else sc.skip_value();
+                                    }
+                                    if (nc > 0) {
+                                        uint32_t r8 = static_cast<uint32_t>(std::lround(cr / nc));
+                                        uint32_t g8 = static_cast<uint32_t>(std::lround(cg / nc));
+                                        uint32_t b8 = static_cast<uint32_t>(std::lround(cb / nc));
+                                        d.color = (d.color & 0xFF000000u) | (b8 << 16) | (g8 << 8) | r8;
+                                    }
+                                    if (na > 0) par_alpha = static_cast<float>(acc_a / na);
+                                };
+                                sc.next(); // '{'
+                                while (true) {
+                                    sc.skip_ws();
+                                    int ch = sc.peek();
+                                    if (ch < 0) break;
+                                    if (ch == '}') { sc.next(); break; }
+                                    if (ch == ',') { sc.next(); continue; }
+                                    std::string k2;
+                                    if (!sc.read_string(k2)) break;
+                                    sc.skip_ws();
+                                    if (sc.peek() == ':') sc.next();
+                                    sc.skip_ws();
+                                    if (k2 == "color1" && sc.peek() == '"') {
+                                        std::string v; sc.read_string(v);
+                                        d.color = parse_hex_color(v.data(), v.size(), d.color);
+                                    } else if (k2 == "gradient1" && sc.peek() == '{') {
+                                        sc.next(); read_key_arrays();
+                                    } else if ((k2 == "alphaKeys" || k2 == "colorKeys") && sc.peek() == '[') {
+                                        // 顶层直接给 keys 的旧格式：退回一层重新解析
+                                        read_key_arrays();
+                                    } else sc.skip_value();
+                                }
+                            } else {
+                                sc.skip_value();
+                            }
+                        }
+                        else sc.skip_value();
+                    }
+                    if (et.empty() || et == "AddDecoration") {
+                        if (!is_mask_deco) {
+                            d.image_id = intern_image(out.image_names, img_map, img_fn);
+                            out.decorations.push_back(std::move(d));
+                        }
+                    } else if (et == "AddText") {
+                        // 原版 scrTextDecoration：Canvas 文字，位置/旋转/缩放/颜色都走通用装饰字段
+                        d.kind = 1;
+                        d.image_id = -1;
+                        if (d.font_size <= 0.0f) d.font_size = 40.0f;
+                        out.decorations.push_back(std::move(d));
+                    } else if (et == "AddParticle") {
+                        // 简化粒子发射器：按 rate 持续发射，寿命/初速/大小走 d.p_*
+                        d.kind = 2;
+                        d.image_id = intern_image(out.image_names, img_map, img_fn);
+                        if (d.p_life <= 0.0f) d.p_life = 1.0f;
+                        if (d.p_rate <= 0.0f) d.p_rate = 10.0f;
+                        // sizeOverLifetime 是百分比曲线：起始尺寸乘 sol0，结束尺寸乘 sol1
+                        d.p_size = d.p_size * static_cast<float>(sol0 / 100.0);
+                        d.p_size_end = d.p_size * static_cast<float>(sol1 / 100.0);
+                        if (d.p_size_end < 0.001f) d.p_size_end = 0.001f;
+                        // color 渐变里的平均 alpha 写进颜色 A 通道（原来默认 255 会让粒子整块纯白）
+                        if (par_alpha >= 0.0f) {
+                            uint32_t aa = static_cast<uint32_t>(std::min(255.0f, std::max(0.0f, par_alpha * 255.0f)) + 0.5f);
+                            d.color = (d.color & 0x00FFFFFFu) | (aa << 24);
+                        }
+                        out.decorations.push_back(std::move(d));
+                    } else if (et == "AddObject") {
+                        // Unity prefab / 内置对象，无法在本渲染器里复刻，跳过但记一条日志
+                        if (!out.decorations.empty() || true) {
+                            static bool logged = false;
+                            if (!logged) { logged = true; }
+                        }
+                    }
+                }
+            }
+        } else {
+            sc.skip_value();
+        }
+    }
+
+    std::fclose(fp);
+
+    if (raw_angles.empty()) return false;
+    // 6.305：不再在末尾补"终点砖"。原版 scrLevelMaker.InstantiateFloatFloors L488-547 建的是
+    //   floor0（起始砖/pad，entryTime=0，倒计时期间站的那块）+ 每个 angleData 一块，共 N+1 块；
+    //   最后一块（floors[N]）就是谱面最后一块角度砖、踩上去就过关 —— 原版**没有终点砖**。
+    //   实测（Mod dumptimes，beat10s 10 个角度砖）：floors=11，entryTime = 0,4,5,6,…,13，
+    //   即 floor1 正好落在音乐起点（countdown=4），floor10=13 结束。
+    //   我方旧实现补的那块在**末尾**且要多走一拍（14.0），等于谱面结束后还多一块砖/一拍。
+    const size_t N = raw_angles.size();
+
+    // Compact Twirl parity (floor 0..N)
+    std::vector<uint8_t> twirl_parity(N + 1, 0);
+    for (int32_t fl : twirl_floors) {
+        if (fl >= 0 && static_cast<size_t>(fl) <= N) twirl_parity[fl] ^= 1;
+    }
+    twirl_floors.clear();
+    twirl_floors.shrink_to_fit();
+
+    auto cmp_floor = [](const auto& a, const auto& b) { return a.floor < b.floor; };
+    if (!std::is_sorted(setspeeds.begin(), setspeeds.end(), cmp_floor)) std::stable_sort(setspeeds.begin(), setspeeds.end(), cmp_floor);
+    if (!std::is_sorted(multiplanets.begin(), multiplanets.end(), cmp_floor)) std::stable_sort(multiplanets.begin(), multiplanets.end(), cmp_floor);
+    if (!std::is_sorted(pauses.begin(), pauses.end(), cmp_floor)) std::stable_sort(pauses.begin(), pauses.end(), cmp_floor);
+    if (!std::is_sorted(postracks.begin(), postracks.end(), cmp_floor)) std::stable_sort(postracks.begin(), postracks.end(), cmp_floor);
+    if (!std::is_sorted(colortracks.begin(), colortracks.end(), cmp_floor)) std::stable_sort(colortracks.begin(), colortracks.end(), cmp_floor);
+    if (!std::is_sorted(hides.begin(), hides.end(), cmp_floor)) std::stable_sort(hides.begin(), hides.end(), cmp_floor);
+    if (!std::is_sorted(raw_cams.begin(), raw_cams.end(), cmp_floor)) std::stable_sort(raw_cams.begin(), raw_cams.end(), cmp_floor);
+
+    out.countdown_ns = static_cast<int64_t>(out.settings.countdown_ticks * (60.0 / out.settings.bpm) * 1e9);
+
+    // 严格按 scrLevelMaker.cs:505-557 & 625-650 建 N+1 块地板（floor[0]..floor[N]）：
+    //   - floor[0] 在原点、t=0、entry_deg=180
+    //   - 对每个 i=0..N-1：angleData[i]==999 时 floor[i].is_midspin=1 且 exit_deg=entry_deg（反向）
+    //   - floor[i+1] 沿 floor[i].exit_deg 前进 1 格；i==N 为终点门，exit_deg=entry_deg+180
+    out.tiles.resize(N + 1);
+    double bpm = out.settings.bpm;
+    int sign = 1;
+    uint8_t planets = 2;
+    double cur_x = 0.0, cur_y = 0.0;
+    double cur_scale = 1.0, cur_opacity = 1.0, cur_rot = 0.0;
+    uint32_t cur_color = out.settings.track_color;
+    TrackStyle cur_style = out.settings.track_style;
+    uint32_t cc_c1 = out.settings.track_color;
+    uint32_t cc_c2 = out.settings.sec_track_color;
+    uint8_t cc_type = out.settings.track_color_type;
+    uint8_t cc_pulse = out.settings.track_pulse_type;
+    float cc_dur = static_cast<float>(out.settings.track_anim_dur);
+    float cc_plen = static_cast<float>(out.settings.track_pulse_len);
+    TrackStyle cc_style = out.settings.track_style;
+    int32_t cc_tex = out.settings.track_tex_index;
+    float cc_tscale = out.settings.track_tex_scale;
+    float cc_glow = static_cast<float>(out.settings.track_glow_intensity);
+    uint16_t cur_seg = 0;
+    uint8_t cur_hide_icon = 0;
+    int64_t cur_t_ns = 0;
+    uint8_t parity = 0;
+
+    double prev_exit_deg = 0.0;
+    double prev_start_deg = 180.0;
+    bool prev_is_mid = false;
+    double prev_bpm = bpm;
+    int prev_sign = sign;
+    uint8_t prev_planets = planets;
+    double prev_hold_beats = 0.0;
+    double prev_pause_beats = 0.0;
+
+    auto wrap360_pos = [](double d) {
+        double r = std::fmod(d, 360.0);
+        return (r < 0.0) ? (r + 360.0) : r;
+    };
+
+    size_t sp_i = 0, mp_i = 0, pa_i = 0, pt_i = 0, ct_i = 0, hd_i = 0, rc_i = 0;
+    for (size_t i = 0; i <= N; ++i) {
+        int32_t fl = static_cast<int32_t>(i);
+        double entry_deg = 180.0;
+        int64_t dt_ns = 0;
+
+        if (i >= 1) {
+            const double rad = prev_exit_deg * (PI / 180.0);
+            cur_x += std::cos(rad);
+            cur_y += std::sin(rad);
+            entry_deg = wrap360_pos(prev_exit_deg + 180.0);
+
+            if (i == 1) {
+                cur_t_ns = out.countdown_ns;
+                dt_ns = 0;
+            } else if (prev_is_mid) {
+                dt_ns = 0;
+            } else {
+                double deg = (prev_sign == 1)
+                    ? wrap360_pos(prev_start_deg - prev_exit_deg)
+                    : wrap360_pos(prev_exit_deg - prev_start_deg);
+                if (deg <= 1e-4) deg = 360.0;
+                const double beat_s = 60.0 / prev_bpm;
+                const double extra_beats = prev_hold_beats * 2.0 + prev_pause_beats;
+                dt_ns = static_cast<int64_t>(std::llround(((deg / 180.0) + extra_beats) * beat_s * 1e9));
+                cur_t_ns += dt_ns;
+            }
+
+            if (!(prev_is_mid && prev_planets > 2)) {
+                parity ^= 1;
+            }
+        }
+
+        uint8_t icons = ICON_NONE;
+        if (twirl_parity[i]) {
+            sign = -sign;
+            icons |= ICON_TWIRL;
+        }
+
+        double old_bpm = bpm;
+        bool had_speed = false;
+        while (sp_i < setspeeds.size() && setspeeds[sp_i].floor == fl) {
+            if (setspeeds[sp_i].is_mult) bpm *= setspeeds[sp_i].val;
+            else bpm = setspeeds[sp_i].val;
+            had_speed = true;
+            sp_i++;
+        }
+        if (had_speed) {
+            if (bpm > old_bpm * 1.0001) icons |= ICON_SPEED_UP;
+            else if (bpm < old_bpm * 0.9999) icons |= ICON_SPEED_DOWN;
+        }
+        while (mp_i < multiplanets.size() && multiplanets[mp_i].floor == fl) {
+            planets = multiplanets[mp_i].planets;
+            icons |= (planets == 3) ? ICON_THREE_PLANETS : ICON_TWO_PLANETS;
+            mp_i++;
+        }
+        double pause_beats = 0.0;
+        double hold_beats = 0.0;
+        while (pa_i < pauses.size() && pauses[pa_i].floor == fl) {
+            const double d = pauses[pa_i].duration_beats;
+            if (d < 0.0) hold_beats += -d;
+            else pause_beats += d;
+            icons |= ICON_PAUSE;
+            pa_i++;
+        }
+
+        double just_dx = 0.0, just_dy = 0.0;
+        while (pt_i < postracks.size() && postracks[pt_i].floor == fl) {
+            const auto& pt = postracks[pt_i];
+            if (pt.just_this_tile) {
+                just_dx += pt.dx;
+                just_dy += pt.dy;
+            } else {
+                cur_x += pt.dx;
+                cur_y += pt.dy;
+                if (pt.has_scale) cur_scale = pt.scale / 100.0;
+                if (pt.has_opacity) cur_opacity = pt.opacity / 100.0;
+                if (pt.has_rot) cur_rot = pt.rot;
+            }
+            pt_i++;
+        }
+        while (ct_i < colortracks.size() && colortracks[ct_i].floor == fl) {
+            const auto& ct = colortracks[ct_i];
+            if (ct.has_color) cur_color = ct.color;
+            if (ct.has_style) cur_style = ct.style;
+            ct_i++;
+        }
+        while (rc_i < raw_colors.size() && raw_colors[rc_i].floor == fl) {
+            const auto& rc = raw_colors[rc_i];
+            bool changed = false;
+            if (rc.has_color1 && rc.color1 != cc_c1) { cc_c1 = rc.color1; changed = true; }
+            if (rc.has_color2 && rc.color2 != cc_c2) { cc_c2 = rc.color2; changed = true; }
+            if (rc.has_type) { cc_type = rc.type; changed = true; }
+            if (rc.has_pulse) { cc_pulse = rc.pulse; changed = true; }
+            if (rc.has_style) { cc_style = static_cast<TrackStyle>(rc.style); changed = true; }
+            if (rc.has_anim_dur) { cc_dur = rc.anim_dur; changed = true; }
+            if (rc.has_pulse_len) { cc_plen = rc.pulse_len; changed = true; }
+            if (rc.has_tex) {
+                int32_t id = 0;
+                if (!rc.tex.empty()) {
+                    auto it = std::find(out.track_textures.begin(), out.track_textures.end(), rc.tex);
+                    if (it == out.track_textures.end()) {
+                        if (out.track_textures.size() < 60) {
+                            out.track_textures.push_back(rc.tex);
+                            id = static_cast<int32_t>(out.track_textures.size());
+                        }
+                    } else {
+                        id = static_cast<int32_t>(it - out.track_textures.begin()) + 1;
+                    }
+                }
+                if (id != cc_tex) { cc_tex = id; changed = true; }
+            }
+            if (rc.has_tex_scale && rc.tex_scale > 0.0f) { cc_tscale = rc.tex_scale; changed = true; }
+            if (rc.has_glow) { cc_glow = rc.glow; changed = true; }
+            if (changed) {
+                if (out.color_segs.size() < 65534) {
+                    ColorSeg seg{};
+                    seg.first = fl;
+                    seg.start_of_change = fl;
+                    seg.color1 = cc_c1;
+                    seg.color2 = cc_c2;
+                    seg.type = cc_type;
+                    seg.pulse = cc_pulse;
+                    seg.style = static_cast<uint8_t>(cc_style);
+                    seg.anim_dur = cc_dur;
+                    seg.pulse_len = cc_plen;
+                    seg.tex_index = cc_tex;
+                    seg.tex_scale = cc_tscale;
+                    seg.glow = cc_glow;
+                    out.color_segs.push_back(seg);
+                    cur_seg = static_cast<uint16_t>(out.color_segs.size());
+                }
+            }
+            rc_i++;
+        }
+        while (hd_i < hides.size() && hides[hd_i].floor == fl) {
+            const auto& hd = hides[hd_i];
+            if (hd.has_hide_icon) cur_hide_icon = hd.hide_icon;
+            hd_i++;
+        }
+
+        const bool is_mid = (i < N) && (raw_angles[i] == 999.0);
+        const double exit_deg = (i < N)
+            ? (is_mid ? entry_deg : raw_angles[i])
+            : wrap360_pos(entry_deg + 180.0);
+        const double cur_start_deg = (planets == 3)
+            ? wrap360_pos(entry_deg + (sign == 1 ? -60.0 : 60.0))
+            : entry_deg;
+
+        Tile& t = out.tiles[i];
+        t.x = cur_x + just_dx;
+        t.y = cur_y + just_dy;
+        t.bpm = sign * bpm;
+        t.t_ns = cur_t_ns;
+        t.dt_ns = dt_ns;
+        t.angle_deg = static_cast<float>(exit_deg);
+        t.start_deg = static_cast<float>((i == 0) ? entry_deg : prev_start_deg);
+        t.scale = static_cast<float>(cur_scale);
+        t.opacity = static_cast<float>(cur_opacity);
+        t.hold_tiles = 0.0f;
+        for (const auto& he : holds) {
+            if (he.floor == fl) {
+                t.hold_tiles = static_cast<float>(he.dist_tiles);
+                break;
+            }
+        }
+        t.rot_deg = static_cast<float>(cur_rot);
+        t.planets = planets;
+        t.is_midspin = is_mid ? 1 : 0;
+        t.icon_flags = icons;
+        t.pivot_parity = parity;
+        t.track_color = cur_color;
+        t.track_style = static_cast<uint8_t>(cur_style);
+        t.hide_icon = cur_hide_icon;
+        t.color_seg = cur_seg;
+        t.chir = static_cast<int8_t>(sign);
+
+        prev_exit_deg = exit_deg;
+        prev_start_deg = cur_start_deg;
+        prev_is_mid = is_mid;
+        prev_bpm = bpm;
+        prev_sign = sign;
+        prev_planets = planets;
+        prev_hold_beats = hold_beats;
+        prev_pause_beats = pause_beats;
+    }
+
+    out.total_duration_ns = cur_t_ns;
+
+    if (EngineConfig::get().tdbg) {
+        for (size_t i = 0; i < out.tiles.size(); ++i)
+            std::fprintf(stderr, "[Tdbg] %zu t=%.3f dt=%.3f x=%.3f\n", i,
+                         out.tiles[i].t_ns / 1e9, out.tiles[i].dt_ns / 1e9, out.tiles[i].x);
+        std::fprintf(stderr, "[Tdbg] countdown=%.3f total=%.3f n=%zu\n",
+                     out.countdown_ns / 1e9, out.total_duration_ns / 1e9, out.tiles.size());
+    }
+
+    // 6.310 试过按原版"补第 11 块独立门地板"，**已回退**：
+    //   实测原版 Mod dumptimes = floors 11、entryTime 0,4,5,…,13 —— 那是"起始砖(pad) + 10 个角度砖"，
+    //   第 11 块是**门**但位置是 x=15.0（世界），时间 13.0；我方缺的是**开头那块 pad**（起始砖 0%），
+    //   不是结尾少一块。硬在结尾 append 一块的实测后果：门不再绘制（rails 到 10.0 之外），
+    //   总时长被推到 14.0（比原版多一拍），所以撤掉。补齐顺序应为：先做起始砖 → 再把门放到 x=15.0。
+
+    // ---------- 砖块出现/消失动画区间 ----------
+    // 照原版 scnGame L321-326 / L466-483 / L666-670 的状态机：
+    //   状态从事件砖一直延续到下一个 AnimateTrack 之前；beatsAhead/behind 在事件处
+    //   乘 (本砖速度/事件速度) 换成 tile 数、再乘本砖拍长，化简 == beats * 事件拍长。
+    //   flag_ap 复刻原版 flag2：事件里没写 trackAnimation 时用"上一次事件的速度"换算。
+    if (!out.tiles.empty() && (!raw_anims.empty() || out.settings.track_animation ||
+                               out.settings.track_disappear_animation)) {
+        const size_t N2 = out.tiles.size();
+        std::stable_sort(raw_anims.begin(), raw_anims.end(),
+                         [](const RawAnimEv& a, const RawAnimEv& b) { return a.floor < b.floor; });
+        uint8_t cur_ap = out.settings.track_animation;
+        uint8_t cur_dp = out.settings.track_disappear_animation;
+        float cur_ba = static_cast<float>(out.settings.track_beats_ahead);
+        float cur_bb = static_cast<float>(out.settings.track_beats_behind);
+        bool flag_ap = true;
+        double bpm_lvl = std::abs(out.settings.bpm);
+        if (bpm_lvl < 1e-6) bpm_lvl = 100.0;
+        double bpm6 = bpm_lvl, bpm5 = bpm_lvl;   // 事件速度 / 上一次事件速度
+        int32_t seg_first = -1;
+        uint8_t s_ap = 0, s_dp = 0;
+        float s_ba = 0.0f, s_bb = 0.0f;
+        int64_t s_beat_ev = 0;
+        auto push_seg = [&](int32_t last) {
+            if (seg_first < 0 || last < seg_first || (!s_ap && !s_dp)) return;
+            AnimSeg g{};
+            g.first = seg_first;
+            g.last = last;
+            g.beat_ev_ns = s_beat_ev;
+            g.beats_ahead = s_ba;
+            g.beats_behind = s_bb;
+            g.type_appear = s_ap;
+            g.type_disp = s_dp;
+            out.anim_segs.push_back(g);
+        };
+        size_t ei = 0;
+        for (size_t i = 0; i < N2; ++i) {
+            bool changed = false;
+            while (ei < raw_anims.size()) {
+                int32_t fl = raw_anims[ei].floor;
+                if (fl < 0) fl = 0;
+                if (static_cast<size_t>(fl) != i) break;
+                const RawAnimEv& ev = raw_anims[ei];
+                if (ev.has_ap) { cur_ap = ev.ap; cur_ba = ev.ba; }
+                if (ev.has_dp) { cur_dp = ev.dp; cur_bb = ev.bb; }
+                flag_ap = (ev.has_ap != 0);
+                double ev_bpm = std::abs(out.tiles[i].bpm);
+                if (ev_bpm < 1e-6) ev_bpm = bpm_lvl;
+                bpm5 = bpm6;
+                bpm6 = ev_bpm;
+                changed = true;
+                ++ei;
+            }
+            if (i == 0 || changed) {
+                push_seg(static_cast<int32_t>(i) - 1);
+                seg_first = static_cast<int32_t>(i);
+                s_ap = cur_ap; s_dp = cur_dp; s_ba = cur_ba; s_bb = cur_bb;
+                const double ref = flag_ap ? bpm6 : bpm5;
+                s_beat_ev = (ref > 1e-6) ? static_cast<int64_t>(60e9 / ref) : 0;
+            }
+        }
+        push_seg(static_cast<int32_t>(N2) - 1);
+    }
+
+    // Expand RepeatEvents (both Beat and Floor modes)
+    if (!raw_repeats.empty()) {
+        auto expand_vec = [&](auto& vec) {
+            const size_t orig_sz = vec.size();
+            for (const auto& rep : raw_repeats) {
+                if (rep.tag.empty()) continue;
+                for (size_t i = 0; i < orig_sz; ++i) {
+                    const auto& ev = vec[i];
+                    if (ev.floor != rep.floor || !has_tag_token(ev.event_tag, rep.tag)) continue;
+                    if (rep.is_floor) {
+                        int32_t cnt = std::clamp(rep.floor_count, 0, 128);
+                        for (int32_t r = 1; r <= cnt; ++r) {
+                            auto copy = vec[i];
+                            copy.floor = rep.floor + r;
+                            vec.push_back(std::move(copy));
+                        }
+                    } else {
+                        int32_t cnt = std::clamp(rep.repetitions, 0, 128);
+                        for (int32_t r = 1; r <= cnt; ++r) {
+                            auto copy = vec[i];
+                            copy.angle_offset += static_cast<double>(r) * rep.interval * 180.0;
+                            vec.push_back(std::move(copy));
+                        }
+                    }
+                }
+            }
+        };
+        expand_vec(raw_cams);
+        expand_vec(raw_flashes);
+        expand_vec(raw_shakes);
+        expand_vec(raw_blooms);
+        expand_vec(raw_moves);
+        expand_vec(raw_recolors);
+        expand_vec(raw_filters);
+        expand_vec(raw_move_decos);
+        if (!std::is_sorted(raw_cams.begin(), raw_cams.end(), cmp_floor)) std::stable_sort(raw_cams.begin(), raw_cams.end(), cmp_floor);
+    }
+
+    // ---- RecolorTrack 的 startTile/endTile 区间覆盖 ----
+    // SRC: ADOFAI v15 的 RecolorTrack 是所有砖色/砖风格的常规入口，语义是"区间内每块砖"：
+    //   startTile/endTile = [offset, ThisTile|Start|End]，区间内砖用该事件的 color/style。
+    //   上面的 tiles 循环只实现了 ChangeTrack 的「单点 + 从此往后」累积语义，
+    //   所以此前 RecolorTrack 只被当作 tag 事件（tagged_actions）处理，静态砖色完全没吃到它
+    //   —— SUPERMIX 的「tile 0..512 = Blink/Neon」就因此整段丢掉了 Neon 线框。
+    // 这里按区间逐砖覆盖（事件顺序 = 后者覆盖前者），不改任何已有 ChangeTrack 路径。
+    // 段参数：RecolorTrack 与 ChangeTrack 共用 trackColor* 那一组字段
+    //   （ffxRecolorFloorPlus.cs:137-151），所以 Blink 双色 / 色波 / animDuration 也要一起写进 ColorSeg，
+    //   否则砖面永远只画 color1（原版 scrFloor.Update:1244-1288 用的是整组）。
+    // 限制：duration>0 的过渡目前按终值处理（本谱 t=16 段的两条都是 duration=0）。
+    static const bool no_recolor_apply = EngineConfig::get().norc;   // 诊断：关掉 RecolorTrack 区间覆盖（含 ColorSeg）
+    for (const auto& rc : raw_recolors) {
+        if (no_recolor_apply) break;
+        if (!rc.has_color && !rc.has_style && !rc.has_color2 && !rc.has_type) continue;
+        auto ref = [&](int32_t off, uint8_t rel) -> int32_t {
+            if (rel == 0) return rc.floor + off;
+            if (rel == 1) return off;
+            return static_cast<int32_t>(N - 1) + off;
+        };
+        int32_t s = std::clamp(ref(rc.start_off, rc.start_rel), 0, static_cast<int32_t>(N - 1));
+        int32_t e = std::clamp(ref(rc.end_off, rc.end_rel), 0, static_cast<int32_t>(N - 1));
+        if (s > e) std::swap(s, e);
+
+        // 需要"逐砖算色"的段（双色 / 非 Single 类型）才建 ColorSeg；
+        // 纯单色的事件保持走 settings 路径，避免把全谱推进 seg_mode。
+        const bool need_seg = rc.has_type || rc.has_color2;
+        uint16_t seg_idx = 0;
+        if (need_seg && out.color_segs.size() < 65534) {
+            ColorSeg g{};
+            g.first = s;
+            g.start_of_change = rc.floor;
+            g.color1 = rc.has_color ? rc.color : out.settings.track_color;
+            g.color2 = rc.has_color2 ? rc.color2 : out.settings.sec_track_color;
+            g.anim_dur = rc.has_anim_dur ? rc.anim_dur : out.settings.track_anim_dur;
+            g.pulse_len = rc.has_pulse_len ? rc.pulse_len : out.settings.track_pulse_len;
+            // SRC: ffxRecolorFloorPlus.cs:25 `pulseLength = 10`（原版默认 10 块砖一个周期）
+            if (!(g.pulse_len >= 1.0f)) g.pulse_len = 10.0f;
+            if (!(g.anim_dur > 1e-4f)) g.anim_dur = 1.0f;
+            g.type = rc.has_type ? rc.type : out.settings.track_color_type;
+            g.pulse = rc.has_pulse ? rc.pulse : out.settings.track_pulse_type;
+            g.style = rc.has_style ? rc.style : static_cast<uint8_t>(out.settings.track_style);
+            g.tex_index = 0;
+            g.tex_scale = 1.0f;
+            g.glow = 100.0f;
+            out.color_segs.push_back(g);
+            seg_idx = static_cast<uint16_t>(out.color_segs.size());
+        }
+
+        for (int32_t k = s; k <= e; ++k) {
+            auto& tk = out.tiles[static_cast<size_t>(k)];
+            if (rc.has_color) tk.track_color = rc.color;
+            if (rc.has_style) tk.track_style = rc.style;
+            if (seg_idx) tk.color_seg = seg_idx;
+        }
+    }
+
+    out.camera_events.reserve(raw_cams.size());
+    for (const auto& rc : raw_cams) {
+        size_t fl = (rc.floor < 0) ? 0 : (static_cast<size_t>(rc.floor) >= N ? N - 1 : static_cast<size_t>(rc.floor));
+        out.tiles[fl].icon_flags |= ICON_CAMERA;
+        double abs_bpm = std::abs(out.tiles[fl].bpm);
+        if (abs_bpm < 1e-6) abs_bpm = 100.0;
+        double beat_ns = (60.0 / abs_bpm) * 1e9;
+        int64_t ao_ns = static_cast<int64_t>((rc.angle_offset / 180.0) * beat_ns);
+        CameraEvent ce{};
+        ce.floor = static_cast<int32_t>(fl);
+        ce.t_ns = out.tiles[fl].t_ns + ao_ns;
+        ce.duration_ns = static_cast<int64_t>(rc.duration_beats * beat_ns);
+        ce.relative_to = rc.rel;
+        ce.ease = rc.ease;
+        ce.has_pos = rc.has_pos;
+        ce.has_rot = rc.has_rot;
+        ce.has_zoom = rc.has_zoom;
+        ce.pos_x = rc.pos_x;
+        ce.pos_y = rc.pos_y;
+        ce.rot = rc.rot;
+        ce.zoom = rc.zoom;
+        out.camera_events.push_back(ce);
+    }
+
+    // **必须按绝对起始时间排序**（同刻保持文件顺序）。
+    // 原版 ffxPlusBase 是「每个事件在自己的 StartTime 上启动一条 DOTween」，与列表顺序无关；
+    // 而我们是顺序游标（`while (evs[idx].t_ns <= t) ...`），列表一旦乱序就会把「时间更早但排在后面」
+    // 的事件压到光标追上时才处理 —— 本谱 floor 4325/4352 的 MoveCamera 在 JSON 里就是 8 条乱序
+    // （t = 86.2261/86.4631/86.7002/86.9372 的 dur0 与 dur16 交错排列），乱序导致 86.56 的 zoom
+    // 被「迟到 0.24 s 的 dur0 zoom=311」反复踩回 311（实测 86.55/86.70/86.90 全是 311、原版 366）。
+    std::stable_sort(out.camera_events.begin(), out.camera_events.end(),
+                     [](const CameraEvent& a, const CameraEvent& b) { return a.t_ns < b.t_ns; });
+
+    // HYPERORBIT_CAMDBG=86.0,87.4 —— 打印该时间窗内的相机事件真值（排位/时长/字段），
+    // 用于钉「同一 floor 上 duration=0 + duration=N 的同 tag 对」到底有没有都进表。
+    if (const char* e = EngineConfig::get().raw("HYPERORBIT_CAMDBG")) {
+        double lo = 85.9, hi = 87.5;
+        if (std::sscanf(e, "%lf,%lf", &lo, &hi) != 2) { lo = 85.9; hi = 87.5; }
+        for (size_t i = 0; i < out.camera_events.size(); ++i) {
+            const CameraEvent& c = out.camera_events[i];
+            double t = c.t_ns / 1e9;
+            bool in_win = (t >= lo && t <= hi);
+            bool in_fl = (c.floor >= 4290 && c.floor <= 4420);
+            if (!in_win && !in_fl) continue;            std::fprintf(stderr, "[CamEv] i=%zu t=%.4f fl=%d dur=%.4f pos=%d rot=%d(%.2f) zoom=%d(%.1f) rel=%d ease=%d\n",
+                         i, t, c.floor, c.duration_ns / 1e9, static_cast<int>(c.has_pos),
+                         c.has_rot ? 1 : 0, c.rot, c.has_zoom ? 1 : 0, c.zoom,
+                         static_cast<int>(c.relative_to), static_cast<int>(c.ease));
+        }
+    }
+
+    auto floor_time_info = [&](int32_t raw_fl, double ao_deg, double dur_beats, int64_t& t_ns_out, int64_t& dur_ns_out, int32_t& clamped_fl) {
+        size_t fl = (raw_fl < 0) ? 0 : (static_cast<size_t>(raw_fl) >= N ? N - 1 : static_cast<size_t>(raw_fl));
+        clamped_fl = static_cast<int32_t>(fl);
+        double abs_bpm = std::abs(out.tiles[fl].bpm);
+        if (abs_bpm < 1e-6) abs_bpm = 100.0;
+        double beat_ns = (60.0 / abs_bpm) * 1e9;
+        // SRC: ffxPlusBase.SetStartTime = entryTime + (ao/180)*(60/(bpm*speed))
+        //   ao/180 是「砖数」，括号里是该砖实际时长（含 speed）。我们暂时保持"名义拍长"口径：
+        //   改成跨砖累加会牵动 445 条 ao≥180 的事件（含 -999999 这类社区 hack 值），
+        //   实测 t=30/40 亮度跑到 90/124（原版 6.5/20.7），整段崩掉，因此回退。
+        //   待确认项：deco_light(pxd_2024bg) 事件 ao=4310=23.94 砖，旧口径给 15.5 s，
+        //   而原版顶部像素 0→33.9 出现在 37~38 s —— 差别不能只用 speed 解释，需继续取证。
+        int64_t ao_ns = static_cast<int64_t>((ao_deg / 180.0) * beat_ns);
+        t_ns_out = out.tiles[fl].t_ns + ao_ns;
+        dur_ns_out = std::max<int64_t>(0, static_cast<int64_t>(dur_beats * beat_ns));
+    };
+
+    auto resolve_tile_ref = [&](int32_t base_fl, int32_t off, uint8_t rel) -> int32_t {
+        int32_t r = off;
+        if (rel == 0) r = base_fl + off;
+        else if (rel == 1) r = off;
+        else r = static_cast<int32_t>(N - 1) + off;
+        return std::clamp(r, 0, static_cast<int32_t>(N - 1));
+    };
+
+    auto cmp_t = [](const auto& a, const auto& b) { return a.t_ns < b.t_ns; };
+    auto dur_from_beats = [&](int32_t raw_fl, double beats) -> int64_t {
+        int64_t t = 0, d = 0; int32_t fl = 0;
+        floor_time_info(raw_fl, 0.0, beats, t, d, fl);
+        return d;
+    };
+
+    out.flash_events.reserve(raw_flashes.size());
+    for (const auto& rf : raw_flashes) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rf.floor, rf.angle_offset, rf.duration_beats, t_ns, dur_ns, fl);
+        out.flash_events.push_back({t_ns, dur_ns, rf.start_color, rf.end_color, static_cast<float>(rf.start_opacity / 100.0), static_cast<float>(rf.end_opacity / 100.0), rf.plane, rf.ease, {0, 0}});
+    }
+    if (!std::is_sorted(out.flash_events.begin(), out.flash_events.end(), cmp_t)) std::stable_sort(out.flash_events.begin(), out.flash_events.end(), cmp_t);
+
+    out.shake_events.reserve(raw_shakes.size());
+    for (const auto& rs : raw_shakes) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rs.floor, rs.angle_offset, rs.duration_beats, t_ns, dur_ns, fl);
+        out.shake_events.push_back({t_ns, dur_ns, static_cast<float>(rs.strength), static_cast<float>(rs.intensity), rs.fade_out, rs.ease, {0, 0}});
+    }
+    if (!std::is_sorted(out.shake_events.begin(), out.shake_events.end(), cmp_t)) std::stable_sort(out.shake_events.begin(), out.shake_events.end(), cmp_t);
+
+    out.bg_color_events.reserve(raw_bgs.size());
+    for (const auto& rb : raw_bgs) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rb.floor, rb.angle_offset, 0.0, t_ns, dur_ns, fl);
+        out.bg_color_events.push_back({t_ns, rb.color, 0});
+    }
+    if (!std::is_sorted(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t)) std::stable_sort(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t);
+
+    // 粒子发射器的开火时刻：autoPlay=true → 0 秒；否则取最早匹配的 SetParticle(Start)；
+    // 一个都没匹配上就当作永不发射（原版里这种发射器就是静默的）。
+    {
+        auto tag_hit = [](const std::string& deco_tags, const std::string& ev_tags) {
+            size_t i = 0;
+            while (i < ev_tags.size()) {
+                while (i < ev_tags.size() && ev_tags[i] == ' ') ++i;
+                size_t j = i;
+                while (j < ev_tags.size() && ev_tags[j] != ' ') ++j;
+                if (j > i) {
+                    std::string one = deco_tags;   // 两边都是空格分隔的多 tag 串，任意一个重合即命中
+                    std::string target = ev_tags.substr(i, j - i);
+                    size_t k = 0;
+                    while (k < one.size()) {
+                        while (k < one.size() && one[k] == ' ') ++k;
+                        size_t l = k;
+                        while (l < one.size() && one[l] != ' ') ++l;
+                        if (l > k && one.compare(k, l - k, target) == 0) return true;
+                        k = l;
+                    }
+                }
+                i = j;
+            }
+            return false;
+        };
+        for (auto& d : out.decorations) {
+            if (d.kind != 2) continue;
+            // 谱面里 62 个 AddParticle 全部是 autoPlay:false（实测），原版默认也是 false。
+            // 无论 autoPlay 与否，Stop/Clear 都必须生效（之前 autoPlay 分支直接 continue，导致 p_stop 永远无效）。
+            float first_start = -1.0f, stop = 1.0e9f;
+            for (const auto& sp : raw_setparticles) {
+                if (sp.tag.empty()) continue;
+                if (!tag_hit(d.tag, sp.tag)) continue;
+                int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+                floor_time_info(sp.floor, 0.0, 0.0, t_ns, dur_ns, fl);
+                float sec = static_cast<float>(static_cast<double>(t_ns) / 1e9);
+                if (sp.mode == 0) {
+                    if (first_start < 0.0f || sec < first_start) first_start = sec;
+                } else if (sec < stop) {
+                    stop = sec;
+                }
+            }
+            if (d.p_auto) {
+                d.p_start = 0.0f;
+            } else {
+                d.p_start = (first_start >= 0.0f) ? first_start : 1.0e9f;
+            }
+            // Stop 必须晚于 Start 才有意义
+            d.p_stop = (stop > d.p_start) ? stop : 1.0e9f;
+        }
+    }
+
+    out.bloom_events.reserve(raw_blooms.size());
+    for (const auto& rb : raw_blooms) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rb.floor, rb.angle_offset, rb.duration_beats, t_ns, dur_ns, fl);
+        // SRC: ffxBloomPlus.cs:58-59 —— `threshold = GetFloat("threshold") / 100f;`
+        //                              `intensity = GetFloat("intensity") / 100f;`
+        // 6.230：/100 **只在一处做**。求值端 `vfx.cpp:120-121` 已经做了 `bl.intensity/100`，
+        //        这里再除一次会得到 222/10000 = 0.0222（< AddBloom 的 0.02 早退门限）⇒ bloom 整段静默。
+        //        实测：双除后 86.563 与 NOBLOOM=1 完全逐像素相同（mean 25.4/25.4）⇒ bloom 贡献 0。
+        //        故这里保持**百分比原值**透传。
+        out.bloom_events.push_back({t_ns, dur_ns, static_cast<float>(rb.threshold), static_cast<float>(rb.intensity), rb.color, rb.enabled, rb.ease, {0, 0}});
+    }
+    if (!std::is_sorted(out.bloom_events.begin(), out.bloom_events.end(), cmp_t)) std::stable_sort(out.bloom_events.begin(), out.bloom_events.end(), cmp_t);
+    dump_bloom_events(out);
+
+    // HORB0033：SetFrameRate → 按时间排序（原版事件没有 duration，取 angleOffset 作为生效点）
+    out.fps_events.reserve(raw_fps.size());
+    for (const auto& rf : raw_fps) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rf.floor, rf.angle_offset, 0.0, t_ns, dur_ns, fl);
+        out.fps_events.push_back({t_ns, rf.enabled, {0, 0, 0}, rf.fps});
+    }
+    std::stable_sort(out.fps_events.begin(), out.fps_events.end(),
+                     [](const FpsEv& a, const FpsEv& b) { return a.t_ns < b.t_ns; });
+
+    out.scale_planet_events.reserve(raw_scale_planets.size());
+    for (const auto& rp : raw_scale_planets) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rp.floor, rp.angle_offset, rp.duration_beats, t_ns, dur_ns, fl);
+        out.scale_planet_events.push_back({t_ns, dur_ns, static_cast<float>(rp.scale / 100.0), rp.target, rp.ease, {0, 0}});
+    }
+    if (!std::is_sorted(out.scale_planet_events.begin(), out.scale_planet_events.end(), cmp_t)) std::stable_sort(out.scale_planet_events.begin(), out.scale_planet_events.end(), cmp_t);
+
+    out.scale_radius_events.reserve(raw_scale_radii.size());
+    for (const auto& rr : raw_scale_radii) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rr.floor, 0.0, 0.0, t_ns, dur_ns, fl);
+        out.scale_radius_events.push_back({t_ns, static_cast<float>(rr.scale / 100.0), 0});
+    }
+    if (!std::is_sorted(out.scale_radius_events.begin(), out.scale_radius_events.end(), cmp_t)) std::stable_sort(out.scale_radius_events.begin(), out.scale_radius_events.end(), cmp_t);
+
+    out.move_track_events.reserve(raw_moves.size());
+    for (const auto& rm : raw_moves) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rm.floor, rm.angle_offset, rm.duration_beats, t_ns, dur_ns, fl);
+        int32_t s_fl = resolve_tile_ref(fl, rm.start_off, rm.start_rel);
+        int32_t e_fl = resolve_tile_ref(fl, rm.end_off, rm.end_rel);
+        if (s_fl > e_fl) std::swap(s_fl, e_fl);
+        out.move_track_events.push_back({t_ns, dur_ns, s_fl, e_fl,
+            static_cast<float>(rm.dx), static_cast<float>(rm.dy), static_cast<float>(rm.rot_deg),
+            static_cast<float>(rm.scale / 100.0), static_cast<float>(rm.opacity / 100.0),
+            rm.has_dx, rm.has_dy, rm.has_rot, rm.has_scale, rm.has_opacity, rm.ease, {0, 0}});
+    }
+    if (!std::is_sorted(out.move_track_events.begin(), out.move_track_events.end(), cmp_t)) std::stable_sort(out.move_track_events.begin(), out.move_track_events.end(), cmp_t);
+
+    out.recolor_track_events.reserve(raw_recolors.size());
+    for (const auto& rc : raw_recolors) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rc.floor, rc.angle_offset, rc.duration_beats, t_ns, dur_ns, fl);
+        int32_t s_fl = resolve_tile_ref(fl, rc.start_off, rc.start_rel);
+        int32_t e_fl = resolve_tile_ref(fl, rc.end_off, rc.end_rel);
+        if (s_fl > e_fl) std::swap(s_fl, e_fl);
+        out.recolor_track_events.push_back({t_ns, dur_ns, s_fl, e_fl, rc.color, rc.style, rc.has_color, rc.has_style, rc.ease, rc.glow, rc.has_glow, {0, 0, 0}});
+    }
+    if (!std::is_sorted(out.recolor_track_events.begin(), out.recolor_track_events.end(), cmp_t)) std::stable_sort(out.recolor_track_events.begin(), out.recolor_track_events.end(), cmp_t);
+
+    out.filter_events.reserve(raw_filters.size());
+    for (const auto& rf : raw_filters) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rf.floor, rf.angle_offset, rf.duration_beats, t_ns, dur_ns, fl);
+        // 6.157：V 的 250 ms 压缩已撤销。原版 crotchet 口径已核明：本段每拍 ≈0.0296 s
+        //   （Mod floors.txt 的 bpm 列 10.12 × 基准 200 = 2024 BPM），我们的 beat_ns 0.03 与之对齐；
+        //   用 64 拍 = 1.9 s 的 OutExpo 反算 90.0 的 Size = 77-27*(1-2^-1.19) = 61.8，
+        //   与原版 DumpFx 实测 0.622 吻合（差 0.4%）⇒ 缓动本来就是对的，之前的"瞬时到位"是
+        //   拿被 disableOthers 关掉/别的运行时刻的帧当基准造成的误判。
+        out.filter_events.push_back({t_ns, dur_ns, static_cast<float>(rf.intensity), static_cast<uint8_t>(rf.filter), rf.enabled, rf.disable_others, rf.ease,
+                                     static_cast<float>(rf.cp_radius), static_cast<float>(rf.cp_factor), rf.cp_fast, rf.cp_movie,
+                                     static_cast<float>(rf.cp_aber), static_cast<float>(rf.cp_fade),
+                                     static_cast<float>(rf.cp_zoomfade), static_cast<float>(rf.cp_zoomspeed),
+                                     rf.cp_chroma,
+                                     static_cast<float>(rf.cp_tvfade), static_cast<float>(rf.cp_tvadd),
+                                     static_cast<float>(rf.cp_tvdist), rf.cp_tvnoise,
+                                     static_cast<float>(rf.cp_glow_amount), static_cast<float>(rf.cp_glow_thr),
+                                     static_cast<float>(rf.cp_glow_prec), static_cast<float>(rf.cp_glow_int),
+                                     rf.cp_glow_rgb, rf.cp_glow, static_cast<float>(rf.cp_smooth),
+                                     rf.advanced, {0, 0},
+                                     static_cast<float>(rf.cp_movx), static_cast<float>(rf.cp_movy)});
+    }
+    if (!std::is_sorted(out.filter_events.begin(), out.filter_events.end(), cmp_t)) std::stable_sort(out.filter_events.begin(), out.filter_events.end(), cmp_t);
+
+    out.screen_tile_events.reserve(raw_screen_tiles.size());
+    for (const auto& rs : raw_screen_tiles) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rs.floor, rs.angle_offset, rs.duration_beats, t_ns, dur_ns, fl);
+        out.screen_tile_events.push_back({t_ns, dur_ns, static_cast<float>(rs.tile_x), static_cast<float>(rs.tile_y), rs.ease, {0, 0, 0}});
+    }
+    if (!std::is_sorted(out.screen_tile_events.begin(), out.screen_tile_events.end(), cmp_t)) std::stable_sort(out.screen_tile_events.begin(), out.screen_tile_events.end(), cmp_t);
+
+    out.hall_of_mirrors_events.reserve(raw_halls.size());
+    for (const auto& rh : raw_halls) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rh.floor, rh.angle_offset, 0.0, t_ns, dur_ns, fl);
+        out.hall_of_mirrors_events.push_back({t_ns, rh.enabled, {0, 0, 0, 0, 0, 0, 0}});
+    }
+    if (!std::is_sorted(out.hall_of_mirrors_events.begin(), out.hall_of_mirrors_events.end(), cmp_t)) std::stable_sort(out.hall_of_mirrors_events.begin(), out.hall_of_mirrors_events.end(), cmp_t);
+
+    out.move_deco_events.reserve(raw_move_decos.size());
+    for (const auto& md : raw_move_decos) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(md.floor, md.angle_offset, md.duration_beats, t_ns, dur_ns, fl);
+        if (EngineConfig::get().decodbg && (md.mask & (1u << 13))) {
+            const char* nm = (md.image_id >= 0 && static_cast<size_t>(md.image_id) < out.image_names.size())
+                                 ? out.image_names[static_cast<size_t>(md.image_id)].c_str() : "(none)";
+            std::fprintf(stderr, "[MvImg] floor=%d tag='%s' image_id=%d '%s'\n",
+                         md.floor, md.tag.c_str(), md.image_id, nm);
+        }
+        out.move_deco_events.push_back({
+            t_ns, dur_ns, md.tag, md.image_id,
+            static_cast<float>(md.px), static_cast<float>(md.py), static_cast<float>(md.rot_deg),
+            static_cast<float>(md.sx), static_cast<float>(md.sy), static_cast<float>(md.opacity),
+            static_cast<float>(md.par_x), static_cast<float>(md.par_y),
+            static_cast<float>(md.par_ox), static_cast<float>(md.par_oy),
+            md.color, md.depth, md.visible, md.ease, md.mask
+        });
+    }
+    if (!std::is_sorted(out.move_deco_events.begin(), out.move_deco_events.end(), cmp_t)) std::stable_sort(out.move_deco_events.begin(), out.move_deco_events.end(), cmp_t);
+
+    // 调试：HYPERORBIT_MDDBG=1 打印前 12 秒的 MoveDecorations（tag/时间/可见性/透明度）
+    if (EngineConfig::get().has("HYPERORBIT_MDDBG")) {
+        std::fprintf(stderr, "[MD] floor1 t_ns=%.3f beat_ns=%.1f bpm=%.1f raw=%zu events=%zu\n",
+                     static_cast<double>(out.tiles.empty() ? 0 : out.tiles[1].t_ns) * 1e-9,
+                     (out.tiles.empty() ? 0.0 : 60.0 / std::abs(out.tiles[1].bpm)) * 1e9,
+                     out.tiles.empty() ? 0.0 : std::abs(out.tiles[1].bpm),
+                     raw_move_decos.size(), out.move_deco_events.size());
+        int shown = 0;
+        for (const auto& me : out.move_deco_events) {
+            if (me.t_ns > static_cast<int64_t>(22e9)) break;
+            if (shown++ >= 40) break;
+            std::fprintf(stderr, "[MD] t=%.3f tag='%s' dur=%.3f vis=%d op=%.2f mask=0x%X\n",
+                         static_cast<double>(me.t_ns) * 1e-9, me.tag.c_str(),
+                         static_cast<double>(me.duration_ns) * 1e-9,
+                         static_cast<int>(me.visible), static_cast<double>(me.opacity), me.mask);
+        }
+        for (const auto& md : raw_move_decos) {
+            if (md.floor != 3) continue;
+            int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+            floor_time_info(md.floor, md.angle_offset, md.duration_beats, t_ns, dur_ns, fl);
+            std::fprintf(stderr, "[MD3] raw floor=3 tag='%s' t=%.3f vis=%d op=%.2f mask=0x%X img=%d\n",
+                         md.tag.c_str(), static_cast<double>(t_ns) * 1e-9,
+                         static_cast<int>(md.visible), static_cast<double>(md.opacity), md.mask, md.image_id);
+        }
+        for (int k = 0; k < 80 && k < static_cast<int>(out.tiles.size()); ++k) {
+            std::fprintf(stderr, "[Tile] k=%d t=%.3f bpm=%.2f ang=%.1f dt=%.3f\n", k,
+                         static_cast<double>(out.tiles[k].t_ns) * 1e-9,
+                         out.tiles[k].bpm, out.tiles[k].angle_deg,
+                         static_cast<double>(out.tiles[k].dt_ns) * 1e-9);
+        }
+    }
+    // ---------- Hide.hideJudgment：按砖升序去重 ----------
+    out.hide_judge_floors.reserve(hides.size());
+    for (const auto& hd : hides) {
+        if (hd.hide_judgment) out.hide_judge_floors.push_back(hd.floor);
+    }
+    std::sort(out.hide_judge_floors.begin(), out.hide_judge_floors.end());
+    out.hide_judge_floors.erase(std::unique(out.hide_judge_floors.begin(), out.hide_judge_floors.end()),
+                                out.hide_judge_floors.end());
+
+    // ---------- 2.9 新事件：原始记录 → 运行时结构（HORB0023） ----------
+    out.scroll_events.reserve(raw_scrolls.size());
+    for (const auto& rs : raw_scrolls) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rs.floor, rs.angle_offset, 0.0, t_ns, dur_ns, fl);
+        out.scroll_events.push_back({t_ns,
+                                     static_cast<float>(rs.sx / 100.0),
+                                     static_cast<float>(rs.sy / 100.0)});
+    }
+    if (!std::is_sorted(out.scroll_events.begin(), out.scroll_events.end(), cmp_t)) std::stable_sort(out.scroll_events.begin(), out.scroll_events.end(), cmp_t);
+
+    out.planet_rot_events.reserve(raw_planrots.size());
+    for (const auto& rp : raw_planrots) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rp.floor, rp.angle_offset, 0.0, t_ns, dur_ns, fl);
+        out.planet_rot_events.push_back({t_ns, static_cast<float>(rp.rot), rp.relative, {0, 0, 0}});
+    }
+    if (!std::is_sorted(out.planet_rot_events.begin(), out.planet_rot_events.end(), cmp_t)) std::stable_sort(out.planet_rot_events.begin(), out.planet_rot_events.end(), cmp_t);
+
+    out.cond_events.reserve(raw_conds.size());
+    for (const auto& rc : raw_conds) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rc.floor, rc.angle_offset, 0.0, t_ns, dur_ns, fl);
+        ConditionalEv ce{};
+        ce.t_ns = t_ns; ce.floor = fl;
+        ce.perfect = rc.perfect;
+        // 原版：earlyPerfectTag 为空时回退 hitTag，veryEarly 回退 barelyTag…
+        auto pick = [](const std::string& a, const std::string& b) { return a.empty() ? b : a; };
+        ce.early = rc.early; ce.late = rc.late;
+        ce.very_early = rc.very_early; ce.very_late = rc.very_late;
+        ce.too_early = rc.too_early; ce.too_late = rc.too_late;
+        ce.loss = rc.loss;
+        out.cond_events.push_back(std::move(ce));
+    }
+    if (!std::is_sorted(out.cond_events.begin(), out.cond_events.end(), cmp_t)) std::stable_sort(out.cond_events.begin(), out.cond_events.end(), cmp_t);
+
+    out.input_events.reserve(raw_inputs.size());
+    for (const auto& ri : raw_inputs) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(ri.floor, ri.angle_offset, 0.0, t_ns, dur_ns, fl);
+        out.input_events.push_back({t_ns, fl, ri.target, ri.state, {0, 0}, ri.tag});
+    }
+    if (!std::is_sorted(out.input_events.begin(), out.input_events.end(), cmp_t)) std::stable_sort(out.input_events.begin(), out.input_events.end(), cmp_t);
+
+    out.hitsound_events.reserve(raw_sounds.size());
+    out.play_sound_events.reserve(raw_sounds.size());
+    for (const auto& rs : raw_sounds) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rs.floor, rs.angle_offset, rs.duration_beats, t_ns, dur_ns, fl);
+        if (rs.is_hold) {
+            HitsoundEv he{};
+            he.t_ns = t_ns; he.floor = fl;
+            he.hitsound = static_cast<int16_t>(hit_sound_index(rs.hitsound));
+            he.volume = rs.volume;
+            he.hold_len = static_cast<float>(rs.duration_beats);
+            out.hitsound_events.push_back(he);
+        } else {
+            // SetHitsound 与 PlaySound 都写同一个列表；有 durationBeats = PlaySound（一次性播放）
+            HitsoundEv he{};
+            he.t_ns = t_ns; he.floor = fl;
+            he.hitsound = static_cast<int16_t>(hit_sound_index(rs.hitsound));
+            he.volume = rs.volume;
+            if (rs.duration_beats > 0.0) he.hold_len = -2.0f;   // -2 = 一次性 PlaySound
+            out.hitsound_events.push_back(he);
+            PlaySoundEv pe{};
+            pe.t_ns = t_ns;
+            pe.key = rs.hitsound;
+            pe.hitsound = static_cast<int16_t>(hit_sound_index(rs.hitsound));
+            pe.volume = rs.volume;
+            pe.pitch = rs.pitch;
+            // 口径同 audio.cpp 的音轨映射：文件位置 == 引擎时间（offset 早已作为
+            // 歌曲文件头 0.625s 静音被消费掉），所以 PlaySound 不能再叠 offset，
+            // 否则该 cue 会比谱面晚 0.625s。
+            pe.offset_ns = 0;
+            pe.dur_ns = static_cast<int64_t>(rs.dur_ms * 1e6);
+            out.play_sound_events.push_back(std::move(pe));
+        }
+        if (!rs.event_tag.empty()) {
+            TaggedAction ta{}; ta.tag = rs.event_tag; ta.kind = TFX_SOUND;
+            ta.f[0] = rs.volume; ta.a = static_cast<int32_t>(hit_sound_index(rs.hitsound));
+            out.tagged_actions.push_back(std::move(ta));
+        }
+    }
+    if (!std::is_sorted(out.hitsound_events.begin(), out.hitsound_events.end(), cmp_t)) std::stable_sort(out.hitsound_events.begin(), out.hitsound_events.end(), cmp_t);
+    if (!std::is_sorted(out.play_sound_events.begin(), out.play_sound_events.end(), cmp_t)) std::stable_sort(out.play_sound_events.begin(), out.play_sound_events.end(), cmp_t);
+
+    // Multitap / TileDimensions / 图标 / Checkpoint
+    out.taps.reserve(raw_taps.size());
+    for (const auto& rt : raw_taps) out.taps.push_back({rt.floor, static_cast<uint8_t>(std::clamp(rt.taps, 1, 99)), {0, 0, 0}});
+    std::sort(out.taps.begin(), out.taps.end(), cmp_floor);
+
+    if (!raw_dims.empty()) {
+        if (!std::is_sorted(raw_dims.begin(), raw_dims.end(), cmp_floor)) std::stable_sort(raw_dims.begin(), raw_dims.end(), cmp_floor);
+        for (size_t i = 0; i < raw_dims.size(); ++i) {
+            DimSeg s{};
+            s.first = raw_dims[i].floor;
+            s.last = (i + 1 < raw_dims.size()) ? (raw_dims[i + 1].floor - 1) : static_cast<int32_t>(N) - 1;
+            s.len = static_cast<float>(std::max(0.05, raw_dims[i].len / 100.0));
+            s.wid = static_cast<float>(std::max(0.05, raw_dims[i].wid / 100.0));
+            out.dim_segs.push_back(s);
+        }
+    }
+
+    out.floor_icons.reserve(raw_icons.size());
+    for (const auto& ri : raw_icons) {
+        out.floor_icons.push_back({ri.floor, ri.icon, ri.flip, ri.gray, 0, ri.angle});
+    }
+    if (!std::is_sorted(out.floor_icons.begin(), out.floor_icons.end(), cmp_floor)) std::stable_sort(out.floor_icons.begin(), out.floor_icons.end(), cmp_floor);
+
+    out.checkpoints.reserve(raw_checks.size());
+    for (const auto& rch : raw_checks) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rch.floor, rch.ao, 0.0, t_ns, dur_ns, fl);
+        out.checkpoints.push_back({t_ns, fl, rch.off});
+    }
+    if (!std::is_sorted(out.checkpoints.begin(), out.checkpoints.end(), cmp_t)) std::stable_sort(out.checkpoints.begin(), out.checkpoints.end(), cmp_t);
+
+    out.hud_text_events.reserve(raw_hudtexts.size());
+    for (const auto& rh : raw_hudtexts) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rh.floor, rh.angle_offset, rh.duration_beats, t_ns, dur_ns, fl);
+        HudTextEv he{};
+        he.t_ns = t_ns; he.dur_ns = dur_ns; he.ease = rh.ease;
+        he.title = rh.title; he.title_color = rh.color;
+        he.has_title = rh.has_title; he.has_color = rh.has_color; he.has_pos = rh.has_pos;
+        he.pos_x = static_cast<float>(rh.px); he.pos_y = static_cast<float>(rh.py);
+        out.hud_text_events.push_back(std::move(he));
+    }
+    if (!std::is_sorted(out.hud_text_events.begin(), out.hud_text_events.end(), cmp_t)) std::stable_sort(out.hud_text_events.begin(), out.hud_text_events.end(), cmp_t);
+
+    // 带 eventTag 的视觉事件 → 可被 SetConditionalEvents / SetInputEvent 手动重放的动作
+    auto add_tag = [&](const std::string& tag) -> bool { return !tag.empty(); };
+    for (const auto& rf : raw_flashes) {
+        if (!add_tag(rf.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rf.event_tag; ta.kind = TFX_FLASH; ta.ease = rf.ease;
+        ta.dur_ns = dur_from_beats(rf.floor, rf.duration_beats);
+        ta.color = rf.start_color;
+        ta.a = static_cast<int32_t>(rf.end_color);              // 终点色（原样塞进 int32）
+        ta.f[0] = static_cast<float>(rf.start_opacity / 100.0);
+        ta.f[1] = static_cast<float>(rf.end_opacity / 100.0);
+        ta.i[0] = rf.plane;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rsh : raw_shakes) {
+        if (!add_tag(rsh.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rsh.event_tag; ta.kind = TFX_SHAKE; ta.ease = rsh.ease;
+        ta.dur_ns = dur_from_beats(rsh.floor, rsh.duration_beats);
+        ta.f[0] = static_cast<float>(rsh.strength); ta.f[1] = static_cast<float>(rsh.intensity);
+        ta.i[0] = rsh.fade_out;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rb : raw_blooms) {
+        if (!add_tag(rb.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rb.event_tag; ta.kind = TFX_BLOOM; ta.ease = rb.ease;
+        ta.dur_ns = dur_from_beats(rb.floor, rb.duration_beats);
+        ta.f[0] = static_cast<float>(rb.threshold); ta.f[1] = static_cast<float>(rb.intensity);
+        ta.i[0] = rb.enabled; ta.color = rb.color;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rf : raw_filters) {
+        if (!add_tag(rf.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rf.event_tag; ta.kind = TFX_FILTER; ta.ease = rf.ease;
+        ta.dur_ns = dur_from_beats(rf.floor, rf.duration_beats);
+        ta.f[0] = static_cast<float>(rf.intensity);
+        ta.i[0] = static_cast<uint8_t>(rf.filter); ta.i[1] = rf.enabled; ta.i[2] = rf.disable_others;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rm : raw_moves) {
+        if (!add_tag(rm.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rm.event_tag; ta.kind = TFX_MOVETRACK; ta.ease = rm.ease;
+        ta.dur_ns = dur_from_beats(rm.floor, rm.duration_beats);
+        ta.a = resolve_tile_ref(rm.floor, rm.start_off, rm.start_rel);
+        ta.b = resolve_tile_ref(rm.floor, rm.end_off, rm.end_rel);
+        ta.f[0] = static_cast<float>(rm.dx); ta.f[1] = static_cast<float>(rm.dy);
+        ta.f[2] = static_cast<float>(rm.rot_deg); ta.f[3] = static_cast<float>(rm.scale / 100.0);
+        ta.f[4] = static_cast<float>(rm.opacity / 100.0);
+        ta.i[0] = rm.has_dx; ta.i[1] = rm.has_dy; ta.i[2] = rm.has_rot;
+        ta.i[3] = rm.has_scale; ta.i[4] = rm.has_opacity;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rc : raw_recolors) {
+        if (!add_tag(rc.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rc.event_tag; ta.kind = TFX_RECOLOR; ta.ease = rc.ease;
+        ta.dur_ns = dur_from_beats(rc.floor, rc.duration_beats);
+        ta.a = resolve_tile_ref(rc.floor, rc.start_off, rc.start_rel);
+        ta.b = resolve_tile_ref(rc.floor, rc.end_off, rc.end_rel);
+        ta.color = rc.color;
+        ta.i[0] = rc.has_color; ta.i[1] = rc.has_style; ta.i[2] = rc.style;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rc : raw_cams) {
+        if (!add_tag(rc.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rc.event_tag; ta.kind = TFX_CAMERA; ta.ease = rc.ease;
+        ta.dur_ns = dur_from_beats(rc.floor, rc.duration_beats);
+        ta.f[0] = static_cast<float>(rc.pos_x); ta.f[1] = static_cast<float>(rc.pos_y);
+        ta.f[2] = static_cast<float>(rc.rot); ta.f[3] = static_cast<float>(rc.zoom);
+        ta.i[0] = rc.has_pos; ta.i[1] = rc.has_rot; ta.i[2] = rc.has_zoom; ta.i[3] = static_cast<uint8_t>(rc.rel);
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rb : raw_bgs) {
+        if (rb.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = rb.event_tag; ta.kind = TFX_BGCOLOR; ta.color = rb.color;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rh : raw_halls) {
+        if (rh.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = rh.event_tag; ta.kind = TFX_HALL; ta.i[0] = rh.enabled;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rs : raw_scrolls) {
+        if (rs.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = rs.event_tag; ta.kind = TFX_SCROLL;
+        ta.f[0] = static_cast<float>(rs.sx / 100.0); ta.f[1] = static_cast<float>(rs.sy / 100.0);
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rst : raw_screen_tiles) {
+        if (rst.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = rst.event_tag; ta.kind = TFX_SCREENTILE; ta.ease = rst.ease;
+        ta.dur_ns = dur_from_beats(rst.floor, rst.duration_beats);
+        ta.f[0] = static_cast<float>(rst.tile_x); ta.f[1] = static_cast<float>(rst.tile_y);
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rsp : raw_scale_planets) {
+        if (rsp.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = rsp.event_tag; ta.kind = TFX_SCALE_PLANETS; ta.ease = rsp.ease;
+        ta.dur_ns = dur_from_beats(rsp.floor, rsp.duration_beats);
+        ta.f[0] = static_cast<float>(rsp.scale / 100.0); ta.i[0] = rsp.target;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    {
+        std::stable_sort(out.tagged_actions.begin(), out.tagged_actions.end(),
+                         [](const TaggedAction& a, const TaggedAction& b) { return a.tag < b.tag; });
+    }
+
+    auto t_end = std::chrono::high_resolution_clock::now();
+    out.parse_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
+    out.loaded_from_cache = false;
+    load_log("JSON 解析 + 摆砖完成: %llu 砖, %.2f s 时长, 用时 %.0f ms",
+             static_cast<unsigned long long>(out.tiles.size()),
+             static_cast<double>(out.total_duration_ns) / 1e9, out.parse_ms);
+
+    {
+        const auto t_blk = std::chrono::steady_clock::now();
+        build_tile_blocks(out);
+        load_log("砖块分块索引: %zu 块, 用时 %.0f ms", out.tile_blocks.size(),
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_blk).count());
+    }
+    load_log("开始写 .horb 缓存（%.1f MB）", static_cast<double>(out.tiles.size() * sizeof(Tile)) / 1048576.0);
+    save_horb_cache(horb_path, src_size, src_mtime, out);
+    load_log("缓存写出结束");
+    dump_tile_times(out);
+    return true;
+}
+
