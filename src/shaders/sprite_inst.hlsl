@@ -1,4 +1,3 @@
-R"HLSL(
 cbuffer SpriteInstCB : register(b0) {
     float2 cam_pos;
     float cam_cos;
@@ -76,4 +75,3 @@ float4 SpritePS(SpriteVSOut i) : SV_TARGET {
     if (premul > 0.5) c.rgb *= c.a;
     return c;
 }
-)HLSL"

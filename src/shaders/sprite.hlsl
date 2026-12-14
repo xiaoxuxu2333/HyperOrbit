@@ -1,4 +1,3 @@
-R"HLSL(
 cbuffer SpriteCB : register(b0) {
     float2 cam_pos;
     float cam_cos;
@@ -128,4 +127,3 @@ float4 SpriteBlendPS(SpriteVSOut i) : SV_TARGET {
     }
     return float4(out_rgb, s.a);
 }
-)HLSL"

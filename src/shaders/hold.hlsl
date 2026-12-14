@@ -1,4 +1,3 @@
-R"HLSL(
 cbuffer HoldCB : register(b0) {
     float2 cam_pos;
     float cam_cos;
@@ -48,4 +47,3 @@ float4 HoldPS(HoldVSOut i) : SV_TARGET {
     float thresh = completion * 0.15915494;
     return (prog <= thresh) ? filled : unfilled;
 }
-)HLSL"

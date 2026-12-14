@@ -1,4 +1,3 @@
-R"HLSL(
 cbuffer PostCB : register(b0) {
     float time_sec;
     float inv_w;
@@ -1130,4 +1129,3 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
 
     return float4(saturate(col), 1.0);
 }
-)HLSL"

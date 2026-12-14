@@ -1,4 +1,3 @@
-R"HLSL(
 // 砖面 Standard 风格参数（运行时由环境变量替换，见 make_floor_shader_src()）
 #define STD_SHADOW_A 0.0
 #define STD_SHADOW_UNLIT 0.0
@@ -514,4 +513,3 @@ float4 PSMain(PSIn i) : SV_TARGET {
         return i.col;
     }
 }
-)HLSL"

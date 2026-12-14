@@ -145,7 +145,7 @@ struct FrameConstants {
 };
 
 const char* SHADER_SRC =
-#include "../shaders/floor.hlsl"
+#include "../shaders/gen/floor_src.h"
 ;
 
 // 0..255 → 0..1 的查表。和 `v/255.0f` 逐位相同（编译器按 IEEE 正确舍入算常量），
@@ -279,7 +279,7 @@ struct PostConstants {
 };
 
 const char* POST_SHADER_SRC =
-#include "../shaders/post.hlsl"
+#include "../shaders/gen/post_src.h"
 ;
 
 struct HoldConstants {
@@ -294,7 +294,7 @@ struct HoldConstants {
 };
 
 const char* HOLD_SHADER_SRC =
-#include "../shaders/hold.hlsl"
+#include "../shaders/gen/hold_src.h"
 ;
 
 struct SpriteConstants {
@@ -310,7 +310,7 @@ struct SpriteConstants {
 };
 
 const char* SPRITE_SHADER_SRC =
-#include "../shaders/sprite.hlsl"
+#include "../shaders/gen/sprite_src.h"
 ;
 
 // ---------------- 精灵实例化（批量）----------------
@@ -324,7 +324,7 @@ struct SpriteInstCB {
 };
 
 const char* SPRITE_INST_SHADER_SRC =
-#include "../shaders/sprite_inst.hlsl"
+#include "../shaders/gen/sprite_inst_src.h"
 ;
 
 } // namespace

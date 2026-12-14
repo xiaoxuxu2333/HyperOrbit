@@ -31,6 +31,19 @@ $srcs = @(
     (Join-Path $root 'src\sysmon.cpp')
 )
 
+# shader 生成物同步：src\shaders\*.hlsl 原文 -> src\shaders\gen\*_src.h（只搬运字符串，编译参数不变）
+$embed = Join-Path $root 'scripts\embed_shaders.py'
+if (Test-Path $embed) {
+    $py = Get-Command python -ErrorAction SilentlyContinue
+    if ($py) {
+        $pyPath = if ($py.Path) { $py.Path } elseif ($py.Definition -and $py.CommandType -eq 'Alias') { $py.Definition } else { $py.Source }
+        & $pyPath $embed
+        if ($LASTEXITCODE -ne 0) { throw "shader 生成失败（exit $LASTEXITCODE）" }
+    } else {
+        Write-Host "警告：未找到 python，使用已提交的 src\shaders\gen\*_src.h（改 .hlsl 后需手动同步）"
+    }
+}
+
 $extraObjs = @()
 $rcFile = Join-Path $root 'src\hyperorbit.rc'
 $windres = Join-Path (Split-Path -Parent $clang) 'llvm-windres.exe'
