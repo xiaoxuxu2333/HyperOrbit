@@ -111,6 +111,12 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             case 'V':       app->vsync = !app->vsync; break;
             case 'H':       if (app->audio) app->audio->toggle_hitsound(); break;
             case 'C':       if (app->cam) app->cam->toggle_locked_follow(); break;
+            case 'Z':       // 整谱俯视：一键缩到全谱（再按回 1.0 并恢复跟随）
+                            if (app->cam) {
+                                app->cam->toggle_fit_all();
+                                std::fprintf(stderr, "[Fit] %s\n", app->cam->fit_all() ? "ON" : "OFF");
+                            }
+                            break;
             case 'F':       if (app->cam) app->cam->toggle_free_cam(); break;
             case VK_F3:     app->show_hud = !app->show_hud; break;
             case VK_F7: {
@@ -297,7 +303,12 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
     if (const char* z = EngineConfig::get().raw("HYPERORBIT_ZOOM")) {
         const double zf = std::atof(z);
         if (zf > 0.0) cam.adjust_user_zoom(zf);
-        std::fprintf(stderr, "[Snap] user_zoom -> %.3f\n", cam.user_zoom());
+        std::fprintf(stderr, "[Snap] user_zoom -> %.6g\n", cam.user_zoom());
+    }
+    cam.set_aspect(static_cast<double>(W) / static_cast<double>(std::max(1, H)));
+    if (EngineConfig::get().raw("HYPERORBIT_FIT")) {
+        cam.toggle_fit_all();
+        std::fprintf(stderr, "[Snap] fit_all -> %d\n", cam.fit_all() ? 1 : 0);
     }
     AutoPlayKeyViewer kv;
     kv.init(chart);
@@ -382,6 +393,7 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
         hud.cur_tile = ap.cur_tile;
         hud.total_tiles = chart.playable();
         hud.show_hud = EngineConfig::get().raw("HYPERORBIT_HUD") != nullptr;  // 调试：出图时强制显示 HUD
+        hud.cam_fit = cam.fit_all();
         // 出图也反映 SetFrameRate 在这个时刻的生效值（只为 HUD 显示，不影响单帧渲染耗时）
         hud.fps_limit = chart.frame_rate_limit_ns(target_ns);
         if (hud.show_hud) {
@@ -435,6 +447,13 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
 
     CameraController cam;
     cam.init(chart);
+    cam.set_aspect(static_cast<double>(W) / static_cast<double>(std::max(1, H)));
+    if (const char* z = EngineConfig::get().raw("HYPERORBIT_ZOOM")) {
+        const double zf = std::atof(z);
+        if (zf > 0.0) cam.adjust_user_zoom(zf);
+        std::fprintf(stderr, "[Render] user_zoom -> %.6g\n", cam.user_zoom());
+    }
+    if (EngineConfig::get().raw("HYPERORBIT_FIT")) cam.toggle_fit_all();
     AutoPlayKeyViewer kv;
     kv.init(chart);
 
@@ -676,7 +695,11 @@ int main() {
     if (const char* z = EngineConfig::get().raw("HYPERORBIT_ZOOM")) {
         const double zf = std::atof(z);
         if (zf > 0.0) cam.adjust_user_zoom(zf);
-        std::fprintf(stderr, "[Smoke] user_zoom -> %.3f\n", cam.user_zoom());
+        std::fprintf(stderr, "[Smoke] user_zoom -> %.6g\n", cam.user_zoom());
+    }
+    if (EngineConfig::get().raw("HYPERORBIT_FIT")) {
+        cam.toggle_fit_all();
+        std::fprintf(stderr, "[Smoke] fit_all -> %d\n", cam.fit_all() ? 1 : 0);
     }
 
     boot_log("初始化音频（解码音轨 / 生成击打音）…");
@@ -815,11 +838,12 @@ int main() {
         wall_since_log += dt_sec;
 
         AutoPlayState ap = eval_autoplay(chart, t_ns);
-        if (cam.free_cam()) {
+        cam.set_aspect(static_cast<double>(renderer.width()) / static_cast<double>(std::max(1, renderer.height())));
+        if (cam.free_cam() && !cam.fit_all()) {
             // 自由视角：左键按住拖动平移，Q/E 旋转，Shift 加速旋转，滚轮缩放
             auto held = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
-            const double eff_zoom = std::max(1.0, cam.state().zoom) / std::max(0.02, cam.user_zoom());
-            const double uhh = (5.0 / 1.5) * (eff_zoom / 100.0);
+            const double eff_zoom = compute_eff_zoom(cam.state().zoom, cam.user_zoom());
+            const double uhh = ortho_c_base() * (eff_zoom / 100.0);
             const int ch = std::max(1, static_cast<int>(renderer.height()));
             const double ppu = static_cast<double>(ch) / (2.0 * std::max(1e-9, uhh));
             if (app.drag_dx != 0.0 || app.drag_dy != 0.0) {
@@ -890,6 +914,7 @@ int main() {
         hud.total_sec = chart.tiles.empty() ? 0.0 : chart.tiles[chart.tiles.size() - 1].t_ns / 1e9;
         hud.cam_locked = cam.locked_follow();
         hud.cam_free = cam.free_cam();
+        hud.cam_fit = cam.fit_all();
         hud.vsync = app.vsync;
         hud.hitsound = audio.hitsound_enabled();
         hud.paused = audio.is_paused();

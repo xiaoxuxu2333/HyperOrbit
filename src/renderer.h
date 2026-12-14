@@ -59,6 +59,7 @@ struct HudStats {
     double total_sec = 0.0;
     bool cam_locked = false;
     bool cam_free = false;
+    bool cam_fit = false;      // 整谱俯视（Z）开着：构图由 bbox 决定，不是谱面运镜
     bool vsync = false;
     bool hitsound = true;
     bool paused = false;
@@ -217,6 +218,8 @@ private:
     // ChangeTrack 的 trackTexture：按 chart.track_textures 下标取 GPU 纹理（0-based）
     int ensure_track_texture(const Chart& chart, int32_t tex_id, UINT frame_idx, int& budget);
     void ensure_overview(const Chart& chart);
+    // 远景 LOD 用的块均色缓存（块 = 2^8 块砖，超块 = 2^12 块砖）
+    void ensure_block_avgs(const Chart& chart);
     void release_overview();
 
     // 全谱概览层状态
@@ -400,6 +403,11 @@ private:
     GpuTexture noise_tex_;   // Noise_TV_3 的噪点贴图（NOISE_SRV_SLOT）
     bool builtin_sprites_loaded_ = false;
     std::vector<BuiltinSpriteDraw> world_sprites_;    std::vector<BuiltinSpriteDraw> overlay_sprites_;   // 行星本体：画在拖尾之上
+    // 远景 LOD（块级合并）：每个块/超块的砖均色与砖数，按谱面缓存一次（见 ensure_block_avgs）
+    std::vector<uint32_t> blk_avg_, blk2_avg_;
+    std::vector<uint32_t> blk_cnt_, blk2_cnt_;
+    const Chart* blk_avg_chart_ = nullptr;
+    size_t blk_avg_n_ = 0;
     // 弹字构建的中间结果（复用容量）：阶段 1 串行解析纹理，阶段 2 并行算几何。
     struct PopupPre { int slot; UINT tw, th; float sz_show, alpha; int g; int rpx; };
     std::vector<PopupPre> popup_pre_;

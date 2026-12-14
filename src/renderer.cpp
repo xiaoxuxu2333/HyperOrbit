@@ -4581,7 +4581,8 @@ void D3D12Renderer::ensure_overview(const Chart& chart) {
 
     std::vector<uint32_t> px(texels, 0u);
     const double inv_stride = 1.0 / static_cast<double>(stride);
-    const double dense_ref = 5.0;   // 每 texel 平均约 5 块砖即视为不透明
+    const double dense_ref = 2.5;   // 每 texel 平均约 2.5 块砖即视为不透明（原来是 5，
+                                    //   1 砖/texel 的稀疏段只剩 0.2 alpha，拉远后看不见）
     for (size_t p = 0; p < texels; ++p) {
         const uint16_t* d = &acc[p * 4];
         if (d[3] == 0) continue;
@@ -4607,7 +4608,7 @@ void D3D12Renderer::ensure_overview(const Chart& chart) {
         lvl_px[l].assign(static_cast<size_t>(w) * h, 0u);
         for (UINT y = 0; y < h; ++y) {
             for (UINT x = 0; x < w; ++x) {
-                double sr = 0.0, sg = 0.0, sb = 0.0, sa = 0.0;
+                double sr = 0.0, sg = 0.0, sb = 0.0, sa = 0.0, amax = 0.0;
                 for (UINT dy = 0; dy < 2u; ++dy) {
                     const UINT sy = std::min(ph - 1u, y * 2u + dy);
                     for (UINT dx = 0; dx < 2u; ++dx) {
@@ -4618,6 +4619,7 @@ void D3D12Renderer::ensure_overview(const Chart& chart) {
                         sg += static_cast<double>((v >> 8) & 0xFFu) * a;
                         sb += static_cast<double>((v >> 16) & 0xFFu) * a;
                         sa += a;
+                        if (a > amax) amax = a;
                     }
                 }
                 uint32_t o = 0u;
@@ -4625,7 +4627,11 @@ void D3D12Renderer::ensure_overview(const Chart& chart) {
                     const uint32_t r = static_cast<uint32_t>(std::min(255.0, sr / sa));
                     const uint32_t g = static_cast<uint32_t>(std::min(255.0, sg / sa));
                     const uint32_t b = static_cast<uint32_t>(std::min(255.0, sb / sa));
-                    const uint32_t a = static_cast<uint32_t>(std::min(255.0, sa / 4.0 * 255.0));
+                    // 2026-12-14：alpha 取 2×2 的 max 而不是平均。稀疏谱面一条砖线在烘焙里
+                    // 只有 ~0.2 的 alpha，按面积平均每降一级再砍一半（0.2 → 0.1 → 0.05），
+                    // 整谱一屏时那条线就彻底看不见了（EX4096 这种密集谱反而糊成一块灰板）。
+                    // 取 max 相当于 alpha 膨胀，线在任意档位都保持可见，密集区不变。
+                    const uint32_t a = static_cast<uint32_t>(std::min(255.0, amax * 255.0));
                     o = r | (g << 8) | (b << 16) | (a << 24);
                 }
                 lvl_px[l][static_cast<size_t>(y) * w + x] = o;
@@ -4766,6 +4772,68 @@ void D3D12Renderer::ensure_overview(const Chart& chart) {
     std::fprintf(stderr, "[Overview] 烘焙 %.0f x %.0f 世界单位 -> %ux%u + %ux%u + %ux%u (stride %zu)\n",
                  ext_x, ext_y, lvl_w[0], lvl_h[0], lvl_w[1], lvl_h[1],
                  OVERVIEW_LEVELS > 2 ? lvl_w[2] : 0u, OVERVIEW_LEVELS > 2 ? lvl_h[2] : 0u, stride);
+}
+
+// 远景 LOD：把"块"（2^8 砖）与"超块"（2^12 砖）的砖数/均色预先算好，供拉远时合并绘制。
+// 只在需要时算一次（EX4096 是 6700 万砖，单趟约 0.3~0.6s，日志里报出来）。
+void D3D12Renderer::ensure_block_avgs(const Chart& chart) {
+    if (blk_avg_chart_ == &chart && blk_avg_n_ == chart.tiles.size()) return;
+    const size_t N = chart.tiles.size();
+    const size_t nb = (N + (size_t(1) << Chart::TILE_BLOCK_SHIFT) - 1) >> Chart::TILE_BLOCK_SHIFT;
+    const size_t nb2 = (nb + (size_t(1) << Chart::TILE_BLOCK2_SHIFT) - 1) >> Chart::TILE_BLOCK2_SHIFT;
+    std::vector<uint64_t> sr(nb, 0), sg(nb, 0), sb(nb, 0);
+    blk_cnt_.assign(nb, 0);
+    const double t0 = prof_now_ms();
+    for (size_t i = 0; i < N; ++i) {
+        const Tile& t = chart.tiles[i];
+        if (t.is_midspin) continue;
+        if (t.scale <= 0.001f || t.opacity <= 0.02f) continue;
+        const size_t b = i >> Chart::TILE_BLOCK_SHIFT;
+        const uint32_t c = t.track_color;   // 0xAABBGGRR（R 在低字节，与 unpack_rgba 同序）
+        sr[b] += c & 255u;
+        sg[b] += (c >> 8) & 255u;
+        sb[b] += (c >> 16) & 255u;
+        ++blk_cnt_[b];
+    }
+    blk_avg_.assign(nb, 0u);
+    for (size_t b = 0; b < nb; ++b) {
+        const uint32_t n = blk_cnt_[b];
+        if (!n) continue;
+        blk_avg_[b] = ((sr[b] / n) << 16) | (((sg[b] / n) & 255u) << 8) | ((sb[b] / n) & 255u);
+    }
+    // 超块：16 个块的累加量直接相加（同一趟已完成，无需再扫砖）
+    blk2_cnt_.assign(nb2, 0);
+    blk2_avg_.assign(nb2, 0u);
+    const size_t per2 = size_t(1) << Chart::TILE_BLOCK2_SHIFT;
+    for (size_t b2 = 0; b2 < nb2; ++b2) {
+        uint64_t cr = 0, cg = 0, cb = 0, cn = 0;
+        const size_t e = std::min(nb, (b2 + 1) * per2);
+        for (size_t b = b2 * per2; b < e; ++b) {
+            const uint64_t n = blk_cnt_[b];
+            if (!n) continue;
+            cr += sr[b]; cg += sg[b]; cb += sb[b]; cn += n;
+        }
+        if (!cn) continue;
+        blk2_cnt_[b2] = static_cast<uint32_t>(cn);
+        blk2_avg_[b2] = static_cast<uint32_t>(((cr / cn) << 16) | (((cg / cn) & 255u) << 8) | ((cb / cn) & 255u));
+    }
+    blk_avg_chart_ = &chart;
+    blk_avg_n_ = N;
+    if (EngineConfig::get().raw("HYPERORBIT_LODDBG")) {
+        uint64_t ar = 0, ag = 0, ab = 0; size_t m = 0;
+        for (size_t b = 0; b < nb; b += 97) {
+            if (!blk_cnt_[b]) continue;
+            ar += (blk_avg_[b] >> 16) & 255u; ag += (blk_avg_[b] >> 8) & 255u; ab += blk_avg_[b] & 255u; ++m;
+        }
+        std::fprintf(stderr, "[LOD] 块均色抽样 %zu 块 R=%.1f G=%.1f B=%.1f；样本砖色 %06x %06x\n",
+                     m, m ? double(ar) / m : 0.0, m ? double(ag) / m : 0.0, m ? double(ab) / m : 0.0,
+                     N > 1000 ? chart.tiles[1000].track_color : 0u,
+                     N > 200000000 ? 0u : (N > 50000000 ? chart.tiles[50000000].track_color : 0u));
+    }
+    if (EngineConfig::get().raw("HYPERORBIT_PROF") || EngineConfig::get().raw("HYPERORBIT_DBG")) {
+        std::fprintf(stderr, "[LOD] 块均色缓存 n=%zu 块=%zu 超块=%zu 耗时 %.1f ms\n",
+                     N, nb, nb2, prof_now_ms() - t0);
+    }
 }
 
 bool D3D12Renderer::create_popup_upload_buffer() {
@@ -5280,8 +5348,8 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     // 逐砖绘制仍然保留（按缩放下调预算），所以永远不会出现"砖块突然消失"。
     if (overview_chart_ != nullptr && overview_chart_ != &chart) release_overview();
     {
-        const double ov_eff_zoom = std::max(1.0, cam.zoom) / std::max(0.02, user_zoom);
-        const double ov_uhh = (5.0 / 1.5) * (ov_eff_zoom / 100.0);
+        const double ov_eff_zoom = compute_eff_zoom(cam.zoom, user_zoom);
+        const double ov_uhh = ortho_c_base() * (ov_eff_zoom / 100.0);
         const double ov_ppu = height_ / (2.0 * std::max(1e-9, ov_uhh));
         const double ov_extent = std::max(static_cast<double>(chart.bbox_maxx - chart.bbox_minx),
                                           static_cast<double>(chart.bbox_maxy - chart.bbox_miny));
@@ -5297,15 +5365,20 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
             const double vis_h = static_cast<double>(height_) / ov_ppu;
             ov_need = vis_w * vis_h * chart.tile_density * 1.1;
         }
-        // 手动拉远到超出“默认视角”时，外面那一圈不逐砖画，全靠概览层铺底，
-        // 所以这时候概览层必须开（并且不透明），否则外面就是黑的。
-        const double ov_base_hh = (5.0 / 1.5) * (std::max(1.0, cam.zoom) / 100.0);
+        // 手动拉远到超出"默认视角"时，概览层只是**亚像素时的底盘**：
+        // 砖还看得见（≥1.2 px/格）时一律不铺 —— 概览图是按 bbox 烘焙的低分辨率位图，
+        // 放大到 4 px/texel 以上就是一团带 bloom 的模糊色块（实测 Singularity 0.1× 整屏糊成橙色发光团）。
+        // 远景逐砖/块级 LOD 现在都照画，不需要它来"顶缸"。
+        const double ov_base_hh = ortho_c_base() * (compute_eff_zoom(cam.zoom, 1.0) / 100.0);
         const bool ov_clamped = ov_uhh > ov_base_hh * 1.001;
         const bool ov_over_budget = ov_need > static_cast<double>(inst_cap_ - 6144);
+        const bool ov_subpixel = ov_ppu <= 1.2;   // 砖已经小于约 1.2 px
+        // chart_fits：整谱本来就在一屏内，概览是"垫底装饰"，保持旧行为（零像素差基线依赖它）。
+        // 手动拉远 / 砖超预算：只有到亚像素才铺概览，否则逐砖或块级 LOD 自己画得清楚。
         overview_wanted_ = (!chart.tiles.empty() &&
-                            (ov_clamped || (ov_ppu <= 1.2 && (chart_fits || ov_over_budget))));
+                            (chart_fits || (ov_subpixel && (ov_over_budget || ov_clamped))));
         ov_clamped_ = ov_clamped;
-        ov_full_alpha_ = chart_fits || ov_clamped;
+        ov_full_alpha_ = chart_fits || (ov_clamped && ov_ppu <= 0.35);
         {
             static int ov_last = -1;
             const int st = overview_wanted_ ? 1 : 0;
@@ -5405,7 +5478,7 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     const double t_clears = prof ? prof_now_ms() : 0.0;
     (void)t_c1; (void)t_c2; (void)t_clears;
 
-    double eff_zoom = std::max(1.0, cam.zoom) / std::max(0.02, user_zoom);
+    double eff_zoom = compute_eff_zoom(cam.zoom, user_zoom);
     // SRC: scrCamera.cs:421 `orthographicSize = size * userSizeMultiplier * zoomSize`，
     // 其中 size 基值 5（scrCamera.cs:102 tosize=5f），ffxCameraPlus.cs:281 `targetZoom = zoom/100`。
     // 即原版半高 = 5 × (zoom/100)；此前这里的 5/1.5 是用来迁就 720p 对比的凑数，已用环境变量做 A/B。
@@ -5415,16 +5488,10 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     //   逐步夹角差 0.00°、最优统一尺度拟合 s=1.5000 —— 即「我方 1 单位 = 1 砖 = 原版 2/3 单位」。
     //   所以投影要按 1/1.5 折算，否则整场（砖尺寸+砖间距+相机位移量）一起小 1.5 倍。
     //   注：ov_uhh 里的 (5.0/1.5) 早就是这个折算，只是主管线当年漏了。
-    static const double kTileWorld = 1.5;   // ADOFAI tileSize
-    static const double kOrthoC = [] {
-        const char* s = EngineConfig::get().raw("HYPERORBIT_ORTHO");
-        if (s && *s && *s != '0') {
-            if (*s == '5') return 5.0;      // 源码直读
-            return std::atof(s);
-        }
-        return 5.0 / kTileWorld;   // 2026-12-12 6.232：原版 ortho 基值 5（6.156 直读实证）
-                                   //   但原版 1 砖 = 1.5 世界单位，我方 1 砖 = 1 单位，故除以 1.5
-    }();
+    // 2026-12-12 6.232：原版 ortho 基值 5（6.156 直读实证），但原版 1 砖 = 1.5 世界单位，
+    //   我方 1 砖 = 1 单位，故除 1.5。口径搬进 camera.h 的 ortho_c_base()，相机取景（整谱俯视）
+    //   必须用同一个值，否则 fit 算出来的 user_zoom 与投影对不上。
+    const double kOrthoC = ortho_c_base();
     double units_half_h = kOrthoC * (eff_zoom / 100.0);
     double aspect = static_cast<double>(width_) / static_cast<double>(std::max(1, height_));
     double units_half_w = units_half_h * aspect;
@@ -7085,8 +7152,116 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
                 tile_budget = (inst_cap_ > 6144) ? (inst_cap_ - 6144) : inst_cap_;
             }
             const bool saturated = est > tile_budget && !tiles_off;
-            if (tiles_off) {
-                // 拉远时整屏只画概览层：不建实例（弹字/判定/行星等照常走后面那段）
+            if (EngineConfig::get().raw("HYPERORBIT_LODDBG") && frame_idx < 6)
+                std::fprintf(stderr, "[LODdbg] tiles_off=%d est=%zu budget=%zu ppu=%.3f ov_clamped=%d ov_on=%d\n",
+                             tiles_off ? 1 : 0, est, tile_budget, px_per_unit, ov_clamped_ ? 1 : 0, overview_on ? 1 : 0);
+            // ---------- 远景 LOD（块级合并）----------
+            // 拉远超过默认视角、逐砖又超预算时，原来整屏只画概览位图（EX4096 就是一块灰板，
+            // 折线走向全丢）。改成按块合并：一个块（256 砖）画一根"代表砖"，
+            // 颜色 = 块内砖均色、方向 = 相邻块中心的连线、长度 = 块 bbox，
+            // 仍然走砖管线（同一套 VS/PS/光照/贴图），所以密集谱能看出原来的折线走向。
+            // 块数还超预算时退一级到超块（4096 砖），保证全谱均匀覆盖而不是只铺镜头附近。
+            // 只在 tiles_off（超出默认视角）时启用：1.0 视角永远走原逐砖路径，像素零变化。
+            // 触发条件：超出默认视角（tiles_off）并且"逐砖不划算"——要么候选数顶到预算，
+            // 要么砖已经小到亚像素（<0.35px/格，此时每块 256 砖占不到 7px²，
+            // 逐砖只能糊成一片，块级合并看不出区别，却省掉几十万实例）。
+            const bool lod_wanted = !EngineConfig::get().raw("HYPERORBIT_LOD_OFF") &&
+                                    tiles_off && (est > tile_budget || px_per_unit < 0.35);
+            if (lod_wanted) {
+                ensure_block_avgs(chart);
+                path_order_ok = false;
+                double lod_area = 0.0;
+                float lod_maxext = 0.0f;
+                auto blk_c = [&](size_t b, float& x, float& y) {
+                    const Chart::TileBlock& t = chart.tile_blocks[b];
+                    x = 0.5f * static_cast<float>(t.minx + t.maxx);
+                    y = 0.5f * static_cast<float>(t.miny + t.maxy);
+                };
+                auto emit_lod = [&](const Chart::TileBlock& bb, uint32_t col, float dx, float dy) {
+                    if (budget_blocked) return;
+                    if (instances_.size() >= tile_budget) { budget_blocked = true; return; }
+                    // 一个块 = 一块"填满自己 bbox 的纯色板"：
+                    //   quad 的 half_ext 就是对 block bbox（PS 不裁切，但光栅化只画 quad 内部），
+                    //   sc 取到"砖体在两个轴上都盖住 quad"的程度，多出来的部分自然被 quad 边界切掉，
+                    //   于是每块砖 = 精确的 bbox 矩形、颜色 = 块内砖均色 ⇒ 块与块严丝合缝拼成整谱。
+                    // （PS: L = 0.505*sc、w = 0.2754*sc，所以要 max(hw/0.505, hh/0.2754)。）
+                    const float hw = std::max(0.55f, 0.5f * static_cast<float>(bb.maxx - bb.minx) + 0.10f);
+                    const float hh = std::max(0.55f, 0.5f * static_cast<float>(bb.maxy - bb.miny) + 0.10f);
+                    const float ang = (std::fabs(dx) + std::fabs(dy) > 1e-6f) ? std::atan2(dy, dx) : 0.0f;
+                    InstanceData in{};
+                    in.x = 0.5f * static_cast<float>(bb.minx + bb.maxx);
+                    in.y = 0.5f * static_cast<float>(bb.miny + bb.maxy);
+                    // 两条臂反向（d1 = ang、d2 = ang+π）⇒ PS 走"直行砖"分支，砖体是 ±L × ±w 的矩形，
+                    // 两个方向都盖满 quad，多出来的被 quad 边界切掉。
+                    in.rot_rad = ang + 3.14159265f;
+                    in.half_w = hw;
+                    in.half_h = hh;
+                    // Standard（style 0）+ 未踩位：砖面 = 轨道色 × 大理石贴图（与原版砖面同一套材质）。
+                    // 块级合并把每块砖的"端面暗带 + 砖缝"平均没了，实测比逐砖略亮：
+                    // 1920×1080 EX4096 t=53 带区 mean 142.7（LOD）vs 127.4（逐砖）≈ ×0.89，
+                    // 这里乘回去，拉远后的整体明度与原画面一致。
+                    in.shape_type = -32.0f;
+                    in.corner_r = std::max(hw / 0.5050f, hh / 0.2754f);
+                    in.in_rot_rad = ang;
+                    const float kLodSeam = 0.89f;
+                    in.r = (((col >> 16) & 255u) / 255.0f) * kLodSeam;
+                    in.g = (((col >> 8) & 255u) / 255.0f) * kLodSeam;
+                    in.b = ((col & 255u) / 255.0f) * kLodSeam;
+                    in.a = 1.0f;
+                    in.br = in.bg = in.bb = in.ba = 0.0f;
+                    instances_.push_back(in);
+                    ++dbg_tiles_;
+                    lod_area += 4.0 * static_cast<double>(hw) * static_cast<double>(hh);
+                    lod_maxext = std::max(lod_maxext, std::max(hw, hh));
+                };
+                const size_t nb_vis = cands.size();
+                const bool lvl2 = nb_vis > tile_budget;
+                size_t lod_drop = 0;
+                if (!lvl2) {
+                    for (size_t i = nb_vis; i-- > 0;) {
+                        const size_t b = cands[i].lo >> Chart::TILE_BLOCK_SHIFT;
+                        if (b >= chart.tile_blocks.size() || !blk_cnt_[b]) continue;
+                        float cx, cy, px, py, nx, ny;
+                        blk_c(b, cx, cy);
+                        if (b > 0) blk_c(b - 1, px, py); else { px = cx; py = cy; }
+                        if (b + 1 < chart.tile_blocks.size()) blk_c(b + 1, nx, ny); else { nx = cx; ny = cy; }
+                        emit_lod(chart.tile_blocks[b], blk_avg_[b], nx - px, ny - py);
+                        if (budget_blocked) { lod_drop += i; break; }
+                    }
+                } else {
+                    for (size_t i = view_b2.size(); i-- > 0;) {
+                        const size_t b2 = view_b2[i];
+                        if (b2 >= chart.tile_blocks2.size() || !blk2_cnt_[b2]) continue;
+                        auto c2 = [&](size_t k, float& x, float& y) {
+                            const Chart::TileBlock& t = chart.tile_blocks2[k];
+                            x = 0.5f * static_cast<float>(t.minx + t.maxx);
+                            y = 0.5f * static_cast<float>(t.miny + t.maxy);
+                        };
+                        float cx, cy, px, py, nx, ny;
+                        c2(b2, cx, cy);
+                        if (b2 > 0) c2(b2 - 1, px, py); else { px = cx; py = cy; }
+                        if (b2 + 1 < chart.tile_blocks2.size()) c2(b2 + 1, nx, ny); else { nx = cx; ny = cy; }
+                        emit_lod(chart.tile_blocks2[b2], blk2_avg_[b2], nx - px, ny - py);
+                        if (budget_blocked) { lod_drop += i; break; }
+                    }
+                }
+                if (prof && lod_drop) {
+                    std::fprintf(stderr, "[LOD] 块级预算顶到上限，剩余 %zu 个%s块未画（inst=%zu）\n",
+                                 lod_drop, lvl2 ? "超" : "", instances_.size());
+                }
+                if (EngineConfig::get().raw("HYPERORBIT_LODDBG")) {
+                    std::fprintf(stderr, "[LOD] 本帧 quad=%zu 总面积=%.0f 最大半径=%.1f (屏幕面积=%.0f)\n",
+                                 instances_.size() - tile_base, lod_area, lod_maxext,
+                                 static_cast<double>(width_ * height_));
+                }
+            } else if (tiles_off) {
+                // 拉远了但砖不多（小谱 / 整谱一屏）：照常逐砖画，概览位图只当底盘。
+                // 旧行为是这里直接不画砖、整屏交给概览层，稀疏谱那条线几乎看不见。
+                path_order_ok = false;
+                for (size_t k = N; k-- > 0;) {
+                    emit_tile(k);
+                    if (budget_blocked) break;
+                }
             } else if (saturated) {
                 // 上限硬顶时（超过 MAX_INSTANCES_HARD）按“块中心离镜头多远”由近及远铺。
                 // 排序键 d2 是非负 float，IEEE 位模式对非负数与数值同序，所以两趟 16 位计数排序
@@ -8829,7 +9004,7 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
 
             char l5b[96];
             std::snprintf(l5b, sizeof(l5b), "Cam:%s(F) VSync:%s(V) Hits:%s(H) HUD:F3",
-                          hud.cam_free ? "Free" : (hud.cam_locked ? "Lock" : "Smooth"),
+                          hud.cam_fit ? "Fit(Z)" : (hud.cam_free ? "Free" : (hud.cam_locked ? "Lock" : "Smooth")),
                           hud.vsync ? "ON" : "OFF",
                           hud.hitsound ? "ON" : "OFF");
             char l5c[96];
@@ -8861,6 +9036,20 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
             draw_text(18.0f, 154.0f, l5c, 8.0f, 11.0f, 9.5f, 0.55f, 0.80f, 1.00f, 0.88f);
             draw_text(18.0f, 172.0f, l5b, 8.0f, 11.0f, 9.5f, 0.65f, 0.70f, 0.78f, 0.85f);
             draw_text(18.0f, 188.0f, l6, 8.0f, 11.0f, 9.5f, 0.65f, 0.78f, 0.95f, 0.85f);
+            // 用户缩放读数（滚轮 / ↑↓ / HYPERORBIT_ZOOM 的生效值）。1e-4 ~ 1e4 全段都要读得出，
+            // 所以按量级换格式；整谱俯视（Z）开着时标 FIT。
+            {
+                char l_zoom[64];
+                const char* fit_tag = hud.cam_fit ? "  FIT(Z)" : "";
+                if (user_zoom >= 1.0) {
+                    std::snprintf(l_zoom, sizeof(l_zoom), "Zoom | %.2fx%s", user_zoom, fit_tag);
+                } else if (user_zoom >= 0.01) {
+                    std::snprintf(l_zoom, sizeof(l_zoom), "Zoom | %.3fx%s", user_zoom, fit_tag);
+                } else {
+                    std::snprintf(l_zoom, sizeof(l_zoom), "Zoom | %.5fx%s", user_zoom, fit_tag);
+                }
+                draw_text(18.0f, 224.0f, l_zoom, 8.0f, 11.0f, 9.5f, 0.65f, 0.78f, 0.95f, 0.85f);
+            }
             // 轨道动画（F7）状态单独占一行：它改变的是画面本身，不该混在上面的灰字里。
             // 关掉时用琥珀色，一眼能看出"现在看到的不是动画本来的样子"。
             {

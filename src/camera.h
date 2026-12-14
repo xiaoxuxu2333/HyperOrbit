@@ -1,6 +1,48 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
 #include "chart.h"
+#include "config.h"
+
+// 用户缩放（滚轮 / ↑↓ / HYPERORBIT_ZOOM）的数值护栏。
+// 这不是"一次最多拉多远"的功能上限，只防 float 有效位与退化矩阵：
+//   1e-4 → eff_zoom≈1e6、屏幕半高≈3.3e4 世界单位，EX4096 这种百万砖级的谱一屏放得下还有余量；
+//   1e4  → eff_zoom≈1e-2、半高≈3.3e-4 单位，已经到 float 抖动的边界（世界坐标 1e3 量级时 eps≈1e-4）。
+// 再往两边推只会跨进双精度/退化区（砖边闪、z-fighting），不会多看见任何内容。
+constexpr double kUserZoomMin = 1e-4;
+constexpr double kUserZoomMax = 1e4;
+
+// 投影半高基值（世界单位 @ eff_zoom=100）：
+// 原版 scrCamera.cs:102 size=5、ADOBase tileSize=1.5，我方 1 单位 = 1 砖，所以是 5/1.5。
+// HYPERORBIT_ORTHO 可覆盖：5 = 源码直读，其它数值 = 直接取。渲染与相机取景必须同一个值。
+inline double ortho_c_base() {
+    static const double v = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_ORTHO");
+        if (s && *s && *s != '0') {
+            if (*s == '5') return 5.0;
+            return std::atof(s);
+        }
+        return 5.0 / 1.5;
+    }();
+    return v;
+}
+
+// 相机缩放 × 用户缩放的唯一口径。
+// 以前 renderer.cpp 两处（主投影 / Overview）+ main.cpp 自由视角拖动换算各写了一遍
+// max(1.0, cam.zoom) / max(0.02, user_zoom)，等于把用户缩放封在 50× 拉远、1× 拉近。
+// 现在统一走这里：cam.zoom 只做"防 0 / 防负"的数值护栏（谱面 zoom 恒 >1，实际不触发），
+// 用户缩放按 kUserZoomMin/Max 夹。
+inline double compute_eff_zoom(double cam_zoom, double user_zoom) {
+    const double cz = (std::isfinite(cam_zoom) && cam_zoom > 1e-3) ? cam_zoom : 1e-3;
+    double uz = (std::isfinite(user_zoom) && user_zoom > 0.0) ? user_zoom : 1.0;
+    uz = std::clamp(uz, kUserZoomMin, kUserZoomMax);
+    const double e = cz / uz;
+    if (!std::isfinite(e) || e <= 0.0) return 1.0;
+    return std::clamp(e, 1e-3, 1e8);
+}
 
 struct CameraState {
     double world_x = 0.0;
@@ -18,8 +60,13 @@ public:
 
     CameraState state() const { return current_; }
     void adjust_user_zoom(double factor);
-    void reset_user_zoom() { user_zoom_ = 1.0; }
+    void reset_user_zoom() { user_zoom_ = 1.0; fit_all_ = false; }
     double user_zoom() const { return user_zoom_; }
+    // 整谱俯视（Z）：构图切到谱面 bbox 中心 + 按当前窗口宽高比反解 user_zoom；
+    // 再按一次回 1.0 并恢复跟随。aspect 由主循环每帧喂（snap/smoke/render 三条路径都要喂）。
+    void toggle_fit_all();
+    bool fit_all() const { return fit_all_; }
+    void set_aspect(double a) { aspect_ = (std::isfinite(a) && a > 0.0) ? a : (16.0 / 9.0); }
     void toggle_locked_follow() { locked_follow_ = !locked_follow_; }
     bool locked_follow() const { return locked_follow_; }
 
@@ -63,6 +110,11 @@ private:
     double user_zoom_ = 1.0;
     bool locked_follow_ = false;
     bool free_cam_ = false;
+    // 整谱俯视：只要开着，update() 就不接受谱面运镜，每帧按 bbox + 宽高比重新取景
+    bool fit_all_ = false;
+    bool fit_logged_ = false;
+    double aspect_ = 16.0 / 9.0;
+    void apply_fit(const Chart& chart);
     double base_zoom_ = 100.0;
     double base_bpm_ = 100.0;
 

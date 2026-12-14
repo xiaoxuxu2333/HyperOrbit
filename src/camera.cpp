@@ -12,6 +12,8 @@ constexpr double PI = 3.14159265358979323846;
 
 void CameraController::init(const Chart& chart) {
     user_zoom_ = 1.0;
+    fit_all_ = false;
+    fit_logged_ = false;
     reset(chart);
 }
 
@@ -50,7 +52,50 @@ void CameraController::reset(const Chart& chart) {
 }
 
 void CameraController::adjust_user_zoom(double factor) {
-    user_zoom_ = std::clamp(user_zoom_ * factor, 0.02, 20.0);
+    if (!std::isfinite(factor) || factor <= 0.0) return;
+    double z = user_zoom_ * factor;
+    if (!std::isfinite(z) || z <= 0.0) z = 1.0;
+    // 双向放开到数值护栏（1e-4 ~ 1e4），不再有 0.02/20 的功能上限
+    user_zoom_ = std::clamp(z, kUserZoomMin, kUserZoomMax);
+    // 手动滚轮 / ↑↓ / HYPERORBIT_ZOOM 接管构图，退出整谱俯视
+    fit_all_ = false;
+}
+
+void CameraController::toggle_fit_all() {
+    fit_all_ = !fit_all_;
+    fit_logged_ = false;
+    if (fit_all_) {
+        user_zoom_ = 1.0;   // 由 apply_fit 按 bbox 反解
+    } else {
+        // 退出俯视：和自由视角同口径，下一帧从 0 重放相机事件回到谱面运镜
+        last_t_ns_ = -1;
+    }
+}
+
+void CameraController::apply_fit(const Chart& chart) {
+    const double minx = static_cast<double>(chart.bbox_minx);
+    const double maxx = static_cast<double>(chart.bbox_maxx);
+    const double miny = static_cast<double>(chart.bbox_miny);
+    const double maxy = static_cast<double>(chart.bbox_maxy);
+    double half_w = 0.5 * (maxx - minx);
+    double half_h = 0.5 * (maxy - miny);
+    if (!(half_w > 0.0)) half_w = 1.0;
+    if (!(half_h > 0.0)) half_h = 1.0;
+    constexpr double kMargin = 1.08;   // 四周留 8%，砖边（含发光外扩）不被切
+    const double asp = (std::isfinite(aspect_) && aspect_ > 0.05) ? aspect_ : (16.0 / 9.0);
+    // 视口半高（世界单位）= ortho * eff/100；要同时装下 bbox 的高、以及宽（宽按 aspect 折算成半高）
+    const double need_half_h = std::max(half_h, half_w / asp) * kMargin;
+    const double eff_needed = std::max(1e-6, 100.0 * need_half_h / std::max(1e-6, ortho_c_base()));
+    current_.world_x = 0.5 * (minx + maxx);
+    current_.world_y = 0.5 * (miny + maxy);
+    current_.rot_deg = 0.0;
+    current_.zoom = base_zoom_;
+    user_zoom_ = std::clamp(base_zoom_ / eff_needed, kUserZoomMin, kUserZoomMax);
+    if (!fit_logged_) {
+        fit_logged_ = true;
+        std::fprintf(stderr, "[Fit] bbox x[%.2f,%.2f] y[%.2f,%.2f] aspect=%.4f -> eff=%.1f user_zoom=%.6g (half_h=%.1f)\n",
+                     minx, maxx, miny, maxy, asp, base_zoom_ / user_zoom_, user_zoom_, need_half_h);
+    }
 }
 
 void CameraController::toggle_free_cam() {
@@ -76,6 +121,11 @@ void CameraController::free_rotate(double ddeg) {
 }
 
 void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, double player_x, double player_y, double cur_bpm, int cur_tile) {
+    if (fit_all_) {   // 整谱俯视：构图完全由 bbox + 窗口宽高比决定，不接受谱面运镜
+        apply_fit(chart);
+        last_t_ns_ = t_ns;
+        return;
+    }
     if (free_cam_) {  // 自由视角下不接受谱面运镜，位置完全由用户控制
         last_t_ns_ = t_ns;
         return;
