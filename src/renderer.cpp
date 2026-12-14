@@ -4801,6 +4801,31 @@ void D3D12Renderer::ensure_block_avgs(const Chart& chart) {
         if (!n) continue;
         blk_avg_[b] = ((sr[b] / n) << 16) | (((sg[b] / n) & 255u) << 8) | ((sb[b] / n) & 255u);
     }
+    // 中块：16 个块（= 4096 砖）合一个 quad —— 块数超预算时不再一步跳到超块（4096 块 = 104.9 万砖，
+    // 大谱全谱只有几十个，退到那一级等于把整谱压成几个色块）。这里同样只累加已完成的那一趟。
+    const size_t per16 = 16;
+    const size_t nb16 = (nb + per16 - 1) / per16;
+    blk16_cnt_.assign(nb16, 0);
+    blk16_avg_.assign(nb16, 0u);
+    blk16_box_.assign(nb16, Chart::TileBlock{0.0f, 0.0f, 0.0f, 0.0f});
+    for (size_t m = 0; m < nb16; ++m) {
+        uint64_t cr = 0, cg = 0, cb = 0, cn = 0;
+        const size_t e = std::min(nb, (m + 1) * per16);
+        float mnx = 1e30f, mny = 1e30f, mxx = -1e30f, mxy = -1e30f;
+        for (size_t b = m * per16; b < e; ++b) {
+            const uint64_t n = blk_cnt_[b];
+            if (!n) continue;
+            cr += sr[b]; cg += sg[b]; cb += sb[b]; cn += n;
+            if (b >= chart.tile_blocks.size()) continue;
+            const Chart::TileBlock& bb = chart.tile_blocks[b];
+            mnx = std::min(mnx, bb.minx); mny = std::min(mny, bb.miny);
+            mxx = std::max(mxx, bb.maxx); mxy = std::max(mxy, bb.maxy);
+        }
+        if (!cn) continue;
+        blk16_cnt_[m] = static_cast<uint32_t>(cn);
+        blk16_avg_[m] = static_cast<uint32_t>(((cr / cn) << 16) | (((cg / cn) & 255u) << 8) | ((cb / cn) & 255u));
+        blk16_box_[m] = Chart::TileBlock{mnx, mny, mxx, mxy};
+    }
     // 超块：16 个块的累加量直接相加（同一趟已完成，无需再扫砖）
     blk2_cnt_.assign(nb2, 0);
     blk2_avg_.assign(nb2, 0u);
@@ -7215,9 +7240,34 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
                     lod_maxext = std::max(lod_maxext, std::max(hw, hh));
                 };
                 const size_t nb_vis = cands.size();
-                const bool lvl2 = nb_vis > tile_budget;
+                // 两档：0 = 块(256 砖) / 1 = 中块(16 块 = 4096 砖)。
+                // 中块是从 cands 里按 `lo >> (TILE_BLOCK_SHIFT+4)` 合并出来的，和块档共用同一份视口剔除与
+                // Fade 时间窗 —— 所以它只画"当前真的有 alpha"的区段。
+                // （原来块数超预算时退到 chart.tile_blocks2 那一支：那份索引本身就是 4096 砖，
+                //   粒度跟中块相同，却按视口的 4096 砖大块整块发射、不看 Fade 窗 ⇒ 会把整块里
+                //   此刻已经不显示（alpha=0）的砖也按块均色满不透明地铺出来。这里直接去掉那一支。）
+                size_t nb_mid = 0;
+                {
+                    size_t last = size_t(-1);
+                    for (const auto& c : cands) {
+                        const size_t m = (c.lo >> Chart::TILE_BLOCK_SHIFT) >> 4;
+                        if (m != last) { ++nb_mid; last = m; }
+                    }
+                }
+                int lvl = 0;
+                // 什么时候用中块：① 块数顶到实例预算（否则会一路丢砖）；② 块 quad 数超过 20 万
+                // （每实例 64B，20 万实例 ≈ 12.8MB/帧过 PCIe，60fps 就是 768MB/s，明显不划算；
+                //   到这个量级块 quad 本身已经 1~2px，合并成 4~8px 的中块在观感上几乎无差）。
+                // 没有触发就永远走块档 —— 块档 bbox 贴得最紧、形状最准（实测 Singularity 整谱：
+                // 块档 51M 面积、中块档 322M 面积，中块会把密集圈糊成实心方块，所以不能默认合并）。
+                const size_t kLodMidQuadHint = 200000;
+                if ((nb_vis > tile_budget || nb_vis > kLodMidQuadHint) && nb_mid <= tile_budget) lvl = 1;
+                if (const char* lv = EngineConfig::get().raw("HYPERORBIT_LOD_LVL")) {
+                    const int f = std::atoi(lv);
+                    if (f >= 0 && f <= 1) lvl = f;
+                }
                 size_t lod_drop = 0;
-                if (!lvl2) {
+                if (lvl == 0) {
                     for (size_t i = nb_vis; i-- > 0;) {
                         const size_t b = cands[i].lo >> Chart::TILE_BLOCK_SHIFT;
                         if (b >= chart.tile_blocks.size() || !blk_cnt_[b]) continue;
@@ -7228,30 +7278,34 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
                         emit_lod(chart.tile_blocks[b], blk_avg_[b], nx - px, ny - py);
                         if (budget_blocked) { lod_drop += i; break; }
                     }
-                } else {
-                    for (size_t i = view_b2.size(); i-- > 0;) {
-                        const size_t b2 = view_b2[i];
-                        if (b2 >= chart.tile_blocks2.size() || !blk2_cnt_[b2]) continue;
-                        auto c2 = [&](size_t k, float& x, float& y) {
-                            const Chart::TileBlock& t = chart.tile_blocks2[k];
-                            x = 0.5f * static_cast<float>(t.minx + t.maxx);
-                            y = 0.5f * static_cast<float>(t.miny + t.maxy);
-                        };
+                } else {   // lvl == 1：中块（16 块 = 4096 砖）
+                    auto mid_c = [&](size_t m, float& x, float& y) {
+                        const Chart::TileBlock& t = blk16_box_[m];
+                        x = 0.5f * static_cast<float>(t.minx + t.maxx);
+                        y = 0.5f * static_cast<float>(t.miny + t.maxy);
+                    };
+                    size_t last_mid = size_t(-1);
+                    for (size_t i = nb_vis; i-- > 0;) {
+                        const size_t m = (cands[i].lo >> Chart::TILE_BLOCK_SHIFT) >> 4;
+                        if (m == last_mid) continue;
+                        last_mid = m;
+                        if (m >= blk16_box_.size() || !blk16_cnt_[m]) continue;
                         float cx, cy, px, py, nx, ny;
-                        c2(b2, cx, cy);
-                        if (b2 > 0) c2(b2 - 1, px, py); else { px = cx; py = cy; }
-                        if (b2 + 1 < chart.tile_blocks2.size()) c2(b2 + 1, nx, ny); else { nx = cx; ny = cy; }
-                        emit_lod(chart.tile_blocks2[b2], blk2_avg_[b2], nx - px, ny - py);
+                        mid_c(m, cx, cy);
+                        if (m > 0) mid_c(m - 1, px, py); else { px = cx; py = cy; }
+                        if (m + 1 < blk16_box_.size()) mid_c(m + 1, nx, ny); else { nx = cx; ny = cy; }
+                        emit_lod(blk16_box_[m], blk16_avg_[m], nx - px, ny - py);
                         if (budget_blocked) { lod_drop += i; break; }
                     }
                 }
                 if (prof && lod_drop) {
                     std::fprintf(stderr, "[LOD] 块级预算顶到上限，剩余 %zu 个%s块未画（inst=%zu）\n",
-                                 lod_drop, lvl2 ? "超" : "", instances_.size());
+                                 lod_drop, lvl == 1 ? "中" : "", instances_.size());
                 }
                 if (EngineConfig::get().raw("HYPERORBIT_LODDBG")) {
-                    std::fprintf(stderr, "[LOD] 本帧 quad=%zu 总面积=%.0f 最大半径=%.1f (屏幕面积=%.0f)\n",
-                                 instances_.size() - tile_base, lod_area, lod_maxext,
+                    std::fprintf(stderr, "[LOD] 本帧 quad=%zu 档=%s 可见块=%zu 中块=%zu 总面积=%.0f 最大半径=%.1f (屏幕面积=%.0f)\n",
+                                 instances_.size() - tile_base, lvl == 0 ? "0-块" : "1-中块",
+                                 nb_vis, nb_mid, lod_area, lod_maxext,
                                  static_cast<double>(width_ * height_));
                 }
             } else if (tiles_off) {

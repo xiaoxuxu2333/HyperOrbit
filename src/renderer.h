@@ -403,9 +403,11 @@ private:
     GpuTexture noise_tex_;   // Noise_TV_3 的噪点贴图（NOISE_SRV_SLOT）
     bool builtin_sprites_loaded_ = false;
     std::vector<BuiltinSpriteDraw> world_sprites_;    std::vector<BuiltinSpriteDraw> overlay_sprites_;   // 行星本体：画在拖尾之上
-    // 远景 LOD（块级合并）：每个块/超块的砖均色与砖数，按谱面缓存一次（见 ensure_block_avgs）
-    std::vector<uint32_t> blk_avg_, blk2_avg_;
-    std::vector<uint32_t> blk_cnt_, blk2_cnt_;
+    // 远景 LOD（块级合并）：每个块/中块/超块的砖均色与砖数，按谱面缓存一次（见 ensure_block_avgs）
+    //   块 = 256 砖、中块 = 16 块 = 4096 砖、超块 = 4096 块 = 1,048,576 砖
+    std::vector<uint32_t> blk_avg_, blk2_avg_, blk16_avg_;
+    std::vector<uint32_t> blk_cnt_, blk2_cnt_, blk16_cnt_;
+    std::vector<Chart::TileBlock> blk16_box_;   // 中块包围盒（16 个 block bbox 求并）
     const Chart* blk_avg_chart_ = nullptr;
     size_t blk_avg_n_ = 0;
     // 弹字构建的中间结果（复用容量）：阶段 1 串行解析纹理，阶段 2 并行算几何。
