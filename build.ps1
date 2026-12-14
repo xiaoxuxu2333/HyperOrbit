@@ -6,9 +6,9 @@
 #   .\build.ps1 -Jobs N    并行编译进程数，默认 物理核数-1
 #
 # 编译缓存（ccache 4.x）：
-#   目录   D:\HyperOrbit_Doubao\temp\ccache      （可用 HYPERORBIT_CCACHE_DIR 覆盖）
+#   目录   D:\HyperOrbit\temp\ccache      （可用 HYPERORBIT_CCACHE_DIR 覆盖）
 #   上限   5 GB（CCACHE_MAXSIZE，ccache 自行按 LRU 清理）
-#   查看   ccache -s        清空   Remove-Item -Force -Recurse D:\HyperOrbit_Doubao\temp\ccache
+#   查看   ccache -s        清空   Remove-Item -Force -Recurse D:\HyperOrbit\temp\ccache
 #   配置   CCACHE_DEPEND=1（depend 模式：命中时仍写出 -MMD 依赖文件；不启用 ignore-timestamps 等 sloppy 选项）
 param(
     [switch]$Fast,      # 逻辑迭代预设：-O2，无 LTO / 无 -static；产物 build\HyperOrbit_fast.exe，不覆盖 Release
@@ -51,7 +51,7 @@ $clang = Find-ClangPP
 
 # ccache：默认启用；-NoCache 直连 clang
 $ccache = if ($NoCache) { $null } else { Find-Ccache }
-$cacheDir = if ($env:HYPERORBIT_CCACHE_DIR) { $env:HYPERORBIT_CCACHE_DIR } else { 'D:\HyperOrbit_Doubao\temp\ccache' }
+$cacheDir = if ($env:HYPERORBIT_CCACHE_DIR) { $env:HYPERORBIT_CCACHE_DIR } else { 'D:\HyperOrbit\temp\ccache' }
 if ($ccache) {
     $env:CCACHE_DIR = $cacheDir
     $env:CCACHE_MAXSIZE = '5G'

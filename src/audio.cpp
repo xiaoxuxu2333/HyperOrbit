@@ -194,7 +194,7 @@ bool AudioEngine::decode_song_ffmpeg(const std::string& song_path) {
 void AudioEngine::load_or_synth_sfx() {
     if (!load_wav_pcm("assets\\hitsounds\\Kick.wav", hit_pcm_) &&
         !load_wav_pcm("..\\assets\\hitsounds\\Kick.wav", hit_pcm_) &&
-        !load_wav_pcm("D:\\HyperOrbit_Doubao\\assets\\hitsounds\\Kick.wav", hit_pcm_) &&
+        !load_wav_pcm("D:\\HyperOrbit\\assets\\hitsounds\\Kick.wav", hit_pcm_) &&
         !load_wav_pcm("D:\\A Dance of Python and C++\\sounds\\hit.wav", hit_pcm_) &&
         !load_wav_pcm("sounds\\hit.wav", hit_pcm_)) {
         synth_click(hit_pcm_, 1200.0, 0.06, 0.55f);
@@ -220,7 +220,7 @@ void AudioEngine::load_or_synth_sfx() {
         std::vector<float> pcm;
         if (load_wav_pcm("assets\\hitsounds\\" + name + ".wav", pcm) ||
             load_wav_pcm("..\\assets\\hitsounds\\" + name + ".wav", pcm) ||
-            load_wav_pcm("D:\\HyperOrbit_Doubao\\assets\\hitsounds\\" + name + ".wav", pcm)) {
+            load_wav_pcm("D:\\HyperOrbit\\assets\\hitsounds\\" + name + ".wav", pcm)) {
             hs_samples_[i] = std::move(pcm);
             ++loaded;
         }
@@ -236,7 +236,7 @@ void AudioEngine::load_or_synth_sfx() {
         const std::string name = kHoldSfxNames[i];
         if (!load_wav_pcm("assets\\hitsounds\\" + name + ".wav", hold_sfx_[i])) {
             if (!load_wav_pcm("..\\assets\\hitsounds\\" + name + ".wav", hold_sfx_[i])) {
-                load_wav_pcm("D:\\HyperOrbit_Doubao\\assets\\hitsounds\\" + name + ".wav", hold_sfx_[i]);
+                load_wav_pcm("D:\\HyperOrbit\\assets\\hitsounds\\" + name + ".wav", hold_sfx_[i]);
             }
         }
     }

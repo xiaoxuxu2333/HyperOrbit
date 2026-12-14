@@ -163,7 +163,7 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     // CameraFilterPack/TV_ARCADE（CRT 桶形+扫描线）：名字里带 ARCADE / Arcade 的都走这里，
     // 与 VHS（Real_VHS / Old_Movie / Vintage）区分。SRC: scrVfxPlus.cs:122 把 Filter.Arcade 绑到
     // CameraFilterPackLegacy_TV_ARCADE，SetFilterAdvanced 里是 CameraFilterPack_TV_ARCADE，
-    // 两者的 shader 公式相同（temp\ov\sh\arcade_1.asm）。
+    // 两者的 shader 公式相同（temp\evidence\shaders\arcade_1.asm）。
     if (has("ARCADE") || has("Arcade")) return FilterType::Arcade;
     if (has("PlanetMars")) return FilterType::PlanetMars;
     // CameraFilterPack_TV_Old_Movie_2（CameraFilterPack_TV_Old_Movie_2_1.asm）
@@ -813,7 +813,7 @@ struct RawHudTextEv {
 };
 
 // 原版 HitSound 枚举 → 索引（我们只用来区分"有没有换击打音"，音色按索引映射）
-// 原版 HitSound 枚举顺序（temp\adofai_src\HitSound.cs）
+// 原版 HitSound 枚举顺序（temp\evidence\adofai_src\HitSound.cs）
 inline int hit_sound_index(const std::string& s) {
     static const char* kNames[] = {
         "Hat", "Kick", "Shaker", "Sizzle", "Chuck", "ShakerLoud", "None", "Hammer",

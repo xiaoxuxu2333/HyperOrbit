@@ -519,7 +519,7 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
         std::wstring cands2[3] = {
             exe_dir + L"\\..\\assets\\textures\\cfp_tv_noise3.png",
             exe_dir + L"\\assets\\textures\\cfp_tv_noise3.png",
-            L"D:\\HyperOrbit_Doubao\\assets\\textures\\cfp_tv_noise3.png"
+            L"D:\\HyperOrbit\\assets\\textures\\cfp_tv_noise3.png"
         };
         for (const auto& c : cands2) {
             if (load_png_to_gpu(c, NOISE_SRV_SLOT, frame_idx, noise_tex_)) {

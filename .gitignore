@@ -2,7 +2,7 @@
 build/
 build/obj/
 build/pch/
-# ccache 缓存目录在仓库外（默认 D:\HyperOrbit_Doubao\temp\ccache，可用 HYPERORBIT_CCACHE_DIR 覆盖），不会进 git
+# ccache 缓存目录在仓库外（默认 D:\HyperOrbit\temp\ccache，可用 HYPERORBIT_CCACHE_DIR 覆盖），不会进 git
 *.exe
 *.obj
 *.pdb
@@ -12,12 +12,21 @@ build/pch/
 assets/
 
 # Other tools, datasets, and test charts
-tools/
+# tools/ 下只有小体积文本工具进 git（验收脚本 / 分析脚本 / OrbitProbe 源码），
+# 构建产物（*.dll/exe）、ADOF AI-T5 与 wav2adofai 的源码工程按旧例整目录忽略。
+tools/*
+!tools/*.ps1
+!tools/analysis/
+!tools/orbitprobe/
+tools/orbitprobe/*.dll
+tools/orbitprobe/*.exe
 charts/
 build_adofai_t5_gui.ps1
 build_wav2adofai.ps1
 
 # Runtime caches, renders & temporary files
+# temp/ = 唯一的临时根（对拍基线、取证证据、一次性产物都在这里，不进 git）
+temp/
 *.horb
 *.ppm
 *.raw

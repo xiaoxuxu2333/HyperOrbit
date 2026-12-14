@@ -1,0 +1,10 @@
+{
+  "Id": "OrbitProbe",
+  "DisplayName": "Orbit Probe (HyperOrbit 取证)",
+  "Author": "HyperOrbit",
+  "Version": "0.1.0",
+  "Requirements": [],
+  "AssemblyName": "OrbitProbe.dll",
+  "EntryMethod": "Startup.Load"
+}
+

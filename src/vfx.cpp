@@ -440,7 +440,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             continue;
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::Arcade)) {
-            // CameraFilterPack_TV_ARCADE（EXACT：temp\ov\sh\arcade_1.asm）
+            // CameraFilterPack_TV_ARCADE（EXACT：temp\evidence\shaders\arcade_1.asm）
             // 参数只有 _Distortion（= filter_Fade 或 SetFilter 的 intensity，都是 %），/100 后 clamp。
             // shader 里 mad_sat 与最终 lerp 都按 [0,1] 处理，所以 100 与 1.0 等价。
             // 6.171：legacy（SetFilter "Arcade" → CameraFilterPackLegacy_TV_ARCADE）与 advanced
@@ -527,7 +527,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             }
             continue;
         }
-        // WideScreen（CameraFilterPack/TV_WideScreenHV，反汇编 temp\ov\sh\hv_1.asm）
+        // WideScreen（CameraFilterPack/TV_WideScreenHV，反汇编 temp\evidence\shaders\hv_1.asm）
         //   证据一：scrVfxPlus.cs:116-156 的 filterToComp 里**没有** WideScreenHV 的注册，
         //           ffxSetFilterPlus.SetFilter 在 `if (!filterToComp.ContainsKey(f)) return;` 处直接返回，
         //           谱面里的 intensity 根本写不进组件 ⇒ Size 永远是预制体默认值，只有 enabled 生效。
@@ -1146,7 +1146,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         // 6.168：只对"超大尺度"的 tiled 层放行 0 轴。88.5 s 的整屏灰罩家族 scale 形如
         //   [4000,0] … [160000,0]（非零轴 ≥ 4000），而 84.5 s 被带坏的是 fog_tileable 之类小尺度 tile 层
         //   （实测 SKIPIMG=2rekam_fog_tileable_1 使 84.5 从 26.1 掉回 19.6）。
-        // 6.170：默认改成**关**。IL 证据（temp\adofai_src\scrDecoration.cs:298 SetScale）：
+        // 6.170：默认改成**关**。IL 证据（temp\evidence\adofai_src\scrDecoration.cs:298 SetScale）：
         //   pivotTrans.localScale = scale * camScaleMultiplier * (stickToFloor ? parentFloor.scale : 1)
         //   camScaleMultiplier（同文件 :204）= cam.orthographicSize*0.2/(camZoom/100) * trueScaleMultiplier，
         //   两个分量都有限且非零 → scale 里那个字面 0 原封不动进 localScale，SpriteRenderer 变成一个

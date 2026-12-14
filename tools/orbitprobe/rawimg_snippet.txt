@@ -1,0 +1,17 @@
+        // RawImage：原版背景/视频往往挂在 Canvas 的 RawImage 上，Texture 可能是 RT
+        UnityEngine.UI.RawImage[] raws = Resources.FindObjectsOfTypeAll<UnityEngine.UI.RawImage>();
+        for (int i = 0; i < raws.Length; i++)
+        {
+            UnityEngine.UI.RawImage ri = raws[i];
+            if (ri == null || ri.gameObject == null) continue;
+            Color c = ri.color;
+            Vector2 sz = ri.rectTransform.rect.size;
+            if (sz.x * sz.y < 100f) continue;
+            sb.Append("RAW ").Append(ri.gameObject.name)
+              .Append(" parent=").Append(ri.transform.parent != null ? ri.transform.parent.name : "-")
+              .Append(" active=").Append(ri.gameObject.activeInHierarchy ? "1" : "0")
+              .Append(" tex=").Append(ri.texture != null ? ri.texture.name : "-")
+              .Append(" isRT=").Append(ri.texture is RenderTexture ? "1" : "0")
+              .Append(" color=").Append(F(c.r)).Append(',').Append(F(c.g)).Append(',').Append(F(c.b)).Append(',').Append(F(c.a))
+              .Append(" size=").Append(F(sz.x)).Append('x').Append(F(sz.y)).Append('\n');
+        }
