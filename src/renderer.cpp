@@ -8603,7 +8603,13 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
             // 阶段 A（并行）：只算 alpha / 缩放 / 字号，完全不碰纹理缓存。
             auto do_popup_calc = [&](unsigned wi, unsigned wn) {
                 const size_t k0 = nh * wi / wn, k1 = nh * (wi + 1) / wn;
-                const float sz_base = std::clamp(static_cast<float>(px_per_unit * 0.28), 14.0f, 22.0f);
+                // 弹字的屏幕像素尺寸**不跟随用户缩放**：ppu 正比于 user_zoom
+                // （eff_zoom = max(1,cam.zoom)/user_zoom ⇒ units_half_h ∝ eff_zoom ⇒ ppu ∝ user_zoom），
+                // 所以除掉 user_zoom 就回到"用户缩放 1.0 时这张谱自己的 ppu"，即原版相机在自然取景下的像素密度。
+                // 于是滚轮/↑↓/Z 只改变可见世界范围，弹字始终是同一档像素大小（14~22px 的老口径不变）；
+                // user_zoom == 1.0 时结果与改前逐位相同（零像素差基线靠这个）。
+                const float ppu_pop_natural = static_cast<float>(px_per_unit / (user_zoom > 1e-6 ? user_zoom : 1e-6));
+                const float sz_base = std::clamp(ppu_pop_natural * 0.28f, 14.0f, 22.0f);
                 for (size_t k = k0; k < k1; ++k) {
                     const size_t i = popup_hits_[nh - 1 - k];
                     PopupPre& pr = popup_pre_[k];
@@ -8668,6 +8674,8 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
                 BuiltinSpriteDraw* outp = world_sprites_.data() + base;
                 auto do_popup_chunk = [&](unsigned wi, unsigned wn) {
                     const size_t k0 = nh * wi / wn, k1 = nh * (wi + 1) / wn;
+                    // 与字号同口径：抬升量也按"用户缩放回到 1.0 的 ppu"算，免得拉远/拉近时弹字跳得忽高忽低。
+                    const float px_pop_natural = static_cast<float>(px_per_unit / (user_zoom > 1e-6 ? user_zoom : 1e-6));
                     for (size_t k = k0; k < k1; ++k) {
                         BuiltinSpriteDraw& d = outp[k];
                         const PopupPre& pr = popup_pre_[k];
@@ -8681,7 +8689,7 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
                         const double ndc_y = (-wx * pcam_sin + wy * pcam_cos) / units_half_h;
                         const float pop_scale = (u < 0.14) ? (0.75f + 0.35f * static_cast<float>(u / 0.14))
                                                            : ((u < 0.28) ? (1.10f - 0.10f * static_cast<float>((u - 0.14) / 0.14)) : 1.0f);
-                        const float lift = -std::max(18.0f, static_cast<float>(px_per_unit * 0.55))
+                        const float lift = -std::max(18.0f, static_cast<float>(px_pop_natural * 0.55))
                                            - 26.0f * (1.0f - static_cast<float>((1.0 - u) * (1.0 - u)));
                         const float sx = static_cast<float>((ndc_x + 1.0) * 0.5 * width_);
                         const float sy = static_cast<float>((1.0 - ndc_y) * 0.5 * height_) + lift;
@@ -8713,8 +8721,12 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
                 if (prof) { g_prof.pop_c += t_x3 - t_x2; g_prof.pop_pack += prof_now_ms() - t_x3; }
             }
             if (EngineConfig::get().raw("HYPERORBIT_PGDBG")) {
-                std::fprintf(stderr, "[GRD] t=%.3f hits=%zu onscr=%d draw=%d px=%zu\n",
-                             hud.time_sec, popup_hits_.size(), pg_onscr, pg_draw, popup_x_.size());
+                // sz = 弹字的屏幕像素字号。它按"用户缩放回到 1.0 的 ppu"算，所以拉远/拉近都不变；
+                // 改之前这里是 px_per_unit*0.28，跟着滚轮一起变（14~22px 之间来回）。
+                const float sz_dbg = std::clamp(static_cast<float>(px_per_unit / (user_zoom > 1e-6 ? user_zoom : 1e-6)) * 0.28f, 14.0f, 22.0f);
+                std::fprintf(stderr, "[GRD] t=%.3f hits=%zu onscr=%d draw=%d px=%zu sz=%.2f ppu=%.3f user=%.4f\n",
+                             hud.time_sec, popup_hits_.size(), pg_onscr, pg_draw, popup_x_.size(), sz_dbg,
+                             px_per_unit, user_zoom);
             }
             if (prof) g_prof.h_jpop += prof_now_ms() - t_hC;
         }
