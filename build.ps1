@@ -1,9 +1,33 @@
+# HyperOrbit 增量并行构建（逐个 TU + .d 依赖 + ccache）
+#   .\build.ps1            Release（-O3 -march=native -static -flto，与单命令构建逐字一致），默认走 ccache
+#   .\build.ps1 -Fast      Fast 迭代（-O2，无 LTO / 无 -static），产物 build\HyperOrbit_fast.exe，不覆盖 Release
+#   .\build.ps1 -Clean     永久删除 build\obj\<preset>（Test-Path 复核）后全量构建
+#   .\build.ps1 -NoCache   绕过 ccache，直连 clang（排查"缓存引起的怪问题"用）
+#   .\build.ps1 -Jobs N    并行编译进程数，默认 物理核数-1
+#
+# 编译缓存（ccache 4.x）：
+#   目录   D:\HyperOrbit_Doubao\temp\ccache      （可用 HYPERORBIT_CCACHE_DIR 覆盖）
+#   上限   5 GB（CCACHE_MAXSIZE，ccache 自行按 LRU 清理）
+#   查看   ccache -s        清空   Remove-Item -Force -Recurse D:\HyperOrbit_Doubao\temp\ccache
+#   配置   CCACHE_DEPEND=1（depend 模式：命中时仍写出 -MMD 依赖文件；不启用 ignore-timestamps 等 sloppy 选项）
+param(
+    [switch]$Fast,      # 逻辑迭代预设：-O2，无 LTO / 无 -static；产物 build\HyperOrbit_fast.exe，不覆盖 Release
+    [switch]$Clean,     # 先删 build\obj\<preset> 与 build\pch\<preset>（永久删除并复核），再全量构建
+    [switch]$NoCache,   # 绕过 ccache
+    [switch]$NoPch,     # 绕过 PCH（排查"PCH 引起的怪问题"用）
+    [int]$Jobs = 0      # 并行编译进程数；默认 物理核数-1
+)
+
 $ErrorActionPreference = 'Stop'
+
+# ---------------------------------------------------------------- 环境与预设
+$root = $PSScriptRoot
+$preset = if ($Fast) { 'fast' } else { 'release' }
+$jobs = if ($Jobs -gt 0) { $Jobs } else { [Math]::Max(1, [Environment]::ProcessorCount - 1) }
 
 function Find-ClangPP {
     $cmd = Get-Command clang++ -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
-
     $wingetDir = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
     if (Test-Path $wingetDir) {
         $found = Get-ChildItem $wingetDir -Filter 'clang++.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -12,55 +36,261 @@ function Find-ClangPP {
     throw "clang++.exe not found. Please install LLVM-MinGW (MartinStorsjo.LLVM-MinGW.UCRT)."
 }
 
+function Find-Ccache {
+    $cmd = Get-Command ccache -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $wingetDir = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
+    if (Test-Path $wingetDir) {
+        $found = Get-ChildItem $wingetDir -Filter 'ccache.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($found) { return $found.FullName }
+    }
+    return $null
+}
+
 $clang = Find-ClangPP
-Write-Host "Using compiler: $clang"
 
-$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+# ccache：默认启用；-NoCache 直连 clang
+$ccache = if ($NoCache) { $null } else { Find-Ccache }
+$cacheDir = if ($env:HYPERORBIT_CCACHE_DIR) { $env:HYPERORBIT_CCACHE_DIR } else { 'D:\HyperOrbit_Doubao\temp\ccache' }
+if ($ccache) {
+    $env:CCACHE_DIR = $cacheDir
+    $env:CCACHE_MAXSIZE = '5G'
+    $env:CCACHE_DEPEND = '1'      # depend 模式：命中时仍生成 -MMD 依赖，不做忽略时间戳/忽略编译器
+    New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+}
+$ccachePath = if ($ccache) { $ccache } else { $null }
+
 $outDir = Join-Path $root 'build'
+$objDir = Join-Path $outDir "obj\$preset"
+$pchDir = Join-Path $outDir "pch\$preset"
+$logDir = Join-Path $objDir 'log'
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-$outExe = Join-Path $outDir 'HyperOrbit.exe'
 
-$srcs = @(
-    (Join-Path $root 'src\main.cpp'),
-    (Join-Path $root 'src\chart.cpp'),
-    (Join-Path $root 'src\camera.cpp'),
-    (Join-Path $root 'src\audio.cpp'),
-    (Join-Path $root 'src\keyviewer.cpp'),
-    (Join-Path $root 'src\vfx.cpp'),
-    (Join-Path $root 'src\renderer.cpp'),
-    (Join-Path $root 'src\sysmon.cpp')
-)
+# 预设参数：release 与原单命令构建逐字一致
+if ($Fast) {
+    $compileFlags = @('-std=c++20', '-O2', '-march=native', '-DNDEBUG', '-Wall', '-Wextra', '-Wno-unused-parameter')
+    $outExe = Join-Path $outDir 'HyperOrbit_fast.exe'
+} else {
+    $compileFlags = @('-std=c++20', '-O3', '-march=native', '-DNDEBUG', '-static', '-flto', '-Wall', '-Wextra', '-Wno-unused-parameter')
+    $outExe = Join-Path $outDir 'HyperOrbit.exe'
+}
+# 链接期沿用同一组参数（LTO 后端的优化级别/目标由链接命令行决定，缺 -O3 会生成不同产物）
+$linkFlags = $compileFlags
+$libs = @('-ld3d12', '-ldxgi', '-ld3dcompiler', '-lole32', '-lcomdlg32', '-luuid', '-lgdi32', '-luser32',
+    '-lshell32', '-lwindowscodecs', '-lwinmm', '-lpdh', '-lpsapi')
+$srcs = @('main', 'chart', 'camera', 'audio', 'keyviewer', 'vfx', 'renderer', 'sysmon')
 
-# shader 生成物同步：src\shaders\*.hlsl 原文 -> src\shaders\gen\*_src.h（只搬运字符串，编译参数不变）
+Write-Host "HyperOrbit build | preset=$preset | jobs=$jobs | compiler=$clang"
+if ($ccachePath) { Write-Host "ccache: $ccachePath  (dir=$cacheDir, max=5G, depend=1)" } else { Write-Host "ccache: OFF" }
+
+if ($Clean) {
+    if (Test-Path $objDir) { Remove-Item -Path $objDir -Force -Recurse }
+    if (Test-Path $pchDir) { Remove-Item -Path $pchDir -Force -Recurse }
+    "obj dir removed -> Test-Path = $(Test-Path $objDir) | pch dir removed -> Test-Path = $(Test-Path $pchDir)"
+}
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+
+$t0 = Get-Date
+
+# ---------------------------------------------------------------- shader 生成物同步
 $embed = Join-Path $root 'scripts\embed_shaders.py'
 if (Test-Path $embed) {
     $py = Get-Command python -ErrorAction SilentlyContinue
     if ($py) {
-        $pyPath = if ($py.Path) { $py.Path } elseif ($py.Definition -and $py.CommandType -eq 'Alias') { $py.Definition } else { $py.Source }
-        & $pyPath $embed
+        & python $embed
         if ($LASTEXITCODE -ne 0) { throw "shader 生成失败（exit $LASTEXITCODE）" }
     } else {
         Write-Host "警告：未找到 python，使用已提交的 src\shaders\gen\*_src.h（改 .hlsl 后需手动同步）"
     }
 }
 
-$extraObjs = @()
+# ---------------------------------------------------------------- 资源
 $rcFile = Join-Path $root 'src\hyperorbit.rc'
 $windres = Join-Path (Split-Path -Parent $clang) 'llvm-windres.exe'
+$resObj = Join-Path $objDir 'hyperorbit_res.o'
 if ((Test-Path $rcFile) -and (Test-Path $windres)) {
-    $resObj = Join-Path $outDir 'hyperorbit_res.o'
-    & $windres -O coff $rcFile $resObj
-    if ($LASTEXITCODE -ne 0) { throw "Resource compile failed with exit code $LASTEXITCODE" }
-    $extraObjs += $resObj
+    $needRes = (-not (Test-Path $resObj)) -or ((Get-Item $rcFile -Force).LastWriteTimeUtc -gt (Get-Item $resObj -Force).LastWriteTimeUtc)
+    if ($needRes) {
+        & $windres -O coff $rcFile $resObj
+        if ($LASTEXITCODE -ne 0) { throw "Resource compile failed with exit code $LASTEXITCODE" }
+    }
 }
 
-& $clang -std=c++20 -O3 -march=native -DNDEBUG -static -flto -Wall -Wextra -Wno-unused-parameter `
-    @srcs @extraObjs `
-    -o $outExe `
-    -ld3d12 -ldxgi -ld3dcompiler -lole32 -lcomdlg32 -luuid -lgdi32 -luser32 -lshell32 -lwindowscodecs -lwinmm -lpdh -lpsapi
-
-if ($LASTEXITCODE -ne 0) {
-    throw "Build failed with exit code $LASTEXITCODE"
+# ---------------------------------------------------------------- 依赖判定（.d 由 -MMD 生成，含 .h/.inl）
+function Test-NeedRebuild {
+    param([string]$Obj, [string]$Dep)
+    if (-not (Test-Path -LiteralPath $Obj)) { return $true }
+    if (-not (Test-Path -LiteralPath $Dep)) { return $true }
+    $objTime = (Get-Item -LiteralPath $Obj -Force).LastWriteTimeUtc
+    $raw = Get-Content -LiteralPath $Dep -Raw
+    $raw = $raw -replace '\\\r?\n', ' '     # 合并续行
+    foreach ($tok in ($raw -split '\s+')) {
+        if ($tok -eq '') { continue }
+        if ($tok.EndsWith(':')) { continue }        # 目标 token（xxx.o:）
+        if (-not (Test-Path -LiteralPath $tok)) { return $true }
+        if ((Get-Item -LiteralPath $tok -Force).LastWriteTimeUtc -gt $objTime) { return $true }
+    }
+    return $false
 }
 
+# ---------------------------------------------------------------- PCH（仅 renderer TU，与其它 TU 并行生成）
+# PCH 只挂 Fast：Fast 的编译时间就是迭代时间，PCH 让 renderer 单编 9.47→7.45（-21%）；
+# Release 的增量时间被 LTO 链接（10.7 s 固定地板）主导，PCH 省的 ~1.8 s 不值得牺牲
+# renderer 的 ccache 可缓存性（-include-pch 会让 ccache 判 uncacheable，热全量从 11.9 s 掉到 22 s）
+$usePch = (-not $NoPch) -and $Fast
+$pchProc = $null
+$pchSec = 0.0
+$pchOut = $null
+$pchDep = $null
+if ($usePch) {
+    New-Item -ItemType Directory -Force -Path $pchDir | Out-Null
+    $pchBody = @'
+// HyperOrbit PCH（build.ps1 生成物，非仓库源码）：只覆盖 renderer TU 的稳定头
+// 与 src\renderer_parts\header.inl 前 12 行 include 一一对应；改这里的 include 会触发 PCH 重建
+#include "renderer.h"
+#include "config.h"
+#include "hud_font.h"
+
+#include <d3dcompiler.h>
+#include <wincodec.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+'@
+    $pchH = Join-Path $pchDir 'pch.h'
+    $pchOut = Join-Path $pchDir 'pch.pch'
+    $pchDep = Join-Path $pchDir 'pch.d'
+    $oldPchH = if (Test-Path $pchH) { (Get-Content $pchH -Raw) } else { '' }
+    if ($oldPchH.TrimEnd() -ne $pchBody.TrimEnd()) { Set-Content -Path $pchH -Value $pchBody -Encoding utf8NoBOM }
+    if (Test-NeedRebuild -Obj $pchOut -Dep $pchDep) {
+        # PCH 生成直连 clang（不走 ccache）：-x c++-header 的输出 ccache 无法缓存，
+        # 且 ccache 进程在 4~7 s 内会与并行的 vfx/renderer 抢同一缓存目录锁，
+        # 实测让 vfx 从 0.2 s 命中退化成 4 s 真编
+        $pargs += $compileFlags
+        $pargs += @('-I', (Join-Path $root 'src'), '-MMD', '-MF', $pchDep, '-MT', $pchOut, '-x', 'c++-header', $pchH, '-o', $pchOut)
+        $pex = $clang
+        $script:pchStart = Get-Date
+        $pchProc = Start-Process -FilePath $pex -ArgumentList $pargs -NoNewWindow -PassThru `
+            -RedirectStandardOutput (Join-Path $logDir 'pch.out.log') -RedirectStandardError (Join-Path $logDir 'pch.err.log')
+        Write-Host "  PCH   rebuild (async; renderer waits for it)"
+    }
+}
+
+$need = @()
+foreach ($name in $srcs) {
+    $src = Join-Path $root "src\$name.cpp"
+    $obj = Join-Path $objDir "$name.o"
+    $dep = Join-Path $objDir "$name.d"
+    if (Test-NeedRebuild -Obj $obj -Dep $dep) {
+        $need += [pscustomobject]@{ Name = $name; Src = $src; Obj = $obj; Dep = $dep }
+    }
+}
+
+$skipped = $srcs.Count - $need.Count
+
+# ---------------------------------------------------------------- 并行编译
+$filtered = @()
+foreach ($task in $need) {
+    $logOut = Join-Path $logDir "$($task.Name).out.log"
+    $logErr = Join-Path $logDir "$($task.Name).err.log"
+    $argList = @()
+    if ($ccachePath) { $argList += $clang }     # ccache 包在 clang 前面
+    $argList += $compileFlags
+    if ($usePch -and $task.Name -eq 'renderer') { $argList += @('-include-pch', $pchOut) }
+    $argList += @('-MMD', '-MF', $task.Dep, '-MT', $task.Obj, '-c', $task.Src, '-o', $task.Obj)
+    $task | Add-Member -NotePropertyName ArgList -NotePropertyValue $argList -Force
+    $task | Add-Member -NotePropertyName LogOut -NotePropertyValue $logOut -Force
+    $task | Add-Member -NotePropertyName LogErr -NotePropertyValue $logErr -Force
+}
+
+$i = 0
+$running = @()
+$compiled = @()
+$failed = $false
+
+while ($i -lt $need.Count -or $running.Count -gt 0) {
+    while ($running.Count -lt $jobs -and $i -lt $need.Count) {
+        $task = $need[$i]; $i++
+        if ($pchProc -and $task.Name -eq 'renderer') {
+            $pchProc.WaitForExit()
+            if ($pchProc.ExitCode -ne 0) {
+                Get-Content (Join-Path $logDir 'pch.err.log') -ErrorAction SilentlyContinue | Select-Object -Last 20 | ForEach-Object { Write-Host "    $_" }
+                throw "PCH build failed"
+            }
+            $pchSec = ((Get-Date) - $script:pchStart).TotalSeconds
+            Write-Host ("  PCH   {0,8:N2} s (ready)" -f $pchSec)
+            $pchProc = $null
+        }
+        $exe = if ($ccachePath) { $ccachePath } else { $clang }
+        $p = Start-Process -FilePath $exe -ArgumentList $task.ArgList -NoNewWindow -PassThru `
+            -RedirectStandardOutput $task.LogOut -RedirectStandardError $task.LogErr
+        $running += [pscustomobject]@{ Name = $task.Name; Proc = $p; Start = (Get-Date); LogErr = $task.LogErr; LogOut = $task.LogOut }
+    }
+    if ($running.Count -eq 0) { break }
+    Start-Sleep -Milliseconds 80
+    $still = @()
+    foreach ($r in $running) {
+        if ($r.Proc.HasExited) {
+            $sec = ((Get-Date) - $r.Start).TotalSeconds
+            if ($r.Proc.ExitCode -ne 0) {
+                Write-Host ("  FAIL  {0}  {1:N1} s" -f $r.Name, $sec) -ForegroundColor Red
+                Get-Content $r.LogErr -ErrorAction SilentlyContinue | Select-Object -Last 25 | ForEach-Object { Write-Host "    $_" }
+                $failed = $true
+            } else {
+                $w = (Get-Content $r.LogErr -ErrorAction SilentlyContinue | Select-String -Pattern 'warnings? generated|warning:').Count
+                Write-Host ("  CC    {0,-10} {1,6:N2} s{2}" -f $r.Name, $sec, $(if ($w) { "  ($w 条警告/行)" } else { "" }))
+                $compiled += [pscustomobject]@{ Name = $r.Name; Sec = $sec }
+            }
+        } else {
+            $still += $r
+        }
+    }
+    $running = $still
+}
+
+if ($failed) { throw "Build failed" }
+
+# ---------------------------------------------------------------- 链接（有变更才做）
+$objs = @()
+foreach ($name in $srcs) { $objs += (Join-Path $objDir "$name.o") }
+if (Test-Path $resObj) { $objs += $resObj }
+
+$needLink = $true
+if ((Test-Path $outExe) -and ($compiled.Count -eq 0) -and ($need.Count -eq 0)) {
+    $exeTime = (Get-Item -LiteralPath $outExe -Force).LastWriteTimeUtc
+    $needLink = $false
+    foreach ($o in $objs) {
+        if (-not (Test-Path -LiteralPath $o)) { $needLink = $true; break }
+        if ((Get-Item -LiteralPath $o -Force).LastWriteTimeUtc -gt $exeTime) { $needLink = $true; break }
+    }
+}
+if ($need.Count -gt 0) { $needLink = $true }
+
+$linkSec = 0.0
+if ($needLink) {
+    foreach ($o in $objs) { if (-not (Test-Path -LiteralPath $o)) { throw "missing object: $o" } }
+    $tl = Get-Date
+    & $clang @linkFlags @objs -o $outExe @libs
+    if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
+    $linkSec = ((Get-Date) - $tl).TotalSeconds
+    Write-Host ("  LINK  {0,10:N2} s" -f $linkSec)
+} else {
+    Write-Host ("  LINK  {0,10}" -f "skip (exe up-to-date)")
+}
+
+# ---------------------------------------------------------------- 汇总
+$total = ((Get-Date) - $t0).TotalSeconds
+$compiledText = if ($compiled.Count -gt 0) { ($compiled | ForEach-Object { "$($_.Name) $([math]::Round($_.Sec,2))s" }) -join ', ' } else { '无' }
+Write-Host ""
+Write-Host ("preset={0}  compiled={1}  skipped={2}  link={3}  total={4:N2}s" -f $preset, $compiled.Count, $skipped, $($(if ($needLink) { "yes" } else { "no" }) + " " + [math]::Round($linkSec, 2) + "s"), $total)
+if ($compiledText -ne '无') { Write-Host "  compiled: $compiledText" }
+if ($usePch) { Write-Host ("pch: {0}" -f $(if ($pchSec -gt 0) { "rebuilt {0:N2}s" -f $pchSec } else { 'reused' })) }
+if ($ccachePath) {
+    $st = (& $ccachePath -s 2>&1 | Select-Object -First 3) -join ' | '
+    Write-Host ("ccache totals: {0}" -f ($st -replace '\s+', ' '))
+}
 Write-Host "Built successfully: $outExe"

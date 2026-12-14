@@ -1,5 +1,8 @@
 # Build outputs & binaries
 build/
+build/obj/
+build/pch/
+# ccache 缓存目录在仓库外（默认 D:\HyperOrbit_Doubao\temp\ccache，可用 HYPERORBIT_CCACHE_DIR 覆盖），不会进 git
 *.exe
 *.obj
 *.pdb
