@@ -5281,10 +5281,13 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             // HYPERORBIT_BMALPHA0=1：实验 —— 把 bl>=1 的层的颜色与 alpha 全部清零后再画，
             // 用来判定「整屏被压暗」到底是这一层自己的颜色造成的，还是它的存在触发了别的机制。
             const bool kBMAlpha0 = d.blend_mode != 0 && EngineConfig::get().raw("HYPERORBIT_BMALPHA0") != nullptr;
-            const float pr = kBMAlpha0 ? d.r : d.r;
-            const float pg = kBMAlpha0 ? d.g : d.g;
-            const float pb = kBMAlpha0 ? d.b : d.b;
-            const float pa = kBMAlpha0 ? 0.0f : d.a;
+            // HYPERORBIT_BMWHITE=1：实验 —— 把 bl>=1 层的颜色强制成纯白（保留正常混合），
+            // 用于判定 instanced 通道对 bl=1 到底走的是 ADD（→整屏炸白）还是 ALPHA（→仍是一张小图）。
+            const bool kBMWhite = d.blend_mode != 0 && EngineConfig::get().raw("HYPERORBIT_BMWHITE") != nullptr;
+            const float pr = kBMWhite ? 1.0f : d.r;
+            const float pg = kBMWhite ? 1.0f : d.g;
+            const float pb = kBMWhite ? 1.0f : d.b;
+            const float pa = kBMAlpha0 ? 0.0f : (kBMWhite ? 1.0f : d.a);
             // HYPERORBIT_BMGRAB=1：实验开关 —— 让 bl>=1 的层也走 prog（可编程混合）并把 src 换成 grab
             // （= 当前屏幕内容），用来验证原版 Hidden/BlendModes/*/Grab 的「dst + color*dst」语义。
             static const bool kBMGrab = [] {
@@ -5535,6 +5538,34 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         }
     }
     if (bgsep) cmd_->OMSetRenderTargets(1, &main_rtv, FALSE, nullptr);
+    // 6.212：HOM 分层必须把背景层合成到**下面**，不能再靠 post 的 `fg + bg*(1-fg.a)`。
+    // 原因（126 s 实测三组）：HOM 开 7.27 ｜ NOHOM 68.70 ｜ 只出背景层 109.54。
+    // 加色层（bl=1）走 ONE/ONE 时 alpha 侧是 `ONE + INV_SRC_ALPHA`，a=1 的巨幅 quad 会把
+    // 前景靶的 alpha 写成 1 ⇒ (1-a)=0 把整张背景抹掉，只剩前景那点 0.43*tex。
+    // 原版语义（scrController.EnableHallOfMirrors）：Bgcamstatic.clearFlags=Depth 逐帧累积背景，
+    // 主相机 clearFlags=Color 只在帧首清一次 —— 前景直接盖在已画好的背景上。
+    // 这里用一次 CopyResource 等价实现（两步之间主靶上还没画任何东西）。
+    if (bgsep && hom_accum && scene_rt_) {
+        D3D12_RESOURCE_BARRIER cbar[2]{};
+        cbar[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        cbar[0].Transition.pResource = bg_rt_;
+        cbar[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cbar[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        cbar[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        cbar[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        cbar[1].Transition.pResource = scene_rt_;
+        cbar[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cbar[1].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        cbar[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+        cmd_->ResourceBarrier(2, cbar);
+        cmd_->CopyResource(scene_rt_, bg_rt_);
+        cbar[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        cbar[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        cbar[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+        cbar[1].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        cmd_->ResourceBarrier(2, cbar);
+        if (g_prof.on) g_prof.grab_copy_cnt++;
+    }
 
     // 粒子（AddParticle 的贴图粒子）：按自己的贴图走 sprite 通道，才能得到原版那种雾/尘/闪电的软边，
     // 而不是一大片纯色圆 quad（旧实现就是那样把整屏刷白的）。
