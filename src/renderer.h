@@ -83,6 +83,8 @@ struct InstanceData {
 
 class D3D12Renderer {
 public:
+    // render() 已按 Pass 拆成 8 段（src\renderer_parts\render.inl）；FrameCtx 承载跨段状态。
+    struct FrameCtx;
     ~D3D12Renderer();
 
     bool init(HWND hwnd, int width, int height);
@@ -104,6 +106,16 @@ public:
     int height() const { return height_; }
 
 private:
+    // ---- render() 的 8 个 Pass（实现见 renderer_parts\render.inl，顺序即调用顺序）----
+    void build_frame(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud);
+    void build_tiles(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud);
+    void build_decos(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud);
+    void build_hud_insts(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud);
+    void build_upload(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud);
+    void record_world(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud);
+    void record_post(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud);
+    void record_hud_present(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud);
+
     int pending_input_[2] = {0, 0};   // 待派发的按下/抬起次数（每帧消费）
     bool track_anim_on_ = true;       // F7 切换：轨道动画实时开关（默认开）
     static constexpr UINT FRAME_COUNT = 3;

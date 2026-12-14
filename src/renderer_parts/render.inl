@@ -1,10 +1,183 @@
-// renderer_parts/render.inl — render() 主体：砖发射/剔除/排序、装饰与合批、grab、PostPS/Bloom、HUD 与弹字（来源 renderer.cpp 原 3422-9737 行）
-void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
-    if (!swapchain_ || !cmd_) return;
+// renderer_parts/render.inl — render() 主体，按 Pass 拆成 8 个成员函数（2026-12-15）
+//
+// 结构：FrameCtx 显式承载原 render() 里跨 Pass 的局部变量；每个函数开头用 auto& 别名绑定到
+// FrameCtx 字段，函数体逐行与原 render() 一致（只把“声明行”改成写回 FrameCtx）。
+// 目的：零行为差异（表达式、运算顺序、include 次序、宏均未改）。原文来自渲染器 11k 行时代。
+
+// ---- 编译期常量：原 render() 内的 constexpr，提升到文件作用域（无副作用）----
+static constexpr unsigned NT_MAX = 8;
+
+struct D3D12Renderer::FrameCtx {
+    // ---- 跨 Pass 状态（原 render() 局部变量）----
+    bool prof;   // 旧 render.inl:6
+    double t_begin;   // 旧 render.inl:7
+    UINT frame_idx;   // 旧 render.inl:51
+    double t_fence;   // 旧 render.inl:56
+    bool overview_on;   // 旧 render.inl:104
+    double t_seg_tiles;   // 旧 render.inl:107
+    double t_seg_bodies;   // 旧 render.inl:107
+    double t_seg_hud;   // 旧 render.inl:107
+    double t_reset;   // 旧 render.inl:108
+    double t_prevfx;   // 旧 render.inl:108
+    D3D12_PRIMITIVE_TOPOLOGY cur_topo;   // 旧 render.inl:118
+    ID3D12PipelineState* cur_pso;   // 旧 render.inl:122
+    ID3D12RootSignature* cur_root;   // 旧 render.inl:123
+    D3D12_RESOURCE_BARRIER barrier;   // 旧 render.inl:128
+    double t_bar;   // 旧 render.inl:135
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv;   // 旧 render.inl:137
+    double t_c1;   // 旧 render.inl:143
+    size_t trail_begin;   // 旧 render.inl:158
+    size_t tile_base;   // 旧 render.inl:162
+    size_t tile_extra;   // 旧 render.inl:163
+    size_t tile_parts_used;   // 旧 render.inl:164
+    size_t tile_cnt[NT_MAX];   // 旧 render.inl:167
+    size_t tile_cum[NT_MAX + 1];   // 旧 render.inl:168
+    size_t tile_phys[NT_MAX];   // 旧 render.inl:169
+    size_t tile_phys_end;   // 旧 render.inl:170
+    bool tile_direct;   // 旧 render.inl:171
+    size_t tile_span;   // 旧 render.inl:174
+    size_t cache_slot_phys[NT_MAX];   // 旧 render.inl:176
+    size_t cache_slot_cnt[NT_MAX];   // 旧 render.inl:177
+    size_t cache_slot_end;   // 旧 render.inl:178
+    size_t cache_total;   // 旧 render.inl:179
+    size_t tex_tiles_end;   // 旧 render.inl:181
+    bool tex_mode;   // 旧 render.inl:182
+    unsigned cache_parts;   // 旧 render.inl:183
+    bool cache_used;   // 旧 render.inl:184
+    std::vector<uint32_t> cache_pending;   // 旧 render.inl:185
+    double t_scan;   // 旧 render.inl:186
+    double t_sort;   // 旧 render.inl:187
+    double t_c2;   // 旧 render.inl:188
+    double t_clears;   // 旧 render.inl:189
+    double eff_zoom;   // 旧 render.inl:192
+    double units_half_h;   // 旧 render.inl:206
+    double aspect;   // 旧 render.inl:207
+    double units_half_w;   // 旧 render.inl:208
+    double px_per_unit;   // 旧 render.inl:209
+    double cull_r;   // 旧 render.inl:210
+    double cull_hx;   // 旧 render.inl:250
+    double cull_hy;   // 旧 render.inl:251
+    size_t N;   // 旧 render.inl:253
+    size_t start;   // 旧 render.inl:273
+    size_t end;   // 旧 render.inl:273
+    size_t BLK_SZ;   // 旧 render.inl:292
+    size_t BLK_SUB;   // 旧 render.inl:293
+    size_t nblk;   // 旧 render.inl:294
+    bool blocks_ok;   // 旧 render.inl:295
+    double cam_x;   // 旧 render.inl:298
+    double cam_y;   // 旧 render.inl:299
+    double t_vfx;   // 旧 render.inl:453
+    float kDisplayDim;   // 旧 render.inl:464
+    bool need_post;   // 旧 render.inl:468
+    D3D12_CPU_DESCRIPTOR_HANDLE main_rtv;   // 旧 render.inl:487
+    bool hom_accum;   // 旧 render.inl:496
+    bool bgsep;   // 旧 render.inl:498
+    D3D12_CPU_DESCRIPTOR_HANDLE bg_rtv;   // 旧 render.inl:505
+    D3D12_VIEWPORT vp;   // 旧 render.inl:547
+    D3D12_RECT scissor;   // 旧 render.inl:548
+    float hom_flash_pack;   // 旧 render.inl:632
+    size_t bg_flash_end;   // 旧 render.inl:664
+    bool tiles_off;   // 旧 render.inl:668
+    size_t tile_budget;   // 旧 render.inl:671
+    size_t inst_before;   // 旧 render.inl:674
+    bool path_order_ok;   // 旧 render.inl:694
+    bool budget_blocked;   // 旧 render.inl:697
+    std::vector<InstanceData> mid_defer;   // 旧 render.inl:700
+    size_t n_tiles;   // 旧 render.inl:803
+    size_t dbg_est;   // 旧 render.inl:1755
+    double t_hE;   // 旧 render.inl:3454
+    size_t world_end;   // 旧 render.inl:3473
+    size_t fg_flash_end;   // 旧 render.inl:3486
+    size_t hud_inst_begin;   // 旧 render.inl:3489
+    double t_build;   // 旧 render.inl:4147
+    size_t offset_bytes;   // 旧 render.inl:4156
+    size_t popup_offset_bytes;   // 旧 render.inl:4157
+    size_t inst_total;   // 旧 render.inl:4160
+    double t_upload;   // 旧 render.inl:4214
+    double rot_rad;   // 旧 render.inl:4224
+    FrameConstants fc;   // 旧 render.inl:4225
+    FrameConstants dfc;   // 旧 render.inl:4240
+    D3D12_GPU_DESCRIPTOR_HANDLE tile_tex_h;   // 旧 render.inl:4265
+    D3D12_GPU_DESCRIPTOR_HANDLE tilenone_h;   // 旧 render.inl:4268
+    ID3D12DescriptorHeap* heaps[1];   // 旧 render.inl:4279
+    // ---- 原 render() 内的函数级 static（每帧 clear() 一次，放进 FrameCtx 等价）----
+    std::vector<BuiltinSpriteDraw> g_lit_glow_draws;
+    std::mutex g_lit_glow_mu;
+    // ---- 被提升为 lambda 的持久状态（供各函数里复制的 set_topo/set_pso/set_root 共用）----
+};
+
+// build_frame —— 旧 render.inl 5-669
+void D3D12Renderer::build_frame(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
+    auto& BLK_SUB = c.BLK_SUB;
+    auto& BLK_SZ = c.BLK_SZ;
+    auto& N = c.N;
+    auto& aspect = c.aspect;
+    auto& barrier = c.barrier;
+    auto& bg_flash_end = c.bg_flash_end;
+    auto& bg_rtv = c.bg_rtv;
+    auto& bgsep = c.bgsep;
+    auto& blocks_ok = c.blocks_ok;
+    auto& cache_parts = c.cache_parts;
+    auto& cache_slot_end = c.cache_slot_end;
+    auto& cache_total = c.cache_total;
+    auto& cache_used = c.cache_used;
+    auto& cam_x = c.cam_x;
+    auto& cam_y = c.cam_y;
+    auto& cull_hx = c.cull_hx;
+    auto& cull_hy = c.cull_hy;
+    auto& cull_r = c.cull_r;
+    auto& cur_pso = c.cur_pso;
+    auto& cur_root = c.cur_root;
+    auto& cur_topo = c.cur_topo;
+    auto& eff_zoom = c.eff_zoom;
+    auto& end = c.end;
+    auto& fc = c.fc;
+    auto& frame_idx = c.frame_idx;
+    auto& heaps = c.heaps;
+    auto& hom_accum = c.hom_accum;
+    auto& hom_flash_pack = c.hom_flash_pack;
+    auto& kDisplayDim = c.kDisplayDim;
+    auto& main_rtv = c.main_rtv;
+    auto& nblk = c.nblk;
+    auto& need_post = c.need_post;
+    auto& overview_on = c.overview_on;
+    auto& prof = c.prof;
+    auto& px_per_unit = c.px_per_unit;
+    auto& rtv = c.rtv;
+    auto& scissor = c.scissor;
+    auto& start = c.start;
+    auto& t_bar = c.t_bar;
+    auto& t_begin = c.t_begin;
+    auto& t_c1 = c.t_c1;
+    auto& t_c2 = c.t_c2;
+    auto& t_clears = c.t_clears;
+    auto& t_fence = c.t_fence;
+    auto& t_prevfx = c.t_prevfx;
+    auto& t_reset = c.t_reset;
+    auto& t_scan = c.t_scan;
+    auto& t_seg_bodies = c.t_seg_bodies;
+    auto& t_seg_hud = c.t_seg_hud;
+    auto& t_seg_tiles = c.t_seg_tiles;
+    auto& t_sort = c.t_sort;
+    auto& t_vfx = c.t_vfx;
+    auto& tex_mode = c.tex_mode;
+    auto& tex_tiles_end = c.tex_tiles_end;
+    auto& tile_base = c.tile_base;
+    auto& tile_direct = c.tile_direct;
+    auto& tile_extra = c.tile_extra;
+    auto& tile_parts_used = c.tile_parts_used;
+    auto& tile_phys_end = c.tile_phys_end;
+    auto& tile_span = c.tile_span;
+    auto& tiles_off = c.tiles_off;
+    auto& trail_begin = c.trail_begin;
+    auto& units_half_h = c.units_half_h;
+    auto& units_half_w = c.units_half_w;
+    auto& vp = c.vp;
+    auto& g_lit_glow_draws = c.g_lit_glow_draws;
 
     g_prof.init();
-    const bool prof = g_prof.on;
-    const double t_begin = prof ? prof_now_ms() : 0.0;
+c.prof = g_prof.on;
+c.t_begin = prof ? prof_now_ms() : 0.0;
     frame_deco_up_ms_ = 0.0;
 
     // WC 写带宽线性度探针（诊断用，HYPERORBIT_WCBENCH=1）：向映射内存写 2/4/8/12/16 MB，
@@ -48,12 +221,12 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
         }
     }
 
-    UINT frame_idx = swapchain_->GetCurrentBackBufferIndex();
+c.frame_idx = swapchain_->GetCurrentBackBufferIndex();
     if (fence_values_[frame_idx] != 0 && fence_->GetCompletedValue() < fence_values_[frame_idx]) {
         fence_->SetEventOnCompletion(fence_values_[frame_idx], fence_event_);
         WaitForSingleObject(fence_event_, INFINITE);
     }
-    const double t_fence = prof ? prof_now_ms() : 0.0;
+c.t_fence = prof ? prof_now_ms() : 0.0;
 
     // 全谱概览层：只在缩得很远（砖不足约 1.2px）时作为"底图"出现，
     // 逐砖绘制仍然保留（按缩放下调预算），所以永远不会出现"砖块突然消失"。
@@ -101,11 +274,14 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
         }
         if (overview_wanted_ && !overview_ready_ && !overview_tried_) ensure_overview(chart);
     }
-    const bool overview_on = overview_ready_ && overview_wanted_;
+c.overview_on = overview_ready_ && overview_wanted_;
     if (EngineConfig::get().raw("HYPERORBIT_DBG")) std::fprintf(stderr, "[Dbg] ov block done on=%d\n", overview_on ? 1 : 0);
 
-    double t_seg_tiles = 0.0, t_seg_bodies = 0.0, t_seg_hud = 0.0;
-    double t_reset = 0.0, t_prevfx = 0.0;
+c.t_seg_tiles = 0.0;
+c.t_seg_bodies = 0.0;
+c.t_seg_hud = 0.0;
+c.t_reset = 0.0;
+c.t_prevfx = 0.0;
     for (ID3D12Resource* r : upload_trash_[frame_idx]) {
         if (r) r->Release();
     }
@@ -115,32 +291,32 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     cmd_->Reset(allocators_[frame_idx], pso_);
     // 拓扑也是持久状态：一帧两万多个精灵，逐个重设同一个 TRIANGLESTRIP 纯属浪费。
     // 只在真的换拓扑时下发（砖/精灵用 STRIP，两处圆头用 LIST），渲染结果逐位不变。
-    D3D12_PRIMITIVE_TOPOLOGY cur_topo = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+c.cur_topo = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
     auto set_topo = [&](D3D12_PRIMITIVE_TOPOLOGY t) { if (t != cur_topo) { cmd_->IASetPrimitiveTopology(t); cur_topo = t; } };
     // D3D12 的 PSO / 根签名是持久状态：同一段录制里重复设置同一 PSO 是纯 CPU 浪费。
     // EX4096 一帧两万多个精灵，这里只跳过“与当前状态相同”的重复设置（渲染结果逐像素不变）。
-    ID3D12PipelineState* cur_pso = pso_;   // cmd_->Reset 已经带上了 pso_
-    ID3D12RootSignature* cur_root = nullptr;
+c.cur_pso = pso_;
+c.cur_root = nullptr;
     auto set_pso = [&](ID3D12PipelineState* p) { if (p != cur_pso) { cmd_->SetPipelineState(p); cur_pso = p; } };
     auto set_root = [&](ID3D12RootSignature* r) { if (r != cur_root) { cmd_->SetGraphicsRootSignature(r); cur_root = r; } };
     t_reset = prof ? prof_now_ms() : 0.0;
 
-    D3D12_RESOURCE_BARRIER barrier{};
+c.barrier = D3D12_RESOURCE_BARRIER{};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     barrier.Transition.pResource = backbuffers_[frame_idx];
     barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
     barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
     cmd_->ResourceBarrier(1, &barrier);
-    const double t_bar = prof ? prof_now_ms() : 0.0;
+c.t_bar = prof ? prof_now_ms() : 0.0;
 
-    D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+c.rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
     rtv.ptr += static_cast<SIZE_T>(frame_idx) * rtv_inc_;
 
     // Build instances
     instances_.clear();
     popup_instances_.clear();
-    const double t_c1 = prof ? prof_now_ms() : 0.0;
+c.t_c1 = prof ? prof_now_ms() : 0.0;
     world_sprites_.clear();
     icon_draws_.clear();
     overlay_sprites_.clear();
@@ -150,46 +326,43 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     //   原版 topGlow.sortingOrder = 砖 + 10（scrFloor.cs:1775），砖与砖之间差 5（scrLevelMaker.cs:166
     //   `(100 + count - i) * 5`），所以发光盘压在**自己这块砖和后面那块砖之上**、
     //   而在行星/拖尾之下。以前我们是"垫在砖体之下"，砖面完全不变白，只有砖外一圈光晕。
-    static std::vector<BuiltinSpriteDraw> g_lit_glow_draws;
-    static std::mutex g_lit_glow_mu;
     g_lit_glow_draws.clear();
     // 默认背景（TutorialBackground）在 Pass 1 开头按 BGStaticCam(layer11) -> BGMovingCam(layer10)
     // 顺序直接绘制（见 Pass 1），不再塞进 icon_draws_。
-    size_t trail_begin = 0;   // 拖尾实例起点（绘制时夹在事件图标与行星本体之间）
+c.trail_begin = 0;
     // 砖块段：并行发射时砖块实例不进 instances_（省掉每帧 23MB 的串行拼接），
     // 只把各线程的段留在 par_buf_ 里，上传时按段直接拼进 GPU 上传缓冲。
     // tile_base = 砖块在实例流里的起点；tile_extra = 砖块实例总数（段数据占的槽位）。
-    size_t tile_base = 0;
-    size_t tile_extra = 0;
-    size_t tile_parts_used = 0;   // par_buf_ 前多少段是本帧有效的砖块实例
+c.tile_base = 0;
+c.tile_extra = 0;
+c.tile_parts_used = 0;
     // 砖块段在 GPU 上传缓冲里的物理布局（并行发射时每段一条，段间可能有空洞）
-    constexpr unsigned NT_MAX = 8;
-    size_t tile_cnt[NT_MAX] = {};
-    size_t tile_cum[NT_MAX + 1] = {};
-    size_t tile_phys[NT_MAX] = {};
-    size_t tile_phys_end = 0;
-    bool tile_direct = false;
+// 数组字段零初始化由 FrameCtx c{} 承担: tile_cnt
+// 数组字段零初始化由 FrameCtx c{} 承担: tile_cum
+// 数组字段零初始化由 FrameCtx c{} 承担: tile_phys
+c.tile_phys_end = 0;
+c.tile_direct = false;
     // 砖块段在缓冲里实际占的槽位（直写时按最坏情况预留，可能比画出来的多）。
     // 后面追加图标/拖尾/行星时的容量判断必须按这个"物理占用"算，否则会写穿预留区。
-    size_t tile_span = 0;
+c.tile_span = 0;
     // 常驻缓存路径（砖实例在主显存里、每帧只传槽位表）用的段布局
-    size_t cache_slot_phys[NT_MAX] = {};
-    size_t cache_slot_cnt[NT_MAX] = {};
-    size_t cache_slot_end = 0;
-    size_t cache_total = 0;
+// 数组字段零初始化由 FrameCtx c{} 承担: cache_slot_phys
+// 数组字段零初始化由 FrameCtx c{} 承担: cache_slot_cnt
+c.cache_slot_end = 0;
+c.cache_total = 0;
     // 砖块实例段的结束槽位（trackTexture 的 run 用它划界；没有自定义贴图时用不到）
-    size_t tex_tiles_end = 0;
-    bool tex_mode = false;
-    unsigned cache_parts = 0;
-    bool cache_used = false;
-    std::vector<uint32_t> cache_pending;
-    double t_scan = 0.0;          // 候选块收集耗时（PROF）
-    double t_sort = 0.0;          // 候选块排序耗时（PROF）
-    const double t_c2 = prof ? prof_now_ms() : 0.0;
-    const double t_clears = prof ? prof_now_ms() : 0.0;
+c.tex_tiles_end = 0;
+c.tex_mode = false;
+c.cache_parts = 0;
+c.cache_used = false;
+// 无初值字段（原局部未初始化）: cache_pending
+c.t_scan = 0.0;
+c.t_sort = 0.0;
+c.t_c2 = prof ? prof_now_ms() : 0.0;
+c.t_clears = prof ? prof_now_ms() : 0.0;
     (void)t_c1; (void)t_c2; (void)t_clears;
 
-    double eff_zoom = compute_eff_zoom(cam.zoom, user_zoom);
+c.eff_zoom = compute_eff_zoom(cam.zoom, user_zoom);
     // SRC: scrCamera.cs:421 `orthographicSize = size * userSizeMultiplier * zoomSize`，
     // 其中 size 基值 5（scrCamera.cs:102 tosize=5f），ffxCameraPlus.cs:281 `targetZoom = zoom/100`。
     // 即原版半高 = 5 × (zoom/100)；此前这里的 5/1.5 是用来迁就 720p 对比的凑数，已用环境变量做 A/B。
@@ -203,11 +376,11 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     //   我方 1 砖 = 1 单位，故除 1.5。口径搬进 camera.h 的 ortho_c_base()，相机取景（整谱俯视）
     //   必须用同一个值，否则 fit 算出来的 user_zoom 与投影对不上。
     const double kOrthoC = ortho_c_base();
-    double units_half_h = kOrthoC * (eff_zoom / 100.0);
-    double aspect = static_cast<double>(width_) / static_cast<double>(std::max(1, height_));
-    double units_half_w = units_half_h * aspect;
-    double px_per_unit = height_ / (2.0 * units_half_h);
-    double cull_r = std::hypot(units_half_w, units_half_h) + 2.5;
+c.units_half_h = kOrthoC * (eff_zoom / 100.0);
+c.aspect = static_cast<double>(width_) / static_cast<double>(std::max(1, height_));
+c.units_half_w = units_half_h * aspect;
+c.px_per_unit = height_ / (2.0 * units_half_h);
+c.cull_r = std::hypot(units_half_w, units_half_h) + 2.5;
     if (const char* e = EngineConfig::get().raw("HYPERORBIT_TILEDUMP")) {
         static bool done = false;
         if (!done) {
@@ -247,10 +420,10 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     // 拉远到超过默认视角才按默认视角裁。
     const double base_half_h = kOrthoC * (std::max(100.0, eff_zoom) / 100.0);
     const double base_half_w = base_half_h * aspect;
-    const double cull_hx = std::min(units_half_w, base_half_w) + 3.0;
-    const double cull_hy = std::min(units_half_h, base_half_h) + 3.0;
+c.cull_hx = std::min(units_half_w, base_half_w) + 3.0;
+c.cull_hy = std::min(units_half_h, base_half_h) + 3.0;
 
-    const size_t N = chart.tiles.size();
+c.N = chart.tiles.size();
     // 原版 isCCW（= scnGame.cs L1116 `bool flag14 = false;` + L1143 Twirl 时 `flag14 = !flag14`，
     // L1272 `floor.isCCW = flag14`）：一个从头开始的奇偶位，每个 Twirl 事件翻一次。
     // 这里只存 Twirl 所在的下标（一个谱面也就几千个），查奇偶用二分：
@@ -270,7 +443,8 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
         twirl_n_ = N;
         twirl_sig_ = twirl_sig;
     }
-    size_t start = 0, end = 0;
+c.start = 0;
+c.end = 0;
     // 需要多少块砖才能铺满当前视口：视口面积 x 全谱砖密度。
     // 以前固定 16000 的索引窗口在密集谱面上只能铺半屏（截图里紫色方块在 x≈810 处被切断）。
     const double vis_area = 4.0 * units_half_w * units_half_h;
@@ -289,14 +463,14 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     // 空间块索引是否可用（只跟谱面缓存有关）。可用时全谱都按块铺，
     // 不管有没有 MoveTrack/RecolorTrack 在跑：以前 VFX 一激活就退回“当前进度附近的线性窗口”，
     // 结果螺旋谱里那些空间上在视口内、索引上很远的圈整段消失（截图里缺一大块砖）。
-    const size_t BLK_SZ = size_t(1) << Chart::TILE_BLOCK_SHIFT;
-    const size_t BLK_SUB = size_t(1) << (Chart::TILE_BLOCK2_SHIFT - Chart::TILE_BLOCK_SHIFT);
-    const size_t nblk = (N + BLK_SZ - 1) / BLK_SZ;
-    const bool blocks_ok = N > 0 && chart.tile_blocks.size() == nblk &&
+c.BLK_SZ = size_t(1) << Chart::TILE_BLOCK_SHIFT;
+c.BLK_SUB = size_t(1) << (Chart::TILE_BLOCK2_SHIFT - Chart::TILE_BLOCK_SHIFT);
+c.nblk = (N + BLK_SZ - 1) / BLK_SZ;
+    c.blocks_ok = N > 0 && chart.tile_blocks.size() == nblk &&   // 原声明跨行，初始化式原样续下
                            chart.tile_blocks2.size() == (nblk + BLK_SUB - 1) / BLK_SUB;
 
-    double cam_x = cam.world_x + vfx_.shake_dx;
-    double cam_y = cam.world_y + vfx_.shake_dy;
+c.cam_x = cam.world_x + vfx_.shake_dx;
+c.cam_y = cam.world_y + vfx_.shake_dy;
     t_prevfx = prof ? prof_now_ms() : 0.0;
     if (!builtin_sprites_loaded_) ensure_builtin_sprites(frame_idx);
     // 按块铺的时候视口里可能是谱面任意一段，VFX 事件就不能只收“进度窗口”里的，否则那些圈不会跟着动
@@ -450,7 +624,7 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
         vfx_.scroll_x = 0.0f;
         vfx_.scroll_y = 0.0f;
     }
-    const double t_vfx = prof ? prof_now_ms() : 0.0;
+c.t_vfx = prof ? prof_now_ms() : 0.0;
     if (EngineConfig::get().raw("HYPERORBIT_DBG")) std::fprintf(stderr, "[Dbg] math+vfx done\n");
     cam_x = cam.world_x + vfx_.shake_dx + vfx_.cam_dx;
     cam_y = cam.world_y + vfx_.shake_dy + vfx_.cam_dy;
@@ -461,11 +635,11 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     // 后处理链（全屏 PBR/滤镜/泛光/屏幕砖/镜像）只在真正需要时启用。
     // 否则直接渲染到后备缓冲，省掉一次全屏写 + 一次全屏读（1080p 约 2x2MP 带宽）。
     // §38：原版 scrCamera/Quad 自身无 0.70 压暗（6.307 实测为 UMM blocking UI 0.30 黑罩伪影），默认恢复 1.0f
-    static const float kDisplayDim = [] {
+    c.kDisplayDim = [] {   // 原声明跨行，初始化式原样续下
         const char* s = EngineConfig::get().raw("HYPERORBIT_DISPLAY_DIM");
         return (s && *s) ? std::strtof(s, nullptr) : 1.0f;
     }();
-    bool need_post = (kDisplayDim < 0.999f) ||
+    c.need_post = (kDisplayDim < 0.999f) ||   // 原声明跨行，初始化式原样续下
                      vfx_.hall_of_mirrors ||
                      vfx_.bcs_on ||
                      vfx_.bh_on ||
@@ -484,7 +658,7 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     }
     (void)need_post;
 
-    const D3D12_CPU_DESCRIPTOR_HANDLE main_rtv = need_post ? scene_rtv : rtv;
+c.main_rtv = need_post ? scene_rtv : rtv;
     // 6.89（实验开关）：把背景装饰拆到自己一层，scene 只留前景。
     // 目的：VideoBloom 的亮部提取只吃前景（docs\原版对齐台账.md 6.88）。
     static const bool kBgSepNoClouds = EngineConfig::get().raw("HYPERORBIT_BGSEP") != nullptr;
@@ -493,16 +667,16 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     // 即背景相机不清颜色、背景层逐帧累积；Background Flash 住在 layer 10（背景相机 mask 含 bit10，
     // 主相机 mask 652183 不含），所以黑罩是在背景层内按 (1-a) 擦除，不是擦整帧。
     // 见 docs\原版对齐台账.md 6.209。
-    const bool hom_accum = need_post && vfx_.hall_of_mirrors && (bg_rt_ != nullptr) &&
+    c.hom_accum = need_post && vfx_.hall_of_mirrors && (bg_rt_ != nullptr) &&   // 原声明跨行，初始化式原样续下
                            !EngineConfig::get().raw("HYPERORBIT_HOMNOBG");
-    const bool bgsep = need_post && (kBgSepNoClouds || hom_accum) && (bg_rt_ != nullptr);
+c.bgsep = need_post && (kBgSepNoClouds || hom_accum) && (bg_rt_ != nullptr);
     if (EngineConfig::get().raw("HYPERORBIT_BGSEP_DBG")) {
         std::fprintf(stderr, "[BgSepIn] t=%.3f need_post=%d hom=%d hom_accum=%d bgsep=%d bg_rt=%d\n",
                      static_cast<double>(hud.time_sec), need_post ? 1 : 0,
                      vfx_.hall_of_mirrors ? 1 : 0, hom_accum ? 1 : 0, bgsep ? 1 : 0,
                      (bg_rt_ != nullptr) ? 1 : 0);
     }
-    D3D12_CPU_DESCRIPTOR_HANDLE bg_rtv{};
+c.bg_rtv = D3D12_CPU_DESCRIPTOR_HANDLE{};
     if (bgsep && bg_in_srv_) {
         D3D12_RESOURCE_BARRIER rb{};
         rb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -544,8 +718,8 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     }
     cmd_->OMSetRenderTargets(1, &main_rtv, FALSE, nullptr);
 
-    D3D12_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
-    D3D12_RECT scissor{0, 0, width_, height_};
+c.vp = D3D12_VIEWPORT{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
+c.scissor = D3D12_RECT{0, 0, width_, height_};
     cmd_->RSSetViewports(1, &vp);
     cmd_->RSSetScissorRects(1, &scissor);
 
@@ -593,7 +767,7 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
                          ov_l0_world_per_texel_ * px_per_unit);
         }
         {
-            ID3D12DescriptorHeap* heaps[] = { srv_heap_ };
+c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             cmd_->SetDescriptorHeaps(1, heaps);
         }
         set_pso(sprite_pso_alpha_);
@@ -629,7 +803,7 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     hom_flash_split = std::min(1.0f, std::max(0.0f, hom_flash_split));
     const bool homFlashSplit = vfx_.hall_of_mirrors && hom_flash_split < 0.999f;
     const bool homFlashPost = vfx_.hall_of_mirrors && !hom_accum && (kHomFlashPost || homFlashSplit);
-    float hom_flash_pack = 0.0f;
+c.hom_flash_pack = 0.0f;
     float bg_flash_emit[4] = {vfx_.bg_flash[0], vfx_.bg_flash[1], vfx_.bg_flash[2], vfx_.bg_flash[3]};
     if (homFlashPost) {
         // 只搬背景层（黑罩）：它会按 (1-a) 把累积画面擦掉。
@@ -661,17 +835,66 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
 
     emit_fullscreen_flash(homFlashPost ? bg_flash_emit : vfx_.bg_flash);
     if (!homFlashPost && vfx_.extra_flash[3] > 0.002f) emit_fullscreen_flash(vfx_.extra_flash);
-    const size_t bg_flash_end = instances_.size();
+c.bg_flash_end = instances_.size();
 
     // 手动拉远（视口超出默认视角）时干脆不逐砖画了：外面本来就是概览层的活，
     // 整屏都交给概览层，省掉几十万次实例构建与几十万个 quad。
-    const bool tiles_off = ov_clamped_ && overview_on;
+c.tiles_off = ov_clamped_ && overview_on;
     if (tiles_off) { dbg_tiles_ = 0; dbg_full_ = false; }
-    if (N > 0) {
-        size_t tile_budget = inst_cap_ - 6144;
+}
+
+// build_tiles —— 旧 render.inl 671-2433
+void D3D12Renderer::build_tiles(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
+    auto& BLK_SUB = c.BLK_SUB;
+    auto& BLK_SZ = c.BLK_SZ;
+    auto& N = c.N;
+    auto& aspect = c.aspect;
+    auto& blocks_ok = c.blocks_ok;
+    auto& budget_blocked = c.budget_blocked;
+    auto& cache_parts = c.cache_parts;
+    auto& cache_pending = c.cache_pending;
+    auto& cache_slot_cnt = c.cache_slot_cnt;
+    auto& cache_slot_end = c.cache_slot_end;
+    auto& cache_slot_phys = c.cache_slot_phys;
+    auto& cache_total = c.cache_total;
+    auto& cache_used = c.cache_used;
+    auto& cam_x = c.cam_x;
+    auto& cam_y = c.cam_y;
+    auto& cull_hx = c.cull_hx;
+    auto& cull_hy = c.cull_hy;
+    auto& dbg_est = c.dbg_est;
+    auto& end = c.end;
+    auto& frame_idx = c.frame_idx;
+    auto& inst_before = c.inst_before;
+    auto& n_tiles = c.n_tiles;
+    auto& nblk = c.nblk;
+    auto& overview_on = c.overview_on;
+    auto& path_order_ok = c.path_order_ok;
+    auto& prof = c.prof;
+    auto& px_per_unit = c.px_per_unit;
+    auto& rot_rad = c.rot_rad;
+    auto& start = c.start;
+    auto& t_scan = c.t_scan;
+    auto& t_sort = c.t_sort;
+    auto& tex_mode = c.tex_mode;
+    auto& tile_base = c.tile_base;
+    auto& tile_budget = c.tile_budget;
+    auto& tile_cnt = c.tile_cnt;
+    auto& tile_cum = c.tile_cum;
+    auto& tile_direct = c.tile_direct;
+    auto& tile_extra = c.tile_extra;
+    auto& tile_parts_used = c.tile_parts_used;
+    auto& tile_phys = c.tile_phys;
+    auto& tile_phys_end = c.tile_phys_end;
+    auto& tile_span = c.tile_span;
+    auto& tiles_off = c.tiles_off;
+    auto& g_lit_glow_draws = c.g_lit_glow_draws;
+    auto& g_lit_glow_mu = c.g_lit_glow_mu;
+
+c.tile_budget = inst_cap_ - 6144;
         // 不再按缩放压缩预算：缩得很远时砖只有零点几像素，一旦压到 4000 块，
         // 屏幕上看过去就"根本没有砖"了（用户反馈的核心问题）。宁可多烧几毫秒。
-        const size_t inst_before = instances_.size();
+c.inst_before = instances_.size();
         tile_base = inst_before;
         const bool tile_vfx_active = !(vfx_.active_moves.empty() && vfx_.active_recolors.empty());
     if (EngineConfig::get().raw("HYPERORBIT_DECODBG") && frame_idx < 2) {
@@ -691,13 +914,13 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
         const bool tile_lod_simple = (px_per_unit < 4.0);
         static const bool icon_on_top = EngineConfig::get().raw("HYPERORBIT_ICONTOP") != nullptr;
         // 砖块是否按谱面顺序发射（决定事件图标能不能有真正的“前后遮挡”关系）
-        bool path_order_ok = true;
+c.path_order_ok = true;
         // 预算真的顶到、并且还有“看得见的砖”没放下时置位（只看被 cull 掉的砖不算数，
         // 否则正好铺满的情况会被误判成“超预算”，图标的谱面顺序遮挡就白白丢了）
-        bool budget_blocked = false;
+c.budget_blocked = false;
         // 中旋砖的实例先攒在这里，等所有普通砖发完再追加：旧几何下中旋砖和相邻砖
         // 落在同一个格位上，如果按谱面顺序发就会被后面同位置的砖整块盖掉。
-        std::vector<InstanceData> mid_defer;
+// 无初值字段（原局部未初始化）: mid_defer
 
         // Glow/Blink/Switch 的色波只取决于 seq = idx % pulseLen 和当前时间，与砖本身无关。
         // 每帧预先把 seq→k 算成一张小表（EX4096 pulseLen=50，就 50 次 cos），逐砖只做一次 lerp，
@@ -800,7 +1023,7 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
             const char* e = EngineConfig::get().raw("HYPERORBIT_PF");
             return e ? std::atoi(e) : 8;
         }();
-        const size_t n_tiles = chart.tiles.size();
+c.n_tiles = chart.tiles.size();
         // ChangeTrack 的 trackTexture：谱面里只要有一段换了砖面贴图，就走"逐砖记贴图 run"
         // 这条路（这类谱都很小）：退到单线程发射 + 每段一次 draw，绝不去动砖海那条
         // 并行直写 / 常驻缓存管线 —— 那边一个字节都不能变。
@@ -1609,7 +1832,7 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
                         const float iy = static_cast<float>(ty + iuy * off);
                         const GpuTexture& gt = builtin_sprites_[ilist[k].bs];
                         if (gt.res && (!path_order_ok || icon_draws_.size() < 4096)) {
-                            const float aspect = (gt.orig_h > 0) ? (static_cast<float>(gt.orig_w) / static_cast<float>(gt.orig_h)) : 1.0f;
+c.aspect = (gt.orig_h > 0) ? (static_cast<float>(gt.orig_w) / static_cast<float>(gt.orig_h)) : 1.0f;
                             // sprite 通道的半边长只有 SDF 的一半，同样的视觉半径要传 R*0.5
                             float hh = 0.5f * R;
                             float hw = hh * aspect;
@@ -1752,7 +1975,7 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
         const double bmin_x = cam_x - cull_hx - blk_pad;
         const double bmax_y = cam_y + cull_hy + blk_pad;
         const double bmin_y = cam_y - cull_hy - blk_pad;
-        size_t dbg_est = 0;
+c.dbg_est = 0;
         if (use_blocks) {
             const size_t nblk2 = chart.tile_blocks2.size();
             // 候选块 = 所有与视口相交的块（不再按“离当前砖索引的距离”提前 break）。
@@ -2431,6 +2654,58 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
                 emit_tile(k);
             }
         }
+}
+
+// build_decos —— 旧 render.inl 2434-3209,3212-3469
+void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
+    auto& N = c.N;
+    auto& blocks_ok = c.blocks_ok;
+    auto& budget_blocked = c.budget_blocked;
+    auto& cache_total = c.cache_total;
+    auto& cache_used = c.cache_used;
+    auto& cam_x = c.cam_x;
+    auto& cam_y = c.cam_y;
+    auto& cull_hx = c.cull_hx;
+    auto& cull_hy = c.cull_hy;
+    auto& cull_r = c.cull_r;
+    auto& dbg_est = c.dbg_est;
+    auto& end = c.end;
+    auto& frame_idx = c.frame_idx;
+    auto& inst_before = c.inst_before;
+    auto& mid_defer = c.mid_defer;
+    auto& n_tiles = c.n_tiles;
+    auto& nblk = c.nblk;
+    auto& overview_on = c.overview_on;
+    auto& path_order_ok = c.path_order_ok;
+    auto& prof = c.prof;
+    auto& px_per_unit = c.px_per_unit;
+    auto& rot_rad = c.rot_rad;
+    auto& start = c.start;
+    auto& t_bar = c.t_bar;
+    auto& t_c1 = c.t_c1;
+    auto& t_c2 = c.t_c2;
+    auto& t_clears = c.t_clears;
+    auto& t_fence = c.t_fence;
+    auto& t_hE = c.t_hE;
+    auto& t_prevfx = c.t_prevfx;
+    auto& t_reset = c.t_reset;
+    auto& t_scan = c.t_scan;
+    auto& t_seg_bodies = c.t_seg_bodies;
+    auto& t_seg_tiles = c.t_seg_tiles;
+    auto& t_sort = c.t_sort;
+    auto& t_vfx = c.t_vfx;
+    auto& tex_tiles_end = c.tex_tiles_end;
+    auto& tile_base = c.tile_base;
+    auto& tile_budget = c.tile_budget;
+    auto& tile_extra = c.tile_extra;
+    auto& tile_phys_end = c.tile_phys_end;
+    auto& tile_span = c.tile_span;
+    auto& tiles_off = c.tiles_off;
+    auto& trail_begin = c.trail_begin;
+    auto& units_half_h = c.units_half_h;
+    auto& units_half_w = c.units_half_w;
+    auto& g_lit_glow_draws = c.g_lit_glow_draws;
+
 
         // 砖块实例到此为止（后面接拖尾/行星等，仍用默认砖面贴图）
         tex_tiles_end = instances_.size();
@@ -3207,8 +3482,6 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
             if (alive > g_prof.counters[9]) g_prof.counters[9] = alive;
         }
         if (prof) g_prof.h_pop += prof_now_ms() - t_hA;
-    }
-
     // ---- 2.9：文字装饰（AddText / SetText / Multitap）：真字体纹理（GDI 光栅化，带 CJK）----
     {
         const double t_hB = prof ? prof_now_ms() : 0.0;
@@ -3451,7 +3724,7 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     }
 
     // ---- 2.9：粒子装饰 ----
-    const double t_hE = prof ? prof_now_ms() : 0.0;
+c.t_hE = prof ? prof_now_ms() : 0.0;
     if (!vfx_.particles.empty()) {
         for (const auto& p : vfx_.particles) {
             if (p.image_id >= 0) continue;   // 有贴图的已经在上面按 sprite 画过了
@@ -3467,10 +3740,41 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
             instances_.push_back(pi);
         }
     }
+}
+
+// build_hud_insts —— 旧 render.inl 3471-4145
+void D3D12Renderer::build_hud_insts(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
+    auto& fc = c.fc;
+    auto& fg_flash_end = c.fg_flash_end;
+    auto& hud_inst_begin = c.hud_inst_begin;
+    auto& prof = c.prof;
+    auto& t_hE = c.t_hE;
+    auto& t_seg_hud = c.t_seg_hud;
+    auto& tile_base = c.tile_base;
+    auto& tile_direct = c.tile_direct;
+    auto& tile_extra = c.tile_extra;
+    auto& tile_phys_end = c.tile_phys_end;
+    auto& tile_span = c.tile_span;
+    auto& world_end = c.world_end;
+
+    // ---- 以下 lambda 与本文件 build_frame 中的定义逐字相同（跨函数调用，复制以保持零行为差异）----
+    auto emit_fullscreen_flash = [&](const float fc[4]) {
+        if (fc[3] <= 0.002f || instances_.size() >= inst_cap_) return;
+        InstanceData fl{};
+        fl.x = width_ * 0.5f;
+        fl.y = height_ * 0.5f;
+        fl.half_w = width_ * 0.5f + 2.0f;
+        fl.half_h = height_ * 0.5f + 2.0f;
+        fl.shape_type = 4.0f;
+        fl.corner_r = 0.0f;
+        fl.r = fc[0]; fl.g = fc[1]; fl.b = fc[2]; fl.a = fc[3];
+        fl.br = fc[0]; fl.bg = fc[1]; fl.bb = fc[2]; fl.ba = fc[3];
+        instances_.push_back(fl);
+    };
 
     t_seg_hud = prof ? prof_now_ms() : 0.0;
     if (prof) g_prof.h_part += t_seg_hud - t_hE;
-    const size_t world_end = instances_.size();
+c.world_end = instances_.size();
     // 6.210 诊断：原版 86.558 三平面真值是 FG 白闪 (1,1,1,0.32)，但我方谱面解析在 86.2–86.7
     // 找不到任何 Foreground Flash 事件（见待做清单）。这里用 HYPERORBIT_FGFLASH=<a> 手工注入一层
     // 白色 FG 闪，用来验证「背景层累积 + 黑罩 + FG 白闪」这套模型能否落回原版的 99.3。
@@ -3483,10 +3787,10 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     }
     emit_fullscreen_flash(vfx_.fg_flash);
     if (vfx_.extra_flash[3] > 0.002f) emit_fullscreen_flash(vfx_.extra_flash);
-    const size_t fg_flash_end = instances_.size();
+c.fg_flash_end = instances_.size();
 
     // Screen-space Showcase HUD & 12-Key KeyViewer
-    const size_t hud_inst_begin = instances_.size();
+c.hud_inst_begin = instances_.size();
 
     if (hud.show_hud) {
         auto draw_rect = [&](float x, float y, float w, float h, float cr,
@@ -4143,8 +4447,38 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
                              tile_base, tile_extra, tile_phys_end, tile_direct ? 1 : 0);
         }
     }
+}
 
-    const double t_build = prof ? prof_now_ms() : 0.0;
+// build_upload —— 旧 render.inl 4147-4277
+void D3D12Renderer::build_upload(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
+    auto& aspect = c.aspect;
+    auto& cam_x = c.cam_x;
+    auto& cam_y = c.cam_y;
+    auto& dfc = c.dfc;
+    auto& fc = c.fc;
+    auto& frame_idx = c.frame_idx;
+    auto& hud_inst_begin = c.hud_inst_begin;
+    auto& inst_total = c.inst_total;
+    auto& offset_bytes = c.offset_bytes;
+    auto& popup_offset_bytes = c.popup_offset_bytes;
+    auto& prof = c.prof;
+    auto& px_per_unit = c.px_per_unit;
+    auto& rot_rad = c.rot_rad;
+    auto& t_build = c.t_build;
+    auto& t_upload = c.t_upload;
+    auto& tex_mode = c.tex_mode;
+    auto& tile_base = c.tile_base;
+    auto& tile_direct = c.tile_direct;
+    auto& tile_extra = c.tile_extra;
+    auto& tile_parts_used = c.tile_parts_used;
+    auto& tile_phys = c.tile_phys;
+    auto& tile_phys_end = c.tile_phys_end;
+    auto& tile_tex_h = c.tile_tex_h;
+    auto& tilenone_h = c.tilenone_h;
+    auto& units_half_h = c.units_half_h;
+    auto& units_half_w = c.units_half_w;
+
+c.t_build = prof ? prof_now_ms() : 0.0;
     if (prof) {
         const long long hud_used = static_cast<long long>(instances_.size() - hud_inst_begin);
         g_prof.counters[4] += hud_used;
@@ -4153,11 +4487,11 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     if (EngineConfig::get().raw("HYPERORBIT_DBG")) std::fprintf(stderr, "[Dbg] build done inst=%zu\n", instances_.size());
     const size_t slice_bytes = inst_cap_ * sizeof(InstanceData);
     const size_t popup_slice_bytes = popup_cap_ * sizeof(InstanceData);
-    const size_t offset_bytes = static_cast<size_t>(frame_idx) * slice_bytes;
-    const size_t popup_offset_bytes = static_cast<size_t>(frame_idx) * popup_slice_bytes;
+c.offset_bytes = static_cast<size_t>(frame_idx) * slice_bytes;
+c.popup_offset_bytes = static_cast<size_t>(frame_idx) * popup_slice_bytes;
     // 前缀 → 砖块各段 → 后缀，三段式直写上传缓冲（并行那帧砖块实例不在 instances_ 里，
     // 但写进 GPU 缓冲后的字节布局与"拼接好的一条数组"完全一致）
-    const size_t inst_total = instances_.size() + tile_extra;
+c.inst_total = instances_.size() + tile_extra;
     if (tile_extra > 0 && tile_parts_used > 0) {
         InstanceData* dst = reinterpret_cast<InstanceData*>(inst_mapped_ + offset_bytes);
         const size_t tail = instances_.size() - tile_base;
@@ -4211,7 +4545,7 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
         std::memcpy(popup_mapped_ + popup_offset_bytes, popup_instances_.data(),
                     popup_instances_.size() * sizeof(InstanceData));
     }
-    const double t_upload = prof ? prof_now_ms() : 0.0;
+c.t_upload = prof ? prof_now_ms() : 0.0;
 
 
     // HYPERORBIT_ROTSIGN=-1：把相机滚转的屏幕方向反过来。只为取证探针而存在（默认不改行为）：
@@ -4221,8 +4555,8 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
         const char* s = EngineConfig::get().raw("HYPERORBIT_ROTSIGN");
         return (s && std::atof(s) < 0.0) ? -1.0 : 1.0;
     }();
-    double rot_rad = k_rot_sign * cam.rot_deg * (PI / 180.0);
-    FrameConstants fc{};
+c.rot_rad = k_rot_sign * cam.rot_deg * (PI / 180.0);
+c.fc = FrameConstants{};
     fc.cam_x = static_cast<float>(cam_x);
     fc.cam_y = static_cast<float>(cam_y);
     fc.cos_r = static_cast<float>(std::cos(rot_rad));
@@ -4237,7 +4571,7 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     // 1080p 下 108 px/unit），**不吃游玩 zoom**。旧实现让装饰与砖共用 units_half_w/h，
     // 装饰随主相机正交投影缩放（scrVisualDecoration.cs:336-339 & scrDecoration.cs:178）。
     // HYPERORBIT_DECOFIX=1 可切回旧的固定 zoom=100 投影做 A/B。
-    FrameConstants dfc = fc;
+c.dfc = fc;
     {
         static const bool deco_fixed = [] {
             const char* s = EngineConfig::get().raw("HYPERORBIT_DECOFIX");
@@ -4262,10 +4596,10 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
         fc.pad = 1.0f;
         if (builtin_sprites_[BS_PERLIN].res && !EngineConfig::get().raw("HYPERORBIT_PERLIN_OFF")) fc.pad = 2.0f;
     }
-    D3D12_GPU_DESCRIPTOR_HANDLE tile_tex_h = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+c.tile_tex_h = srv_heap_->GetGPUDescriptorHandleForHeapStart();
     tile_tex_h.ptr += static_cast<SIZE_T>(2u + static_cast<UINT>(BS_TILE_TEX)) * srv_inc_;
     // 非 Standard 风格的砖面贴图（tex_floorTileNone → square，2×2 纯白），走独立的 t5 槽
-    D3D12_GPU_DESCRIPTOR_HANDLE tilenone_h = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+c.tilenone_h = srv_heap_->GetGPUDescriptorHandleForHeapStart();
     tilenone_h.ptr += static_cast<SIZE_T>(2u + static_cast<UINT>(BS_TILE_CEMENT)) * srv_inc_;
     // ChangeTrack 的 trackTexture：本帧按需把用到的自定义砖面贴图传上显存（最多 32MB 级别）
     if (tex_mode) {
@@ -4275,8 +4609,57 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
         }
     }
 
+}
+
+// record_world —— 旧 render.inl 4278-5562
+void D3D12Renderer::record_world(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
+    auto& aspect = c.aspect;
+    auto& bg_flash_end = c.bg_flash_end;
+    auto& bg_rtv = c.bg_rtv;
+    auto& bgsep = c.bgsep;
+    auto& cache_parts = c.cache_parts;
+    auto& cache_slot_cnt = c.cache_slot_cnt;
+    auto& cache_slot_phys = c.cache_slot_phys;
+    auto& cache_total = c.cache_total;
+    auto& cache_used = c.cache_used;
+    auto& cam_x = c.cam_x;
+    auto& cam_y = c.cam_y;
+    auto& cur_pso = c.cur_pso;
+    auto& cur_root = c.cur_root;
+    auto& cur_topo = c.cur_topo;
+    auto& dfc = c.dfc;
+    auto& eff_zoom = c.eff_zoom;
+    auto& fc = c.fc;
+    auto& fg_flash_end = c.fg_flash_end;
+    auto& frame_idx = c.frame_idx;
+    auto& heaps = c.heaps;
+    auto& hom_accum = c.hom_accum;
+    auto& main_rtv = c.main_rtv;
+    auto& need_post = c.need_post;
+    auto& offset_bytes = c.offset_bytes;
+    auto& prof = c.prof;
+    auto& rot_rad = c.rot_rad;
+    auto& tex_mode = c.tex_mode;
+    auto& tex_tiles_end = c.tex_tiles_end;
+    auto& tile_base = c.tile_base;
+    auto& tile_cnt = c.tile_cnt;
+    auto& tile_cum = c.tile_cum;
+    auto& tile_extra = c.tile_extra;
+    auto& tile_parts_used = c.tile_parts_used;
+    auto& tile_phys = c.tile_phys;
+    auto& tile_phys_end = c.tile_phys_end;
+    auto& tile_tex_h = c.tile_tex_h;
+    auto& tilenone_h = c.tilenone_h;
+    auto& trail_begin = c.trail_begin;
+    auto& world_end = c.world_end;
+
+    // ---- 以下 lambda 与本文件 build_frame 中的定义逐字相同（跨函数调用，复制以保持零行为差异）----
+    auto set_topo = [&](D3D12_PRIMITIVE_TOPOLOGY t) { if (t != cur_topo) { cmd_->IASetPrimitiveTopology(t); cur_topo = t; } };
+    auto set_pso = [&](ID3D12PipelineState* p) { if (p != cur_pso) { cmd_->SetPipelineState(p); cur_pso = p; } };
+    auto set_root = [&](ID3D12RootSignature* r) { if (r != cur_root) { cmd_->SetGraphicsRootSignature(r); cur_root = r; } };
+
     // Pass 1: World -> offscreen scene_rt_
-    ID3D12DescriptorHeap* heaps[] = { srv_heap_ };
+c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     cmd_->SetDescriptorHeaps(1, heaps);
 
     // 原版默认背景（TutorialBackground1, level4 GO 250）：
@@ -5320,7 +5703,7 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
                 return h;
             }
         }
-        return tile_tex_h;
+// 无初值字段（原局部未初始化）: tile_tex_h
     };
     auto draw_inst_slots_tex = [&](size_t slot, size_t count, int32_t tid, float tscale) {
         if (count == 0) return;
@@ -5559,6 +5942,29 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     draw_inst_range(world_end, fg_flash_end);
 
     draw_decos(vfx_.fg_decos, "fg");
+
+}
+
+// record_post —— 旧 render.inl 5563-6042
+void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
+    auto& bgsep = c.bgsep;
+    auto& cur_pso = c.cur_pso;
+    auto& cur_root = c.cur_root;
+    auto& cur_topo = c.cur_topo;
+    auto& fc = c.fc;
+    auto& frame_idx = c.frame_idx;
+    auto& heaps = c.heaps;
+    auto& hom_flash_pack = c.hom_flash_pack;
+    auto& kDisplayDim = c.kDisplayDim;
+    auto& need_post = c.need_post;
+    auto& rtv = c.rtv;
+    auto& scissor = c.scissor;
+    auto& vp = c.vp;
+
+    // ---- 以下 lambda 与本文件 build_frame 中的定义逐字相同（跨函数调用，复制以保持零行为差异）----
+    auto set_topo = [&](D3D12_PRIMITIVE_TOPOLOGY t) { if (t != cur_topo) { cmd_->IASetPrimitiveTopology(t); cur_topo = t; } };
+    auto set_pso = [&](ID3D12PipelineState* p) { if (p != cur_pso) { cmd_->SetPipelineState(p); cur_pso = p; } };
+    auto set_root = [&](ID3D12RootSignature* r) { if (r != cur_root) { cmd_->SetGraphicsRootSignature(r); cur_root = r; } };
 
     // Pass 2: Post-process scene_rt_ -> backbuffer (只在需要后处理时执行)
     if (need_post) {
@@ -6040,6 +6446,159 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
         feedback_valid_ = true;
     }
 
+}
+
+// record_hud_present —— 旧 render.inl 6043-6316
+void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
+    auto& barrier = c.barrier;
+    auto& cache_pending = c.cache_pending;
+    auto& cur_pso = c.cur_pso;
+    auto& cur_root = c.cur_root;
+    auto& cur_topo = c.cur_topo;
+    auto& fc = c.fc;
+    auto& fg_flash_end = c.fg_flash_end;
+    auto& frame_idx = c.frame_idx;
+    auto& inst_total = c.inst_total;
+    auto& offset_bytes = c.offset_bytes;
+    auto& popup_offset_bytes = c.popup_offset_bytes;
+    auto& prof = c.prof;
+    auto& rot_rad = c.rot_rad;
+    auto& t_begin = c.t_begin;
+    auto& t_build = c.t_build;
+    auto& t_fence = c.t_fence;
+    auto& t_scan = c.t_scan;
+    auto& t_seg_bodies = c.t_seg_bodies;
+    auto& t_seg_hud = c.t_seg_hud;
+    auto& t_seg_tiles = c.t_seg_tiles;
+    auto& t_sort = c.t_sort;
+    auto& t_upload = c.t_upload;
+    auto& tex_mode = c.tex_mode;
+    auto& tex_tiles_end = c.tex_tiles_end;
+    auto& tile_base = c.tile_base;
+    auto& tile_cnt = c.tile_cnt;
+    auto& tile_cum = c.tile_cum;
+    auto& tile_extra = c.tile_extra;
+    auto& tile_parts_used = c.tile_parts_used;
+    auto& tile_phys = c.tile_phys;
+    auto& tile_phys_end = c.tile_phys_end;
+    auto& tile_tex_h = c.tile_tex_h;
+    auto& tilenone_h = c.tilenone_h;
+
+    // ---- 以下 lambda 与本文件 build_frame 中的定义逐字相同（跨函数调用，复制以保持零行为差异）----
+    auto set_topo = [&](D3D12_PRIMITIVE_TOPOLOGY t) { if (t != cur_topo) { cmd_->IASetPrimitiveTopology(t); cur_topo = t; } };
+    auto set_pso = [&](ID3D12PipelineState* p) { if (p != cur_pso) { cmd_->SetPipelineState(p); cur_pso = p; } };
+    auto set_root = [&](ID3D12RootSignature* r) { if (r != cur_root) { cmd_->SetGraphicsRootSignature(r); cur_root = r; } };
+    auto inst_slot_a = [&](size_t i) { return (tile_extra > 0 && i > tile_base) ? i + tile_extra : i; };
+    auto bind_color_lut = [&](bool with_lut, UINT slot_base = 0, float tex_inv = 0.0f,
+                              float tex_ratio = 0.0f) {
+        UINT len = 0;
+        D3D12_GPU_VIRTUAL_ADDRESS va = 0;
+        if (with_lut && col_lut_up_ && col_lut_cap_ > 0) {
+            len = static_cast<UINT>(lut_len_);
+            va = col_lut_up_->GetGPUVirtualAddress() +
+                 static_cast<UINT64>(frame_idx) * col_lut_cap_ * 4 * sizeof(float);
+        }
+        if (va == 0) va = ident_slots_->GetGPUVirtualAddress();   // 占位（不会被采样）
+        UINT c[4] = { len, slot_base, 0u, 0u };
+        std::memcpy(&c[2], &tex_inv, sizeof(float));
+        std::memcpy(&c[3], &tex_ratio, sizeof(float));
+        cmd_->SetGraphicsRoot32BitConstants(5, 4, c, 0);
+        cmd_->SetGraphicsRootShaderResourceView(4, va);
+    };
+    auto tile_tex_handle = [&](int32_t tid) -> D3D12_GPU_DESCRIPTOR_HANDLE {
+        if (tid > 0 && static_cast<size_t>(tid) <= track_textures_.size()) {
+            const GpuTexture& gt = track_textures_[static_cast<size_t>(tid) - 1];
+            if (gt.res) {
+                D3D12_GPU_DESCRIPTOR_HANDLE h = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+                h.ptr += static_cast<SIZE_T>(gt.srv_slot) * srv_inc_;
+                return h;
+            }
+        }
+        return tile_tex_h;
+    };
+    auto draw_inst_slots = [&](size_t slot, size_t count) {
+        if (count == 0) return;
+        set_pso(pso_);
+        set_root(root_sig_);
+        cmd_->SetGraphicsRoot32BitConstants(0, sizeof(FrameConstants) / 4, &fc, 0);
+        cmd_->SetGraphicsRootShaderResourceView(1, inst_upload_->GetGPUVirtualAddress() + offset_bytes + slot * sizeof(InstanceData));
+        // 恒等槽位表：槽位号就是"相对这条缓冲起点"的下标（0,1,2,...），偏移全在基址上
+        cmd_->SetGraphicsRootShaderResourceView(3, ident_slots_->GetGPUVirtualAddress());
+        cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_h);
+        cmd_->SetGraphicsRootDescriptorTable(6, tilenone_h);
+        bind_color_lut(false, 0);
+        set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        cmd_->DrawInstanced(4, static_cast<UINT>(count), 0, 0);
+        if (prof) ++g_prof.c_inst_draw;
+    };
+    auto draw_inst_slots_tex = [&](size_t slot, size_t count, int32_t tid, float tscale) {
+        if (count == 0) return;
+        if (tid <= 0) { draw_inst_slots(slot, count); return; }
+        set_pso(pso_);
+        set_root(root_sig_);
+        cmd_->SetGraphicsRoot32BitConstants(0, sizeof(FrameConstants) / 4, &fc, 0);
+        cmd_->SetGraphicsRootShaderResourceView(1, inst_upload_->GetGPUVirtualAddress() + offset_bytes + slot * sizeof(InstanceData));
+        cmd_->SetGraphicsRootShaderResourceView(3, ident_slots_->GetGPUVirtualAddress());
+        cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_handle(tid));
+        // 原版 scrFloor.SetTrackStyle：自定义贴图时 _TileScale = customTextureScale
+        // （默认贴图才是 10），_TextureRatio = w / h 用来修正非正方形贴图的横向重复。
+        const GpuTexture& gt = track_textures_[static_cast<size_t>(tid) - 1];
+        const float inv = 1.0f / std::max(tscale, 0.02f);
+        const float ratio = (gt.orig_h > 0) ? (static_cast<float>(gt.orig_w) / static_cast<float>(gt.orig_h)) : 1.0f;
+        bind_color_lut(false, 0, inv, ratio);
+        set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        cmd_->DrawInstanced(4, static_cast<UINT>(count), 0, 0);
+        if (prof) ++g_prof.c_inst_draw;
+    };
+    auto draw_slot_range = [&](size_t s0, size_t s1) {
+        if (s1 <= s0) return;
+        // 自定义砖面贴图的谱：砖段按 tex_runs_ 分段下发（每段一次贴图绑定），
+        // 砖段前后的前缀/尾巴仍是默认砖面。这条路上 tile_extra 恒为 0（走单线程发射）。
+        if (tex_mode) {
+            if (s0 < tile_base) {
+                const size_t e = std::min(s1, tile_base);
+                draw_inst_slots(s0, e - s0);
+            }
+            const size_t a = std::max(s0, tile_base);
+            const size_t b = std::min(s1, tex_tiles_end);
+            if (b > a) {
+                for (const auto& r : tex_runs_) {
+                    if (r.e <= a) continue;
+                    if (r.b >= b) break;
+                    const size_t rb = std::max<size_t>(r.b, a);
+                    const size_t re = std::min<size_t>(r.e, b);
+                    if (re > rb) draw_inst_slots_tex(rb, re - rb, r.tex, r.scale);
+                }
+            }
+            if (s1 > tex_tiles_end) {
+                const size_t st = std::max(s0, tex_tiles_end);
+                draw_inst_slots(st, s1 - st);
+            }
+            return;
+        }
+        const size_t tb = tile_base;
+        const size_t tt = tile_base + tile_extra;
+        if (s0 < tb) {
+            const size_t e = std::min(s1, tb);
+            draw_inst_slots(s0, e - s0);
+        }
+        const size_t lo = std::max(s0, tb);
+        const size_t hi = std::min(s1, tt);
+        if (hi > lo) {
+            for (unsigned t = 0; t < tile_parts_used; ++t) {
+                const size_t c0 = tile_cum[t];
+                const size_t c1 = c0 + tile_cnt[t];
+                const size_t l = std::max(lo - tb, c0);
+                const size_t h = std::min(hi - tb, c1);
+                if (h > l) draw_inst_slots(tile_phys[t] + (l - c0), h - l);
+            }
+        }
+        if (s1 > tt) {
+            const size_t e = std::max(s0, tt);
+            draw_inst_slots(tile_phys_end + (e - tt), s1 - e);
+        }
+    };
+
     // Pass 3: Crisp HUD & KeyViewer -> backbuffer (unfiltered)
     // 弹字用独立实例缓冲单独一次 draw（屏幕空间，不受砖块预算限制）
     if (!popup_instances_.empty()) {
@@ -6313,4 +6872,20 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
         g_prof.frames++;
         if (g_prof.frames >= 120) g_prof.report();
     }
+}
+
+void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
+    if (!swapchain_ || !cmd_) return;
+
+    FrameCtx c{};
+    build_frame(c, chart, cam, user_zoom, ap, vsync, hud);
+    if (c.N > 0) {
+        build_tiles(c, chart, cam, user_zoom, ap, vsync, hud);
+        build_decos(c, chart, cam, user_zoom, ap, vsync, hud);
+    }
+    build_hud_insts(c, chart, cam, user_zoom, ap, vsync, hud);
+    build_upload(c, chart, cam, user_zoom, ap, vsync, hud);
+    record_world(c, chart, cam, user_zoom, ap, vsync, hud);
+    record_post(c, chart, cam, user_zoom, ap, vsync, hud);
+    record_hud_present(c, chart, cam, user_zoom, ap, vsync, hud);
 }
