@@ -35,13 +35,21 @@ inline float eval_progress(int64_t t_ns, int64_t start_ns, int64_t dur_ns, EaseT
 } // namespace
 
 void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end,
-              double cam_x, double cam_y, double half_w, double half_h, VfxState& out) {
+              double cam_x, double cam_y, double half_w, double half_h, VfxState& out,
+              double red_x, double red_y, double blue_x, double blue_y) {
     unpack_col(chart.settings.bg_color, out.bg_color);
+    bool has_bg_img = chart.settings.bg_has_image;
     if (!chart.bg_color_events.empty()) {
         auto it = std::upper_bound(chart.bg_color_events.begin(), chart.bg_color_events.end(), t_ns,
                                    [](int64_t t, const auto& e) { return t < e.t_ns; });
-        if (it != chart.bg_color_events.begin()) unpack_col((it - 1)->color, out.bg_color);
+        if (it != chart.bg_color_events.begin()) {
+            const auto& ev = *(it - 1);
+            unpack_col(ev.color, out.bg_color);
+            has_bg_img = (ev.flags & 1u) != 0;
+        }
     }
+    const bool any_default_part = chart.settings.bg_default_tile || (chart.settings.bg_default_shape_type != 2);
+    out.default_bg_visible = !has_bg_img && chart.settings.bg_show_default_if_no_image && any_default_part;
 
     // Flash (Foreground and Background planes)
     out.bg_flash[0] = out.bg_flash[1] = out.bg_flash[2] = out.bg_flash[3] = 0.0f;
@@ -165,10 +173,20 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     out.radial_blur = 0.0f;
     out.radial_mov_x = 0.5f;
     out.radial_mov_y = 0.5f;
+    out.radial16_blur = 0.0f;
+    out.radial16_mov_x = 0.5f;
+    out.radial16_mov_y = 0.5f;
+    out.gtherma_on = false;
+    out.gtherma_switch = 1.0f;
+    out.gtherma_fade = 0.0f;
+    out.gneon_on = false;
+    out.gneon_switch = 1.0f;
+    out.gneon_fade = 0.0f;
     int64_t tv_t0_ns = 0;
     bool tv_seen = false;
     int64_t hue_t0_ns = 0;
     bool hue_seen = false;
+    uint8_t filter_from_adv[static_cast<size_t>(FilterType::Count)]{};
     for (const auto& fe : chart.filter_events) {
         if (fe.t_ns > t_ns) break;
         float u = eval_progress(t_ns, fe.t_ns, fe.duration_ns, fe.ease);
@@ -181,49 +199,206 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         }
         if (fe.disable_others) {
             for (size_t i = 0; i < static_cast<size_t>(FilterType::Count); ++i) {
-                if (i != fe.filter_id) out.filter_val[i] *= (1.0f - u);
+                if (i != fe.filter_id && filter_from_adv[i] == fe.advanced) out.filter_val[i] *= (1.0f - u);
             }
-            // SRC: ffxSetFilterAdvancedPlus.cs:163-166 —— disableOthers 会 ResetFilters 清掉该相机上
-            // 其余全部滤镜（与自身 enabled 无关）。谱面 floor 6718 就是「先 SuperComputer/Grayscale(false,
-            // disableOthers) 清空，再开 Noise_TV_2 + Real_VHS + Chromatical2」。
-            // 下面这些是数组之外的独立状态，必须一起清，否则雪花从一开始就永不停止。
-            if (fe.filter_id != static_cast<uint8_t>(FilterType::NoiseTV3)) {
+            // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 ——
+            //   legacy 与 advanced 各自只 Reset 自己模块用过的组件。
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::NoiseTV3)) {
                 out.tvnoise_on = false;
                 out.tvnoise_add *= (1.0f - u);
                 out.tvnoise_dist *= (1.0f - u);
                 out.tvnoise_fade += (1.0f - out.tvnoise_fade) * u;   // 回到「无效果」
             }
-            // 6.235：**只有 advanced 模块的 disableOthers 才清 Chromatical2**。
-            //   SRC: ffxSetFilterPlus.cs:70-84（legacy）只遍历 legacy 自己的 filterToComp，
-            //        从不碰 CameraFilterPack_TV_Chromatical2；ffxSetFilterAdvancedPlus.cs:163-166
-            //        的 ResetFilters 才遍历 advanced 组件表。
-            //   实测（86.56 我方 [Pass]）：chroma=0 但 ca=2.000 cfade=1.000 —— 参数明明在，
-            //   开关被 86.2-87.6 那一串 legacy Fisheye(disableOthers) 误清，于是整段彩边消失
-            //   （原版同刻 TV_Chromatical2 enabled=True Aberration=2.000 Fade=1.000）。
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Aberration)) out.chroma_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::PlanetMars)) {
+                out.mars_on = false;
+                out.mars_fade = 0.0f;
+            }
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::BrightContrastSat)) {
+                out.bcs_on = false;
+            }
             if (fe.filter_id != static_cast<uint8_t>(FilterType::Arcade)) {
-                // 6.171：legacy reset 只关 legacy Arcade，advanced reset 只关 advanced Arcade
-                //   （ffxSetFilterPlus.cs:70-84 vs ffxSetFilterAdvancedPlus.cs:163-166 各自的组件表）
                 if (fe.advanced) out.arcade_on_adv = false;
                 else out.arcade_on_leg = false;
                 out.arcade_on = out.arcade_on_leg || out.arcade_on_adv;
             }
-            if (fe.filter_id != static_cast<uint8_t>(FilterType::Blur)) out.blur_movie = 0.0f;
-            if (fe.filter_id != static_cast<uint8_t>(FilterType::RadialBlur)) out.radial_blur = 0.0f;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Blur)) out.blur_movie = 0.0f;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::RadialBlur)) out.radial_blur = 0.0f;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::RadialBlur16)) out.radial16_blur = 0.0f;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::GradTherma)) {
+                out.gtherma_on = false;
+                out.gtherma_fade = 0.0f;
+            }
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::GradNeon)) {
+                out.gneon_on = false;
+                out.gneon_fade = 0.0f;
+            }
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::BlurHole)) out.bh_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::OldMovie2)) {
+                out.om2_on = false;
+                out.om2_fade = 0.0f;
+            }
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::GlowColor)) {
+                out.glow_color_on = false;
+                out.glow_color_int = 0.0f;
+            }
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Glow)) {
+                out.glow_on = false;
+                out.glow_int = 0.0f;
+            }
             // 6.82：WideScreen 被 ResetFilters 关掉后不会自己回来（见 vfx.h ws_h_block 注释）。
-            out.ws_h_block = true;
-            // 6.157：只有 advanced 模块（CameraFilterPack_*）的 disableOthers 才真的关 V。
-            //   SRC: ffxSetFilterAdvancedPlus.cs:163-166 ResetFilters(target, resetAll:false) —— 关掉本模块用过的组件；
-            //        ffxSetFilterPlus.cs:70-84 只遍历 legacy 自己的 filterToComp。
-            //   实测对照：87.875 SuperComputer(false, disableOthers) ⇒ 88.5 原版 V enabled=False（Size 停在补完的 0.55）；
-            //            86.2-87.6 一串 legacy Fisheye(disableOthers) ⇒ 86.5 原版 V 仍 enabled=True。
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::WideScreenH)) out.ws_h_block = true;
             if (fe.advanced) out.ws_v_on = false;
         }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::OldMovie2)) {
+            if (fe.enabled) {
+                float tfps = (fe.cp_radius >= 0.0f) ? (fe.cp_radius / 100.0f) : 15.0f;
+                float tcon = (fe.cp_factor >= 0.0f) ? (fe.cp_factor / 100.0f) : 1.0f;
+                float tbrn = (fe.cp_aber >= 0.0f) ? (fe.cp_aber / 100.0f) : 0.0f;
+                float tsc  = (fe.cp_zoomfade >= 0.0f) ? (fe.cp_zoomfade / 100.0f) : 1.0f;
+                float tfd  = (fe.cp_fade >= 0.0f) ? (fe.cp_fade / 100.0f) : 1.0f;
+                if (!out.om2_on) {
+                    out.om2_fps = tfps; out.om2_contrast = tcon; out.om2_burn = tbrn;
+                    out.om2_scenecut = tsc; out.om2_fade = tfd;
+                    out.om2_t0_ns = fe.t_ns;
+                } else {
+                    out.om2_fps += (tfps - out.om2_fps) * u;
+                    out.om2_contrast += (tcon - out.om2_contrast) * u;
+                    out.om2_burn += (tbrn - out.om2_burn) * u;
+                    out.om2_scenecut += (tsc - out.om2_scenecut) * u;
+                    out.om2_fade += (tfd - out.om2_fade) * u;
+                }
+                out.om2_on = true;
+            } else {
+                out.om2_fade += (0.0f - out.om2_fade) * u;
+                if (u >= 1.0f || out.om2_fade < 1e-4f) {
+                    out.om2_on = false;
+                    out.om2_fade = 0.0f;
+                }
+            }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::BlurHole)) {
+            if (fe.enabled) {
+                float tsz = (fe.cp_radius >= 0.0f) ? (fe.cp_radius / 100.0f) : 10.0f;
+                float trad = (fe.cp_factor >= 0.0f) ? (fe.cp_factor / 100.0f) : 0.25f;
+                float tspot = (fe.cp_aber >= 0.0f) ? (fe.cp_aber / 100.0f) : 1.0f;
+                float tcx = fe.cp_movx;
+                float tcy = fe.cp_movy;
+                float tab = (fe.cp_fade >= 0.0f) ? (fe.cp_fade / 100.0f) : 1.0f;
+                float tabi = (fe.cp_zoomfade >= 0.0f) ? (fe.cp_zoomfade / 100.0f) : 0.0f;
+                if (!out.bh_on) {
+                    out.bh_size = tsz; out.bh_radius = trad; out.bh_spot = tspot;
+                    out.bh_cx = tcx; out.bh_cy = tcy; out.bh_alpha = tab; out.bh_alpha_in = tabi;
+                } else {
+                    out.bh_size += (tsz - out.bh_size) * u;
+                    out.bh_radius += (trad - out.bh_radius) * u;
+                    out.bh_spot += (tspot - out.bh_spot) * u;
+                    out.bh_cx += (tcx - out.bh_cx) * u;
+                    out.bh_cy += (tcy - out.bh_cy) * u;
+                    out.bh_alpha += (tab - out.bh_alpha) * u;
+                    out.bh_alpha_in += (tabi - out.bh_alpha_in) * u;
+                }
+                out.bh_on = true;
+            } else {
+                out.bh_alpha += (0.0f - out.bh_alpha) * u;
+                out.bh_alpha_in += (0.0f - out.bh_alpha_in) * u;
+                if (u >= 1.0f || (out.bh_alpha < 1e-4f && out.bh_alpha_in < 1e-4f)) {
+                    out.bh_on = false;
+                    out.bh_alpha = 0.0f;
+                    out.bh_alpha_in = 0.0f;
+                }
+            }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::RadialBlur)) {
+            if (fe.plane == 0) continue; // Background plane attaches to BGcam only (ffxSetFilterAdvancedPlus.cs:95-96)
             float target = fe.enabled ? (fe.intensity / 100.0f) : 0.0f;
             out.radial_blur += (target - out.radial_blur) * u;
             out.radial_mov_x = fe.cp_movx;
             out.radial_mov_y = fe.cp_movy;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::RadialBlur16)) {
+            if (fe.plane == 0) continue;
+            float target = fe.enabled ? (fe.intensity / 100.0f) : 0.0f;
+            out.radial16_blur += (target - out.radial16_blur) * u;
+            out.radial16_mov_x = fe.cp_movx;
+            out.radial16_mov_y = fe.cp_movy;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::GradTherma)) {
+            if (fe.plane == 0) continue;
+            if (fe.enabled) {
+                float tsw = (fe.cp_aber >= 0.0f) ? (fe.cp_aber / 100.0f) : 1.0f;
+                float tfd = (fe.cp_fade >= 0.0f) ? (fe.cp_fade / 100.0f) : 1.0f;
+                if (!out.gtherma_on) { out.gtherma_switch = tsw; out.gtherma_fade = tfd; }
+                else {
+                    out.gtherma_switch += (tsw - out.gtherma_switch) * u;
+                    out.gtherma_fade += (tfd - out.gtherma_fade) * u;
+                }
+                out.gtherma_on = true;
+            } else {
+                out.gtherma_fade += (0.0f - out.gtherma_fade) * u;
+                if (u >= 1.0f || out.gtherma_fade < 1e-4f) { out.gtherma_on = false; out.gtherma_fade = 0.0f; }
+            }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::GradNeon)) {
+            if (fe.plane == 0) continue;
+            if (fe.enabled) {
+                float tsw = (fe.cp_aber >= 0.0f) ? (fe.cp_aber / 100.0f) : 1.0f;
+                float tfd = (fe.cp_fade >= 0.0f) ? (fe.cp_fade / 100.0f) : 1.0f;
+                if (!out.gneon_on) { out.gneon_switch = tsw; out.gneon_fade = tfd; }
+                else {
+                    out.gneon_switch += (tsw - out.gneon_switch) * u;
+                    out.gneon_fade += (tfd - out.gneon_fade) * u;
+                }
+                out.gneon_on = true;
+            } else {
+                out.gneon_fade += (0.0f - out.gneon_fade) * u;
+                if (u >= 1.0f || out.gneon_fade < 1e-4f) { out.gneon_on = false; out.gneon_fade = 0.0f; }
+            }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::BrightContrastSat)) {
+            if (fe.enabled) {
+                float tb = (fe.cp_aber >= 0.0f) ? (fe.cp_aber / 100.0f) : 2.0f;
+                float ts = (fe.cp_fade >= 0.0f) ? (fe.cp_fade / 100.0f) : 1.5f;
+                float tc = (fe.cp_zoomfade >= 0.0f) ? (fe.cp_zoomfade / 100.0f) : 1.5f;
+                if (!out.bcs_on) {
+                    out.bcs_bright = tb;
+                    out.bcs_sat = ts;
+                    out.bcs_cont = tc;
+                } else {
+                    out.bcs_bright += (tb - out.bcs_bright) * u;
+                    out.bcs_sat += (ts - out.bcs_sat) * u;
+                    out.bcs_cont += (tc - out.bcs_cont) * u;
+                }
+                out.bcs_on = true;
+            } else {
+                out.bcs_bright += (1.0f - out.bcs_bright) * u;
+                out.bcs_sat += (1.0f - out.bcs_sat) * u;
+                out.bcs_cont += (1.0f - out.bcs_cont) * u;
+                if (u >= 1.0f) out.bcs_on = false;
+            }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::PlanetMars)) {
+            if (fe.enabled) {
+                float tf = (fe.cp_fade >= 0.0f) ? (fe.cp_fade / 100.0f) : 1.0f;
+                float td = (fe.cp_tvdist >= 0.0f) ? (fe.cp_tvdist / 100.0f) : 1.0f;
+                if (!out.mars_on) out.mars_dist = td;
+                else out.mars_dist += (td - out.mars_dist) * u;
+                out.mars_fade += (tf - out.mars_fade) * u;
+                out.mars_on = true;
+            } else {
+                out.mars_fade += (0.0f - out.mars_fade) * u;
+                if (u >= 1.0f || out.mars_fade < 1e-4f) {
+                    out.mars_on = false;
+                    out.mars_fade = 0.0f;
+                }
+            }
             continue;
         }
         // Blur_Movie：原版 CameraFilterPack_Blur_Movie 的字段是 Radius(float,%) / Factor(float,%)
@@ -405,6 +580,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 }
             }
             out.filter_val[fe.filter_id] += (target - out.filter_val[fe.filter_id]) * u;
+            filter_from_adv[fe.filter_id] = fe.advanced;
         }
     }
     if (out.tvnoise_on && tv_seen) {
@@ -419,6 +595,11 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         double ht = 1.0 + static_cast<double>(t_ns - hue_t0_ns) / 1e9;
         if (ht > 100.0) ht = std::fmod(ht, 100.0);
         out.hue_time = static_cast<float>(ht);
+    }
+    if (out.om2_on) {
+        double ot = 1.0 + static_cast<double>(std::max<int64_t>(0, t_ns - out.om2_t0_ns)) / 1e9;
+        if (ot > 100.0) ot = std::fmod(ot, 100.0);
+        out.om2_time = static_cast<float>(ot);
     }
 
     // ScreenTile
@@ -550,6 +731,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             break;
         case TFX_BGCOLOR:
             unpack_col(o.color, out.bg_color);
+            out.default_bg_visible = !(o.i[0] != 0) && chart.settings.bg_show_default_if_no_image &&
+                                     (chart.settings.bg_default_tile || (chart.settings.bg_default_shape_type != 2));
             break;
         case TFX_SCREENTILE:
             out.screen_tile_x += (o.f[0] - out.screen_tile_x) * prog;
@@ -607,6 +790,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     // Decorations + MoveDecorations
     out.bg_decos.clear();
     out.fg_decos.clear();
+    out.mask_decos.clear();
     out.text_items.clear();
     out.particles.clear();
     if (chart.decorations.empty()) return;
@@ -614,6 +798,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     if (out.cached_chart != &chart) {
         out.cached_chart = &chart;
         out.move_targets.assign(chart.move_deco_events.size(), {});
+        out.set_text_targets.assign(chart.set_text_events.size(), {});
         std::unordered_map<std::string_view, std::vector<uint32_t>> tag_index;
         for (uint32_t di = 0; di < chart.decorations.size(); ++di) {
             std::string_view ts = chart.decorations[di].tag;
@@ -646,9 +831,72 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 out.move_targets[mi].erase(std::unique(out.move_targets[mi].begin(), out.move_targets[mi].end()), out.move_targets[mi].end());
             }
         }
+        for (size_t si = 0; si < chart.set_text_events.size(); ++si) {
+            std::string_view ms = chart.set_text_events[si].tag;
+            size_t i = 0;
+            while (i < ms.size()) {
+                while (i < ms.size() && (ms[i] == ' ' || ms[i] == '\t')) ++i;
+                size_t j = i;
+                while (j < ms.size() && ms[j] != ' ' && ms[j] != '\t') ++j;
+                if (j > i) {
+                    auto it = tag_index.find(ms.substr(i, j - i));
+                    if (it != tag_index.end()) {
+                        for (uint32_t di : it->second) out.set_text_targets[si].push_back(di);
+                    }
+                }
+                i = j;
+            }
+            if (out.set_text_targets[si].size() > 1) {
+                std::sort(out.set_text_targets[si].begin(), out.set_text_targets[si].end());
+                out.set_text_targets[si].erase(std::unique(out.set_text_targets[si].begin(), out.set_text_targets[si].end()), out.set_text_targets[si].end());
+            }
+        }
+        out.base_work_decos.resize(chart.decorations.size());
+        for (size_t di = 0; di < chart.decorations.size(); ++di) {
+            const Decoration& src = chart.decorations[di];
+            VfxState::DecoWork& dst = out.base_work_decos[di];
+            dst.floor = src.floor;
+            dst.image_id = src.image_id;
+            dst.tag = src.tag;
+            dst.rel_to = src.rel_to;
+            dst.visible = src.visible;
+            dst.blend_mode = src.blend_mode;
+            dst.lock_rot = src.lock_rot;
+            dst.lock_scale = src.lock_scale;
+            dst.masking_type = src.masking_type;
+            dst.use_mask_depth = src.use_mask_depth;
+            dst.mask_front_depth = src.mask_front_depth;
+            dst.mask_back_depth = src.mask_back_depth;
+            dst.pos_x = src.pos_x; dst.pos_y = src.pos_y;
+            dst.pivot_x = src.pivot_x; dst.pivot_y = src.pivot_y;
+            dst.rot_deg = src.rot_deg;
+            dst.scale_x = src.scale_x; dst.scale_y = src.scale_y;
+            dst.tile_x = src.tile_x; dst.tile_y = src.tile_y;
+            dst.opacity = src.opacity;
+            dst.parallax_x = src.parallax_x; dst.parallax_y = src.parallax_y;
+            dst.parallax_ox = src.parallax_ox; dst.parallax_oy = src.parallax_oy;
+            dst.color = src.color;
+            dst.depth = src.depth;
+            dst.kind = src.kind;
+            dst.text_align = src.text_align;
+            dst.text_ptr = &src.text;
+            dst.font_size = src.font_size;
+            dst.p_rate = src.p_rate;
+            dst.p_life = src.p_life;
+            dst.p_size = src.p_size;
+            dst.p_size_end = src.p_size_end;
+            dst.p_vx = src.p_vx; dst.p_vy = src.p_vy;
+            dst.p_vx2 = src.p_vx2; dst.p_vy2 = src.p_vy2;
+            dst.p_gravity = src.p_gravity;
+            dst.p_spread = src.p_spread;
+            dst.p_shape = src.p_shape;
+            dst.p_auto = src.p_auto;
+            dst.p_start = src.p_start;
+            dst.p_stop = src.p_stop;
+        }
     }
 
-    out.work_decos = chart.decorations;
+    out.work_decos = out.base_work_decos;
     for (size_t mi = 0; mi < chart.move_deco_events.size(); ++mi) {
         const auto& md = chart.move_deco_events[mi];
         if (const char* mt0 = EngineConfig::get().raw("HYPERORBIT_MVTEST")) {
@@ -682,7 +930,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         }
         for (uint32_t di : out.move_targets[mi]) {
             const Decoration& orig = chart.decorations[di];
-            Decoration& d = out.work_decos[di];
+            VfxState::DecoWork& d = out.work_decos[di];
             if (md.mask & (1u << 0)) d.visible = md.visible;
             if (md.mask & (1u << 1)) d.pos_x += ((orig.pos_x + md.pos_x) - d.pos_x) * u;
             if (md.mask & (1u << 2)) d.pos_y += ((orig.pos_y + md.pos_y) - d.pos_y) * u;
@@ -707,6 +955,20 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             if (md.mask & (1u << 11)) d.parallax_ox += (md.parallax_ox - d.parallax_ox) * u;
             if (md.mask & (1u << 12)) d.parallax_oy += (md.parallax_oy - d.parallax_oy) * u;
             if ((md.mask & (1u << 13)) && md.image_id >= 0) d.image_id = md.image_id;
+            if (md.mask & (1u << 14)) d.masking_type = md.masking_type;
+            if (md.mask & (1u << 15)) d.use_mask_depth = md.use_mask_depth;
+            if (md.mask & (1u << 16)) d.mask_front_depth = md.mask_front_depth;
+            if (md.mask & (1u << 17)) d.mask_back_depth = md.mask_back_depth;
+        }
+    }
+
+    for (size_t si = 0; si < chart.set_text_events.size(); ++si) {
+        const auto& st = chart.set_text_events[si];
+        if (st.t_ns > t_ns) break;
+        for (uint32_t di : out.set_text_targets[si]) {
+            if (di < out.work_decos.size() && out.work_decos[di].kind == 1) {
+                out.work_decos[di].text_ptr = &st.text;
+            }
         }
     }
 
@@ -730,12 +992,18 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         if (d.visible && d.opacity > 0.1f && std::abs(d.scale_x) > 0.05f && std::abs(d.scale_y) > 0.05f) ++stat_scale;
         // ---- 文字装饰（AddText / SetText）----
         if (d.kind == 1) {
-            if (!d.visible || d.text.empty() || d.opacity <= 0.1f) continue;
+            if (!d.visible || !d.text_ptr || d.text_ptr->empty() || d.opacity <= 0.1f) continue;
             double ax = 0.0, ay = 0.0;
             if (d.rel_to == 0 && n_tiles > 0) {
                 size_t fl = static_cast<size_t>(std::clamp<int32_t>(d.floor, 0, static_cast<int32_t>(n_tiles - 1)));
                 ax = chart.tiles[fl].x;
                 ay = chart.tiles[fl].y;
+            } else if (d.rel_to == 3) {
+                ax = red_x;
+                ay = red_y;
+            } else if (d.rel_to == 4) {
+                ax = blue_x;
+                ay = blue_y;
             }
             double rx = 0.0, ry = 0.0;
             if (d.rel_to == 1) {
@@ -763,7 +1031,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             ti.a = col[3] * std::clamp(d.opacity / 100.0f, 0.0f, 1.0f);
             ti.align = d.text_align;
             ti.depth = d.depth;
-            ti.text = d.text;
+            ti.text = *d.text_ptr;
             out.text_items.push_back(std::move(ti));
             continue;
         }
@@ -775,6 +1043,12 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 size_t fl = static_cast<size_t>(std::clamp<int32_t>(d.floor, 0, static_cast<int32_t>(n_tiles - 1)));
                 ax = chart.tiles[fl].x;
                 ay = chart.tiles[fl].y;
+            } else if (d.rel_to == 3) {
+                ax = red_x;
+                ay = red_y;
+            } else if (d.rel_to == 4) {
+                ax = blue_x;
+                ay = blue_y;
             }
             double rx = 0.0, ry = 0.0;
             if (d.rel_to == 1) {
@@ -833,7 +1107,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 // 粒子路径；为避免无证据地改动已冻结段，默认仍用 108，仅留 HYPERORBIT_PART_PPT 做 A/B。
                 static const float kPartPxPerTile = [] {
                     const char* s = EngineConfig::get().raw("HYPERORBIT_PART_PPT");
-                    return (s && *s) ? static_cast<float>(std::atof(s)) : 108.0f;
+                    return (s && *s) ? static_cast<float>(std::atof(s)) : 300.0f;
                 }();
                 float sz_tiles = (d.p_size + (size_end - d.p_size) * u) / kPartPxPerTile;
                 if (sz_tiles > 24.0f) sz_tiles = 24.0f;
@@ -858,13 +1132,13 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 std::abs(d.scale_x) <= 0.05f || std::abs(d.scale_y) <= 0.05f) {
                 const char* nm = (d.image_id >= 0 && static_cast<size_t>(d.image_id) < chart.image_names.size())
                                      ? chart.image_names[static_cast<size_t>(d.image_id)].c_str() : "?";
-                std::fprintf(stderr, "[Drop] '%s' vis=%d op=%.1f sc=%.2f,%.2f id=%d tag='%s'\n",
+                std::fprintf(stderr, "[Drop] '%s' vis=%d op=%.1f sc=%.2f,%.2f id=%d tag='%.*s'\n",
                              nm, static_cast<int>(d.visible), static_cast<double>(d.opacity),
                              static_cast<double>(d.scale_x), static_cast<double>(d.scale_y),
-                             static_cast<int>(d.image_id), d.tag.c_str());
+                             static_cast<int>(d.image_id), static_cast<int>(d.tag.size()), d.tag.data());
             }
         }
-        if (!d.visible || d.image_id < 0 || d.opacity <= 0.1f) continue;
+        if (!d.visible || d.image_id < 0 || (d.masking_type != 1 && d.opacity <= 0.1f)) continue;
         // 单轴 0 = 零面积，等价于不画（6.160 实验已否决「0 轴当 1」，见 HYPERORBIT_DECOZERO）
         // 6.162 A/B：HYPERORBIT_DECOZERO_NAME=<子串> 时，只放行该贴图的单轴 0 层（并把它当 1）
         // 6.167：tile≠1 的装饰在原版走 mesh/UV 重复路径，尺寸不受单轴 0 影响（贴图铺满 + 重复 tile 次），
@@ -925,6 +1199,12 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             size_t fl = static_cast<size_t>(std::clamp<int32_t>(d.floor, 0, static_cast<int32_t>(n_tiles - 1)));
             ax = chart.tiles[fl].x;
             ay = chart.tiles[fl].y;
+        } else if (d.rel_to == 3) {
+            ax = red_x;
+            ay = red_y;
+        } else if (d.rel_to == 4) {
+            ax = blue_x;
+            ay = blue_y;
         }
         double rx = 0.0, ry = 0.0;
         if (d.rel_to == 1) {
@@ -983,6 +1263,15 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         item.blend_mode = d.blend_mode;
         item.lock_rot = d.lock_rot;
         item.lock_scale = d.lock_scale;
+        item.masking_type = d.masking_type;
+        item.use_mask_depth = d.use_mask_depth;
+        if (d.use_mask_depth && d.mask_back_depth < d.mask_front_depth) {
+            item.mask_front_depth = d.mask_back_depth;
+            item.mask_back_depth = d.mask_front_depth;
+        } else {
+            item.mask_front_depth = d.mask_front_depth;
+            item.mask_back_depth = d.mask_back_depth;
+        }
         item.x = rx;
         item.y = ry;
         // SRC: scrDecoration.cs:235-237 `childTransform.localPosition = (pivotOffset + croppedPivotOffset) / trueScaleMultiplier`，
@@ -1175,10 +1464,14 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             const char* s = EngineConfig::get().raw("HYPERORBIT_DEPTHFG");
             return (s && *s) ? std::atof(s) : 1.0e9;
         }();
-        bool to_bg = (is_bg_layer != kLayerFlip);
-        if (static_cast<double>(d.depth) >= kDepthFg) to_bg = false;
-        if (to_bg) out.bg_decos.push_back(item);
-        else out.fg_decos.push_back(item);
+        if (d.masking_type == 1) {
+            out.mask_decos.push_back(item);
+        } else {
+            bool to_bg = (is_bg_layer != kLayerFlip);
+            if (static_cast<double>(d.depth) >= kDepthFg) to_bg = false;
+            if (to_bg) out.bg_decos.push_back(item);
+            else out.fg_decos.push_back(item);
+        }
     }
 
     if (EngineConfig::get().has("HYPERORBIT_DECOSTAT")) {
@@ -1245,17 +1538,23 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
 
 void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     float& scale, float& opacity, uint32_t& color, uint8_t& style,
-                    float* glow_gain_io) {
+                    float* glow_gain_io, bool* recolored_out) {
     const bool check_mv = (floor >= vfx.move_min_floor && floor <= vfx.move_max_floor);
     const bool check_rc = (floor >= vfx.recolor_min_floor && floor <= vfx.recolor_max_floor);
     if (!check_mv && !check_rc) return;
 
-    if (check_mv) for (const auto& mv : vfx.active_moves) {
-        if (floor < mv.start_floor || floor > mv.end_floor) continue;
-        if (mv.has_dx) x += static_cast<double>(mv.dx) * mv.t;
-        if (mv.has_dy) y += static_cast<double>(mv.dy) * mv.t;
-        if (mv.has_scale) scale = scale + (mv.scale - scale) * mv.t;
-        if (mv.has_opacity) opacity = opacity + (mv.opacity - opacity) * mv.t;
+    if (check_mv) {
+        // SRC: ffxMoveFloorPlus.cs:98-128 (target = startPos + targetPosV3, Kill(complete:true) 顺次覆盖)
+        double dx = 0.0, dy = 0.0;
+        for (const auto& mv : vfx.active_moves) {
+            if (floor < mv.start_floor || floor > mv.end_floor) continue;
+            if (mv.has_dx) dx = dx + (static_cast<double>(mv.dx) - dx) * mv.t;
+            if (mv.has_dy) dy = dy + (static_cast<double>(mv.dy) - dy) * mv.t;
+            if (mv.has_scale) scale = scale + (mv.scale - scale) * mv.t;
+            if (mv.has_opacity) opacity = opacity + (mv.opacity - opacity) * mv.t;
+        }
+        x += dx;
+        y += dy;
     }
 
     if (check_rc) for (const auto& rc : vfx.active_recolors) {
@@ -1270,6 +1569,7 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                 c0[2] + (c1[2] - c0[2]) * rc.t,
                 c0[3] + (c1[3] - c0[3]) * rc.t
             );
+            if (recolored_out) *recolored_out = true;
         }
         if (rc.has_style && rc.t >= 0.5f) {
             style = rc.style;

@@ -46,6 +46,13 @@ enum class FilterType : uint8_t {
     Glow,       // CameraFilterPack_Glow_Glow
     Arcade,     // CameraFilterPack_TV_ARCADE（CRT 桶形+扫描线，floor 4316 起）
     RadialBlur, // CameraFilterPack_Blur_Radial_Fast（radial_fast_0_1.dxbc）
+    PlanetMars, // CameraFilterPack_TV_PlanetMars（planetmars_ps.asm）
+    BrightContrastSat, // CameraFilterPack_Color_BrightContrastSaturation（bcs_1.asm）
+    BlurHole,   // CameraFilterPack_Blur_BlurHole（CameraFilterPack_BlurHole_1.asm）
+    OldMovie2,  // CameraFilterPack_TV_Old_Movie_2（CameraFilterPack_TV_Old_Movie_2_1.asm）
+    RadialBlur16, // CameraFilterPack_Blur_Radial（blur_radial_1.asm，16-tap）
+    GradTherma,   // CameraFilterPack_Gradients_Therma（therma_1.asm）
+    GradNeon,     // CameraFilterPack_Gradients_NeonGradient（neon_1.asm）
     Count
 };
 
@@ -91,6 +98,11 @@ struct Tile {
     //      scrPlanet.cs:383 `angle = snappedLastAngle + (songpos-lastHit)/crotchet*PI*speed*(isCW?1:-1)`。
     //      渲染层用 dir = sign(bpm) * chir 决定绕砖扫角方向。
     int8_t chir;
+    // HORB0075：Hold 全链路字段（与 hold_tiles 配合，80 B 对齐）
+    //   hold_flags: bit0 = landingAnimation, bit1 = HoldReleaseShort(尾砖), bit2 = HoldReleaseLong(尾砖)
+    //   hold_length: -1 = 非 Hold，>= 0 = Hold duration（拍）
+    uint8_t hold_flags;
+    int16_t hold_length;
 };
 
 struct CameraEvent {
@@ -134,7 +146,7 @@ struct ShakeEvent {
 struct BgColorEvent {
     int64_t t_ns;
     uint32_t color;
-    uint32_t pad;
+    uint32_t flags;   // bit 0: has_bg_image (CustomBackground bgImage 非空)
 };
 
 struct BloomEvent {
@@ -272,7 +284,8 @@ struct FilterEvent {
     //   SuperComputer(false, disableOthers) 属于 advanced 模块 ⇒ 会关掉 advanced 的 V/H，
     //   而 86.2-87.6 那串 legacy Fisheye(disableOthers) 不会碰 V（Mod DumpFx: 86.500 V 仍 enabled=True）。
     uint8_t advanced;
-    uint8_t pad_f[2];
+    uint8_t plane;   // 0 = Background, 1 = Foreground (default)
+    uint8_t pad_f;
     float cp_movx;
     float cp_movy;
 };
@@ -384,6 +397,21 @@ struct HitsoundEv {
     float hold_len = -1.0f;  // SetHoldsound 用：hold 时长（拍），-1 = 不是 hold 事件
 };
 
+// HORB0075：SetHoldsound 完整事件（SRC: ffxSetHoldsound.cs / scrConductor.cs:530-642）
+struct HoldSoundEv {
+    int64_t t_ns = 0;
+    int32_t floor = 0;
+    uint8_t start_sound = 0; // 0=Fuse, 1=None
+    uint8_t loop_sound = 0;  // 0=Fuse, 1=None
+    uint8_t end_sound = 0;   // 0=Fuse, 1=None
+    uint8_t mid_sound = 2;   // 0=Fuse, 1=SingSing, 2=None
+    uint8_t mid_type = 0;    // 0=Once, 1=Repeat
+    uint8_t mid_rel = 1;     // 0=Start, 1=End
+    uint8_t pad[2]{};
+    float mid_delay_beats = 0.5f;
+    float volume = 1.0f;
+};
+
 // PlaySound：在事件时间播放一个采样（hitsound 名或谱面目录里的自定义音频）
 struct PlaySoundEv {
     int64_t t_ns = 0;
@@ -465,9 +493,13 @@ struct Decoration {
     std::string tag;
     uint8_t rel_to = 0;     // 0=Tile, 1=Camera, 2=Global
     uint8_t visible = 1;
-    uint8_t blend_mode = 0; // 0=Alpha, 1=Additive
+    uint8_t blend_mode = 0; // 0=Alpha, 1=Additive/LinearDodge, 2=Screen, 3=Multiply, 4=Difference, 5=Overlay, 6=SoftLight
     uint8_t lock_rot = 0;
     uint8_t lock_scale = 0;
+    uint8_t masking_type = 0;   // 0=None, 1=Mask, 2=VisibleInsideMask, 3=VisibleOutsideMask
+    uint8_t use_mask_depth = 0; // 0=全深度生效, 1=仅 [mask_front_depth, mask_back_depth]
+    int32_t mask_front_depth = -1;
+    int32_t mask_back_depth = -1;
     float pos_x = 0.0f, pos_y = 0.0f;
     float pivot_x = 0.0f, pivot_y = 0.0f;
     float rot_deg = 0.0f;
@@ -516,7 +548,11 @@ struct MoveDecoEvent {
     int32_t depth = 0;
     uint8_t visible = 1;
     EaseType ease = EaseType::Linear;
-    uint16_t mask = 0; // bitmask: 0=vis,1=px,2=py,3=rot,4=sx,5=sy,6=col,7=opac,8=depth,9=parx,10=pary,11=parox,12=paroy,13=img
+    uint32_t mask = 0; // bitmask: 0=vis,1=px,2=py,3=rot,4=sx,5=sy,6=col,7=opac,8=depth,9=parx,10=pary,11=parox,12=paroy,13=img,14=maskType,15=useMaskDepth,16=maskFront,17=maskBack
+    uint8_t masking_type = 0;
+    uint8_t use_mask_depth = 0;
+    int32_t mask_front_depth = -1;
+    int32_t mask_back_depth = -1;
 };
 
 struct ChartSettings {
@@ -553,14 +589,15 @@ struct ChartSettings {
     int32_t track_tex_index = 0;
     float track_tex_scale = 1.0f;
     // 原版默认背景（scnGame.cs L1949-1958）：没有自定义背景图时按 Overview 里的这几项生成。
-    //   可见条件 = bgShowDefaultBGIfNoImage && (bgShowDefaultBGTile || showBGShape)
+    //   可见条件 = !has_bg_image && bgShowDefaultBGIfNoImage && (bgShowDefaultBGTile || showBGShape)
     //   tutorialBackground.tile.SetActive(bgShowDefaultBGTile)，SetTileColor(bgDefaultBGTileColor)
     //   tutorialBackground.SetShapeColor(bgDefaultBGShapeColor)，形状取 bgDefaultBGShapeType
     bool bg_show_default_if_no_image = true;
-    bool bg_default_tile = false;
-    uint32_t bg_default_tile_color = 0xFFFFFFFF;
-    uint8_t bg_default_shape_type = 0;   // 0 Default（其余形状先按 Default 处理）
+    bool bg_default_tile = true;
+    uint32_t bg_default_tile_color = 0xFF211110;   // "101121" (LevelEditorProperties 默认)
+    uint8_t bg_default_shape_type = 0;   // 0=Default, 1=SingleColor, 2=Disabled
     uint32_t bg_default_shape_color = 0xFFFFFFFF;
+    bool bg_has_image = false;           // settings.bgImage 非空
 };
 
 // 原版 AnimateTrack（以及 level settings 的同名项）驱动的砖块出现/消失动画。
@@ -581,6 +618,12 @@ struct AnimSeg {
     uint8_t type_appear = 0;
     uint8_t type_disp = 0;
     uint8_t pad[2]{};
+};
+
+struct SetTextEvent {
+    int64_t t_ns;
+    std::string tag;
+    std::string text;
 };
 
 struct Chart {
@@ -631,6 +674,7 @@ struct Chart {
     std::vector<std::string> image_names;
     std::vector<Decoration> decorations;
     std::vector<MoveDecoEvent> move_deco_events;
+    std::vector<SetTextEvent> set_text_events;
     // 砖块出现/消失动画区间（空 = 全谱没有动画，渲染走常驻砖实例缓存）
     std::vector<AnimSeg> anim_segs;
     // ---- 2.9 事件（HORB0023）----
@@ -640,7 +684,8 @@ struct Chart {
     std::vector<ScrollEv> scroll_events;      // ScreenScroll
     std::vector<PlanetRotEv> planet_rot_events;  // SetPlanetRotation
     std::vector<CheckpointEv> checkpoints;    // Checkpoint
-    std::vector<HitsoundEv> hitsound_events;  // SetHitsound / SetHoldsound
+    std::vector<HitsoundEv> hitsound_events;  // SetHitsound
+    std::vector<HoldSoundEv> holdsound_events; // HORB0075: SetHoldsound
     std::vector<PlaySoundEv> play_sound_events;  // PlaySound
     std::vector<TaggedAction> tagged_actions; // 所有带 eventTag 的可重放事件
     std::vector<ConditionalEv> cond_events;   // SetConditionalEvents

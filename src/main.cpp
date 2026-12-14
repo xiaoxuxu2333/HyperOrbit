@@ -210,6 +210,7 @@ int run_bench(const std::string& path) {
     for (int i = 0; i < ITERS; ++i) {
         int64_t t_ns = (cached.total_duration_ns * i) / ITERS;
         AutoPlayState ap = eval_autoplay(cached, t_ns);
+        cam.set_hold_offset(ap.hold_off_x, ap.hold_off_y);
         cam.update(cached, t_ns, 0.001, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
         sink += ap.orbit_deg + cam.state().world_x;
     }
@@ -270,6 +271,7 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
         std::fprintf(stderr, "D3D12 init failed\n");
         return 1;
     }
+    renderer.set_sync_tex(true);
 
     CameraController cam;
     cam.init(chart);
@@ -326,6 +328,7 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
         while (cur_ns < lead_start_ns) {
             cur_ns = std::min(lead_start_ns, cur_ns + step_ns);
             AutoPlayState ap = eval_autoplay(chart, cur_ns);
+            cam.set_hold_offset(ap.hold_off_x, ap.hold_off_y);
             cam.update(chart, cur_ns, step_ns / 1e9, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
             if (EngineConfig::get().raw("HYPERORBIT_ROTTRACE")) {
                 const double rt = cur_ns / 1e9;
@@ -338,6 +341,7 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
         for (int f = 0; f < lead_frames && cur_ns < target_ns; ++f) {
             cur_ns = std::min(target_ns, cur_ns + step_ns);
             AutoPlayState ap = eval_autoplay(chart, cur_ns);
+            cam.set_hold_offset(ap.hold_off_x, ap.hold_off_y);
             cam.update(chart, cur_ns, step_ns / 1e9, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
             // 调试钩子：逐帧导出相机旋转/缩放，用于和原版 rottrace.csv 对曲线
             if (EngineConfig::get().raw("HYPERORBIT_ROTTRACE")) {
@@ -422,6 +426,7 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
     HWND hwnd = create_offscreen_wnd(W, H);
     D3D12Renderer renderer;
     if (!renderer.init(hwnd, W, H)) return 1;
+    renderer.set_sync_tex(true);
 
     CameraController cam;
     cam.init(chart);
@@ -488,6 +493,7 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
         int64_t tw = start_ns - static_cast<int64_t>((warm_frames - w) * 1000000000LL) / FPS;
         if (tw < 0) continue;
         AutoPlayState apw = eval_autoplay(chart, tw);
+        cam.set_hold_offset(apw.hold_off_x, apw.hold_off_y);
         cam.update(chart, tw, 1.0 / FPS, apw.pivot_x, apw.pivot_y, apw.bpm, static_cast<int>(apw.cur_tile));
         HudStats hudw{};
         hudw.time_sec = tw / 1e9;
@@ -500,6 +506,7 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
     for (int f = 0; f < total_frames; ++f) {
         int64_t t_ns = start_ns + (static_cast<int64_t>(f) * 1000000000LL) / FPS;
         AutoPlayState ap = eval_autoplay(chart, t_ns);
+        cam.set_hold_offset(ap.hold_off_x, ap.hold_off_y);
         cam.update(chart, t_ns, 1.0 / FPS, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
         kv.update(chart, ap.cur_tile, t_ns, 1.0 / FPS, ap.bpm);
         HudStats hud{};
@@ -640,7 +647,10 @@ int main() {
     wc.lpszClassName = L"HyperOrbitWnd";
     RegisterClassExW(&wc);
 
-    RECT rc{0, 0, 1600, 900};
+    int win_w = 1600, win_h = 900;
+    if (const char* ws = EngineConfig::get().raw("HYPERORBIT_W")) win_w = std::max(64, std::atoi(ws));
+    if (const char* hs = EngineConfig::get().raw("HYPERORBIT_H")) win_h = std::max(64, std::atoi(hs));
+    RECT rc{0, 0, win_w, win_h};
     AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
     HWND hwnd = CreateWindowExW(
         0, L"HyperOrbitWnd", L"HyperOrbit [D3D12]",
@@ -649,7 +659,7 @@ int main() {
         nullptr, nullptr, wc.hInstance, nullptr);
 
     D3D12Renderer renderer;
-    if (!renderer.init(hwnd, 1600, 900)) {
+    if (!renderer.init(hwnd, win_w, win_h)) {
         MessageBoxA(hwnd, "Direct3D 12 initialization failed.", "HyperOrbit Error", MB_ICONERROR);
         return 1;
     }
@@ -705,6 +715,7 @@ int main() {
                      chart.tiles.empty() ? 0 : chart.tiles.size() / 2, smoke_start_ns / 1e9);
     }
     std::vector<double> smoke_ms;
+    std::vector<double> smoke_t_sec;
     // 帧数/预热帧：环境变量可调，默认沿用老的 120/10
     auto smoke_env_int = [](const char* key, int def) {
         const char* s = EngineConfig::get().raw(key);
@@ -790,6 +801,7 @@ int main() {
             if (held('E')) rot += 1.0;
             if (rot != 0.0) cam.free_rotate(rot * (fast ? 180.0 : 80.0) * dt_sec);
         } else {
+            cam.set_hold_offset(ap.hold_off_x, ap.hold_off_y);
             cam.update(chart, t_ns, dt_sec, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
         }
         kv.update(chart, ap.cur_tile, t_ns, audio.is_paused() ? 0.0 : dt_sec, ap.bpm);
@@ -883,7 +895,10 @@ int main() {
 
         frames++;
         total_smoke_frames++;
-        if (smoke_mode) smoke_ms.push_back(dt_sec * 1000.0);
+        if (smoke_mode) {
+            smoke_ms.push_back(dt_sec * 1000.0);
+            smoke_t_sec.push_back(t_ns / 1e9);
+        }
 
         // 逐帧时间线导出（配合 HYPERORBIT_TCDBG 的 [TCache] 行逐帧对齐分析抖动来源）
         static const bool flog = EngineConfig::get().raw("HYPERORBIT_FLOG") != nullptr;
@@ -893,14 +908,29 @@ int main() {
             double total_s = std::chrono::duration<double>(now - smoke_timer).count();
             // 帧数/预热帧可调：默认 120/10 是老口径（110 个样本，p99 就是第 2 差的一帧，
             // 一次冷启动的首次上传就能把尾部分位数顶到 20ms+，看着像"帧率不稳"）。
-            std::vector<double> st(smoke_ms.begin() + std::min<size_t>(smoke_skip, smoke_ms.size()), smoke_ms.end());
+            const size_t skip_n = std::min<size_t>(smoke_skip, smoke_ms.size());
+            std::vector<double> st(smoke_ms.begin() + skip_n, smoke_ms.end());
+            double sum_ms = 0.0;
+            int ge16 = 0, ge33 = 0;
+            double worst_ms = 0.0, worst_t = 0.0;
+            for (size_t si = skip_n; si < smoke_ms.size(); ++si) {
+                const double ms = smoke_ms[si];
+                sum_ms += ms;
+                if (ms >= 16.0) ++ge16;
+                if (ms >= 33.0) ++ge33;
+                if (ms > worst_ms) {
+                    worst_ms = ms;
+                    worst_t = (si < smoke_t_sec.size()) ? smoke_t_sec[si] : 0.0;
+                }
+            }
+            const double mean_ms = st.empty() ? 0.0 : sum_ms / static_cast<double>(st.size());
             std::sort(st.begin(), st.end());
             auto pct = [&](double p) { return st.empty() ? 0.0 : st[std::min(st.size() - 1, static_cast<size_t>(p * st.size()))]; };
             std::printf("[Smoke] GPU=%s | %d frames in %.3f s (%.1f FPS)\n",
                         renderer.adapter_name(), total_smoke_frames, total_s, total_smoke_frames / std::max(1e-6, total_s));
-            std::printf("[Smoke] steady (skip %d warmup, n=%zu) | p50 %.3f ms  p90 %.3f  p99 %.3f  p99.9 %.3f  max %.3f  -> p50 %.1f FPS\n",
-                        smoke_skip, st.size(), pct(0.50), pct(0.90), pct(0.99), pct(0.999),
-                        st.empty() ? 0.0 : st.back(), 1000.0 / std::max(1e-6, pct(0.50)));
+            std::printf("[Smoke] steady (skip %d warmup, n=%zu) | mean %.3f  p50 %.3f  p90 %.3f  p95 %.3f  p99 %.3f  p99.9 %.3f  max %.3f (@t=%.2f) | >=16ms=%d  >=33ms=%d -> p50 %.1f FPS\n",
+                        smoke_skip, st.size(), mean_ms, pct(0.50), pct(0.90), pct(0.95), pct(0.99), pct(0.999),
+                        worst_ms, worst_t, ge16, ge33, 1000.0 / std::max(1e-6, pct(0.50)));
             break;
         }
 

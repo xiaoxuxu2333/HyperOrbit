@@ -40,6 +40,8 @@ void CameraController::reset(const Chart& chart) {
     zoom_tween_ = {};
     follow_from_x_ = follow_to_x_ = follow_x_;
     follow_from_y_ = follow_to_y_ = follow_y_;
+    hold_off_x_ = 0.0;
+    hold_off_y_ = 0.0;
     follow_timer_ = 0.0;
     follow_tile_ = -1;
     follow_inited_ = false;
@@ -128,8 +130,8 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
         if (!follow_inited_ || cur_tile != follow_tile_) {
             follow_from_x_ = follow_x_;
             follow_from_y_ = follow_y_;
-            follow_to_x_ = player_x;
-            follow_to_y_ = player_y;
+            follow_to_x_ = player_x - hold_off_x_;
+            follow_to_y_ = player_y - hold_off_y_;
             follow_timer_ = 0.0;
             follow_tile_ = cur_tile;
             follow_inited_ = true;
@@ -137,8 +139,10 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
         if (dt_sec > 0.0 && dt_sec < 0.25) follow_timer_ += dt_sec;
         const double beat = 60.0 / std::max(1.0, std::abs(cur_bpm));
         const double camspeed = beat * 2.0;
-        const double fdx = follow_to_x_ - follow_from_x_;
-        const double fdy = follow_to_y_ - follow_from_y_;
+        const double tgt_x = follow_to_x_ + hold_off_x_;
+        const double tgt_y = follow_to_y_ + hold_off_y_;
+        const double fdx = tgt_x - follow_from_x_;
+        const double fdy = tgt_y - follow_from_y_;
         const double dist2 = fdx * fdx + fdy * fdy;
         double num5 = 1.0;
         if (dist2 > 25.0) {
@@ -146,8 +150,8 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
             num5 = std::min(1.0, (dist - 5.0) * 0.2) * 0.5 + 1.0;
         }
         const double u = std::clamp(follow_timer_ / (camspeed / num5), 0.0, 1.0);
-        follow_x_ = follow_from_x_ + (follow_to_x_ - follow_from_x_) * u;
-        follow_y_ = follow_from_y_ + (follow_to_y_ - follow_from_y_) * u;
+        follow_x_ = follow_from_x_ + (tgt_x - follow_from_x_) * u;
+        follow_y_ = follow_from_y_ + (tgt_y - follow_from_y_) * u;
     }
 
     // Trigger any camera events whose start time <= t_ns
@@ -169,32 +173,46 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
         const int64_t kActionLatencyNs = 16666667;   // 1 帧 @60fps
         const int64_t t0_ns = ev.t_ns + kActionLatencyNs;
 
-        if (ev.has_pos) {
-            base_rel_ = rel;
-            double ax = 0.0, ay = 0.0;
-            if (rel == CamRelativeTo::Tile) {
+        const double old_ax = (base_rel_ == CamRelativeTo::Player) ? follow_x_ : base_anchor_x_;
+        const double old_ay = (base_rel_ == CamRelativeTo::Player) ? follow_y_ : base_anchor_y_;
+        auto resolve_anchor = [&](CamRelativeTo r) -> std::pair<double, double> {
+            if (r == CamRelativeTo::Player) return {follow_x_, follow_y_};
+            if (r == CamRelativeTo::Tile) {
                 size_t fl = static_cast<size_t>(std::clamp<int32_t>(ev.floor, 0, static_cast<int32_t>(chart.tiles.size() - 1)));
-                ax = chart.tiles[fl].x;
-                ay = chart.tiles[fl].y;
-            } else if (rel == CamRelativeTo::LastPosition) {
-                ax = current_.world_x;
-                ay = current_.world_y;
+                return {chart.tiles[fl].x, chart.tiles[fl].y};
             }
-            base_anchor_x_ = ax;
-            base_anchor_y_ = ay;
+            if (r == CamRelativeTo::LastPosition) {
+                return {old_ax + offset_x_, old_ay + offset_y_};
+            }
+            return {0.0, 0.0};
+        };
+        auto rebase_anchor = [&](CamRelativeTo r, double new_ax, double new_ay) {
+            const double dx_a = old_ax - new_ax;
+            const double dy_a = old_ay - new_ay;
+            offset_x_ += dx_a;
+            offset_y_ += dy_a;
+            if (pos_tween_.active) { pos_tween_.from_a += dx_a; pos_tween_.to_a += dx_a; }
+            if (pos_ty_.active)    { pos_ty_.from_a    += dy_a; pos_ty_.to_a    += dy_a; }
+            base_rel_ = r;
+            base_anchor_x_ = (r == CamRelativeTo::Player) ? 0.0 : new_ax;
+            base_anchor_y_ = (r == CamRelativeTo::Player) ? 0.0 : new_ay;
+        };
 
-            // SRC: ffxCameraPlus.cs:105-115 —— 只 Kill「本事件真正给了值」的那条轴 tween：
-            //   if (!IsNaN(targetPos.x)) moveXTween.Kill();  if (!IsNaN(targetPos.y)) moveYTween.Kill();
-            // 也就是说 `position:[null,-4]` 这种单轴事件绝不能顺带把另一轴的进行中 tween 掐掉，
-            // 否则像本谱 floor1 那条 dur=29.4s 的横向平移会被 floor1@10.767 的纯 y 事件提前终止
-            // （实测相机 x 在 12s 就冻在 125.49，而原版此刻还在往 350 走）。
+        if (ev.has_pos) {
+            // SRC: ffxCameraPlus.cs:105-115 —— 只 Kill「本事件真正给了值」的那条轴 tween（Kill(complete:true)）
+            if ((ev.has_pos & 1) && pos_tween_.active) {
+                offset_x_ = pos_tween_.to_a;
+                pos_tween_.active = false;
+            }
+            if ((ev.has_pos & 2) && pos_ty_.active) {
+                offset_y_ = pos_ty_.to_a;
+                pos_ty_.active = false;
+            }
+            auto [ax, ay] = resolve_anchor(rel);
+            rebase_anchor(rel, ax, ay);
+
             if (ev.has_pos & 1) {
                 double target_x = ev.pos_x;
-                // SRC: ffxCameraPlus.cs:107-110 `moveXTween?.Kill(complete: true)`
-                if (pos_tween_.active) {
-                    offset_x_ = pos_tween_.to_a;
-                    pos_tween_.active = false;
-                }
                 if (end_ns <= ev.t_ns) {
                     offset_x_ = target_x;
                     pos_tween_.active = false;
@@ -212,10 +230,6 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
             }
             if (ev.has_pos & 2) {
                 double target_y = ev.pos_y;
-                if (pos_ty_.active) {
-                    offset_y_ = pos_ty_.to_a;
-                    pos_ty_.active = false;
-                }
                 if (end_ns <= ev.t_ns) {
                     offset_y_ = target_y;
                     pos_ty_.active = false;
@@ -231,16 +245,9 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
                     pos_ty_.to_a = target_y;
                 }
             }
-        } else if (ev.relative_to != CamRelativeTo::Unset) {
-            base_rel_ = rel;
-            if (rel == CamRelativeTo::Tile) {
-                size_t fl = static_cast<size_t>(std::clamp<int32_t>(ev.floor, 0, static_cast<int32_t>(chart.tiles.size() - 1)));
-                base_anchor_x_ = chart.tiles[fl].x;
-                base_anchor_y_ = chart.tiles[fl].y;
-            } else if (rel == CamRelativeTo::Global) {
-                base_anchor_x_ = 0.0;
-                base_anchor_y_ = 0.0;
-            }
+        } else if (ev.relative_to != CamRelativeTo::Unset && rel != CamRelativeTo::LastPosition) {
+            auto [ax, ay] = resolve_anchor(rel);
+            rebase_anchor(rel, ax, ay);
         }
 
         if (ev.has_rot) {

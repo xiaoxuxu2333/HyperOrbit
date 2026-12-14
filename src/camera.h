@@ -13,6 +13,7 @@ class CameraController {
 public:
     void init(const Chart& chart);
     void reset(const Chart& chart);
+    void set_hold_offset(double hx, double hy) { hold_off_x_ = hx; hold_off_y_ = hy; }
     void update(const Chart& chart, int64_t t_ns, double dt_sec, double player_x, double player_y, double cur_bpm, int cur_tile = -1);
 
     CameraState state() const { return current_; }
@@ -53,6 +54,7 @@ private:
     //   我方恒 15.0（门在屏 959px），差 177 px —— 就是这套「2 拍滞后追帧」缺失。
     double follow_from_x_ = 0.0, follow_from_y_ = 0.0;
     double follow_to_x_ = 0.0, follow_to_y_ = 0.0;
+    double hold_off_x_ = 0.0, hold_off_y_ = 0.0;
     double follow_timer_ = 0.0;
     int follow_tile_ = -1;
     bool follow_inited_ = false;

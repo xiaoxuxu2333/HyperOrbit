@@ -36,9 +36,13 @@ struct DecoRenderItem {
     int32_t image_id = -1;
     int32_t depth = 0;
     uint8_t rel_to = 0;     // 0=Tile, 1=Camera, 2=Global
-    uint8_t blend_mode = 0; // 0=Alpha, 1=Additive
+    uint8_t blend_mode = 0; // 0=Alpha, 1=Additive/LinearDodge, 2=Screen, 3=Multiply, 4=Difference, 5=Overlay, 6=SoftLight
     uint8_t lock_rot = 0;
     uint8_t lock_scale = 0;
+    uint8_t masking_type = 0;   // 0=None, 1=Mask, 2=VisibleInsideMask, 3=VisibleOutsideMask
+    uint8_t use_mask_depth = 0;
+    int32_t mask_front_depth = -1;
+    int32_t mask_back_depth = -1;
     double x = 0.0, y = 0.0;
     float pivot_x = 0.0f, pivot_y = 0.0f;
     float rot_deg = 0.0f;
@@ -119,6 +123,13 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     //   竖版落码：bar_uv = max(0, 0.5964 - 0.009*Size)，两点实测拟合
     //   （Size 50 → 281 px、Size 55.5 → 186 px，均在 1920 宽上量得）。
     bool ws_v_on = false;
+    bool mars_on = false;
+    float mars_fade = 0.0f;
+    float mars_dist = 1.0f;
+    bool bcs_on = false;
+    float bcs_bright = 1.0f;
+    float bcs_sat = 1.0f;
+    float bcs_cont = 1.0f;
     // CameraFilterPack_Noise_TV_3（电视雪花，noise_tv3_p1.asm / il_all.txt L18755）
     // 已 /100：fade=1 等价原画面（无雪），fade=0 全雪花；add 是叠加主画面的系数
     bool tvnoise_on = false;
@@ -154,6 +165,36 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     float radial_blur = 0.0f;
     float radial_mov_x = 0.5f;
     float radial_mov_y = 0.5f;
+    // CameraFilterPack_Blur_BlurHole（CameraFilterPack_BlurHole_1.asm）
+    bool bh_on = false;
+    float bh_size = 10.0f;
+    float bh_radius = 0.25f;
+    float bh_spot = 1.0f;
+    float bh_cx = 0.5f;
+    float bh_cy = 0.5f;
+    float bh_alpha = 1.0f;
+    bool default_bg_visible = false;   // TutorialBackground 可见性（scnGame / ffxCustomBackgroundPlus）
+    float bh_alpha_in = 0.0f;
+    // CameraFilterPack_TV_Old_Movie_2（CameraFilterPack_TV_Old_Movie_2_1.asm）
+    bool om2_on = false;
+    float om2_fps = 15.0f;
+    float om2_contrast = 1.0f;
+    float om2_burn = 0.0f;
+    float om2_scenecut = 1.0f;
+    float om2_fade = 0.0f;
+    float om2_time = 1.0f;
+    int64_t om2_t0_ns = 0;
+    // CameraFilterPack_Blur_Radial（blur_radial_1.asm，16-tap）
+    float radial16_blur = 0.0f;
+    float radial16_mov_x = 0.5f;
+    float radial16_mov_y = 0.5f;
+    // CameraFilterPack_Gradients_Therma / NeonGradient（therma_1.asm / neon_1.asm）
+    bool gtherma_on = false;
+    float gtherma_switch = 1.0f;
+    float gtherma_fade = 0.0f;
+    bool gneon_on = false;
+    float gneon_switch = 1.0f;
+    float gneon_fade = 0.0f;
 
     struct OneShot {
         uint8_t kind = 0;
@@ -176,17 +217,62 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     int32_t recolor_min_floor = 0, recolor_max_floor = -1;
     std::vector<DecoRenderItem> bg_decos;
     std::vector<DecoRenderItem> fg_decos;
+    std::vector<DecoRenderItem> mask_decos;
+
+    struct DecoWork {
+        int32_t floor = 0;
+        int32_t image_id = -1;
+        std::string_view tag;
+        uint8_t rel_to = 0;
+        uint8_t visible = 1;
+        uint8_t blend_mode = 0;
+        uint8_t lock_rot = 0;
+        uint8_t lock_scale = 0;
+        uint8_t masking_type = 0;
+        uint8_t use_mask_depth = 0;
+        int32_t mask_front_depth = -1;
+        int32_t mask_back_depth = -1;
+        float pos_x = 0.0f, pos_y = 0.0f;
+        float pivot_x = 0.0f, pivot_y = 0.0f;
+        float rot_deg = 0.0f;
+        float scale_x = 100.0f, scale_y = 100.0f;
+        float tile_x = 1.0f, tile_y = 1.0f;
+        float opacity = 100.0f;
+        float parallax_x = 0.0f, parallax_y = 0.0f;
+        float parallax_ox = 0.0f, parallax_oy = 0.0f;
+        uint32_t color = 0xFFFFFFFF;
+        int32_t depth = 0;
+        uint8_t kind = 0;
+        uint8_t text_align = 0;
+        const std::string* text_ptr = nullptr;
+        float font_size = 40.0f;
+        float p_rate = 10.0f;
+        float p_life = 1.0f;
+        float p_size = 10.0f;
+        float p_size_end = 0.0f;
+        float p_vx = 0.0f, p_vy = 0.0f;
+        float p_vx2 = 0.0f, p_vy2 = 0.0f;
+        float p_gravity = 0.0f;
+        float p_spread = 1.0f;
+        uint8_t p_shape = 0;
+        uint8_t p_auto = 0;
+        float p_start = 0.0f;
+        float p_stop = 1.0e9f;
+    };
 
     // Cached tag-to-decoration index table (built once per chart)
     const Chart* cached_chart = nullptr;
     std::vector<std::vector<uint32_t>> move_targets;
-    std::vector<Decoration> work_decos;
+    std::vector<std::vector<uint32_t>> set_text_targets;
+    std::vector<DecoWork> base_work_decos;
+    std::vector<DecoWork> work_decos;
 };
 
 // half_w / half_h = 相机可视半宽/半高（世界格）。relativeTo:Camera / CameraAspect 的装饰
 // 按原版 scrParallax.cs:84-89 走 ScreenToWorldPoint，需要用可视范围换算成世界坐标。
 void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end,
-              double cam_x, double cam_y, double half_w, double half_h, VfxState& out);
+              double cam_x, double cam_y, double half_w, double half_h, VfxState& out,
+              double red_x = 0.0, double red_y = 0.0, double blue_x = 0.0, double blue_y = 0.0);
 // 2.9：把一个 tag 对应的动作立刻派发成一次性效果（SetConditionalEvents / SetInputEvent 用）
 void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxState& st);
 // 每帧推进 SetConditionalEvents（自动播放恒 Perfect）
@@ -195,4 +281,4 @@ void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st);
 void reset_runtime_fx(VfxState& st);
 void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     float& scale, float& opacity, uint32_t& color, uint8_t& style,
-                    float* glow_gain_io = nullptr);
+                    float* glow_gain_io = nullptr, bool* recolored_out = nullptr);

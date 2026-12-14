@@ -30,6 +30,8 @@ struct AutoPlayState {
     double orbit_cx = 0.0;
     double orbit_cy = 0.0;
     double orbit_deg = 0.0;
+    double hold_off_x = 0.0;
+    double hold_off_y = 0.0;
     double bpm = 100.0;
     uint8_t planets = 2;
     uint8_t pivot_parity = 0;
@@ -77,6 +79,7 @@ public:
     ~D3D12Renderer();
 
     bool init(HWND hwnd, int width, int height);
+    void set_sync_tex(bool v) { sync_tex_ = v; }
     void shutdown();
     void resize(int width, int height);
     // SetInputEvent：键盘按下/抬起时派发当前生效的 input 事件 tag
@@ -139,11 +142,17 @@ private:
         BS_PLANET_RED,
         BS_PLANET_BLUE,
         BS_PLANET_GLOW,   // 原版 PlanetRenderer.glow（glow.png：白心红晕，按行星色着色）
-        BS_BG_SQUARE,     // 默认背景贴图 tutorialBackground.tile 的单个方块（白底，靠 tint 上色）
+        BS_BG_SQUARE,     // 默认背景贴图 tutorial_tile.png（48×48 二值 alpha，平铺）
+        BS_BG_TRIANGLE,   // 默认背景三角形网格 opt_tutorial_grayscale_f（tutorial_triangle.png）
         // 原版终点门（scrLevelMaker.cs:412/552 → isportal + Portal.EndOfLevel → SpawnPortalParticles）：
         //   animatedPortalPrefab = cap（灰白实心圆盘）+ glowSprite（紫光环）
         BS_PORTAL_CAP,    // 原版 tiles_portal_cap_slight_glow.png（177×176，不透明白盘，运行时 tint ×0.70）
         BS_PORTAL_GLOW,   // 原版 tiles_portal_circle_lit.png（84×84，白心 + 紫环）
+        BS_HOLD_TEX,             // 原版 holdTex.png（50×200，HoldShader 丝带贴图）
+        BS_HOLD_ARROW_SHORT,     // 原版 tile_hold_arrowshort.png
+        BS_HOLD_ARROW_LONG,      // 原版 tile_hold_arrowlong.png
+        BS_HOLD_RELEASE_SHORT,   // 原版 tile_hold_release_short.png
+        BS_HOLD_RELEASE_LONG,    // 原版 tile_hold_release_long.png
         BS_COUNT
     };
 
@@ -168,6 +177,10 @@ private:
     //   原版 VideoBloom 是滤镜链之后的组件，它的源就是这张图；把 bloom 与暗角放到第二段，
     //   才能让「bloom 加在衰减之前、衰减同时作用在两者上」这件事成立（见台账 6.173/6.174）。
     static constexpr UINT POST_SRV_SLOT = BG_SRV_SLOT + 1;
+    // 可编程混合模式（Overlay / SoftLight / Difference）的当前靶读回拷贝（SpriteBlendPS 的 t1）
+    static constexpr UINT GRAB_SRV_SLOT = POST_SRV_SLOT + 1;
+    // SpriteMask 裁剪靶（R8_UNORM，SpriteBlendPS 的 t2）
+    static constexpr UINT MASK_SRV_SLOT = GRAB_SRV_SLOT + 1;
     // 判定弹字独立实例缓冲（不跟砖块抢）：起步 262144 个实例，弹字更多时按需扩容
     static constexpr size_t POPUP_MAX = 262144;
     static constexpr size_t POPUP_MAX_HARD = 4194304;   // 最后一道显存保险（4M 实例 = 128MB/帧）
@@ -245,6 +258,8 @@ private:
     bool bg_valid_ = false;
     // 6.176：两段后处理的中间靶（R8G8B8A8_UNORM，全屏）。第一段写它，第二段读它 + bloom。
     ID3D12Resource* post_rt_ = nullptr;
+    ID3D12Resource* grab_rt_ = nullptr;
+    ID3D12Resource* mask_rt_ = nullptr;
     bool post_in_srv_ = false;
     bool feedback_valid_ = false;
 
@@ -255,12 +270,38 @@ private:
     ID3D12PipelineState* pso_ = nullptr;
     ID3D12RootSignature* post_root_sig_ = nullptr;
     ID3D12PipelineState* post_pso_ = nullptr;
+    ID3D12Resource* post_cb_upload_ = nullptr;
+    uint8_t* post_cb_mapped_ = nullptr;
     ID3D12RootSignature* sprite_root_sig_ = nullptr;
     ID3D12PipelineState* sprite_pso_alpha_ = nullptr;
+    ID3D12PipelineState* sprite_pso_alpha_point_ = nullptr;
     ID3D12PipelineState* sprite_pso_add_ = nullptr;
     ID3D12PipelineState* sprite_pso_screen_ = nullptr;
     ID3D12PipelineState* sprite_pso_mul_ = nullptr;
     ID3D12PipelineState* sprite_pso_diff_ = nullptr;
+    ID3D12RootSignature* sprite_blend_root_sig_ = nullptr;
+    ID3D12PipelineState* sprite_pso_blend_ = nullptr;
+    ID3D12PipelineState* sprite_pso_mask_write_ = nullptr;
+    // ---- Hold 摆线丝带管线（ADOFAI/HoldShader）----
+    struct HoldVertex {
+        float x, y, u, v, alpha;
+    };
+    struct HoldDrawCmd {
+        uint32_t vb_offset_verts;
+        uint32_t vert_count;
+        float completion;
+        float angle_len;
+        float r, g, b, a;
+    };
+    ID3D12RootSignature* hold_root_sig_ = nullptr;
+    ID3D12PipelineState* hold_pso_ = nullptr;
+    ID3D12Resource* hold_vb_upload_ = nullptr;
+    uint8_t* hold_vb_mapped_ = nullptr;
+    size_t hold_vb_cap_ = 0;
+    std::vector<HoldVertex> hold_verts_;
+    std::vector<HoldDrawCmd> hold_draws_;
+    bool create_hold_pipeline();
+    bool ensure_hold_vb_capacity(size_t need_bytes);
     // ---- 精灵实例化（批量绘制连续同槽位/同混合模式的精灵）----
     // EX4096 上 world_sprites_ 一帧两万多条（弹字），逐条 SetPipelineState + Draw 是 record
     // 段的主要成本。这里把“连续相同 (slot, blend)”的精灵合成一次 DrawInstanced，
@@ -364,6 +405,41 @@ private:
     uint64_t twirl_sig_ = 0;
     std::vector<GpuTexture> deco_textures_;
     std::vector<GpuTexture> track_textures_;
+    enum class DecoDecodeState : uint8_t { Idle = 0, Queued, Decoding, Ready, Failed, Uploaded };
+    struct DecodedImage {
+        UINT orig_w = 0;
+        UINT orig_h = 0;
+        UINT gpu_w = 0;
+        UINT gpu_h = 0;
+        std::vector<uint8_t> rgba;
+        DecoDecodeState state = DecoDecodeState::Idle;
+        bool prioritized = false;
+    };
+    struct DecoPreloader {
+        std::vector<DecodedImage> items;
+        std::deque<int32_t> high_q;
+        std::deque<int32_t> low_q;
+        std::vector<int32_t> ready_order;
+        size_t ready_head = 0;
+        size_t ready_bytes = 0;
+        size_t ready_count = 0;
+        std::string chart_dir;
+        std::vector<std::string> image_names;
+        std::vector<std::thread> workers;
+        std::mutex mu;
+        std::condition_variable cv_work;
+        std::condition_variable cv_sync;
+        bool stop = false;
+    } deco_pre_;
+    double frame_deco_up_ms_ = 0.0;
+    bool sync_tex_ = false;
+    void reset_chart_textures(const Chart& chart);
+    void start_deco_preloader(const Chart& chart);
+    void stop_deco_preloader();
+    void deco_pre_worker();
+    void pump_deco_uploads(const Chart& chart, UINT frame_idx, double budget_ms);
+    bool upload_decoded_deco(int32_t image_id, UINT frame_idx, UINT orig_w, UINT orig_h,
+                             UINT gpu_w, UINT gpu_h, const uint8_t* rgba, GpuTexture& gt);
     // 真字形文字纹理缓存（GDI 光栅化 UTF-16 → RGBA8）
     struct TextTex {
         std::wstring text;
@@ -375,6 +451,9 @@ private:
     // ensure_text_texture 的哈希索引：key = "<px>|<utf8>"，value = text_textures_ 下标。
     // 每帧上万次调用，线性扫描 192 项曾是 hud 段最大单项（2.8ms）。
     std::unordered_map<uint64_t, int> text_tex_idx_;
+    HDC text_gdi_dc_ = nullptr;
+    std::unordered_map<int, HFONT> text_gdi_fonts_;
+    std::vector<uint8_t> text_rgba_scratch_;
     bool upload_rgba_texture(const uint8_t* rgba, UINT w, UINT h, UINT srv_slot, UINT frame_idx, GpuTexture& gt);
     int ensure_text_texture(const std::string& utf8, int px, UINT frame_idx, UINT* out_w, UINT* out_h);
     // 本帧的砖面贴图 run（只在谱面真的用了 trackTexture 时非空）：

@@ -61,6 +61,15 @@ private:
     std::vector<uint16_t> extra_bank_;       // 0 = 内置击打音，1.. = banks_
     std::vector<float> extra_gain_;
     std::vector<std::vector<float>> banks_;  // 谱面目录里的自定义采样
+    // HORB0075：Hold 音效（0=StartFuse, 1=LoopFuse, 2=EndFuse, 3=MidFuse, 4=MidSingSing）
+    struct HoldCue {
+        int64_t start_f = 0;
+        int64_t end_f = -1; // -1 = one-shot, >=0 = loop/stop at end_f
+        float gain = 1.0f;
+        uint8_t kind = 0;
+    };
+    std::vector<float> hold_sfx_[5];
+    std::vector<HoldCue> hold_cues_;
     bool pseudo_bgm_mode_ = false;
     int64_t countdown_frames_ = 0;
     int64_t offset_frames_ = 0;

@@ -148,20 +148,27 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     if (has("Grayscale")) return FilterType::Grayscale;
     if (has("Sepia")) return FilterType::Sepia;
     if (has("Invert")) return FilterType::Invert;
+    if (has("BrightContrastSaturation")) return FilterType::BrightContrastSat;
     if (has("Contrast") || has("Brightness") || has("BleachBypass")) return FilterType::Contrast;
     if (has("Posterize")) return FilterType::Posterize;
     if (has("Aberration") || has("Chromatical")) return FilterType::Aberration;
     if (has("WideScreenHorizontal")) return FilterType::WideScreenH;
     if (has("WideScreenVertical")) return FilterType::WideScreenV;
-    if (has("WideScreenCircle") || has("WideScreenHV") || has("Tunnel") || has("BlurHole") || has("Tilt_Shift")) return FilterType::Vignette;
-    if (has("Blur_Radial")) return FilterType::RadialBlur;
+    // BlurHole 是中心清晰孔洞模糊（CameraFilterPack_BlurHole_1.asm），不是暗角 Vignette
+    if (has("BlurHole")) return FilterType::BlurHole;
+    if (has("WideScreenCircle") || has("WideScreenHV") || has("Tunnel") || has("Tilt_Shift")) return FilterType::Vignette;
+    if (has("Blur_Radial_Fast")) return FilterType::RadialBlur;
+    if (has("Blur_Radial")) return FilterType::RadialBlur16;
     if (has("Blur") || has("GaussianBlur") || has("MotionBlur") || has("BlurFocus")) return FilterType::Blur;
     // CameraFilterPack/TV_ARCADE（CRT 桶形+扫描线）：名字里带 ARCADE / Arcade 的都走这里，
     // 与 VHS（Real_VHS / Old_Movie / Vintage）区分。SRC: scrVfxPlus.cs:122 把 Filter.Arcade 绑到
     // CameraFilterPackLegacy_TV_ARCADE，SetFilterAdvanced 里是 CameraFilterPack_TV_ARCADE，
     // 两者的 shader 公式相同（temp\ov\sh\arcade_1.asm）。
     if (has("ARCADE") || has("Arcade")) return FilterType::Arcade;
-    if (has("VHS") || has("Old_Movie") || has("Vintage")) return FilterType::VHS;
+    if (has("PlanetMars")) return FilterType::PlanetMars;
+    // CameraFilterPack_TV_Old_Movie_2（CameraFilterPack_TV_Old_Movie_2_1.asm）
+    if (has("Old_Movie")) return FilterType::OldMovie2;
+    if (has("VHS") || has("Vintage")) return FilterType::VHS;
     if (has("Glitch") || has("Artefact") || has("Psycho") || has("SuperComputer")) return FilterType::Glitch;
     if (has("Fisheye")) return FilterType::Fisheye;
     if (has("Wave") || has("Dream") || has("LightWater") || has("Flag") || has("Distorted")) return FilterType::Waves;
@@ -170,6 +177,8 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     if (has("Glow")) return FilterType::Glow;
     if (has("Grain") || has("Noise") || has("Static")) return FilterType::Grain;
     if (has("HUE_Rotate")) return FilterType::HueRotate;
+    if (has("Gradients_Therma")) return FilterType::GradTherma;
+    if (has("Gradients_NeonGradient")) return FilterType::GradNeon;
     return FilterType::None;
 }
 
@@ -455,12 +464,27 @@ struct PauseEv {
     double duration_beats;
 };
 
-// HORB0030：Hold 事件（scnGame.cs:488-500）
-//   beats = duration（拍，决定这条 Hold 用掉多少时间、砖体走多远的时间）
-//   dist_mult = distanceMultiplier/100（砖体长度的倍率，100 → ×1）
+// HORB0075：Hold 事件（scnGame.cs:488-502 / scrLevelMaker.cs:598-648）
+//   duration = 额外绕转圈数（整数拍，0=不额外绕圈仅半圈/转角；>0 则多绕 duration 整圈即 duration*2 拍）
+//   dist_mult = distanceMultiplier/100（砖体长度倍率，100 → ×1）
 struct HoldEv {
     int32_t floor;
-    double dist_tiles;   // holdDistance（砖）：既是砖体长度，也是这条 Hold 占用多少拍
+    int32_t duration;
+    double dist_mult;
+    uint8_t landing_anim;
+};
+
+struct RawHoldSoundEv {
+    int32_t floor = 0;
+    double angle_offset = 0.0;
+    uint8_t start_sound = 0;
+    uint8_t loop_sound = 0;
+    uint8_t end_sound = 0;
+    uint8_t mid_sound = 2;
+    uint8_t mid_type = 0;
+    uint8_t mid_rel = 1;
+    float mid_delay_beats = 0.5f;
+    float volume = 1.0f;
 };
 
 struct PosTrackEv {
@@ -535,6 +559,7 @@ struct RawBgEv {
     int32_t floor = 0;
     double angle_offset = 0.0;
     uint32_t color = 0xFF000000;
+    uint8_t has_image = 0;
     std::string event_tag;
 };
 
@@ -667,6 +692,7 @@ struct RawFilterEv {
     uint8_t advanced = 0;   // 1 = SetFilterAdvanced（见 chart.h FilterEvent）
     std::string event_tag;
     double cp_movx = 0.5, cp_movy = 0.5;
+    uint8_t plane = 1;      // 0 = Background, 1 = Foreground
 };
 
 struct RawScreenTileEv {
@@ -698,7 +724,11 @@ struct RawMoveDecoEv {
     int32_t depth = 0;
     uint8_t visible = 1;
     EaseType ease = EaseType::Linear;
-    uint16_t mask = 0;
+    uint32_t mask = 0;
+    uint8_t masking_type = 0;
+    uint8_t use_mask_depth = 0;
+    int32_t mask_front_depth = -1;
+    int32_t mask_back_depth = -1;
 };
 
 struct RawRepeatEv {
@@ -847,7 +877,7 @@ bool save_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t s
 
     // 版本号必须在“摆砖/时间/砖形等影响 Tile 内容的代码”改动时 +1，否则旧的 .horb
     // 会被继续当成有效缓存读回来，改动等于没生效（EX4096 的 wing 偏移就是这么复现的）。
-    const char magic[8] = {'H','O','R','B','0','0','6','1'};  // HORB0061: RecolorTrack glow + RadialBlur MovX/MovY
+    const char magic[8] = {'H','O','R','B','0','0','7','6'};  // HORB0076: DefaultBG 3-state shape + bgImage flag
     std::fwrite(magic, 1, 8, f);
     std::fwrite(&src_size, sizeof(uint64_t), 1, f);
     std::fwrite(&src_mtime, sizeof(uint64_t), 1, f);
@@ -887,6 +917,7 @@ bool save_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t s
     std::fwrite(&chart.settings.bg_default_tile_color, sizeof(uint32_t), 1, f);
     std::fwrite(&chart.settings.bg_default_shape_type, sizeof(uint8_t), 1, f);
     std::fwrite(&chart.settings.bg_default_shape_color, sizeof(uint32_t), 1, f);
+    std::fwrite(&chart.settings.bg_has_image, sizeof(bool), 1, f);
     std::fwrite(&chart.countdown_ns, sizeof(int64_t), 1, f);
     std::fwrite(&chart.total_duration_ns, sizeof(int64_t), 1, f);
 
@@ -953,6 +984,10 @@ bool save_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t s
         std::fwrite(&d.blend_mode, sizeof(uint8_t), 1, f);
         std::fwrite(&d.lock_rot, sizeof(uint8_t), 1, f);
         std::fwrite(&d.lock_scale, sizeof(uint8_t), 1, f);
+        std::fwrite(&d.masking_type, sizeof(uint8_t), 1, f);
+        std::fwrite(&d.use_mask_depth, sizeof(uint8_t), 1, f);
+        std::fwrite(&d.mask_front_depth, sizeof(int32_t), 1, f);
+        std::fwrite(&d.mask_back_depth, sizeof(int32_t), 1, f);
         std::fwrite(&d.pos_x, sizeof(float), 14, f); // pos_x..parallax_oy (14 floats)
         std::fwrite(&d.color, sizeof(uint32_t), 1, f);
         std::fwrite(&d.depth, sizeof(int32_t), 1, f);
@@ -989,7 +1024,11 @@ bool save_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t s
         std::fwrite(&md.depth, sizeof(int32_t), 1, f);
         std::fwrite(&md.visible, sizeof(uint8_t), 1, f);
         std::fwrite(&md.ease, sizeof(EaseType), 1, f);
-        std::fwrite(&md.mask, sizeof(uint16_t), 1, f);
+        std::fwrite(&md.mask, sizeof(uint32_t), 1, f);
+        std::fwrite(&md.masking_type, sizeof(uint8_t), 1, f);
+        std::fwrite(&md.use_mask_depth, sizeof(uint8_t), 1, f);
+        std::fwrite(&md.mask_front_depth, sizeof(int32_t), 1, f);
+        std::fwrite(&md.mask_back_depth, sizeof(int32_t), 1, f);
     }
 
     // 砖块出现/消失动画（HORB0018 新增，追加在末尾）
@@ -1081,6 +1120,18 @@ bool save_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t s
     }
     // HORB0029：Hide.hideJudgment 命中的砖
     write_vec(chart.hide_judge_floors);
+    // HORB0074：SetText 事件
+    {
+        uint64_t n = chart.set_text_events.size();
+        std::fwrite(&n, sizeof(uint64_t), 1, f);
+        for (const auto& e : chart.set_text_events) {
+            std::fwrite(&e.t_ns, sizeof(int64_t), 1, f);
+            write_str(e.tag);
+            write_str(e.text);
+        }
+    }
+    // HORB0075：SetHoldsound 事件
+    write_vec(chart.holdsound_events);
 
     std::fclose(f);
     return true;
@@ -1096,7 +1147,7 @@ bool load_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t s
 
     char magic[8]{};
     uint64_t fsize = 0, fmtime = 0;
-    if (std::fread(magic, 1, 8, f) != 8 || std::memcmp(magic, "HORB0061", 8) != 0) {
+    if (std::fread(magic, 1, 8, f) != 8 || std::memcmp(magic, "HORB0076", 8) != 0) {
         std::fclose(f);
         return false;
     }
@@ -1142,6 +1193,7 @@ bool load_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t s
     std::fread(&out.settings.bg_default_tile_color, sizeof(uint32_t), 1, f);
     std::fread(&out.settings.bg_default_shape_type, sizeof(uint8_t), 1, f);
     std::fread(&out.settings.bg_default_shape_color, sizeof(uint32_t), 1, f);
+    std::fread(&out.settings.bg_has_image, sizeof(bool), 1, f);
     std::fread(&out.countdown_ns, sizeof(int64_t), 1, f);
     std::fread(&out.total_duration_ns, sizeof(int64_t), 1, f);
 
@@ -1221,6 +1273,10 @@ bool load_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t s
             std::fread(&d.blend_mode, sizeof(uint8_t), 1, f) != 1 ||
             std::fread(&d.lock_rot, sizeof(uint8_t), 1, f) != 1 ||
             std::fread(&d.lock_scale, sizeof(uint8_t), 1, f) != 1 ||
+            std::fread(&d.masking_type, sizeof(uint8_t), 1, f) != 1 ||
+            std::fread(&d.use_mask_depth, sizeof(uint8_t), 1, f) != 1 ||
+            std::fread(&d.mask_front_depth, sizeof(int32_t), 1, f) != 1 ||
+            std::fread(&d.mask_back_depth, sizeof(int32_t), 1, f) != 1 ||
             std::fread(&d.pos_x, sizeof(float), 14, f) != 14 ||
             std::fread(&d.color, sizeof(uint32_t), 1, f) != 1 ||
             std::fread(&d.depth, sizeof(int32_t), 1, f) != 1 ||
@@ -1260,7 +1316,11 @@ bool load_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t s
             std::fread(&md.depth, sizeof(int32_t), 1, f) != 1 ||
             std::fread(&md.visible, sizeof(uint8_t), 1, f) != 1 ||
             std::fread(&md.ease, sizeof(EaseType), 1, f) != 1 ||
-            std::fread(&md.mask, sizeof(uint16_t), 1, f) != 1) {
+            std::fread(&md.mask, sizeof(uint32_t), 1, f) != 1 ||
+            std::fread(&md.masking_type, sizeof(uint8_t), 1, f) != 1 ||
+            std::fread(&md.use_mask_depth, sizeof(uint8_t), 1, f) != 1 ||
+            std::fread(&md.mask_front_depth, sizeof(int32_t), 1, f) != 1 ||
+            std::fread(&md.mask_back_depth, sizeof(int32_t), 1, f) != 1) {
             std::fclose(f); return false;
         }
     }
@@ -1393,6 +1453,19 @@ bool load_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t s
             std::fclose(f); return false;
         }
     }
+    // HORB0074：SetText 事件
+    {
+        uint64_t n = 0;
+        if (std::fread(&n, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
+        out.set_text_events.resize(static_cast<size_t>(n));
+        for (auto& e : out.set_text_events) {
+            if (std::fread(&e.t_ns, sizeof(int64_t), 1, f) != 1 || !read_str(e.tag) || !read_str(e.text)) {
+                std::fclose(f); return false;
+            }
+        }
+    }
+    // HORB0075：SetHoldsound 事件
+    if (!read_vec(out.holdsound_events)) { std::fclose(f); return false; }
 
     std::fclose(f);
     return true;
@@ -1569,10 +1642,13 @@ std::vector<HoldEv> holds;
     std::vector<RawCondEv> raw_conds;
     std::vector<RawInputEv> raw_inputs;
     std::vector<RawSoundEv> raw_sounds;
+    std::vector<RawHoldSoundEv> raw_holdsounds;
     std::vector<RawDimEv> raw_dims;
     std::vector<RawTapEv> raw_taps;
     std::vector<RawIconEv> raw_icons;
     std::vector<RawHudTextEv> raw_hudtexts;
+    struct RawSetTextEv { int32_t floor = 0; double angle_offset = 0.0; std::string tag; std::string text; };
+    std::vector<RawSetTextEv> raw_set_texts;
     struct RawChk { int32_t floor; double ao; int32_t off; };
     std::vector<RawChk> raw_checks;
     std::unordered_map<std::string, int32_t> img_map;
@@ -1674,11 +1750,17 @@ std::vector<HoldEv> holds;
                         if (out.settings.track_tex_scale <= 0.0f) out.settings.track_tex_scale = 1.0f;
                     }
                     // 原版默认背景（LevelData.bgShowDefaultBGIfNoImage / bgShowDefaultBGTile /
-                    //   bgDefaultBGTileColor / bgDefaultBGShapeType / bgDefaultBGShapeColor）
+                    //   bgDefaultBGTileColor / bgDefaultBGShapeType / bgDefaultBGShapeColor / bgImage）
+                    else if (key == "bgImage") { sc.read_string(val_str); out.settings.bg_has_image = !val_str.empty(); }
                     else if (key == "showDefaultBGIfNoImage") out.settings.bg_show_default_if_no_image = sc.read_bool();
                     else if (key == "showDefaultBGTile") out.settings.bg_default_tile = sc.read_bool();
                     else if (key == "defaultBGTileColor") { sc.read_string(val_str); out.settings.bg_default_tile_color = parse_hex_color(val_str.data(), val_str.size(), out.settings.bg_default_tile_color); }
-                    else if (key == "defaultBGShapeType") { sc.read_string(val_str); out.settings.bg_default_shape_type = (val_str == "Default") ? 0 : 1; }
+                    else if (key == "defaultBGShapeType") {
+                        sc.read_string(val_str);
+                        if (val_str == "SingleColor") out.settings.bg_default_shape_type = 1;
+                        else if (val_str == "Disabled") out.settings.bg_default_shape_type = 2;
+                        else out.settings.bg_default_shape_type = 0;
+                    }
                     else if (key == "defaultBGShapeColor") { sc.read_string(val_str); out.settings.bg_default_shape_color = parse_hex_color(val_str.data(), val_str.size(), out.settings.bg_default_shape_color); }
                     else sc.skip_value();
                 }
@@ -1712,6 +1794,7 @@ std::vector<HoldEv> holds;
                     int32_t st_off = 0, en_off = 0;
                     uint8_t st_rel = 0, en_rel = 0;
                     uint32_t fl_scol = 0xFFFFFFFF, fl_ecol = 0xFFFFFFFF, ev_col = 0xFFFFFFFF;
+                    uint8_t bg_has_img = 0;
                     double fl_sop = 100.0, fl_eop = 0.0;
                     uint8_t fl_plane = 1, sh_fade = 1, bl_en = 1, sp_target = 0;
                     // SetFrameRate（ffxSetFrameRatePlus.cs）：enabled + frameRate
@@ -1748,7 +1831,9 @@ std::vector<HoldEv> holds;
                     uint8_t d_has_sx = 0, d_has_sy = 0, d_vis = 1;
                     double par_x = 0.0, par_y = 0.0, par_ox = 0.0, par_oy = 0.0;
                     int32_t d_depth = 0;
-                    uint16_t md_mask = 0;
+                    uint32_t md_mask = 0;
+                    uint8_t md_mask_type = 0, md_use_mdepth = 0;
+                    int32_t md_mfront = -1, md_mback = -1;
                     uint8_t rep_is_floor = 0, rep_exec = 1;
                     int32_t rep_cnt = 0, rep_fcount = 0;
                     double rep_interval = 1.0;
@@ -1772,12 +1857,15 @@ std::vector<HoldEv> holds;
                     std::string cond_p, cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl, cond_loss;
                     std::string in_tag; uint8_t in_target = 0, in_state = 0;
                     std::string snd_hitsound, hold_start, hold_loop, hold_end, hold_mid;
+                    std::string hold_mid_type, hold_mid_rel;
                     double snd_vol = 100.0, snd_pitch = 100.0, snd_off = 0.0, snd_dur = 0.0, hold_vol = 100.0;
+                    double hold_mid_delay = 0.5;
+                    uint8_t hold_landing_anim = 0;
                     double dim_len = 100.0, dim_wid = 100.0;
                     int32_t tap_cnt = 0, chk_off = 0;
                     uint8_t fi_icon = FI_NONE, fi_flip = 0, fi_gray = 0;
                     double fi_angle = 0.0;
-                    std::string hud_title; uint32_t hud_col = 0xFFFFFFFF;
+                    std::string hud_title, dec_text_val; uint32_t hud_col = 0xFFFFFFFF;
                     uint8_t hud_has_title = 0, hud_has_col = 0;
                     double dim_has_len = 0.0, dim_has_wid = 0.0;
 
@@ -1799,6 +1887,19 @@ std::vector<HoldEv> holds;
                         else if (key == "visible") { d_vis = sc.read_bool() ? 1 : 0; md_mask |= (1u << 0); }
                         else if (key == "decorationImage") { sc.read_string(deco_img); if (!deco_img.empty()) md_mask |= (1u << 13); }
                         else if (key == "depth") { d_depth = static_cast<int32_t>(sc.read_int()); md_mask |= (1u << 8); }
+                        else if (key == "maskingType") {
+                            if (sc.peek() == '"') {
+                                sc.read_string(val_str);
+                                if (val_str == "Mask") md_mask_type = 1;
+                                else if (val_str == "VisibleInsideMask") md_mask_type = 2;
+                                else if (val_str == "VisibleOutsideMask") md_mask_type = 3;
+                                else md_mask_type = 0;
+                                md_mask |= (1u << 14);
+                            } else sc.skip_value();
+                        }
+                        else if (key == "useMaskingDepth") { md_use_mdepth = sc.read_bool() ? 1 : 0; md_mask |= (1u << 15); }
+                        else if (key == "maskingFrontDepth") { md_mfront = static_cast<int32_t>(sc.read_int()); md_mask |= (1u << 16); }
+                        else if (key == "maskingBackDepth") { md_mback = static_cast<int32_t>(sc.read_int()); md_mask |= (1u << 17); }
                         else if (key == "repeatType") { sc.read_string(val_str); rep_is_floor = (val_str == "Floor") ? 1 : 0; }
                         else if (key == "repetitions") rep_cnt = static_cast<int32_t>(sc.read_int());
                         else if (key == "floorCount") rep_fcount = static_cast<int32_t>(sc.read_int());
@@ -1855,6 +1956,7 @@ std::vector<HoldEv> holds;
                         else if (key == "startColor") { sc.read_string(val_str); fl_scol = parse_hex_color(val_str.data(), val_str.size(), fl_scol); }
                         else if (key == "endColor") { sc.read_string(val_str); fl_ecol = parse_hex_color(val_str.data(), val_str.size(), fl_ecol); }
                         else if (key == "color") { sc.read_string(val_str); ev_col = parse_hex_color(val_str.data(), val_str.size(), ev_col); md_mask |= (1u << 6); }
+                        else if (key == "bgImage") { sc.read_string(val_str); bg_has_img = val_str.empty() ? 0 : 1; }
                         else if (key == "startOpacity") fl_sop = sc.read_number();
                         else if (key == "endOpacity") fl_eop = sc.read_number();
                         else if (key == "plane") { sc.read_string(val_str); fl_plane = (val_str == "Background") ? 0 : 1; }
@@ -1883,11 +1985,18 @@ std::vector<HoldEv> holds;
                                 while (p < val_str.size() && (val_str[p] == ' ' || val_str[p] == '"' || val_str[p] == ':')) ++p;
                                 return std::atof(val_str.c_str() + p);
                             };
+                            auto grab_signed = [&](const char* name) -> double {
+                                size_t p = val_str.find(name);
+                                if (p == std::string::npos) return -1e9;
+                                p += std::strlen(name);
+                                while (p < val_str.size() && (val_str[p] == ' ' || val_str[p] == '"' || val_str[p] == ':')) ++p;
+                                return std::atof(val_str.c_str() + p);
+                            };
                             fp_radius = grab("filter_Radius");
                             if (fp_radius < 0.0) fp_radius = grab("filter_Size");
                             fp_smooth = grab("filter_Smooth");
-                            fp_intensity = grab("filter_Intensity");
-                            if (fp_intensity < 0.0) fp_intensity = grab("filter_Fuzz");
+                            fp_intensity = grab_signed("filter_Intensity");
+                            if (fp_intensity < -1e8) fp_intensity = grab_signed("filter_Fuzz");
                             // CameraFilterPack_Blur_Movie 的另外两个字段：Factor(float,%) 与 FastFilter(int)
                             fp_factor = grab("filter_Factor");
                             double fp_fast_d = grab("filter_FastFilter");
@@ -1927,6 +2036,65 @@ std::vector<HoldEv> holds;
                             tv_fade = grab2("filter_Fade");
                             tv_add = grab2("filter_Fade_Additive");
                             tv_dist = grab2("filter_Fade_Distortion");
+                            if (f_type == FilterType::PlanetMars) {
+                                cp_fade = grab2("filter_Fade");
+                                tv_dist = grab2("filter_Distortion");
+                            }
+                            if (f_type == FilterType::BrightContrastSat) {
+                                double b = grab("filter_Brightness");
+                                double s = grab("filter_Saturation");
+                                double c = grab("filter_Contrast");
+                                cp_aber = (b >= 0.0) ? b : 200.0;
+                                cp_fade = (s >= 0.0) ? s : 150.0;
+                                cp_zoomfade = (c >= 0.0) ? c : 150.0;
+                            }
+                            if (f_type == FilterType::BlurHole) {
+                                auto grab_exact = [&](const char* name) -> double {
+                                    const size_t nl = std::strlen(name);
+                                    size_t p = val_str.find(name);
+                                    while (p != std::string::npos) {
+                                        const size_t q = p + nl;
+                                        if (q >= val_str.size() || (val_str[q] != '_' && !std::isalnum(static_cast<unsigned char>(val_str[q])))) break;
+                                        p = val_str.find(name, q);
+                                    }
+                                    if (p == std::string::npos) return -1.0;
+                                    size_t q = p + nl;
+                                    while (q < val_str.size() && (val_str[q] == ' ' || val_str[q] == '"' || val_str[q] == ':')) ++q;
+                                    return std::atof(val_str.c_str() + q);
+                                };
+                                double sz = grab_exact("filter_Size");
+                                double rad = grab_exact("filter__Radius");
+                                double spot = grab_exact("filter__SpotSize");
+                                double cx = grab_exact("filter__CenterX");
+                                double cy = grab_exact("filter__CenterY");
+                                double ab = grab_exact("filter__AlphaBlur");
+                                double abi = grab_exact("filter__AlphaBlurInside");
+                                fp_radius = (sz >= 0.0) ? sz : 1000.0;
+                                fp_factor = (rad >= 0.0) ? rad : 25.0;
+                                cp_aber = (spot >= 0.0) ? spot : 100.0;
+                                cp_movx = (cx >= 0.0) ? (cx / 100.0) : 0.5;
+                                cp_movy = (cy >= 0.0) ? (cy / 100.0) : 0.5;
+                                cp_fade = (ab >= 0.0) ? ab : 100.0;
+                                cp_zoomfade = (abi >= 0.0) ? abi : 0.0;
+                            }
+                            if (f_type == FilterType::OldMovie2) {
+                                double fps = grab("filter_FramePerSecond");
+                                double con = grab("filter_Contrast");
+                                double brn = grab("filter_Burn");
+                                double sc  = grab("filter_SceneCut");
+                                double fd  = grab2("filter_Fade");
+                                fp_radius = (fps >= 0.0) ? fps : 1500.0;
+                                fp_factor = (con >= 0.0) ? con : 100.0;
+                                cp_aber   = (brn >= 0.0) ? brn : 0.0;
+                                cp_zoomfade = (sc >= 0.0) ? sc : 100.0;
+                                cp_fade   = (fd >= 0.0) ? fd : 100.0;
+                            }
+                            if (f_type == FilterType::GradTherma || f_type == FilterType::GradNeon) {
+                                double sw = grab("filter_Switch");
+                                double fd = grab2("filter_Fade");
+                                cp_aber = (sw >= 0.0) ? sw : 100.0;
+                                cp_fade = (fd >= 0.0) ? fd : 100.0;
+                            }
                             cp_noise = grab("filter_Noise");
                             // Glow 家族（HORB0038）：Amount 是像素量（不 /100），其余是 %
                             if (f_type == FilterType::Glow || f_type == FilterType::GlowColor) {
@@ -2027,7 +2195,11 @@ std::vector<HoldEv> holds;
                         else if (key == "holdLoopSound") sc.read_string(hold_loop);
                         else if (key == "holdEndSound") sc.read_string(hold_end);
                         else if (key == "holdMidSound") sc.read_string(hold_mid);
+                        else if (key == "holdMidSoundType") sc.read_string(hold_mid_type);
+                        else if (key == "holdMidSoundDelay") hold_mid_delay = sc.read_number();
+                        else if (key == "holdMidSoundTimingRelativeTo") sc.read_string(hold_mid_rel);
                         else if (key == "holdSoundVolume") hold_vol = sc.read_number();
+                        else if (key == "landingAnimation") hold_landing_anim = sc.read_bool() ? 1 : 0;
                         else if (key == "perfectTag") sc.read_string(cond_p);
                         else if (key == "earlyPerfectTag") sc.read_string(cond_e);
                         else if (key == "latePerfectTag") sc.read_string(cond_l);
@@ -2064,6 +2236,7 @@ std::vector<HoldEv> holds;
                         else if (key == "playDuration") snd_dur = sc.read_number();
                         else if (key == "offset") snd_off = sc.read_number();
                         else if (key == "levelTitleText") { sc.read_string(hud_title); hud_has_title = 1; }
+                        else if (key == "decText") { sc.read_string(dec_text_val); }
                         else if (key == "defaultTextColor") { sc.read_string(val_str); hud_col = parse_hex_color(val_str.data(), val_str.size(), hud_col); hud_has_col = 1; }
                         else if (key == "method" || key == "component" || key == "properties") sc.read_string(val_str);
                         else if (key == "frameRate") fps_val = sc.read_number();
@@ -2079,18 +2252,13 @@ std::vector<HoldEv> holds;
                     } else if (et == "Pause") {
                         pauses.push_back({floor, dur_val});
                     } else if (et == "Hold") {
-                        // SRC: scnGame.cs:488-500
-                        //   holdDistance = 角度退化(≈0 或 ≈2π) ? 0 : (duration*2+1) * distanceMultiplier/100
-                        //   holdLength   = duration
-                        // 退化角度的 Hold 不绕圈（holdDistance=0），只按 holdLength 计时。
-                        // **时长口径见 scrLevelMaker.CalculateFloorEntryTimes:644-649**：
-                        //   entry = 自身扫角(退化→2 拍) + holdLength*2 拍 + extraBeats 拍
-                        // 本谱 floor2：duration=23、speed=0.5、bpm=200 ⇒ 2 拍 + 46 拍 = 48 拍 = 28.8 s。
-                        // 旧实现用 (2*23+1)=47 拍 = 28.2 s，少 1 拍 ⇒ 全谱砖时间早 0.6 s（台账 6.122）。
-                        const double hold_dist_tiles = (dur_val * 2.0 + 1.0) * (dm_val > 0.0 ? dm_val : 100.0) / 100.0;
-                        // 负号 = Hold（按 holdLength*2 拍计时），正号 = Pause（按 extraBeats 拍累加）
-                        pauses.push_back({floor, -dur_val});
-                        holds.push_back({floor, hold_dist_tiles});
+                        // SRC: scnGame.cs:488-502 / scrLevelMaker.cs:598-648
+                        // 退化角度（≈0° 或 ≈360°）在铺砖循环中按 entry_deg/exit_deg/chir 精确判定，此处保留原始参数
+                        const int32_t hdur = static_cast<int32_t>(std::llround(dur_val));
+                        if (hdur >= 0) {
+                            const double dm = (dm_val > 0.0) ? (dm_val / 100.0) : 1.0;
+                            holds.push_back({floor, hdur, dm, hold_landing_anim});
+                        }
                     } else if (et == "PositionTrack") {
                         if (!pedit) {
                             postracks.push_back({floor, px, py, prot, pscale, popac, pjust, pedit, phas_scale, phas_opac, phas_rot});
@@ -2106,7 +2274,7 @@ std::vector<HoldEv> holds;
                     } else if (et == "ShakeScreen") {
                         raw_shakes.push_back({floor, dur_val, ao_val, sh_str, ev_int, sh_fade, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
                     } else if (et == "CustomBackground") {
-                        raw_bgs.push_back({floor, ao_val, ev_col, ev_tag});
+                        raw_bgs.push_back({floor, ao_val, ev_col, bg_has_img, ev_tag});
                     } else if (et == "Bloom") {
                         raw_blooms.push_back({floor, dur_val, ao_val, bl_thresh, ev_int, ev_col, bl_en, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
                     } else if (et == "SetFrameRate") {
@@ -2149,8 +2317,8 @@ std::vector<HoldEv> holds;
                             ev_int = (gp_int > -9998.0) ? gp_int : 0.0;
                         }
                         // 模糊类滤镜（Blur_Movie / Blur_Radial / GaussianBlur …）的强度从 filterProperties 取
-                        if (f_type == FilterType::RadialBlur) {
-                            ev_int = (fp_intensity >= 0.0) ? fp_intensity : 12.5;
+                        if (f_type == FilterType::RadialBlur || f_type == FilterType::RadialBlur16) {
+                            ev_int = (fp_intensity > -1e8) ? fp_intensity : 12.5;
                         }
                         if (f_type == FilterType::Blur) {
                             if (f_movie) {
@@ -2181,14 +2349,14 @@ std::vector<HoldEv> holds;
                                                static_cast<uint8_t>((f_type == FilterType::Glow || f_type == FilterType::GlowColor) ? 1 : 0),
                                                fp_smooth,
                                                static_cast<uint8_t>(et == "SetFilterAdvanced" ? 1 : 0),
-                                               ev_tag, cp_movx, cp_movy});
+                                               ev_tag, cp_movx, cp_movy, static_cast<uint8_t>(fl_plane)});
                     } else if (et == "ScreenTile") {
                         raw_screen_tiles.push_back({floor, dur_val, ao_val, st_x, st_y, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
                     } else if (et == "HallOfMirrors") {
                         raw_halls.push_back({floor, ao_val, bl_en, ev_tag});
                     } else if (et == "MoveDecorations") {
                         int32_t img_id = intern_image(out.image_names, img_map, deco_img);
-                        raw_move_decos.push_back({floor, dur_val, ao_val, deco_tag, ev_tag, img_id, px, py, prot, d_sx, d_sy, popac, par_x, par_y, par_ox, par_oy, ev_col, d_depth, d_vis, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, md_mask});
+                        raw_move_decos.push_back({floor, dur_val, ao_val, deco_tag, ev_tag, img_id, px, py, prot, d_sx, d_sy, popac, par_x, par_y, par_ox, par_oy, ev_col, d_depth, d_vis, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, md_mask, md_mask_type, md_use_mdepth, md_mfront, md_mback});
                     } else if (et == "RepeatEvents") {
                         raw_repeats.push_back({floor, rep_is_floor, rep_cnt, rep_fcount, rep_interval, rep_exec, deco_tag});
                     } else if (et == "AnimateTrack") {
@@ -2233,8 +2401,18 @@ std::vector<HoldEv> holds;
                         raw_sounds.push_back({floor, ao_val, 0.0, snd_hitsound, -1,
                                               static_cast<float>(snd_vol / 100.0), 1.0f, 0.0, 0.0, 0, ev_tag});
                     } else if (et == "SetHoldsound") {
-                        raw_sounds.push_back({floor, ao_val, dur_val, hold_start, -1,
-                                              static_cast<float>(hold_vol / 100.0), 1.0f, 0.0, 0.0, 1, ev_tag});
+                        RawHoldSoundEv rhs{};
+                        rhs.floor = floor;
+                        rhs.angle_offset = ao_val;
+                        rhs.start_sound = (hold_start == "None") ? 1 : 0;
+                        rhs.loop_sound  = (hold_loop  == "None") ? 1 : 0;
+                        rhs.end_sound   = (hold_end   == "None") ? 1 : 0;
+                        rhs.mid_sound   = (hold_mid   == "Fuse") ? 0 : (hold_mid == "SingSing" ? 1 : 2);
+                        rhs.mid_type    = (hold_mid_type == "Repeat") ? 1 : 0;
+                        rhs.mid_rel     = (hold_mid_rel  == "Start")  ? 0 : 1;
+                        rhs.mid_delay_beats = static_cast<float>(hold_mid_delay);
+                        rhs.volume      = static_cast<float>(hold_vol / 100.0);
+                        raw_holdsounds.push_back(rhs);
                     } else if (et == "PlaySound") {
                         raw_sounds.push_back({floor, ao_val, 0.0, snd_hitsound, -1,
                                               static_cast<float>(snd_vol / 100.0), static_cast<float>(snd_pitch / 100.0),
@@ -2249,10 +2427,12 @@ std::vector<HoldEv> holds;
                     } else if (et == "TileDimensions") {
                         raw_dims.push_back({floor, dim_has_len > 0.0 ? dim_len : 100.0,
                                             dim_has_wid > 0.0 ? dim_wid : 100.0});
-                    } else if (et == "SetDefaultText" || et == "SetText") {
+                    } else if (et == "SetDefaultText") {
                         raw_hudtexts.push_back({floor, dur_val, ao_val, hud_title, hud_col,
                                                 hud_has_title, hud_has_col, 0, 0.0, 0.0,
                                                 cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease});
+                    } else if (et == "SetText") {
+                        raw_set_texts.push_back({floor, ao_val, deco_tag, dec_text_val});
                     }
                 }
             }
@@ -2334,15 +2514,23 @@ std::vector<HoldEv> holds;
                         else if (key == "maskingType") {
                             if (sc.peek() == '"') {
                                 sc.read_string(val_str);
-                                if (val_str == "Mask") is_mask_deco = true;
+                                if (val_str == "Mask") d.masking_type = 1;
+                                else if (val_str == "VisibleInsideMask") d.masking_type = 2;
+                                else if (val_str == "VisibleOutsideMask") d.masking_type = 3;
+                                else d.masking_type = 0;
                             } else sc.skip_value();
                         }
+                        else if (key == "useMaskingDepth") d.use_mask_depth = sc.read_bool() ? 1 : 0;
+                        else if (key == "maskingFrontDepth") d.mask_front_depth = static_cast<int32_t>(sc.read_int());
+                        else if (key == "maskingBackDepth") d.mask_back_depth = static_cast<int32_t>(sc.read_int());
                         else if (key == "autoPlay") d.p_auto = sc.read_bool() ? 1 : 0;
                         else if (key == "relativeTo") {
                             if (sc.peek() == '"') {
                                 sc.read_string(val_str);
                                 if (val_str == "Camera") d.rel_to = 1;
                                 else if (val_str == "Global") d.rel_to = 2;
+                                else if (val_str == "RedPlanet") d.rel_to = 3;
+                                else if (val_str == "BluePlanet") d.rel_to = 4;
                                 else d.rel_to = 0;
                             } else sc.skip_value();
                         }
@@ -2350,9 +2538,11 @@ std::vector<HoldEv> holds;
                             if (sc.peek() == '"') {
                                 sc.read_string(val_str);
                                 if (val_str == "LinearDodge" || val_str == "Additive") d.blend_mode = 1;
-                                else if (val_str == "Screen" || val_str == "Overlay" || val_str == "SoftLight") d.blend_mode = 2;
+                                else if (val_str == "Screen") d.blend_mode = 2;
                                 else if (val_str == "Multiply") d.blend_mode = 3;
                                 else if (val_str == "Difference") d.blend_mode = 4;
+                                else if (val_str == "Overlay") d.blend_mode = 5;
+                                else if (val_str == "SoftLight") d.blend_mode = 6;
                                 else d.blend_mode = 0;
                             } else sc.skip_value();
                         }
@@ -2489,10 +2679,9 @@ std::vector<HoldEv> holds;
                         else sc.skip_value();
                     }
                     if (et.empty() || et == "AddDecoration") {
-                        if (!is_mask_deco) {
-                            d.image_id = intern_image(out.image_names, img_map, img_fn);
-                            out.decorations.push_back(std::move(d));
-                        }
+                        (void)is_mask_deco;
+                        d.image_id = intern_image(out.image_names, img_map, img_fn);
+                        out.decorations.push_back(std::move(d));
                     } else if (et == "AddText") {
                         // 原版 scrTextDecoration：Canvas 文字，位置/旋转/缩放/颜色都走通用装饰字段
                         d.kind = 1;
@@ -2592,7 +2781,8 @@ std::vector<HoldEv> holds;
     double prev_bpm = bpm;
     int prev_sign = sign;
     uint8_t prev_planets = planets;
-    double prev_hold_beats = 0.0;
+    int32_t prev_hold_length = -1;
+    double prev_hold_dist = 0.0;
     double prev_pause_beats = 0.0;
 
     auto wrap360_pos = [](double d) {
@@ -2600,7 +2790,8 @@ std::vector<HoldEv> holds;
         return (r < 0.0) ? (r + 360.0) : r;
     };
 
-    size_t sp_i = 0, mp_i = 0, pa_i = 0, pt_i = 0, ct_i = 0, hd_i = 0, rc_i = 0;
+    std::stable_sort(holds.begin(), holds.end(), [](const HoldEv& a, const HoldEv& b) { return a.floor < b.floor; });
+    size_t sp_i = 0, mp_i = 0, pa_i = 0, pt_i = 0, ct_i = 0, hd_i = 0, rc_i = 0, hl_i = 0;
     for (size_t i = 0; i <= N; ++i) {
         int32_t fl = static_cast<int32_t>(i);
         double entry_deg = 180.0;
@@ -2608,8 +2799,9 @@ std::vector<HoldEv> holds;
 
         if (i >= 1) {
             const double rad = prev_exit_deg * (PI / 180.0);
-            cur_x += std::cos(rad);
-            cur_y += std::sin(rad);
+            const double step_dist = 1.0 + prev_hold_dist;
+            cur_x += step_dist * std::cos(rad);
+            cur_y += step_dist * std::sin(rad);
             entry_deg = wrap360_pos(prev_exit_deg + 180.0);
 
             if (i == 1) {
@@ -2623,7 +2815,7 @@ std::vector<HoldEv> holds;
                     : wrap360_pos(prev_exit_deg - prev_start_deg);
                 if (deg <= 1e-4) deg = 360.0;
                 const double beat_s = 60.0 / prev_bpm;
-                const double extra_beats = prev_hold_beats * 2.0 + prev_pause_beats;
+                const double extra_beats = (prev_hold_length > 0 ? static_cast<double>(prev_hold_length) * 2.0 : 0.0) + prev_pause_beats;
                 dt_ns = static_cast<int64_t>(std::llround(((deg / 180.0) + extra_beats) * beat_s * 1e9));
                 cur_t_ns += dt_ns;
             }
@@ -2657,11 +2849,9 @@ std::vector<HoldEv> holds;
             mp_i++;
         }
         double pause_beats = 0.0;
-        double hold_beats = 0.0;
         while (pa_i < pauses.size() && pauses[pa_i].floor == fl) {
             const double d = pauses[pa_i].duration_beats;
-            if (d < 0.0) hold_beats += -d;
-            else pause_beats += d;
+            if (d > 0.0) pause_beats += d;
             icons |= ICON_PAUSE;
             pa_i++;
         }
@@ -2760,11 +2950,25 @@ std::vector<HoldEv> holds;
         t.scale = static_cast<float>(cur_scale);
         t.opacity = static_cast<float>(cur_opacity);
         t.hold_tiles = 0.0f;
-        for (const auto& he : holds) {
-            if (he.floor == fl) {
-                t.hold_tiles = static_cast<float>(he.dist_tiles);
-                break;
-            }
+        t.hold_flags = 0;
+        t.hold_length = -1;
+        if (prev_hold_length >= 0) {
+            t.hold_flags |= (prev_hold_length == 0) ? 2 : 4;
+        }
+        int32_t cur_hold_length = -1;
+        double cur_hold_dist = 0.0;
+        while (hl_i < holds.size() && holds[hl_i].floor < fl) hl_i++;
+        if (hl_i < holds.size() && holds[hl_i].floor == fl && i < N && !is_mid && holds[hl_i].duration >= 0) {
+            const auto& he = holds[hl_i];
+            const double deg_moved = (sign == 1)
+                ? wrap360_pos(entry_deg - exit_deg)
+                : wrap360_pos(exit_deg - entry_deg);
+            const bool is_degen = (deg_moved < 1e-3 || deg_moved > 360.0 - 1e-3);
+            cur_hold_length = he.duration;
+            cur_hold_dist = is_degen ? 0.0 : (static_cast<double>(he.duration * 2 + 1) * he.dist_mult);
+            t.hold_length = static_cast<int16_t>(he.duration);
+            t.hold_tiles = static_cast<float>(cur_hold_dist);
+            if (he.landing_anim) t.hold_flags |= 1;
         }
         t.rot_deg = static_cast<float>(cur_rot);
         t.planets = planets;
@@ -2783,7 +2987,8 @@ std::vector<HoldEv> holds;
         prev_bpm = bpm;
         prev_sign = sign;
         prev_planets = planets;
-        prev_hold_beats = hold_beats;
+        prev_hold_length = cur_hold_length;
+        prev_hold_dist = cur_hold_dist;
         prev_pause_beats = pause_beats;
     }
 
@@ -2915,6 +3120,7 @@ std::vector<HoldEv> holds;
     //   （ffxRecolorFloorPlus.cs:137-151），所以 Blink 双色 / 色波 / animDuration 也要一起写进 ColorSeg，
     //   否则砖面永远只画 color1（原版 scrFloor.Update:1244-1288 用的是整组）。
     // 限制：duration>0 的过渡目前按终值处理（本谱 t=16 段的两条都是 duration=0）。
+    const size_t n_tiles = out.tiles.size();
     static const bool no_recolor_apply = EngineConfig::get().norc;   // 诊断：关掉 RecolorTrack 区间覆盖（含 ColorSeg）
     for (const auto& rc : raw_recolors) {
         if (no_recolor_apply) break;
@@ -2922,10 +3128,10 @@ std::vector<HoldEv> holds;
         auto ref = [&](int32_t off, uint8_t rel) -> int32_t {
             if (rel == 0) return rc.floor + off;
             if (rel == 1) return off;
-            return static_cast<int32_t>(N - 1) + off;
+            return static_cast<int32_t>(n_tiles - 1) + off;
         };
-        int32_t s = std::clamp(ref(rc.start_off, rc.start_rel), 0, static_cast<int32_t>(N - 1));
-        int32_t e = std::clamp(ref(rc.end_off, rc.end_rel), 0, static_cast<int32_t>(N - 1));
+        int32_t s = std::clamp(ref(rc.start_off, rc.start_rel), 0, static_cast<int32_t>(n_tiles - 1));
+        int32_t e = std::clamp(ref(rc.end_off, rc.end_rel), 0, static_cast<int32_t>(n_tiles - 1));
         if (s > e) std::swap(s, e);
 
         // 需要"逐砖算色"的段（双色 / 非 Single 类型）才建 ColorSeg；
@@ -2963,7 +3169,7 @@ std::vector<HoldEv> holds;
 
     out.camera_events.reserve(raw_cams.size());
     for (const auto& rc : raw_cams) {
-        size_t fl = (rc.floor < 0) ? 0 : (static_cast<size_t>(rc.floor) >= N ? N - 1 : static_cast<size_t>(rc.floor));
+        size_t fl = (rc.floor < 0) ? 0 : (static_cast<size_t>(rc.floor) >= n_tiles ? n_tiles - 1 : static_cast<size_t>(rc.floor));
         out.tiles[fl].icon_flags |= ICON_CAMERA;
         double abs_bpm = std::abs(out.tiles[fl].bpm);
         if (abs_bpm < 1e-6) abs_bpm = 100.0;
@@ -3012,7 +3218,7 @@ std::vector<HoldEv> holds;
     }
 
     auto floor_time_info = [&](int32_t raw_fl, double ao_deg, double dur_beats, int64_t& t_ns_out, int64_t& dur_ns_out, int32_t& clamped_fl) {
-        size_t fl = (raw_fl < 0) ? 0 : (static_cast<size_t>(raw_fl) >= N ? N - 1 : static_cast<size_t>(raw_fl));
+        size_t fl = (raw_fl < 0) ? 0 : (static_cast<size_t>(raw_fl) >= n_tiles ? n_tiles - 1 : static_cast<size_t>(raw_fl));
         clamped_fl = static_cast<int32_t>(fl);
         double abs_bpm = std::abs(out.tiles[fl].bpm);
         if (abs_bpm < 1e-6) abs_bpm = 100.0;
@@ -3032,8 +3238,8 @@ std::vector<HoldEv> holds;
         int32_t r = off;
         if (rel == 0) r = base_fl + off;
         else if (rel == 1) r = off;
-        else r = static_cast<int32_t>(N - 1) + off;
-        return std::clamp(r, 0, static_cast<int32_t>(N - 1));
+        else r = static_cast<int32_t>(n_tiles - 1) + off;
+        return std::clamp(r, 0, static_cast<int32_t>(n_tiles - 1));
     };
 
     auto cmp_t = [](const auto& a, const auto& b) { return a.t_ns < b.t_ns; };
@@ -3063,7 +3269,7 @@ std::vector<HoldEv> holds;
     for (const auto& rb : raw_bgs) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rb.floor, rb.angle_offset, 0.0, t_ns, dur_ns, fl);
-        out.bg_color_events.push_back({t_ns, rb.color, 0});
+        out.bg_color_events.push_back({t_ns, rb.color, rb.has_image ? 1u : 0u});
     }
     if (!std::is_sorted(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t)) std::stable_sort(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t);
 
@@ -3204,7 +3410,7 @@ std::vector<HoldEv> holds;
                                      static_cast<float>(rf.cp_glow_amount), static_cast<float>(rf.cp_glow_thr),
                                      static_cast<float>(rf.cp_glow_prec), static_cast<float>(rf.cp_glow_int),
                                      rf.cp_glow_rgb, rf.cp_glow, static_cast<float>(rf.cp_smooth),
-                                     rf.advanced, {0, 0},
+                                     rf.advanced, rf.plane, 0,
                                      static_cast<float>(rf.cp_movx), static_cast<float>(rf.cp_movy)});
     }
     if (!std::is_sorted(out.filter_events.begin(), out.filter_events.end(), cmp_t)) std::stable_sort(out.filter_events.begin(), out.filter_events.end(), cmp_t);
@@ -3241,7 +3447,8 @@ std::vector<HoldEv> holds;
             static_cast<float>(md.sx), static_cast<float>(md.sy), static_cast<float>(md.opacity),
             static_cast<float>(md.par_x), static_cast<float>(md.par_y),
             static_cast<float>(md.par_ox), static_cast<float>(md.par_oy),
-            md.color, md.depth, md.visible, md.ease, md.mask
+            md.color, md.depth, md.visible, md.ease, md.mask,
+            md.masking_type, md.use_mask_depth, md.mask_front_depth, md.mask_back_depth
         });
     }
     if (!std::is_sorted(out.move_deco_events.begin(), out.move_deco_events.end(), cmp_t)) std::stable_sort(out.move_deco_events.begin(), out.move_deco_events.end(), cmp_t);
@@ -3372,6 +3579,27 @@ std::vector<HoldEv> holds;
     if (!std::is_sorted(out.hitsound_events.begin(), out.hitsound_events.end(), cmp_t)) std::stable_sort(out.hitsound_events.begin(), out.hitsound_events.end(), cmp_t);
     if (!std::is_sorted(out.play_sound_events.begin(), out.play_sound_events.end(), cmp_t)) std::stable_sort(out.play_sound_events.begin(), out.play_sound_events.end(), cmp_t);
 
+    out.holdsound_events.reserve(raw_holdsounds.size());
+    for (const auto& rhs : raw_holdsounds) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rhs.floor, rhs.angle_offset, 0.0, t_ns, dur_ns, fl);
+        HoldSoundEv ev{};
+        ev.t_ns = t_ns;
+        ev.floor = fl;
+        ev.start_sound = rhs.start_sound;
+        ev.loop_sound = rhs.loop_sound;
+        ev.end_sound = rhs.end_sound;
+        ev.mid_sound = rhs.mid_sound;
+        ev.mid_type = rhs.mid_type;
+        ev.mid_rel = rhs.mid_rel;
+        ev.mid_delay_beats = rhs.mid_delay_beats;
+        ev.volume = rhs.volume;
+        out.holdsound_events.push_back(ev);
+    }
+    if (!std::is_sorted(out.holdsound_events.begin(), out.holdsound_events.end(), cmp_t)) {
+        std::stable_sort(out.holdsound_events.begin(), out.holdsound_events.end(), cmp_t);
+    }
+
     // Multitap / TileDimensions / 图标 / Checkpoint
     out.taps.reserve(raw_taps.size());
     for (const auto& rt : raw_taps) out.taps.push_back({rt.floor, static_cast<uint8_t>(std::clamp(rt.taps, 1, 99)), {0, 0, 0}});
@@ -3415,6 +3643,14 @@ std::vector<HoldEv> holds;
         out.hud_text_events.push_back(std::move(he));
     }
     if (!std::is_sorted(out.hud_text_events.begin(), out.hud_text_events.end(), cmp_t)) std::stable_sort(out.hud_text_events.begin(), out.hud_text_events.end(), cmp_t);
+
+    out.set_text_events.reserve(raw_set_texts.size());
+    for (const auto& rs : raw_set_texts) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rs.floor, rs.angle_offset, 0.0, t_ns, dur_ns, fl);
+        out.set_text_events.push_back({t_ns, rs.tag, rs.text});
+    }
+    if (!std::is_sorted(out.set_text_events.begin(), out.set_text_events.end(), cmp_t)) std::stable_sort(out.set_text_events.begin(), out.set_text_events.end(), cmp_t);
 
     // 带 eventTag 的视觉事件 → 可被 SetConditionalEvents / SetInputEvent 手动重放的动作
     auto add_tag = [&](const std::string& tag) -> bool { return !tag.empty(); };
@@ -3487,7 +3723,7 @@ std::vector<HoldEv> holds;
     }
     for (const auto& rb : raw_bgs) {
         if (rb.event_tag.empty()) continue;
-        TaggedAction ta{}; ta.tag = rb.event_tag; ta.kind = TFX_BGCOLOR; ta.color = rb.color;
+        TaggedAction ta{}; ta.tag = rb.event_tag; ta.kind = TFX_BGCOLOR; ta.color = rb.color; ta.i[0] = rb.has_image;
         out.tagged_actions.push_back(std::move(ta));
     }
     for (const auto& rh : raw_halls) {

@@ -223,6 +223,10 @@ void AutoPlayKeyViewer::update(const Chart& chart, size_t cur_tile, int64_t t_ns
         }
 
         double hold_sec = std::clamp(0.048 - local_kps * 0.00025, 0.028, 0.048);
+        if (cur_tile < chart.tiles.size() && chart.tiles[cur_tile].hold_length >= 0 && cur_tile + 1 < chart.tiles.size()) {
+            const double hdur = static_cast<double>(chart.tiles[cur_tile + 1].t_ns - chart.tiles[cur_tile].t_ns) / 1e9;
+            if (hdur > hold_sec) hold_sec = hdur;
+        }
 
         if (delta <= 16) {
             double frame_px = scroll_speed_ * clamped_dt;

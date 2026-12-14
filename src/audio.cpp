@@ -226,6 +226,20 @@ void AudioEngine::load_or_synth_sfx() {
         }
     }
     std::printf("[Audio] hitsound samples loaded: %d/%d\n", loaded, kCount - 1);
+
+    static const char* kHoldSfxNames[5] = {
+        "sndHeldbeatStartFuse", "sndHeldbeatLoopFuse", "sndHeldbeatEndFuse",
+        "sndHeldbeatMidFuse", "sndHeldbeatMidSingSing"
+    };
+    for (int i = 0; i < 5; ++i) {
+        hold_sfx_[i].clear();
+        const std::string name = kHoldSfxNames[i];
+        if (!load_wav_pcm("assets\\hitsounds\\" + name + ".wav", hold_sfx_[i])) {
+            if (!load_wav_pcm("..\\assets\\hitsounds\\" + name + ".wav", hold_sfx_[i])) {
+                load_wav_pcm("D:\\HyperOrbit_Doubao\\assets\\hitsounds\\" + name + ".wav", hold_sfx_[i]);
+            }
+        }
+    }
 }
 
 void AudioEngine::build_hit_frames(const Chart& chart) {
@@ -254,6 +268,7 @@ void AudioEngine::build_hit_frames(const Chart& chart) {
     extra_gain_.clear();
     extra_hs_.clear();
     banks_.clear();
+    hold_cues_.clear();
     // SetHitsound / SetHoldsound：按事件时间表取每一下的采样与音量（真采样，不再靠增益近似音色）
     auto state_at_time = [&](int64_t t_ns, float& g, int8_t& hs) {
         g = 1.0f;
@@ -325,6 +340,66 @@ void AudioEngine::build_hit_frames(const Chart& chart) {
         extra_bank_.push_back(static_cast<uint16_t>(bank));
         extra_gain_.push_back(std::clamp(pe.volume, 0.0f, 2.0f));
         extra_hs_.push_back(hs);
+    }
+
+    // HORB0075：SetHoldsound 调度（SRC: scrConductor.cs:530-642）
+    if (chart.tiles.size() >= 2) {
+        HoldSoundEv cur_hs{}; // 默认：Start/Loop/End=Fuse(0), Mid=None(2), Once(0), End(1), delay=0.5, vol=1.0
+        size_t hs_i = 0;
+        for (size_t l = 1; l + 1 < chart.tiles.size(); ++l) {
+            while (hs_i < chart.holdsound_events.size() && chart.holdsound_events[hs_i].floor <= static_cast<int32_t>(l)) {
+                cur_hs = chart.holdsound_events[hs_i++];
+            }
+            const Tile& st = chart.tiles[l];
+            if (st.hold_length < 0 || st.is_midspin) continue;
+            const Tile& tl = chart.tiles[l + 1];
+            const double start_s = static_cast<double>(st.t_ns) / 1e9;
+            const double end_s = static_cast<double>(tl.t_ns) / 1e9;
+            const float vol = std::clamp(cur_hs.volume, 0.0f, 2.0f);
+            if (vol <= 0.0f) continue;
+
+            if (cur_hs.start_sound == 0 && !hold_sfx_[0].empty()) {
+                hold_cues_.push_back({static_cast<int64_t>(std::llround(start_s * SAMPLE_RATE)), -1, vol, 0});
+            }
+            if (cur_hs.loop_sound == 0 && !hold_sfx_[1].empty() && end_s > start_s) {
+                hold_cues_.push_back({static_cast<int64_t>(std::llround(start_s * SAMPLE_RATE)),
+                                      static_cast<int64_t>(std::llround(end_s * SAMPLE_RATE)), vol, 1});
+            }
+            if (cur_hs.mid_sound != 2) {
+                const uint8_t kind = (cur_hs.mid_sound == 0) ? 3 : 4;
+                const double lead = (cur_hs.mid_sound == 0) ? 0.107 : 0.212;
+                if (!hold_sfx_[kind].empty()) {
+                    const double crotchet = 60.0 / std::max(1.0, std::abs(st.bpm));
+                    const double delay_s = static_cast<double>(cur_hs.mid_delay_beats) * crotchet;
+                    const double m_start = start_s - lead;
+                    const double m_end = end_s - lead;
+                    if (cur_hs.mid_type == 0) {
+                        const double mt = (cur_hs.mid_rel == 0) ? (m_start + delay_s) : (m_end - delay_s);
+                        if (mt > m_start && mt < m_end && mt > 0.0) {
+                            hold_cues_.push_back({static_cast<int64_t>(std::llround(mt * SAMPLE_RATE)), -1, vol, kind});
+                        }
+                    } else if (delay_s > 1e-4) {
+                        if (cur_hs.mid_rel == 0) {
+                            for (double mt = m_start + delay_s; mt < m_end; mt += delay_s) {
+                                if (mt > 0.0) hold_cues_.push_back({static_cast<int64_t>(std::llround(mt * SAMPLE_RATE)), -1, vol, kind});
+                            }
+                        } else {
+                            for (double mt = m_end - delay_s; mt > m_start; mt -= delay_s) {
+                                if (mt > 0.0) hold_cues_.push_back({static_cast<int64_t>(std::llround(mt * SAMPLE_RATE)), -1, vol, kind});
+                            }
+                        }
+                    }
+                }
+            }
+            if (cur_hs.end_sound == 0 && !hold_sfx_[2].empty()) {
+                const double et = end_s - 0.099;
+                if (et > 0.0) {
+                    hold_cues_.push_back({static_cast<int64_t>(std::llround(et * SAMPLE_RATE)), -1, vol, 2});
+                }
+            }
+        }
+        std::stable_sort(hold_cues_.begin(), hold_cues_.end(),
+                         [](const HoldCue& a, const HoldCue& b) { return a.start_f < b.start_f; });
     }
 }
 
@@ -471,6 +546,8 @@ void AudioEngine::audio_thread_func() {
         const std::vector<float>* pcm;
         size_t pos;
         float gain;
+        int64_t end_f = -1;
+        bool loop = false;
     };
     std::vector<ActiveVoice> voices;
     voices.reserve(32);
@@ -479,6 +556,7 @@ void AudioEngine::audio_thread_func() {
     size_t ready_idx = 0;
     size_t hit_idx = 0;
     size_t extra_idx = 0;
+    size_t hold_idx = 0;
     const size_t music_frames = music_pcm_.size() / 2;
 
     // 2-pole Butterworth 6.5 kHz LPF + DC blocker for pseudo-BGM pure hitsound playback
@@ -524,6 +602,8 @@ void AudioEngine::audio_thread_func() {
             ready_idx = static_cast<size_t>(std::lower_bound(ready_frames_.begin(), ready_frames_.end(), cur_f) - ready_frames_.begin());
             hit_idx = static_cast<size_t>(std::lower_bound(hit_frames_.begin(), hit_frames_.end(), cur_f) - hit_frames_.begin());
             extra_idx = static_cast<size_t>(std::lower_bound(extra_frames_.begin(), extra_frames_.end(), cur_f) - extra_frames_.begin());
+            hold_idx = static_cast<size_t>(std::lower_bound(hold_cues_.begin(), hold_cues_.end(), cur_f,
+                [](const HoldCue& c, int64_t f) { return c.start_f < f; }) - hold_cues_.begin());
         }
 
         bool hs = hitsound_on_.load(std::memory_order_relaxed);
@@ -609,15 +689,28 @@ void AudioEngine::audio_thread_func() {
                             } else if (hs == 6) {
                                 pcm = nullptr;
                             }
-                            if (pcm && !pcm->empty()) voices.push_back({pcm, 0, extra_gain_[extra_idx]});
+                            if (pcm && !pcm->empty()) voices.push_back({pcm, 0, extra_gain_[extra_idx], -1, false});
                         }
                         extra_idx++;
+                    }
+                    while (hold_idx < hold_cues_.size() && hold_cues_[hold_idx].start_f <= f) {
+                        const auto& hc = hold_cues_[hold_idx];
+                        if (hc.start_f == f && voices.size() < 24 && hc.kind < 5 && !hold_sfx_[hc.kind].empty()) {
+                            voices.push_back({&hold_sfx_[hc.kind], 0, hc.gain, hc.end_f, hc.end_f >= 0});
+                        }
+                        hold_idx++;
                     }
                 }
 
                 for (size_t v = 0; v < voices.size();) {
                     auto& vc = voices[v];
                     size_t v_frames = vc.pcm->size() / 2;
+                    if (vc.end_f >= 0 && f >= vc.end_f) {
+                        voices[v] = voices.back();
+                        voices.pop_back();
+                        continue;
+                    }
+                    if (vc.loop && v_frames > 0 && vc.pos >= v_frames) vc.pos %= v_frames;
                     if (vc.pos < v_frames) {
                         l += (*vc.pcm)[vc.pos * 2 + 0] * vc.gain;
                         r += (*vc.pcm)[vc.pos * 2 + 1] * vc.gain;
@@ -726,6 +819,24 @@ bool AudioEngine::render_mix_wav(const Chart& chart, const std::string& out_wav_
                 pcm = nullptr;
             }
             if (pcm) add_sample(extra_frames_[ei], *pcm, extra_gain_[ei]);
+        }
+        for (const auto& hc : hold_cues_) {
+            if (hc.kind >= 5 || hold_sfx_[hc.kind].empty()) continue;
+            const auto& spcm = hold_sfx_[hc.kind];
+            const int64_t sf = spcm.size() / 2;
+            if (sf <= 0) continue;
+            if (hc.end_f < 0) {
+                add_sample(hc.start_f, spcm, hc.gain);
+            } else {
+                const int64_t f0 = std::max(f_start, hc.start_f);
+                const int64_t f1 = std::min(f_end, hc.end_f);
+                for (int64_t f = f0; f < f1; ++f) {
+                    const size_t si = static_cast<size_t>((f - hc.start_f) % sf);
+                    const size_t dst = static_cast<size_t>(f - f_start) * 2;
+                    mix[dst + 0] += spcm[si * 2 + 0] * hc.gain;
+                    mix[dst + 1] += spcm[si * 2 + 1] * hc.gain;
+                }
+            }
         }
     }
 
