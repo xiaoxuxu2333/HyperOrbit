@@ -8693,7 +8693,10 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
                                            - 26.0f * (1.0f - static_cast<float>((1.0 - u) * (1.0 - u)));
                         const float sx = static_cast<float>((ndc_x + 1.0) * 0.5 * width_);
                         const float sy = static_cast<float>((1.0 - ndc_y) * 0.5 * height_) + lift;
-                        const double world_h = static_cast<double>(pr.sz_show) / std::max(1.0, px_per_unit);
+                        // 折回世界尺寸必须用**真实投影 ppu**（屏幕 px = world_h * ppu，恒等于 sz_show）。
+                        // 旧写法这里是 max(1.0, px_per_unit)：一旦拉远到 ppu < 1（1080p 下 user_zoom ≲ 0.014），
+                        // 分母被抬到 1.0，屏幕尺寸就变成 sz_show * ppu 跟着缩水 —— 这就是"拉远时弹字还是会变小"。
+                        const double world_h = static_cast<double>(pr.sz_show) / std::max(1e-9, px_per_unit);
                         const double world_w = world_h * static_cast<double>(pr.tw) / static_cast<double>(pr.th);
                         double tx = 0.0, ty = 0.0;
                         px_to_world(sx, sy, tx, ty);
@@ -8724,8 +8727,10 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
                 // sz = 弹字的屏幕像素字号。它按"用户缩放回到 1.0 的 ppu"算，所以拉远/拉近都不变；
                 // 改之前这里是 px_per_unit*0.28，跟着滚轮一起变（14~22px 之间来回）。
                 const float sz_dbg = std::clamp(static_cast<float>(px_per_unit / (user_zoom > 1e-6 ? user_zoom : 1e-6)) * 0.28f, 14.0f, 22.0f);
-                std::fprintf(stderr, "[GRD] t=%.3f hits=%zu onscr=%d draw=%d px=%zu sz=%.2f ppu=%.3f user=%.4f\n",
-                             hud.time_sec, popup_hits_.size(), pg_onscr, pg_draw, popup_x_.size(), sz_dbg,
+                // show = 弹字（未播动画时）真正占的屏幕像素高度 = sz_show/ppu*ppu，必须恒等于 sz*1.25。
+                const double show_dbg = (static_cast<double>(sz_dbg) * 1.25 / std::max(1e-9, px_per_unit)) * px_per_unit;
+                std::fprintf(stderr, "[GRD] t=%.3f hits=%zu onscr=%d draw=%d px=%zu sz=%.2f show=%.2f ppu=%.3f user=%.4f\n",
+                             hud.time_sec, popup_hits_.size(), pg_onscr, pg_draw, popup_x_.size(), sz_dbg, show_dbg,
                              px_per_unit, user_zoom);
             }
             if (prof) g_prof.h_jpop += prof_now_ms() - t_hC;
