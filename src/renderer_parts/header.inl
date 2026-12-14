@@ -1,0 +1,330 @@
+// renderer_parts/header.inl — 头文件、匿名 namespace、FrameProf/FrameConstants、shader 变量声明、字节表与字形、Post/Hold/Sprite 常量结构（来源 renderer.cpp 原 1-330 行）
+#include "../renderer.h"
+#include "../config.h"
+#include "../hud_font.h"
+
+#include <d3dcompiler.h>
+#include <wincodec.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+
+// 砖块并行发射的 worker 标记（并行时跳过共享的性能计数器，避免缓存行争用）
+static thread_local bool g_par_worker = false;
+
+namespace {
+
+constexpr double PI = 3.14159265358979323846;
+
+// ---- optional per-stage frame profiling: HYPERORBIT_PROF=1 ----
+inline double prof_now_ms() {
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+struct FrameProf {
+    bool on = false;
+    bool inited = false;
+    double wait_ms = 0, build_ms = 0, upload_ms = 0, record_ms = 0, submit_ms = 0;
+    double seg_tiles = 0, seg_bodies = 0, seg_hud = 0, seg_deco = 0;
+    double seg_vfx = 0, seg_tileloop = 0, seg_icons = 0;
+    double seg_reset = 0, seg_pre = 0;
+    double seg_barrier = 0, seg_clears = 0;
+    double seg_c2 = 0, seg_c3 = 0;
+    double vfx_max = 0, build_max = 0, frame_max = 0;
+    double seg_exec = 0, seg_present = 0;
+    // hud 段内细分 / record 段调用数（用于定位 3.4ms / 3.2ms 花在哪）
+    double h_pop = 0, h_text = 0, h_jpop = 0, h_title = 0, h_part = 0;
+    double seg_scan = 0, seg_sort = 0, seg_pemit = 0;
+    double pop_a = 0, pop_b = 0, pop_c = 0, pop_pack = 0;
+    double last_t = 0;
+    int slow[5] = {0, 0, 0, 0, 0};
+    double worst_frame_ms = 0, worst_frame_t = 0, worst_frame_drawn = 0, worst_frame_alive = 0;
+    double deco_tex_ms = 0, deco_tex_max = 0;
+    double text_tex_ms = 0, text_tex_max = 0;
+    double mask_rt_ms = 0, mask_rt_max = 0;
+    long long deco_tex_cnt = 0, text_tex_cnt = 0, mask_rt_cnt = 0, grab_copy_cnt = 0;
+    long long c_inst_draw = 0, c_spr_draw = 0, c_pso_set = 0;
+    long long counters[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    int vfx_slow = 0, build_slow = 0;
+    int frames = 0;
+
+    void init() {
+        if (inited) return;
+        inited = true;
+        const char* e = EngineConfig::get().raw("HYPERORBIT_PROF");
+        on = (e != nullptr && e[0] == '1');
+    }
+
+    void report() {
+        if (!on || frames <= 0) return;
+        const double n = static_cast<double>(frames);
+        std::fprintf(stderr,
+                     "[Prof] %d frames | wait %.3f  build %.3f  upload %.3f  record %.3f  submit %.3f  (ms/frame)  t=%.2f\n",
+                     frames, wait_ms / n, build_ms / n, upload_ms / n, record_ms / n, submit_ms / n, last_t);
+        std::fprintf(stderr,
+                     "[Prof]   build split | tiles %.3f  bodies %.3f  hud %.3f  deco %.3f\n",
+                     seg_tiles / n, seg_bodies / n, seg_hud / n, seg_deco / n);
+        std::fprintf(stderr,
+                     "[Prof]   tiles split | reset %.3f  barrier %.3f  clear_inst %.3f  clear_spr %.3f  ensure_sprites %.3f  math %.3f  vfx %.3f  tile_loop %.3f  icons %.3f  other %.3f\n",
+                     seg_reset / n, seg_barrier / n, seg_clears / n, seg_c2 / n, seg_c3 / n, seg_pre / n, seg_vfx / n, seg_tileloop / n, seg_icons / n,
+                     (seg_tiles - seg_reset - seg_pre - seg_vfx - seg_tileloop - seg_icons) / n);
+        std::fprintf(stderr,
+                     "[Prof]   spikes  | vfx max %.3f (>0.15ms x%d)  build max %.3f (>1ms x%d)  frame max %.3f\n",
+                     vfx_max, vfx_slow, build_max, build_slow, frame_max);
+        std::fprintf(stderr,
+                     "[Prof]   slow      | <7ms %d  7-10 %d  10-16 %d  16-33 %d  >=33 %d   worst %.2f @t=%.2f drawn=%.0f alive=%.0f\n",
+                     slow[0], slow[1], slow[2], slow[3], slow[4], worst_frame_ms, worst_frame_t,
+                     worst_frame_drawn, worst_frame_alive);
+        std::fprintf(stderr,
+                     "[Prof]   hotspots  | decoTex %.3f (max %.2f x%lld)  textTex %.3f (max %.2f x%lld)  maskRt %.3f (max %.2f x%lld)  grabCopy %lld/f\n",
+                     deco_tex_ms / n, deco_tex_max, deco_tex_cnt,
+                     text_tex_ms / n, text_tex_max, text_tex_cnt,
+                     mask_rt_ms / n, mask_rt_max, mask_rt_cnt,
+                     grab_copy_cnt / std::max<long long>(1, frames));
+        std::fprintf(stderr,
+                     "[Prof]   submit split | exec %.3f  present %.3f\n", seg_exec / n, seg_present / n);
+        std::fprintf(stderr,
+                     "[Prof]   tiles | scanned %.0f/frame  drawn %.0f/frame  blocks %.0f (skip %.0f)\n",
+                     counters[0] / n, counters[1] / n, counters[2] / n, counters[3] / n);
+        std::fprintf(stderr,
+                     "[Prof]   inst  | hud avg %.0f  max %lld\n", counters[4] / n, counters[5]);
+        std::fprintf(stderr,
+                     "[Prof]   judge | popup drawn avg %.0f  max %lld  alive avg %.0f  max %lld\n",
+                     counters[6] / n, counters[7], counters[8] / n, counters[9]);
+        std::fprintf(stderr,
+                     "[Prof]   hud split | popup %.3f  text %.3f  popupTex %.3f  title %.3f  part %.3f\n",
+                     h_pop / n, h_text / n, h_jpop / n, h_title / n, h_part / n);
+        std::fprintf(stderr,
+                     "[Prof]   record    | instDraw %.0f/f  sprDraw %.0f/f  psoSet %.0f/f\n",
+                     static_cast<double>(c_inst_draw) / n, static_cast<double>(c_spr_draw) / n,
+                     static_cast<double>(c_pso_set) / n);
+        std::fprintf(stderr,
+                     "[Prof]   emit      | scan %.3f  sort %.3f  parallelEmit %.3f\n",
+                     seg_scan / n, seg_sort / n, seg_pemit / n);
+        std::fprintf(stderr,
+                     "[Prof]   popup     | calcA %.3f  texB %.3f  placeC %.3f  pack %.3f\n",
+                     pop_a / n, pop_b / n, pop_c / n, pop_pack / n);
+        wait_ms = build_ms = upload_ms = record_ms = submit_ms = 0.0;
+        seg_tiles = seg_bodies = seg_hud = seg_deco = 0.0;
+        seg_vfx = seg_tileloop = seg_icons = 0.0;
+        seg_reset = seg_pre = seg_barrier = seg_clears = seg_c2 = seg_c3 = 0.0;
+        vfx_max = build_max = frame_max = 0.0;
+        slow[0] = slow[1] = slow[2] = slow[3] = slow[4] = 0;
+        worst_frame_ms = worst_frame_t = worst_frame_drawn = worst_frame_alive = 0.0;
+        deco_tex_ms = deco_tex_max = text_tex_ms = text_tex_max = mask_rt_ms = mask_rt_max = 0.0;
+        deco_tex_cnt = text_tex_cnt = mask_rt_cnt = grab_copy_cnt = 0;
+        seg_exec = seg_present = 0.0;
+        h_pop = h_text = h_jpop = h_title = h_part = 0.0;
+        seg_scan = seg_sort = seg_pemit = 0.0;
+        pop_a = pop_b = pop_c = pop_pack = 0.0;
+        c_inst_draw = c_spr_draw = c_pso_set = 0;
+        counters[0] = counters[1] = counters[2] = counters[3] = counters[4] = counters[5] = 0;
+        counters[6] = counters[7] = counters[8] = counters[9] = 0;
+        vfx_slow = build_slow = 0;
+        frames = 0;
+    }
+} g_prof;
+
+struct FrameConstants {
+    float cam_x;
+    float cam_y;
+    float cos_r;
+    float sin_r;
+    float scale_x;
+    float scale_y;
+    float px_per_unit;
+    float inv_w;
+    float inv_h;
+    float pad;
+};
+
+const char* SHADER_SRC =
+#include "../shaders/floor.hlsl"
+;
+
+// 0..255 → 0..1 的查表。和 `v/255.0f` 逐位相同（编译器按 IEEE 正确舍入算常量），
+// 但省掉每块砖 8 次浮点除法（几十万块砖时这是实打实的几十个周期/砖）。
+struct ByteToUnit { float v[256]; };
+constexpr ByteToUnit make_byte_to_unit() {
+    ByteToUnit b{};
+    for (int i = 0; i < 256; ++i) b.v[i] = static_cast<float>(i) / 255.0f;
+    return b;
+}
+constexpr ByteToUnit kByteToUnit = make_byte_to_unit();
+
+inline void unpack_rgba(uint32_t abgr, float out[4]) {
+    out[0] = kByteToUnit.v[(abgr >> 0) & 0xFF];
+    out[1] = kByteToUnit.v[(abgr >> 8) & 0xFF];
+    out[2] = kByteToUnit.v[(abgr >> 16) & 0xFF];
+    out[3] = kByteToUnit.v[(abgr >> 24) & 0xFF];
+}
+
+constexpr uint16_t kGlyphWan[16] = {
+    0x00C0, 0x0180, 0xFFFE, 0xC006, 0x6003, 0x1FF8, 0x0000, 0x0000,
+    0x7FFE, 0x0660, 0x0660, 0x0660, 0x6630, 0x6630, 0x6618, 0x7C0E
+};
+constexpr uint16_t kGlyphMei[16] = {
+    0x0C30, 0x0660, 0x7FFE, 0x0180, 0x0180, 0x3FFC, 0x0180, 0x0180,
+    0xFFFF, 0x0180, 0x0180, 0x7FFE, 0x03C0, 0x0660, 0x1C38, 0xF00F
+};
+
+struct PostConstants {
+    float time_sec;
+    float inv_w;
+    float inv_h;
+    float bloom_int;
+    float bloom_r, bloom_g, bloom_b;
+    float tile_x, tile_y;
+    float grayscale;
+    float sepia;
+    float invert;
+    float contrast;
+    float posterize;
+    float aberration;
+    float blur;
+    float vhs;
+    float glitch;
+    float fisheye;
+    float waves;
+    float pixelate;
+    float grain;
+    float ws_flags;   // 6.179：WideScreen H(+1) / V(+2) 打包，腾一个 DWORD 给 flash_pack
+    float vignette;
+    float hue_rotate;
+    float bloom_thresh;
+    float scroll_x;
+    float scroll_y;
+    // CameraFilterPack_Blur_Movie（按反编译 shader 复刻）：UV 步长 / 亮度增益 / 开关
+    float blur_tex_x;
+    float blur_tex_y;
+    float blur_step;
+    float blur_gain;
+    float bcs_pack;    // BrightContrastSaturation: bit30=on, [0..9]=B*100, [10..19]=S*100, [20..29]=C*100; blur_movie packed in ws_flags bits3..4
+    float copy_mode;   // 1 = 只做降采样拷贝（Blur_Movie 的 1/FastFilter pass）
+    float mars_pack;   // TV_PlanetMars（fade*1000 << 16 | dist*1000）；use_half 改打包到 ws_flags+4
+    // CameraFilterPack_TV_Chromatical2（色差）：_Value / Fade / ZoomFade / ZoomSpeed
+    float chroma_on;
+    float chroma_a;
+    float chroma_fade;
+    float chroma_zoom;
+    float chroma_speed;
+    // CameraFilterPack_Noise_TV_3（电视雪花）：开关 / Fade / Fade_Additive / Fade_Distortion
+    float tvn_on;
+    float tvn_fade;
+    float tvn_add;
+    float tvn_dist;
+    float tvn_time;   // 组件自己的累计时间（原版 _TimeX），不是全局 t
+    // VideoBloom 亮部靶（352×198 级）：靶 texel 尺寸 + 是否可用（0 = 该帧没跑 bright-pass）
+    float bloom_tex_x;
+    float bloom_tex_y;
+    float bloom_on;
+    float show_bloom;  // 调试：1 = 直接把亮部靶放大输出（查靶内容用）
+    // CameraFilterPack_Glow_Glow_Color / Glow_Glow（HORB0038）：UV 偏移 = Amount*FastFilter/屏宽
+    float glow_on;
+    float glow_off;
+    float glow_thr;
+    float glow_prec;
+    float glow_int;
+    float glow_r;
+    float glow_g;
+    float glow_b;
+    // CameraFilterPack_TV_ARCADE（arcade_1.asm）：开关 / _Distortion / _TimeX
+    float arcade_on;
+    float arcade_d;
+    float arcade_time;
+    // TV_WideScreen：Size 与 Smooth 打包成两个 float（每个轴一个）——
+    // 根签名总上限 64 DWORD（63 个常量 + 1 个描述符表），不能再开新槽。
+    //   ws_h = (size_h + 1) + 1000*smooth_h   （size 的 -1 哨兵用 +1 保住）
+    float ws_h;
+    float ws_v;
+    // 6.179：HallOfMirrors 下整屏 Flash 平面不参与 camRT 累积，改在最终合成之后叠加。
+    //   打包进 1 个 DWORD（根签名只剩这 1 个空位）：
+    //     bit0..7 = alpha，bit8..15 = R，bit16..23 = G，bit24..31 = B（都是 0..255）
+    float flash_pack;
+    // CameraFilterPack_Blur_BlurHole（CameraFilterPack_BlurHole_1.asm）
+    float bh_on;
+    float bh_size;
+    float bh_radius;
+    float bh_spot;
+    float bh_cx;
+    float bh_cy;
+    float bh_alpha;
+    float bh_alpha_in;
+    // CameraFilterPack_TV_Old_Movie_2（CameraFilterPack_TV_Old_Movie_2_1.asm）
+    float om2_on;
+    float om2_time;
+    float om2_fps;
+    float om2_contrast;
+    float om2_burn;
+    float om2_scenecut;
+    float om2_fade;
+    // CameraFilterPack_Blur_Radial（blur_radial_1.asm，16-tap）
+    float rad16_int;
+    float rad16_mx;
+    float rad16_my;
+    // CameraFilterPack_Gradients_Therma / NeonGradient（therma_1.asm / neon_1.asm）
+    float gtherma_on;
+    float gtherma_switch;
+    float gtherma_fade;
+    float gneon_on;
+    float gneon_switch;
+    float gneon_fade;
+    float display_dim;
+};
+
+const char* POST_SHADER_SRC =
+#include "../shaders/post.hlsl"
+;
+
+struct HoldConstants {
+    float cam_x, cam_y;
+    float cam_cos, cam_sin;
+    float scale_x, scale_y;
+    float completion;
+    float angle_length;
+    float fill_r, fill_g, fill_b, fill_a;
+    float time_sec;
+    float pad0, pad1, pad2;
+};
+
+const char* HOLD_SHADER_SRC =
+#include "../shaders/hold.hlsl"
+;
+
+struct SpriteConstants {
+    float cam_x, cam_y;
+    float cam_cos, cam_sin;
+    float scale_x, scale_y;
+    float sp_x, sp_y;
+    float half_w, half_h;
+    float sp_cos, sp_sin;
+    float tile_x, tile_y;
+    float rel_to, premul;
+    float r, g, b, a;
+};
+
+const char* SPRITE_SHADER_SRC =
+#include "../shaders/sprite.hlsl"
+;
+
+// ---------------- 精灵实例化（批量）----------------
+// 每组常量只含“整组相同”的量：相机、premul；逐精灵的量（含 tileUV/rel_to）走实例缓冲。
+// PS 逐字复制 SPRITE_SHADER_SRC 的 4-tap 盒式平均，保证缩小采样逐像素一致。
+struct SpriteInstCB {
+    float cam_x, cam_y;
+    float cam_cos, cam_sin;
+    float scale_x, scale_y;
+    float premul;
+};
+
+const char* SPRITE_INST_SHADER_SRC =
+#include "../shaders/sprite_inst.hlsl"
+;
+
+} // namespace

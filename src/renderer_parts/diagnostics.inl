@@ -1,0 +1,180 @@
+// renderer_parts/diagnostics.inl — 读回 buffer、Bloom 读回、render_and_capture、shutdown（来源 renderer.cpp 原 9738-9916 行）
+bool D3D12Renderer::ensure_readback_buf() {
+    UINT row_pitch = ((static_cast<UINT>(width_) * 4u) + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u);
+    UINT64 needed = static_cast<UINT64>(row_pitch) * static_cast<UINT64>(height_);
+    if (readback_buf_ && readback_size_ >= needed && readback_row_pitch_ == row_pitch) return true;
+    if (readback_buf_) { readback_buf_->Release(); readback_buf_ = nullptr; }
+
+    readback_row_pitch_ = row_pitch;
+    readback_size_ = needed;
+
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = needed;
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+    return SUCCEEDED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+        D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&readback_buf_)));
+}
+
+bool D3D12Renderer::ensure_bloom_readback() {
+    if (!bloom_rt_ || bloom_tw_ == 0 || bloom_th_ == 0) return false;
+    const UINT rp = ((bloom_tw_ * 4u) + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u);
+    if (bloom_readback_ && bloom_rb_pitch_ == rp && bloom_rb_w_ == bloom_tw_ && bloom_rb_h_ == bloom_th_) return true;
+    if (bloom_readback_) { bloom_readback_->Release(); bloom_readback_ = nullptr; }
+    bloom_rb_pitch_ = rp;
+    bloom_rb_w_ = bloom_tw_;
+    bloom_rb_h_ = bloom_th_;
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = static_cast<UINT64>(rp) * bloom_th_;
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    return SUCCEEDED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+        D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&bloom_readback_)));
+}
+
+bool D3D12Renderer::render_and_capture(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, const HudStats& hud, std::vector<uint8_t>& out_rgba) {
+    capture_dst_ = &out_rgba;
+    render(chart, cam, user_zoom, ap, false, hud);
+    capture_dst_ = nullptr;
+    if (out_rgba.empty()) {
+        std::fprintf(stderr, "[Capture] empty: readback=%p device_reason=0x%08lX\n",
+                     static_cast<void*>(readback_buf_),
+                     device_ ? static_cast<unsigned long>(device_->GetDeviceRemovedReason()) : 0ul);
+    }
+    return !out_rgba.empty();
+}
+
+void D3D12Renderer::shutdown() {
+    stop_deco_preloader();
+    hud_fps_insts_.clear();
+    hud_sys_insts_.clear();
+    for (int& k : hud_fps_key_) k = -1;
+    for (int i = 0; i < 4; ++i) hud_sys_key_[i] = -2;
+    hud_sys_key_[4] = -1;
+    wait_for_gpu();
+    release_tile_cache();
+    if (quad_ib_) { quad_ib_->Release(); quad_ib_ = nullptr; }
+    if (ident_slots_) {
+        ident_slots_->Unmap(0, nullptr);
+        ident_slots_->Release();
+        ident_slots_ = nullptr;
+        ident_slots_mapped_ = nullptr;
+    }
+    ident_slots_cap_ = 0;
+    for (UINT i = 0; i < OVERVIEW_LEVELS; ++i) {
+        if (overview_tex_[i]) { overview_tex_[i]->Release(); overview_tex_[i] = nullptr; }
+    }
+    overview_ready_ = false;
+    overview_tried_ = false;
+    overview_chart_ = nullptr;
+    if (popup_upload_) {
+        popup_upload_->Unmap(0, nullptr);
+        popup_upload_->Release();
+        popup_upload_ = nullptr;
+        popup_mapped_ = nullptr;
+    }
+    if (inst_upload_) {
+        inst_upload_->Unmap(0, nullptr);
+        inst_upload_->Release();
+        inst_upload_ = nullptr;
+        inst_mapped_ = nullptr;
+    }
+    if (pso_) { pso_->Release(); pso_ = nullptr; }
+    if (root_sig_) { root_sig_->Release(); root_sig_ = nullptr; }
+    if (post_pso_) { post_pso_->Release(); post_pso_ = nullptr; }
+    if (post_cb_upload_) {
+        post_cb_upload_->Unmap(0, nullptr);
+        post_cb_upload_->Release();
+        post_cb_upload_ = nullptr;
+        post_cb_mapped_ = nullptr;
+    }
+    if (post_root_sig_) { post_root_sig_->Release(); post_root_sig_ = nullptr; }
+    if (sprite_pso_alpha_) { sprite_pso_alpha_->Release(); sprite_pso_alpha_ = nullptr; }
+    if (sprite_pso_alpha_point_) { sprite_pso_alpha_point_->Release(); sprite_pso_alpha_point_ = nullptr; }
+    if (sprite_pso_add_) { sprite_pso_add_->Release(); sprite_pso_add_ = nullptr; }
+    if (sprite_pso_screen_) { sprite_pso_screen_->Release(); sprite_pso_screen_ = nullptr; }
+    if (sprite_pso_mul_) { sprite_pso_mul_->Release(); sprite_pso_mul_ = nullptr; }
+    if (sprite_pso_diff_) { sprite_pso_diff_->Release(); sprite_pso_diff_ = nullptr; }
+    if (sprite_pso_blend_) { sprite_pso_blend_->Release(); sprite_pso_blend_ = nullptr; }
+    if (sprite_pso_mask_write_) { sprite_pso_mask_write_->Release(); sprite_pso_mask_write_ = nullptr; }
+    if (sprite_blend_root_sig_) { sprite_blend_root_sig_->Release(); sprite_blend_root_sig_ = nullptr; }
+    if (sprite_root_sig_) { sprite_root_sig_->Release(); sprite_root_sig_ = nullptr; }
+    if (sprite_i_pso_alpha_) { sprite_i_pso_alpha_->Release(); sprite_i_pso_alpha_ = nullptr; }
+    if (sprite_i_pso_add_) { sprite_i_pso_add_->Release(); sprite_i_pso_add_ = nullptr; }
+    if (sprite_i_pso_screen_) { sprite_i_pso_screen_->Release(); sprite_i_pso_screen_ = nullptr; }
+    if (sprite_i_pso_mul_) { sprite_i_pso_mul_->Release(); sprite_i_pso_mul_ = nullptr; }
+    if (sprite_i_pso_diff_) { sprite_i_pso_diff_->Release(); sprite_i_pso_diff_ = nullptr; }
+    if (sprite_i_root_sig_) { sprite_i_root_sig_->Release(); sprite_i_root_sig_ = nullptr; }
+    if (sprite_i_upload_) {
+        sprite_i_upload_->Unmap(0, nullptr);
+        sprite_i_upload_->Release();
+        sprite_i_upload_ = nullptr;
+        sprite_i_mapped_ = nullptr;
+    }
+    sprite_i_cap_ = 0;
+    if (hold_pso_) { hold_pso_->Release(); hold_pso_ = nullptr; }
+    if (hold_root_sig_) { hold_root_sig_->Release(); hold_root_sig_ = nullptr; }
+    if (hold_vb_upload_) {
+        hold_vb_upload_->Unmap(0, nullptr);
+        hold_vb_upload_->Release();
+        hold_vb_upload_ = nullptr;
+        hold_vb_mapped_ = nullptr;
+    }
+    hold_vb_cap_ = 0;
+    for (int i = 0; i < BS_COUNT; ++i) {
+        if (builtin_sprites_[i].res) { builtin_sprites_[i].res->Release(); builtin_sprites_[i].res = nullptr; }
+    }
+    builtin_sprites_loaded_ = false;
+    for (auto& gt : deco_textures_) {
+        if (gt.res) { gt.res->Release(); gt.res = nullptr; }
+    }
+    deco_textures_.clear();
+    for (UINT i = 0; i < FRAME_COUNT; ++i) {
+        for (ID3D12Resource* r : upload_trash_[i]) {
+            if (r) r->Release();
+        }
+        upload_trash_[i].clear();
+    }
+    if (wic_factory_) {
+        static_cast<IWICImagingFactory*>(wic_factory_)->Release();
+        wic_factory_ = nullptr;
+    }
+    for (auto& kv : text_gdi_fonts_) {
+        if (kv.second) DeleteObject(kv.second);
+    }
+    text_gdi_fonts_.clear();
+    if (text_gdi_dc_) {
+        DeleteDC(text_gdi_dc_);
+        text_gdi_dc_ = nullptr;
+    }
+    if (scene_rt_) { scene_rt_->Release(); scene_rt_ = nullptr; }
+    if (grab_rt_) { grab_rt_->Release(); grab_rt_ = nullptr; }
+    if (mask_rt_) { mask_rt_->Release(); mask_rt_ = nullptr; }
+    if (feedback_rt_) { feedback_rt_->Release(); feedback_rt_ = nullptr; feedback_valid_ = false; }
+    if (readback_buf_) { readback_buf_->Release(); readback_buf_ = nullptr; readback_size_ = 0; }
+    if (srv_heap_) { srv_heap_->Release(); srv_heap_ = nullptr; }
+    if (cmd_) { cmd_->Release(); cmd_ = nullptr; }
+    for (UINT i = 0; i < FRAME_COUNT; ++i) {
+        if (allocators_[i]) { allocators_[i]->Release(); allocators_[i] = nullptr; }
+        if (backbuffers_[i]) { backbuffers_[i]->Release(); backbuffers_[i] = nullptr; }
+    }
+    if (rtv_heap_) { rtv_heap_->Release(); rtv_heap_ = nullptr; }
+    if (fence_) { fence_->Release(); fence_ = nullptr; }
+    if (fence_event_) { CloseHandle(fence_event_); fence_event_ = nullptr; }
+    if (swapchain_) { swapchain_->Release(); swapchain_ = nullptr; }
+    if (queue_) { queue_->Release(); queue_ = nullptr; }
+    if (device_) { device_->Release(); device_ = nullptr; }
+}

@@ -1,0 +1,1133 @@
+R"HLSL(
+cbuffer PostCB : register(b0) {
+    float time_sec;
+    float inv_w;
+    float inv_h;
+    float bloom_int;
+    float bloom_r;
+    float bloom_g;
+    float bloom_b;
+    float tile_x;
+    float tile_y;
+    float grayscale;
+    float sepia;
+    float invert;
+    float contrast;
+    float posterize;
+    float aberration;
+    float blur;
+    float vhs;
+    float glitch;
+    float fisheye;
+    float waves;
+    float pixelate;
+    float grain;
+    float ws_flags;   // 6.179：WideScreen H(+1) / V(+2) 打包，腾一个 DWORD 给 flash_pack
+    float vignette;
+    float hue_rotate;
+    float bloom_thresh;
+    float scroll_x;
+    float scroll_y;
+    float blur_tex_x;
+    float blur_tex_y;
+    float blur_step;
+    float blur_gain;
+    float bcs_pack;    // BrightContrastSaturation: bit30=on, [0..9]=B*100, [10..19]=S*100, [20..29]=C*100; blur_movie packed in ws_flags bits3..4
+    float copy_mode;
+    float mars_pack;
+    float chroma_on;
+    float chroma_a;
+    float chroma_fade;
+    float chroma_zoom;
+    float chroma_speed;
+    float tvn_on;
+    float tvn_fade;
+    float tvn_add;
+    float tvn_dist;
+    float tvn_time;
+    float bloom_tex_x;
+    float bloom_tex_y;
+    float bloom_on;
+    float show_bloom;
+    float glow_on;
+    float glow_off;
+    float glow_thr;
+    float glow_prec;
+    float glow_int;
+    float glow_r;
+    float glow_g;
+    float glow_b;
+    float arcade_on;
+    float arcade_d;
+    float arcade_time;
+    float ws_h;
+    float ws_v;
+    float flash_pack;   // 6.179：HOM 下整屏 Flash 改在最终合成后叠加（打包 RGBA8）
+    float bh_on;
+    float bh_size;
+    float bh_radius;
+    float bh_spot;
+    float bh_cx;
+    float bh_cy;
+    float bh_alpha;
+    float bh_alpha_in;
+    // CameraFilterPack_TV_Old_Movie_2（CameraFilterPack_TV_Old_Movie_2_1.asm）
+    float om2_on;
+    float om2_time;
+    float om2_fps;
+    float om2_contrast;
+    float om2_burn;
+    float om2_scenecut;
+    float om2_fade;
+    // CameraFilterPack_Blur_Radial（blur_radial_1.asm，16-tap）
+    float rad16_int;
+    float rad16_mx;
+    float rad16_my;
+    // CameraFilterPack_Gradients_Therma / NeonGradient（therma_1.asm / neon_1.asm）
+    float gtherma_on;
+    float gtherma_switch;
+    float gtherma_fade;
+    float gneon_on;
+    float gneon_switch;
+    float gneon_fade;
+    float display_dim;
+};
+
+Texture2D gScene : register(t0);
+Texture2D gBlur  : register(t1);
+Texture2D gNoise : register(t2);
+Texture2D gBloom : register(t3);
+// 6.89：背景装饰层。scene_rt_ 只含前景（清晰透明底），bg_rt_ 是背景色 + bg 装饰，
+// 最终画面 = fg 盖在 bg 上（straight-alpha over，关联性成立，与旧的"先铺背景色再画"等价）。
+Texture2D gSceneBg : register(t4);
+// 6.176：两段后处理的中间靶（合成+滤镜+Arcade+Glow 之后）。第二段与亮部靶都从这张图取样。
+Texture2D gPost : register(t5);
+SamplerState gSamp : register(s0);
+SamplerState gNoiseSamp : register(s1);
+
+// 6.89b：**滤镜必须看"合成后的画面"，不能直接采样 scene**。
+// 原版每个滤镜都是一次 Blit，输入是上一步的输出 —— 背景层早就在里面了。
+// 拆层后 scene_rt_ 只剩透明前景，任何直接 gScene.Sample() 的滤镜都会读到"没背景的暗图"：
+// 174 s 的 Blur_Movie（Factor=20000，权重 w=1+gain*c³ 逐通道）就是这么把灰画面染成纯绿
+// （实测 R=B=50 / G=138）的。这里统一走 SceneCol()。
+float3 SceneColAt(float2 p) {
+    float2 cp = clamp(p, 0.0, 1.0);
+    float4 s = gScene.SampleLevel(gSamp, cp, 0.0);
+    return s.rgb + gSceneBg.SampleLevel(gSamp, cp, 0.0).rgb * (1.0 - s.a);
+}
+
+// Legacy Aberration 需在 Blur 之前作用于采样源，防止 Blur 后再覆写未模糊的 R/B 导致色度分裂（粉红砖/绿边）
+float3 SceneColAber(float2 p) {
+    float3 c = SceneColAt(p);
+    if (abs(aberration) > 1e-6 && !(chroma_on > 0.5 && chroma_a >= 0.0)) {
+        c.r = SceneColAt(p + float2(aberration, 0.0)).r;
+        c.b = SceneColAt(p + float2(0.0, aberration)).b;
+    }
+    return c;
+}
+
+struct PostVSOut {
+    float4 pos : SV_POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+PostVSOut PostVS(uint vid : SV_VertexID) {
+    PostVSOut o;
+    float2 uv = float2((vid << 1) & 2, vid & 2);
+    o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    o.uv = uv;
+    return o;
+}
+
+float hash21(float2 p) {
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+
+// EXACT：CameraFilterPackLegacy_Film_Grain_p1.asm（ps_4_0，temp\ov\sh\）
+//   add  r0.xy = v0.xy + 4
+//   mul  r0.x  = r0.x*r0.y ; mul r0.x *= cb0[2].x        (_TimeX)
+//   mul  r0.xyz= r0.x * (10, 0.769231, 0.081301)          (10, 10/13, 10/123)
+//   round_ni r0.yz                                            (round，不是 floor)
+//   mad  r0.x = r0.x - 13*r0.y ; r0.y = r0.x0 - 123*r0.z
+//   add  +1 ; mul 乘积 ; mul *100 ; round_ni ; mad -0.01     ⇒ mod 0.01 → [0,0.01)
+//   add  -0.005                                              ⇒ n ∈ [-0.005, 0.005)
+//   mad  o = n * cb0[2].y + src                              (_Intensity)
+// 组件侧 ffxSetFilterPlus.cs:137-139 `case Filter.Grain: Value = 32f*fIntensity`
+//   ⇒ 幅度 = 0.005 * 32 * fIntensity = 0.16 * fIntensity（我们的 grain 就是 fIntensity）
+// ⚠ 结论：Film_Grain 是**零均值 ±0.005*Value**（grain=1.11 时 ±0.178），不是正偏置——
+//   之前把 asm 里的 "0.995" 当成上界是误读，末尾 `add -0.005` 已经把区间压回 ±0.005。
+float filmGrain(float2 uv) {
+    // 逐指令复刻 temp\ov\sh\CameraFilterPackLegacy_Film_Grain_p1.asm（ps_4_0）：
+    //   t   = (uv.x+4)*(uv.y+4) * cb0[2].x            ; cb0[2].x = _TimeX（0..100 循环）
+    //   f1  = floor(t*0.769231)  f2 = floor(t*0.081301)
+    //   a   = t*10 - f1*13   + 1
+    //   b   = t*10 - f2*123  + 1
+    //   x   = a*b
+    //   h   = x - floor(x*100)*0.01 - 0.005           ; 末尾 `add r0.x, r0.x, l(-0.005000)`
+    //   o   = src + h * cb0[2].y                      ; cb0[2].y = _Value = 32*fIntensity
+    // ⚠ 指令是 `round_ni`（就近取整），不是 floor：h ∈ [-0.005, 0.005)。
+    // ⚠ 6.69 实测：把这条哈希链**逐指令照搬**到 HLSL（round 版）后画面反而塌掉
+    //   （83.0 整帧均值 14.06 → 3.10，暗区 std 4.12、p99 4）——float32 下
+    //   x = a*b ≈ 10²~10⁴，再乘 100 后超出 24-bit 尾数精度，`x - round(x*100)*0.01`
+    //   恒等于 -0.005，全屏退化成常数偏置。所以这条链不能当"白噪声源"用，
+    //   只能复刻**幅度口径**（±0.005*_Value = ±0.16*fIntensity），图案用 hash21。
+    float tx = fmod(time_sec, 100.0);
+    return (hash21(uv * 512.0 + frac(tx * 37.0)) * 2.0 - 1.0) * (0.16 * grain);
+}
+// SRC: temp\adofai_src\VideoBloom.cs（ffxBloomPlus 只改 Threshold / MasterAmount / Tint，
+//      其余字段保持类默认：MediumAmount=1、LargeAmount=0、KernelSize=50、MediumKernelScale=1、
+//      BlendMode=Add）。OnRenderImage 的算法逐步为：
+//        num = 198/sourceHeight          → 中间靶 = (num*W, num*H)，1080p 即 352×198
+//        radius = KernelSize*MediumKernelScale*num = 50*1*0.1833 = 9.17（以中间靶像素为单位）
+//        BloomBlit：迭代次数 = (int)videoBlurGetMaxScaleFor(radius)，radius<10 时
+//          scale=0.1*radius*1.468417=1.346 → 1 次整迭代 + 分数部分 0.346 的最后一击；
+//          每次迭代采样偏移 = (±num4*1.3333, num4*1/3, num4*1/3, -num4*1.3333)，num4 *= 1.4142135
+//        combine(Add)：dst = src + MediumBloom * (0.5*MasterAmount*MediumAmount)
+// 结论：原版 bloom 是 **线性** 亮部提取 + 广域平均 + 1.625 倍相加（Master=3.25 时），
+// 不是超线性平方。旧实现平方后暗部（0.05~0.15 的点阵/雾）几乎不出光，5s 段整屏比原版暗 10×。
+// 核的真实形状（6.54）：vbloom_0 是**顶点**着色器，它按 Param0 直接算 4 个对角 UV：
+//   o1.zw = uv + texel.xy*( x0, y0)   x0 = num4*1.3333 = 12.222, y0 = num4/3 = 3.0556
+//   o2.zw = uv + texel.xy*( x1, y1)   x1 = num4/3      = 3.0556, y1 = -num4*1.3333 = -12.222
+// 即「4 个点组成的旋转方环」，在中间靶上是半径 = sqrt(12.222²+3.056²) = 12.6 texel，
+// 换成全分辨率 = 12.6 * 5.45 = 68.7 px（vbloom_1 的 PS：center*0.182 + 4 taps*0.2045，
+// 权重和 = 1）。pass1 再做 lerp(blur, blur(半径*1.414), 0.346)。
+// 旧实现用 8px/20px 两环 —— 半径比真实值小 6~8 倍，于是亮描边被 bloom 顶到 255 饱和、
+// 40px 宽的砖心却一点光吃不到（84.3 我们砖心 5~50，原版 136）。这是「砖心黑、边爆白」的成因。
+// ⚠ 执行顺序：原版 bloom 是相机上独立的 VideoBloom 组件，位于滤镜链**之后**。
+//   证据：84.0 s 谱面 `4115 Grayscale intensity:100`，`gray_1.asm` 为
+//   `o = _Intensity*(lum - c) + c`，_Intensity=1 ⇒ 画面直接变全灰；
+//   但原版同刻是"灰阶底 + 红色泛光"（`Bloom(777, ff0000ff)`），说明红色是在去色**之后**叠上去的。
+//   旧实现把 bloom 放在 Grayscale 之前，红色被去色吃掉 → 我们 84.0 只剩灰。
+// 亮部提取一次（VideoBloom pass2 的 bright-pass 等价物）。
+// 关键：原版的 bloom 源不是"干净场景"，而是**滤镜链之后的画面**（VideoBloom 是相机上的
+// 第 N 个 image effect，OnRenderImage 收到的是前面 Grayscale/Grain/Vignette 的输出）。
+// 所以颗粒噪点会先进 bright-pass 再被模糊：离屏靶只有 352x198，一个靶像素 ≈ 5.45x5.45
+// 全分辨率像素的平均 ⇒ 靶上的 max(g+n-th,0) 是**整流**过的，E[max(g+n-th,0)] > max(g-th,0)。
+// 这就是原版 84.0「灰阶底 + 大片红噪雾」的来源。
+// 6.62：这里不再逐 tap 现算，改由独立的 bright-pass 写 352×198 靶（见 PostPS 的
+//   copy_mode>1.5 分支）。理由：原版的盒平均是**硬件降采样**做的，一个靶像素真的是
+//   5.45×5.45 全屏像素的平均 ⇒ 整流 (max(·-th,0)) 发生在平均**之后**；逐 tap 现算
+//   + 单点噪声永远得不到那种"整屏连续红雾"，只能得到椒盐。
+
+// CameraFilterPack_Glow_Glow_Color / Glow_Glow（HORB0038）
+// SRC: il_all.txt:15887（组件 IL）+ ggc_1/ggc_2/ggc_3/ggc_4.asm
+//   OnRenderImage（FastFilter>1 分支）：RT 尺寸 = 屏幕/FastFilter（1080p 下 480×270）
+//     Blit(src→A, 水平 3-tap) → Blit(A→B, 垂直 3-tap) → Blit(B→A, 水平) →
+//     _Amount *= 2 → Blit(A→B, 垂直) → Blit(B→A, 水平)
+//     => 横向/纵向各 3-tap 各两轮，偏移 off = _Amount / (屏宽/FastFilter) 的 UV
+//   ggc_4（mask）：w = sat((dp3(rgb,0.33) - _Value1) / _Value3)；mask = w²(3-2w)
+//   ggc_2（合成）：o = src + mask*_Value2*_GlowColor
+// ⚠ 84 s 的 `Glow_Glow_Color` Amount=2000、FastFilter=4 ⇒ off = 2000/480 = 4.17 UV，
+//   **远大于 1 ⇒ 每个 tap 都被 clamp 到屏幕边缘**，两轮之后 ≈ 80/81 的边界色 + 1/81 的中心色，
+//   所以整屏是同一个颜色（这就是"均匀红雾、没有纯黑像素"的来源）。
+float3 GlowOne(float2 uvp, float offv, float thr, float prec, float inten, float3 rgb) {
+    if (inten <= 0.0 || offv < 0.001) return float3(0.0, 0.0, 0.0);
+    float2 o = float2(offv, offv);
+    float3 b = 0.25 * (SceneColAt(clamp(uvp + float2(0.0, -o.y), 0.0, 1.0))
+                     + SceneColAt(clamp(uvp + float2(0.0,  o.y), 0.0, 1.0))
+                     + SceneColAt(clamp(uvp + float2(-o.x, 0.0), 0.0, 1.0))
+                     + SceneColAt(clamp(uvp + float2( o.x, 0.0), 0.0, 1.0)));
+    float3 center = SceneColAt(uvp);
+    float3 g = b * (80.0 / 81.0) + center * (1.0 / 81.0);
+    float lum = dot(g, float3(0.330, 0.330, 0.330));
+    float w = saturate((lum - thr) / max(prec, 1e-4));
+    float m = w * w * (3.0 - 2.0 * w);
+    return m * inten * rgb;
+}
+
+float3 GlowAdd(float2 uvp) {
+    if (glow_on < 0.5) return float3(0.0, 0.0, 0.0);
+    return GlowOne(uvp, glow_off, glow_thr, glow_prec, glow_int, float3(glow_r, glow_g, glow_b));
+}
+
+// 6.174：bloom 核半径（**靶 texel**，352×198 那张靶）。1.0 = 严格照 VideoBloom.cs 的 ±1.3333/±0.3333 五点。
+#define BLOOM_RAD_TEXEL 1.0
+
+// 6.188：ARCADE 在原版跑在**线性空间**（Unity Linear 色彩空间：整条 CameraFilterPack 链
+//   处理的都是 linear 值，最后由屏幕做 linear→sRGB 编码）。我方整条链是 sRGB 值，
+//   同一串算术直接作用在 sRGB 上会「暗一档」：
+//   86.5 实测 我方 arcade 开 G25.6 / 关 G37.8（原版 39.3）⇒ 进 arcade 前解码、出来再编码。
+float3 SrgbToLin3(float3 c) {
+    float3 lo = c / 12.92;
+    float3 hi = pow(max((c + 0.055) / 1.055, float3(0.0, 0.0, 0.0)), 2.4);
+    return lerp(lo, hi, step(float3(0.04045, 0.04045, 0.04045), c));
+}
+float3 LinToSrgb3(float3 c) {
+    float3 lo = c * 12.92;
+    float3 hi = 1.055 * pow(max(c, float3(0.0, 0.0, 0.0)), 1.0 / 2.4) - 0.055;
+    return saturate(lerp(lo, hi, step(float3(0.0031308, 0.0031308, 0.0031308), c)));
+}
+
+// 6.254：arcade 边缘遮罩 —— 原版是**硬边矩形**（内部 1.0），不是 pow(prod,0.3) 软边。
+//   证据（86.7 段，开/关 bloom 两帧逐像素）：x=120 处 bloom 增量恒 0、x=240 处即满值；
+//   y=150 一行内部 x∈[240,1680] 完全平坦（11..13），1680 处 11→4 硬跳。
+//   三点反解 prod^p：x=120 需 p=0.86、x=240 需 p=0.55 ⇒ 同一帧给不出同一个 p ⇒ 不是幂函数。
+//   几何实测：x∈[240,1680]、y∈[26,1054]（1440×1028）⇒ uv 0.125/0.875 / 0.024/0.976，羽化 1.5px。
+// 6.259：**改回 asm 原文的软边**。`temp\ov\sh\arcade_1.asm` 第 61-68 行逐指令：
+//     r0.z = auv.x*auv.y ; *16 ; *(1-auv.x) ; *(1-auv.y) ; log ; *0.3 ; exp
+//   ⇒ m = pow(auv.x*auv.y*16*(1-auv.x)*(1-auv.y), 0.3)。是**宽暗角**，不是硬边矩形：
+//   auv=(0.25,0.14) 时 prod=0.36 ⇒ m=0.73；中心 =1。6.254 的"硬边矩形"结论来自
+//   86.746/86.810 那对**错相帧**（差 0.064 s，arcade 的 sin/cos 相位已变），已作废。
+//   同刻 A/B（86.750）也支持软边：原版 band 横向 28→44 有连续起伏，我方硬边版是常数 21。
+float ArcMaskRect(float2 auv, float2 inv_wh) {
+    float prod = auv.x * auv.y * 16.0 * (1.0 - auv.x) * (1.0 - auv.y);
+    return pow(max(prod, 1e-6), 0.3);
+}
+
+float3 AddBloom(float3 c, float2 uvp, float2 texel) {
+    if (bloom_int <= 0.02) return c;
+    if (bloom_on < 0.5) return c;    // 该帧没跑 bright-pass（例如 NOBLOOM）
+    // SRC: VideoBloom.cs:108-173（BloomBlit）
+    //   ⚠ 偏移量**不是** KernelSize：C# 里 num4 在 BloomBlit 内部从 1.0 起算（第 114 行），
+    //   每次迭代 *=1.4142（第 142 行），所以 5 tap 的偏移恒为 ±1.3333 / ±0.3333 **靶 texel**。
+    //   KernelSize(50) 只经 videoBlurGetMaxScaleFor(9.1667)=1.346 决定"迭代几次/末次分数"，
+    //   不参与偏移尺度。（旧实现把 rad=9.1667 乘进偏移，采样半径大了 9 倍。）
+    //   num4=1.346 ⇒ int=1、分数 0.346 ⇒ 中等 bloom = 0.654*K1 + 0.346*(K1 ⊛ K2)，K2 半径 = 1.4142*K1
+    const float kOff = 1.3333334;
+    const float kOff2 = 1.0 / 3.0;
+    const float2 A1 = float2(kOff * bloom_tex_x, kOff2 * bloom_tex_y);
+    const float2 B1 = float2(kOff2 * bloom_tex_x, -kOff * bloom_tex_y);
+    const float2 A2 = A1 * 1.4142135;
+    const float2 B2 = B1 * 1.4142135;
+
+    #define S(p) gBloom.SampleLevel(gSamp, (p), 0.0).rgb
+    #define K1(p) (S(p) * 0.182 \
+        + S((p) + A1) * 0.2045 \
+        + S((p) + B1) * 0.2045 \
+        + S((p) - A1) * 0.2045 \
+        + S((p) - B1) * 0.2045)
+
+    // 0.654 + 0.346*0.182 = 0.71697（旧写法漏了 K1⊛K2 的中心项，总和只有 0.937）
+    float3 med;
+    if (BLOOM_RAD_TEXEL > 1.5) {
+        // 6.174：**宽核**模式。IR 证据（VideoBloom.cs:108-173）给出的偏移是 ±1.3333 靶 texel，
+        //   但那是 num4 的**起点**：BloomBlit 每迭代 num4*=1.4142，迭代次数由
+        //   videoBlurGetMaxScaleFor(KernelSize*MediumKernelScale*num) 决定；num=198/source.height。
+        //   只要 source.height 不是 1080（Unity 相机 RT 常是降采样/缩放后的），
+        //   KernelSize*num 就会远大于 10，走 0.8*sqrt(r) 分支 ⇒ 迭代 5–8 次 ⇒ 等效半径几十靶 texel。
+        //   实测支持宽核：原版 86.5 的绿色光场在**关 bloom** 时列剖面是 3..23..3（自有微光），
+        //   开 bloom 后变成 3..93..3，半高宽约 ±0.2 屏宽（≈70 靶 texel）—— 5 tap±1.3 texel 做不出这种扩散。
+        //   这里用 3 环 13 tap 的近似高斯，R 由 BLOOM_RAD_TEXEL 给（靶 texel 单位）。
+        const float R = BLOOM_RAD_TEXEL;
+        const float2 ax = float2(R * bloom_tex_x, 0.0);
+        const float2 ay = float2(0.0, R * bloom_tex_y);
+        const float2 dg = float2(0.7071 * R * bloom_tex_x, 0.7071 * R * bloom_tex_y);
+        #define SW(p) gBloom.SampleLevel(gSamp, (p), 0.0).rgb
+        med  = SW(uvp) * 0.24;
+        med += (SW(uvp + ax) + SW(uvp - ax) + SW(uvp + ay) + SW(uvp - ay)) * 0.07;
+        med += (SW(uvp + dg) + SW(uvp - dg) + SW(uvp + float2(dg.x, -dg.y)) + SW(uvp - float2(dg.x, -dg.y))) * 0.07;
+        med += (SW(uvp + ax * 2.0) + SW(uvp - ax * 2.0) + SW(uvp + ay * 2.0) + SW(uvp - ay * 2.0)) * 0.05;
+        #undef SW
+    } else {
+    med = K1(uvp) * 0.71697;
+    med += K1(uvp + A2) * (0.346 * 0.2045);
+    med += K1(uvp + B2) * (0.346 * 0.2045);
+    med += K1(uvp - A2) * (0.346 * 0.2045);
+    med += K1(uvp - B2) * (0.346 * 0.2045);
+    }
+    #undef K1
+    #undef S
+
+    // 0.5*MasterAmount*MediumAmount（MediumAmount 恒为 1），再乘 tint
+    // 调试：SHOWBLOOM=0.3 只输出 bloom 的**增量本身**（0.3 落在所有早退分支之外，能跑到这里）
+    if (show_bloom > 0.25 && show_bloom < 0.35) return med * float3(bloom_r, bloom_g, bloom_b) * (0.5 * bloom_int);
+    // 调试哨兵 0.29：只输出模糊后的 med**本身**（不乘 tint/int），与 SHOWBLOOM=4 的靶原值直接对照
+    if (show_bloom > 0.21 && show_bloom < 0.23) return float4(med, 1.0);
+    return c + med * float3(bloom_r, bloom_g, bloom_b) * (0.5 * bloom_int);
+}
+
+// CameraFilterPack/TV_ARCADE（EXACT：temp\ov\sh\arcade_1.asm）
+//   几何（arcade_1.asm 前 8 行，逐指令）：
+//     w     = (uv-0.5)*2.2
+//     wx    = w.x * (1 + (0.2*|w.y|)^2)
+//     wy    = w.y * (1 + (0.25*|wx|)^2)
+//     q     = (wx,wy)*0.5 + 0.5
+//     q     = q*0.92 + 0.04               （4% 内缩）
+//     uv'   = saturate(uv + _Distortion*(q - uv))    ← mad_sat，所以 D 按 [0,1] 钳位
+//   ⇒ 中心不动、四角外推约 3%，是**桶形/针垫**级别的形变，不是大位移。
+float2 ArcadeWarp(float2 uv, float d) {
+    float2 w = (uv - 0.5) * 2.2;
+    float wx = w.x * (1.0 + (0.2 * abs(w.y)) * (0.2 * abs(w.y)));
+    float wy = w.y * (1.0 + (0.25 * abs(wx)) * (0.25 * abs(wx)));
+    float2 q = float2(wx, wy) * 0.5 + 0.5;
+    q = q * 0.92 + 0.04;
+    return saturate(uv + d * (q - uv));
+}
+
+float4 PostPS(PostVSOut i) : SV_TARGET {
+    // 调试哨兵：**必须落在没有分支的数值区间**（本谱里 < 0.5 的量级没有任何 show_bloom 分支）。
+    //   0.11 直接输出背景层 t4 ／ 0.22 输出场景 alpha
+    //   （曾用负数 -1/-2/-3…，结果全被下面 "show_bloom < -1.5 输出 alpha" 截胡，白测了三轮）
+    if (show_bloom < 0.5) {
+        if (show_bloom > 0.21 && show_bloom < 0.23) {
+            float a = gScene.Sample(gSamp, i.uv).a; return float4(a, a, a, 1.0);
+        }
+        if (show_bloom > 0.10 && show_bloom < 0.12) return float4(gSceneBg.Sample(gSamp, i.uv).rgb, 1.0);
+    }
+    // ⚠ 顺序敏感：bright-pass 用的是 copy_mode = 2.0，必须排在 0.5 分支**之前**，
+    //   否则会被下面那条单点降采样拷贝吞掉（6.62 首版就是这么空跑了一轮）。
+    // VideoBloom 的 bright-pass + 硬件降采样等价物（写 352×198 靶，post 的 t3）。
+    if (copy_mode > 1.5 && copy_mode < 2.8) {
+        // SRC: VideoBloom.cs:203-218 —— 源先 Blit 到 2*num2×2*num3（1080p 下 704×396），
+        //   再 Blit 到 num2×num3（352×198）。这两级都是 `Graphics.Blit`（bilinear），
+        //   在 >2 倍缩小时**不是面积平均**，而是每个目标像素只采到 4 个（2×2）源样本，
+        //   大量源像素根本没被读到 —— 白砖线一旦落在采样点上就整值通过。
+        // 6.62a：先用 5×5=25 点做"理想面积平均"，结果比原版暗 2.7 倍（84.3 均值 27.3 vs 46.5）。
+        //   现在改成与原版同构的 **2×2 子采样**（偏移 ±0.25 靶 texel ⇒ 源上 ±1.36 全屏像素，
+        //   间距 2.73 像素，正是 1920→704 的采样间隔）。
+        float2 o = float2(bloom_tex_x, bloom_tex_y) * 0.25;
+        float2 s0 = i.uv + float2(-o.x, -o.y);
+        float2 s1 = i.uv + float2( o.x, -o.y);
+        float2 s2 = i.uv + float2(-o.x,  o.y);
+        float2 s3 = i.uv + float2( o.x,  o.y);
+        // SRC 顺序：Film_Grain 是滤镜链里的一环，VideoBloom 收到的是**已经带噪**的画面，
+        // 再经两级 Blit 硬件降采样 ⇒ 颗粒噪声是在**每个源像素**上加、然后被平均掉的（噪声 /2）。
+        // 旧实现把一次性噪声加在"靶像素"上（相当于不平均），噪幅大一倍、门限通过率偏低，
+        // 84 s 的靶因此只有 0.0184（原版需 0.0756）。
+        float3 acc;
+        if (copy_mode > 2.2) {
+            // 6.176 两段模式：源 = 第一段（滤镜/Arcade/Glow 全做完）落下的 post_rt_，
+            //   这里只做与原版同构的 2×2 子采样降采样。
+            float2 q0 = i.uv + float2(-o.x, -o.y);
+            float2 q1 = i.uv + float2( o.x, -o.y);
+            float2 q2 = i.uv + float2(-o.x,  o.y);
+            float2 q3 = i.uv + float2( o.x,  o.y);
+            acc = 0.25 * (gPost.Sample(gSamp, q0).rgb + gPost.Sample(gSamp, q1).rgb
+                        + gPost.Sample(gSamp, q2).rgb + gPost.Sample(gSamp, q3).rgb);
+        } else {
+        acc = 0.25 * ((gScene.Sample(gSamp, s0).rgb + filmGrain(s0))
+                           + (gScene.Sample(gSamp, s1).rgb + filmGrain(s1))
+                           + (gScene.Sample(gSamp, s2).rgb + filmGrain(s2))
+                           + (gScene.Sample(gSamp, s3).rgb + filmGrain(s3)));
+        }
+        if (copy_mode < 2.2) {
+        acc = lerp(acc, dot(acc, float3(0.300, 0.590, 0.110)).xxx, saturate(grayscale));
+        // Glow 在 bloom 之前，所以它也在 bloom 的源里（原版：VideoBloom 收到的是滤镜链输出）
+        acc += GlowAdd(i.uv);
+        // 6.173：原版 VideoBloom 是滤镜链**之后**的组件（同一台相机的 OnRenderImage 按组件顺序执行），
+        //   所以它的输入是"滤镜已经作用过"的画面。86.5 把这点钉死了：
+        //     原版 nobloom=1 → 12.3，bloom 开 → 24.5（≈ ×2 = 1+1.11）；
+        //     同一帧 nofilter=1 + nobloom=1 → 2.3，而我方场景 = 2.4。
+        //   即原版 bloom 吃的是被 Arcade「+0.05 白底 ×m×sc×2.66」抬到 0.048 的画面，
+        //   0.048 全部越过 thr=0.01 ⇒ 整帧进靶 ⇒ med≈整帧 ⇒ 加回 +1.11 倍 = 翻倍。
+        //   我方旧实现在 raw scene（≈0.016）上先门限，绝大多数像素被砍成 0，于是只加了 +0.3。
+        //   ⇒ 门限之前必须把 Arcade 的颜色段做进来（与 renderer.cpp:1349 同式）。
+        if (arcade_on > 0.5) {
+            float3 ac = (acc + 0.05) + acc * float3(0.08, 0.05, 0.08);
+            ac = saturate(ac * 0.6 + 0.4 * ac * ac);
+            // 6.173b：**不乘**边缘遮罩 m 与扫描线 sc（那两步只作用在最终合成上），只留增益段。
+            //   实证：86.5 nofilter=1 时 bloom 只加 +1.4 G，nofilter=0 时加 +25.4 G
+            //   ⇒ bloom 的源确实是滤镜之后的画面；而 25.4/(1.11*0.639*0.0526)=2.7 ≈ arcade 的 2.66 增益
+            //   ⇒ 源里含有增益、不含 mask/sc（mask/sc 在 renderer.cpp:1349 的最终合成里再乘一次）。
+            ac *= float3(2.66, 2.94, 2.66);
+            acc = lerp(acc, ac, saturate(arcade_d));
+        }
+        }  // end：copy_mode<2.2 的旧口径（从 raw scene 现算滤镜）
+        if (show_bloom > 2.5) {
+            // BPTEST：看盒平均后的源到底是什么（3.0=2×2 子采样 / 3.5=单点 / 3.9=4×4 面积）
+            if (show_bloom > 3.8) {
+                float3 a16 = 0;
+                [unroll] for (int yy = 0; yy < 4; ++yy)
+                    [unroll] for (int xx = 0; xx < 4; ++xx) {
+                        float2 off = (float2(xx, yy) / 4.0 - 0.375) * float2(bloom_tex_x, bloom_tex_y) * 2.0;
+                        a16 += gScene.Sample(gSamp, i.uv + off).rgb;
+                    }
+                return float4(a16 / 16.0, 1.0);
+            }
+            if (show_bloom > 3.2) return float4(gScene.Sample(gSamp, i.uv).rgb, 1.0);
+            return float4(acc, 1.0);
+        }
+        float2 tg = float2(1.0 / max(bloom_tex_x, 1e-6), 1.0 / max(bloom_tex_y, 1e-6));
+        // EXACT：temp\ov\sh\vbloom_4.asm —— 亮部门是**二值门限**，不是减法
+        //   lum = dp3(rgb, (0.300,0.590,0.110)) ; lt lum, _Value0(Threshold)
+        //   out = rgb（整个颜色值原样通过） 或 0；没有 max(v-th,0) 这种"扣亮度"的写法。
+        //   旧实现用减法，等于把整幅画面压暗 th，84 s 的靶能量因此少了 ~2.3 倍。
+        //   噪声已在上面按**源像素**加过（4 点平均），这里不再另外叠一个靶级噪声。
+        // 6.250：**不再解码到线性**。原版工程是 Gamma 色彩空间（6.250-A 实测），
+        //   `vbloom_4.asm` 的 `dp3 rgb,(0.30,0.59,0.11)` 直接吃靶里的 gamma 值，
+        //   Threshold=0.010 也是 gamma 值。6.192 那条"线性 HDR 靶"的推断作废：
+        //   它把背景 (0.044) 压成线性 0.0034 < 0.01 ⇒ 整屏底噪被门限砍光 ⇒ bloom 增量恒 0
+        //   （`SHOWBLOOM` 隔离输出在 y=150 全 0 就是这个原因）。
+        float3 v = acc;
+        float lum = dot(saturate(v), float3(0.300, 0.590, 0.110));
+        return float4(lum < max(0.0, bloom_thresh) ? 0.0 : v, 1.0);
+    }
+
+    // 降采样 pass：把 scene 缩到 1/FastFilter 分辨率，供 Blur_Movie 用（copy_mode = 1.0）
+    if (copy_mode > 0.5 && copy_mode < 1.5) {
+        return float4(gScene.Sample(gSamp, i.uv).rgb, 1.0);
+    }
+
+    // 调试分支（顺序敏感：大的阈值必须先判）
+    //  show_bloom = 6 ⇒ 两张靶在画面中心的常数值（判断 t3 到底绑到了谁）
+    if (show_bloom > 5.5 && copy_mode > 6.5) {
+        return float4(gBloom.Sample(gSamp, float2(0.5, 0.5)).rgb, 1.0);
+    }
+    if (show_bloom > 4.5 && copy_mode > 6.5) {
+        return float4(gScene.Sample(gSamp, float2(0.5, 0.5)).rgb, 1.0);
+    }
+    //  show_bloom = 4 ⇒ 靶原值 ×1（读真实均值；×4 会把 >0.25 的像素钳掉）
+    if (show_bloom > 3.5 && copy_mode > 6.5) {
+        return float4(gBloom.Sample(gSamp, i.uv).rgb, 1.0);
+    }
+    //  show_bloom = 2 ⇒ 直接输出 gScene（bright-pass 的输入）
+    if (show_bloom > 1.5 && copy_mode > 6.5) {
+        return float4(gScene.Sample(gSamp, i.uv).rgb, 1.0);
+    }
+    //  show_bloom = 1 ⇒ 靶 ×4，肉眼看能量分布
+    if (show_bloom > 0.5 && copy_mode > 6.5) {
+        return float4(gBloom.Sample(gSamp, i.uv).rgb * 4.0, 1.0);
+    }
+
+    // ---- VideoBloom 低分辨率链（原版 VideoBloom.cs:196-231，靶 = 352×198）----
+    float2 uv = i.uv;
+
+    // ScreenScroll：整屏 UV 滚动（原版 shader 用 clamp 采样，滚出画面的部分拉边，不回卷）
+    if (abs(scroll_x) > 1e-6 || abs(scroll_y) > 1e-6)
+        uv = saturate(uv + float2(scroll_x, scroll_y));
+
+    // ScreenTile (exact ADOFAI/ScreenTile screentile_ps.dxbc: frac(uv_unity * tile))
+    if (abs(tile_x - 1.0) > 0.002 || abs(tile_y - 1.0) > 0.002) {
+        float2 t = float2(abs(tile_x) < 0.05 ? (tile_x < 0.0 ? -0.05 : 0.05) : tile_x,
+                          abs(tile_y) < 0.05 ? (tile_y < 0.0 ? -0.05 : 0.05) : tile_y);
+        float2 u_unity = float2(uv.x, 1.0 - uv.y);
+        float2 r = frac(u_unity * t);
+        uv = float2(r.x, 1.0 - r.y);
+    }
+
+    // CameraFilterPack_TV_ARCADE 的坐标形变（EXACT：arcade_1.asm，见上面 ArcadeWarp 注释）
+    if (arcade_on > 0.5) uv = ArcadeWarp(uv, arcade_d);
+
+    // Fisheye（EXACT：CameraFilterPackLegacy/Distortion_FishEye ps_4_0，dnbc 见
+    //   temp\ov\sh\CameraFilterPackLegacy_Distortion_FishEye_p1.asm）
+    //   d = uv-0.5, r = |d|, a = |_Distortion-0.5| * 22.214468
+    //   k>0.5: uv' = 0.5 + normalize(d) * 0.5 * tan(r*a)/tan(a)
+    //   k<0.5: uv' = 0.5 + normalize(d) * 0.5 * atan(r*a)/atan(a)   （反汇编用 atan 级数近似）
+    //   _Distortion = SetFilter 的 fIntensity（Distortion_FishEye.Distortion = fIntensity）
+    // Fisheye —— EXACT: temp\ov\sh\CameraFilterPackLegacy_Distortion_FishEye_p1.asm（ps_4_0）
+    //   r0.xy = uv-0.5 ; r0.z = dot(r,r) ; r0.w = sqrt = r
+    //   t = cb0[2].y - 0.5            (_Distortion，见 ffxSetFilterPlus.cs:147-149 Distortion = fIntensity)
+    //   t > 0 :  K1 = 4.442894 , K2 = 2.221447 = K1/2
+    //            dir = rsq(r²)*r0.xy ; A = tan(r*K1*t) ; B = tan(K2*t)
+    //            uv' = 0.5 + dir*0.5*(A/B)
+    //   t < 0 :  K1 = -44.42894 (= -4.442894*10)，K1b = -22.214468 (= K1/2)，
+    //            同一套 atan 多项式近似（|z|>1 用 1.570796 - atan(1/z)）
+    //            uv' = 0.5 + dir*0.5*(atan(r*K1*t)/atan(K1b*t))
+    //   ⚠ 系数是 4.442894（旧代码错写成 22.214468，强 5 倍），且分母是 tan(t*K1/2) 不是 tan(t*K1)。
+    //     用错系数时 tan 在 r∈[0,0.707] 内会跨极点 → 画面被折成同心圆弧（84.0 s 那圈巨大弧线）。
+    if (fisheye > 0.001) {
+        float2 d = uv - 0.5;
+        float r = sqrt(dot(d, d));
+        float t = fisheye - 0.5;
+        float2 dir = d / max(r, 1e-6);
+        if (abs(t) > 1e-6 && r >= 1e-6) {
+            float ratio = 1.0;
+            if (t > 0.0) {
+                float k1 = 4.442894 * t;
+                float num = tan(r * k1);
+                float den = tan(k1 * 0.5);
+                ratio = num / ((abs(den) < 1e-5) ? ((den < 0) ? -1e-5 : 1e-5) : den);
+            } else {
+                float k1 = -44.42894 * t;
+                float k1b = -22.214468 * t;
+                float num = atan(r * k1);
+                float den = atan(k1b);
+                ratio = num / ((abs(den) < 1e-5) ? ((den < 0) ? -1e-5 : 1e-5) : den);
+            }
+            uv = 0.5 + dir * 0.5 * ratio;
+        }
+    }
+
+    // Waves —— EXACT: CameraFilterPackLegacy/Distortion_Wave_Horizontal (wave_1.asm, ps_4_0)
+    //   _TimeX 初值 1，每帧 += dt，>100 归 0   → tx = fmod(1+t, 100)
+    //   dx = 0.005*sin((W-10)*(0.10*tx + v)) + 0.009*cos(W*(0.07*tx + v))
+    //   W = WaveIntensity = 10*intensity/100，只影响相位频率，振幅恒 ±0.014 UV
+    if (waves > 0.01) {
+        float tx = frac((time_sec + 1.0) / 100.0) * 100.0;
+        uv.x += 0.009 * cos(waves * (0.07 * tx + uv.y))
+              + 0.005 * sin((waves - 10.0) * (0.10 * tx + uv.y));
+    }
+
+    // Glitch scan bands
+    float glitch_shift = 0.0;
+    if (glitch > 0.01) {
+        float band = floor(uv.y * 26.0);
+        float h = hash21(float2(band, floor(time_sec * 24.0)));
+        if (h > 0.68) {
+            glitch_shift = (h - 0.84) * 0.14 * glitch;
+            uv.x = frac(uv.x + glitch_shift);
+        }
+    }
+
+    // Pixelate
+    if (pixelate > 0.01) {
+        float blocks = lerp(240.0, 28.0, saturate(pixelate));
+        uv = floor(uv * blocks) / blocks;
+    }
+
+    float4 sc4 = gScene.Sample(gSamp, uv);
+    // 前景盖在背景层上（bg 是背景色 + bg 装饰）。未启用分层时 scene 是全不透明的，
+    // 1-a = 0，这里等于原样返回 gScene，行为不变。
+    float3 col = (copy_mode > 6.5) ? gPost.SampleLevel(gSamp, i.uv, 0.0).rgb
+                                   : ((abs(aberration) > 1e-6 && !(chroma_on > 0.5 && chroma_a >= 0.0))
+                                      ? SceneColAber(uv)
+                                      : (sc4.rgb + gSceneBg.Sample(gSamp, uv).rgb * (1.0 - sc4.a)));
+    // 调试哨兵 0.33：合成后立刻输出
+    if (show_bloom > 0.32 && show_bloom < 0.34 && copy_mode < 6.5) return float4(saturate(col), 1.0);
+
+    // 6.176 两段后处理：第一段（copy_mode 6）跑完 Blur→滤镜→Arcade→Glow 就落 post_rt_，
+    //   第二段（copy_mode 7）从 gPost 起，只补 bloom→黑边→TV 噪声。
+    //   这样 bloom 的源是「已衰减前的完整滤镜画面」，与 VideoBloom 在滤镜链末端的语义一致。
+    if (copy_mode > 6.5) {
+        // 6.251：结构改按「分段实测反解」定稿。
+        //   原版同段两帧 A/B（86.746 bloom 开 / 86.810 bloom 关，同一 arcade 相位）：
+        //     y=150 内部 开 (7,21,7) G/R=3.0 ｜ 关 (11,13,11) G/R=1.18（≈2.94/2.66 的 arcade 本体）
+        //     x=120 边框 开 (4,4,4) ｜ 关 (4,4,4)  ⇒ bloom 只存在于遮罩内、且被 m 硬切
+        //   ⇒ 目标 = c0×gain×m（**不含 sc**），加回时不再乘 m，只把 base 补上 sc。
+        //   反解校验：我方 ARCSCALE=1 时 base R=6.8（原版 7 ✓）、T=7.3/255（因含 sc≈0.4），
+        //     去掉 sc 后 T=18.3/255 ⇒ bloom=0.71×0.072=13.0/255 ⇒ G/R=(6.8+13)/6.8=2.9 ≈ 原版 3.0 ✓
+        if (arcade_on > 0.5 && arcade_d > 0.5) {
+            float2 duv2 = (uv - 0.5) * 2.2;
+            float wx2 = duv2.x * (1.0 + duv2.y * 0.2 * (duv2.y * 0.2));
+            float wy2 = duv2.y * (1.0 + wx2 * 0.25 * (wx2 * 0.25));
+            float2 wuv2 = float2(wx2, wy2) * 0.5 + 0.5;
+            wuv2 = wuv2 * 0.92 + 0.04;
+            float2 auv2 = saturate(uv + (wuv2 - uv) * saturate(arcade_d));
+            float sc2 = cos(arcade_time * 3.5) * 0.35 + 0.35;
+            sc2 = pow(max(sc2, 1e-4), 1.7) * 0.7 + 0.4;
+            sc2 *= 1.0 + 0.01 * sin(arcade_time * 110.0);
+            col *= sc2;   // base 补扫描线；bloom 不跟 sc（否则绿雾会带横条）
+        }
+        col = AddBloom(col, uv, float2(inv_w, inv_h));
+    }
+    if (copy_mode < 6.5) {
+
+    // Blur（原版 CameraFilterPack_Blur_Movie / GaussianBlur / Blur_Radial 的合并近似）
+    // 原版 Blur_Movie 的 filter_Radius 可以到 200000，等于把整屏糊成一团；这里按强度分两圈取样。
+    float blur_mode = floor(fmod(ws_flags, 32.0) / 8.0);
+    if (blur_mode > 1.5 && abs(blur) > 0.0001) {
+        // SRC: CameraFilterPack/Blur_Radial_Fast (radial_fast_0_1.dxbc)
+        float2 rcen = float2(blur_tex_x, 1.0 - blur_tex_y);
+        float2 rd = uv - rcen;
+        float3 rsum = col;
+        [unroll] for (int ri = 1; ri <= 7; ++ri) {
+            float2 ruv = saturate(rcen + rd * (1.0 + float(ri) * 0.15 * blur));
+            rsum += SceneColAt(ruv);
+        }
+        col = rsum * 0.125;
+    } else if (blur_mode > 0.5 && blur > 0.01) {
+        // SRC: CameraFilterPack/Blur_Movie 的 ps_4_0（temp\ov\sh\blur_movie_ps.dxbc）+ IL OnRenderImage
+        // ---- CameraFilterPack_Blur_Movie：按反编译的 ps_4_0 逐指令复刻 ----
+        // 原 shader：11x11 双环（i+j, i-j）取样，权重 w_c = 1 + gain*c_c^3（逐通道），
+        // 输出 = sum(c*w)/sum(w)。参数来自类字段：_Radius=Radius/FastFilter、_Factor=Factor，
+        // 且整个 pass 在 1/FastFilter 分辨率上做（见 IL 的 RenderTexture.GetTemporary）。
+        float3 acc = float3(0.0, 0.0, 0.0);
+        float3 wsumc = float3(0.0, 0.0, 0.0);
+        float gain = blur_gain;
+        [loop] for (int i = -5; i <= 5; ++i) {
+            [loop] for (int j = -5; j <= 5; ++j) {
+                float2 off = float2(float(i + j) * blur_tex_x, float(i - j) * blur_tex_y) * blur_step;
+                // 必须显式 clamp：Radius 极大时 off 会跨出好几屏，一旦采样器 wrap 就把整帧
+                // 复制成一格格的网格（intro t=3 曾因此出现满屏 8×8 日期）。原版 Blit 用 Clamp。
+                float2 suv = clamp(uv + off, float2(0.0, 0.0), float2(1.0, 1.0));
+                float3 c = (fmod(ws_flags, 8.0) > 3.5) ? gBlur.SampleLevel(gSamp, suv, 0.0).rgb
+                                                         : SceneColAt(suv);
+                float3 c2 = c * c;
+                float3 w = c2 * c * gain + 1.0;
+                acc += c * w;
+                wsumc += w;
+            }
+        }
+        col = acc / max(wsumc, float3(1e-4, 1e-4, 1e-4));
+    } else if (blur > 0.01) {
+        // SRC: CameraFilterPackLegacy_Blur_GaussianBlur_1.asm / Blur_Blurry_1.asm（线性像素步长，非二次方爆炸）
+        float r1 = blur * 4.0;          // 近圈
+        float r2 = blur * 10.0;         // 远圈
+        float2 br1 = float2(inv_w, inv_h) * r1;
+        float2 br2 = float2(inv_w, inv_h) * r2;
+        float3 acc = col * 2.0;
+        float wsum = 2.0;
+        // 近圈 8 点
+        acc += SceneColAber(uv + float2( br1.x, 0));
+        acc += SceneColAber(uv + float2(-br1.x, 0));
+        acc += SceneColAber(uv + float2(0,  br1.y));
+        acc += SceneColAber(uv + float2(0, -br1.y));
+        acc += SceneColAber(uv + float2( br1.x,  br1.y) * 0.7);
+        acc += SceneColAber(uv + float2(-br1.x,  br1.y) * 0.7);
+        acc += SceneColAber(uv + float2( br1.x, -br1.y) * 0.7);
+        acc += SceneColAber(uv + float2(-br1.x, -br1.y) * 0.7);
+        wsum += 8.0;
+        // 远圈 1（只在大模糊时生效，权重随强度上升）
+        float farw = saturate((blur - 0.30) / 0.30);
+        if (farw > 0.001) {
+            float3 f = 0.0;
+            f += SceneColAber(uv + float2( br2.x, 0));
+            f += SceneColAber(uv + float2(-br2.x, 0));
+            f += SceneColAber(uv + float2(0,  br2.y));
+            f += SceneColAber(uv + float2(0, -br2.y));
+            f += SceneColAber(uv + float2( br2.x,  br2.y) * 0.7);
+            f += SceneColAber(uv + float2(-br2.x,  br2.y) * 0.7);
+            f += SceneColAber(uv + float2( br2.x, -br2.y) * 0.7);
+            f += SceneColAber(uv + float2(-br2.x, -br2.y) * 0.7);
+            acc += (f * 0.125) * farw * 8.0;
+            wsum += farw * 8.0;
+        }
+        col = acc / wsum;
+    }
+
+    // SRC: CameraFilterPack/Blur_Radial (blur_radial_1.asm, 16-tap, i*0.075*Intensity, *0.0625)
+    if (abs(rad16_int) > 0.0001) {
+        float2 rcen = float2(rad16_mx, 1.0 - rad16_my);
+        float2 rd = uv - rcen;
+        float3 rsum = col;
+        [unroll] for (int ri = 1; ri <= 15; ++ri) {
+            float2 ruv = saturate(rcen + rd * (1.0 + float(ri) * 0.075 * rad16_int));
+            rsum += SceneColAt(ruv);
+        }
+        col = rsum * 0.0625;
+    }
+
+    // CameraFilterPack_Blur_BlurHole (EXACT: CameraFilterPack_BlurHole_1.asm:31-84)
+    if (bh_on > 0.5) {
+        float2 bstep = float2(inv_w, inv_h) * bh_size;
+        float3 bacc = 0.0;
+        [unroll] for (int bi = -2; bi <= 2; ++bi) {
+            [unroll] for (int bj = -2; bj <= 2; ++bj) {
+                float2 buv = clamp(uv + float2(float(bi), float(bj)) * bstep, 0.0, 1.0);
+                bacc += SceneColAber(buv) * 0.04;
+            }
+        }
+        float2 bdiff = float2(bh_cx, 1.0 - bh_cy) - uv;
+        float bdist = length(bdiff);
+        float bt = saturate((bdist - bh_radius) / max(bh_spot * 0.15, 1e-6));
+        float bhole = 1.0 - bt * bt * (3.0 - 2.0 * bt);
+        float3 binner = lerp(col, bacc, bh_alpha_in);
+        col = lerp(binner, bacc, (1.0 - bhole) * bh_alpha);
+    }
+
+    // ---- 色差（两条互斥路径，都有反编译证据）----
+    // A) CameraFilterPack_TV_Chromatical2（SetFilterAdvanced，本谱正式段用的就是它）
+    //    chromatical2_p1.dxbc 关键指令：
+    //      r0.yz = uv*ST                  // q
+    //      zoom  = 1 + ZoomFade*(sin(0.1*_TimeX*ZoomSpeed)*0.1 - 0.1)
+    //      q     = uv + Fade*(uv-0.5)*(zoom-1)
+    //      d     = |q.x-0.5| * _Value     // _Value = filter_Aberration/100
+    //      x1 = q.x + 0.019*d ; x2 = q.x - 0.019*d
+    //      o.x = c.x + Fade*(tex(x1,q.y).x - c.x)
+    //      o.z = c.z + Fade*(tex(x2,q.y).z - c.z)
+    //    注意 0.019 这个系数是 shader 里的字面量，不是分辨率相关；Aberration=0.05 时
+    //    偏移上限只有 ~0.0005 UV（1920 宽约 1px），再被 Fade 放大色差量 —— 这才是原版
+    //    那种“细彩边”，而不是整块被染色。
+    if (chroma_on > 0.5 && chroma_a >= 0.0) {
+        float zoomf = 1.0 + chroma_zoom * (sin(0.1 * time_sec * chroma_speed) * 0.1 - 0.1);
+        float2 q = uv + chroma_fade * (uv - 0.5) * (zoomf - 1.0);
+        float d = abs(q.x - 0.5) * chroma_a;
+        float off = 0.019 * d;
+        float3 c0 = col;
+        float rr = SceneColAt(clamp(float2(q.x + off, q.y), 0.0, 1.0)).r;
+        float bb = SceneColAt(clamp(float2(q.x - off, q.y), 0.0, 1.0)).b;
+        col.r = c0.r + chroma_fade * (rr - c0.r);
+        col.b = c0.b + chroma_fade * (bb - c0.b);
+    }
+    // B) CameraFilterPackLegacy/Color_Chromatic_Aberration（SetFilter("Aberration")）
+    //    aberration_legacy_p1.dxbc：常量平移（已在 Blur 之前通过 SceneColAber 采样，避免 Blur 后覆写未模糊的 R/B）
+    // Glitch 的 RGB 分离是另一支滤镜（原版 TV_Glitch），暂无逐指令取证，沿用旧的径向近似
+    float gs = abs(glitch_shift) * 0.45;
+    if (gs > 0.0005) {
+        float2 dir = (uv - 0.5) * gs;
+        col.r = SceneColAt(uv + dir).r;
+        col.b = SceneColAt(uv - dir).b;
+    }
+
+    // （bloom 已移到滤镜链末尾，见 AddBloom 上方的顺序说明）
+
+    // 调试哨兵 0.31：blur/色差/glitch 之后、对比度之前
+    if (show_bloom > 0.305 && show_bloom < 0.315) return float4(saturate(col), 1.0);
+    // Contrast（EXACT：Color_Contrast ps_4_0：(col-0.5)*_Contrast + 0.5，
+    //   _Contrast = fIntensity + 1，见 ffxSetFilterPlus.cs 的 Filter.Contrast 分支）
+    if (contrast > 0.001) {
+        col = saturate((col - 0.5) * (1.0 + contrast) + 0.5);
+    }
+    // CameraFilterPack_Color_BrightContrastSaturation (EXACT: bcs_1.asm:27-36)
+    {
+        uint bp = asuint(bcs_pack);
+        if ((bp >> 30) != 0u) {
+            float br = float(bp & 0x3FFu) * 0.01;
+            float sa = float((bp >> 10) & 0x3FFu) * 0.01;
+            float co = float((bp >> 20) & 0x3FFu) * 0.01;
+            float3 bcol = col * br;
+            float lum = dot(bcol, float3(0.2125, 0.7154, 0.0721));
+            bcol = lum + sa * (bcol - lum);
+            col = saturate((bcol - 0.5) * co + 0.5);
+        }
+    }
+
+    // Hue Rotate (EXACT: hue_1.asm lines 28-43)
+    //   r0.x = _TimeX * _Speed → sincos → YIQ luminance-preserving hue rotation matrix
+    if (hue_rotate > 0.0001) {
+        float s, c;
+        sincos(hue_rotate, s, c);
+        float4 r2 = c * float4(0.701, -0.587, -0.114, -0.299) + float4(0.299, 0.587, 0.114, 0.299)
+                  + s * float4(0.168,  0.330, -0.497, -0.328);
+        float4 r3 = c * float4(0.413, -0.114, -0.300, -0.588) + float4(0.587, 0.114, 0.299, 0.587)
+                  + s * float4(0.035,  0.292,  1.250, -1.050);
+        float3 hr;
+        hr.x = dot(col, r2.xyz);
+        hr.y = col.x * r2.w + col.y * r3.x + col.z * r3.y;
+        hr.z = dot(col.xy, r3.zw) + col.z * (0.114 + c * 0.886 + s * (-0.203));
+        col = saturate(hr);
+    }
+
+    // Grayscale（EXACT：gray_1.asm → lum = dot(c, (0.222,0.707,0.071))；o = c + _Intensity*(lum-c)）
+    // ⚠ 顺序（6.146 定案）：**在 bloom 之前**，即原版是「先灰度、后把红色泛光以加色叠到屏幕上」。
+    //   证据：85.05 原版 PNG（encode=1，即正确 sRGB 口径）整帧 **115.6/56.9/58.5**：
+    //   灰度后底色被压成中性 lum≈57，再加上谱面指定的红色 Bloom(+58) ⇒ (115,57,57) 精确吻合。
+    //   （6.145 里"原版 84 是中性灰所以灰度在 bloom 之后"是拿 0.11 s 后的另一帧下的结论，
+    //     84 s 有真频闪，bloom 强度在 0↔777 之间跳，那一帧正好处于 bloom 关断相，见台账 6.146。）
+    if (grayscale > 0.0001) {
+        float lum = dot(col, float3(0.222, 0.707, 0.071));
+        col = saturate(col + (lum.xxx - col) * saturate(grayscale));
+    }
+
+    // Sepia
+    // SRC: ffxSetFilterPlus.cs Filter.Sepia → Color_Sepia.Intensity = fIntensity（**不钳位**），
+    //      着色器里就是 o = lerp(c, sepia(c), _Intensity)。
+    //   ⇒ Intensity 可以为负：负值是“朝 sepia 的反方向外推”，等价于轻微提高饱和度。
+    //   本谱 floor 9067 的 Sepia 事件 intensity = -6（t≈174 s 生效），旧代码 `if (sepia > 0.01)`
+    //   直接把它丢掉，整段少一层 6% 的饱和度外推。
+    if (sepia > 0.001 || sepia < -0.001) {
+        float3 sp = float3(
+            dot(col, float3(0.393, 0.769, 0.189)),
+            dot(col, float3(0.349, 0.686, 0.168)),
+            dot(col, float3(0.272, 0.534, 0.131))
+        );
+        col = saturate(lerp(col, sp, clamp(sepia, -1.0, 1.0)));
+    }
+
+    // Film Grain（EXACT：Film_Grain ps_4_0，见 filmGrain() 的逐指令注释）
+    // 关键：原版 Grain 是滤镜链里的一次独立 Blit，**落盘到 8bit 相机靶时就钳在 [0,1]**，
+    // 负半轴在这里被截掉 ⇒ 整幅被抬出一层正偏置底（实测原版 83.0 暗区 p50=19，我们 3.3）。
+    // 我们的链路是单 pass 最后才钳，负值会一路抵消 bloom，必须在 Grain 处就钳。
+    // 顺序：Grain 在 Posterize 之前（打散光滑渐变再量化，消除 80/90s 同心色阶环）。
+    if (grain > 0.001) {
+        col = saturate(col + filmGrain(uv));
+    }
+
+    // Posterize（EXACT：TV_Posterize ps_4_0 → div r1.x, 256, _Distortion;
+    //   mul col*r1.x; round_ni; div r1.x。round_ni 是 round()，不是 floor）
+    if (posterize > 0.01) {
+        float lv = 256.0 / max(posterize, 1.0);
+        col = round(col * lv) / lv;
+    }
+
+    // CameraFilterPack_TV_Old_Movie_2 (EXACT: CameraFilterPack_TV_Old_Movie_2_1.asm:30-227)
+    if (om2_on > 0.5 && om2_fade > 0.0001) {
+        float t = trunc(om2_time * om2_fps);
+        float2 jit = float2(
+            frac(sin(dot(float2(t, 1.0), float2(12.9898, 78.233))) * 43758.546875),
+            frac(sin(dot(float2(t + 23.0, 1.0), float2(12.9898, 78.233))) * 43758.546875)
+        );
+        float3 jcol = SceneColAt(clamp(uv + jit * 0.002, 0.0, 1.0));
+        float lum = dot(jcol, float3(0.2126, 0.7152, 0.0722));
+        float C = om2_contrast;
+        float B = om2_burn;
+        float3 sep = float3(
+            lum * (B + 0.7) * (B + 0.7) * C * C,
+            lum * (0.5 * B + 0.7) * (0.125 * B + 0.7) * C * C,
+            lum * 0.49 * C * C
+        );
+        float rnd = frac(sin(dot(float2(t + 8.0, 1.0), float2(12.9898, 78.233))) * 43758.546875);
+        float v = 16.0 * uv.x * uv.y * (1.0 - uv.x) * (1.0 - uv.y);
+        float vig = pow(max(v, 1e-6), 0.4) * (v * ((rnd + 0.5) * 0.3 + 0.7) + rnd * 0.4 + 1.0);
+        int n_lines = int(rnd * 8.0);
+        float sc_a = 0.5 - om2_scenecut;
+        for (int li = 0; li < 2; ++li) {
+            if (n_lines > li) {
+                float s_off = (li == 0) ? 7.0 : 24.0;
+                float s = frac(sin(dot(float2(t + s_off, 1.0), float2(12.9898, 78.233))) * 43758.546875);
+                float x = uv.x * s + (uv.y * s) * 0.01 + s - 0.5;
+                float l = pow(max(abs(x), 1e-6), 0.125);
+                if (s <= 0.2) l = 2.0 - l;
+                vig *= lerp(sc_a, 1.0, l);
+            }
+        }
+        int n_blot = int(max(frac(sin(dot(float2(t + 18.0, 1.0), float2(12.9898, 78.233))) * 43758.546875) * 8.0 - 2.0, 0.0));
+        for (int bi = 0; bi < 2; ++bi) {
+            if (n_blot > bi) {
+                float s1 = (bi == 0) ? frac(sin(dot(float2(t + 6.0, 1.0), float2(12.9898, 78.233))) * 43758.546875)
+                                     : frac(sin(dot(float2(t + 25.0, 1.0), float2(12.9898, 78.233))) * 43758.546875);
+                float s2 = (bi == 0) ? s1
+                                     : frac(sin(dot(float2(t + 26.0, 1.0), float2(12.9898, 78.233))) * 43758.546875);
+                float r  = (bi == 0) ? rnd * 0.01
+                                     : frac(sin(dot(float2(t + 27.0, 1.0), float2(12.9898, 78.233))) * 43758.546875) * 0.01;
+                float2 dd = float2(s1, s2) - uv;
+                float dx_safe = (abs(dd.x) < 1e-6) ? 1e-6 : dd.x;
+                float th = atan(dd.y / dx_safe);
+                float rr = r * r * (1.0 + 0.1 * sin(6.2831 * s1 * th));
+                float d2 = dot(dd, dd);
+                float b = (d2 < rr) ? 0.2 : pow(max(d2 - rr, 1e-6), 0.0625);
+                float k = (1.0 - rnd * 0.5) * 0.2 - om2_scenecut + 0.3;
+                vig *= lerp(k, 1.0, b);
+            }
+        }
+        col = lerp(col, sep * vig, om2_fade);
+    }
+
+    // Invert（§38：6.168 / 6.307 的 0.70 为 OrbitProbe 漏隐藏 UMM blocking UI 黑罩所致，恢复纯 1.0 - col）
+    if (invert > 0.01) {
+        col = lerp(col, 1.0 - col, saturate(invert));
+    }
+
+    // VHS scanlines
+    if (vhs > 0.01) {
+        float scan = sin(uv.y * 540.0 + time_sec * 12.0) * 0.12 * saturate(vhs);
+        col = saturate(col - scan);
+    }
+
+    // Vignette
+    if (vignette > 0.01) {
+        float d = length(i.uv - 0.5) * 1.414;
+        float v = smoothstep(0.35, 1.05, d) * saturate(vignette);
+        col *= (1.0 - v * 0.85);
+    }
+
+    // WideScreen 黑边**不在这里**画：原版黑边里没有任何 bloom 红光，说明它是最后裁的，
+    // 见 AddBloom 之后的 widescreen 段。
+
+    // 6.246：Glow 在**ARCADE 之前**。
+    //   证据：Mod orderdump 打出 Camera 上 101 个组件的顺序 =
+    //   … Chromatical2(61) → WideScreenH(64) → Glow_Glow_Color(66) → Glow_Glow(67) → … → TV_ARCADE(80)
+    //   即原版先 Glow 再 ARCADE，我方此前是 ARCADE→Glow（顺序反了）。
+    //   调试哨兵 0.36：所有颜色滤镜之后、glow/arcade 之前
+    if (show_bloom > 0.35 && show_bloom < 0.37) return float4(saturate(col), 1.0);
+    col += GlowAdd(uv);
+
+    // CameraFilterPack_TV_ARCADE 的色彩段（EXACT：arcade_1.asm 后半，逐指令）
+    //   第二路采样 = uv + (0.001, -0.014)，权重 (0.08,0.05,0.08)；再加 0.05 的白底偏置。
+    //   随后 c = saturate(0.6c + 0.4c²) → 乘边缘遮罩 pow(x*y*16*(1-x)*(1-y), 0.3)
+    //   → 乘扫描线/闪烁 pow(sin(3.5t + y*屏高*1.5)*0.35+0.35, 1.7)*0.7+0.4 * (1+0.01cos(110t))
+    //   → 乘 (2.66, 2.94, 2.66)（中心处接近 2.7 倍亮度）
+    //   最后 out = lerp(源, CRT, _Distortion)。
+    // 采样源：CRT 一行吃的是**当前已合成的画面**（col，含 Glow/Bloom 的加色）。
+    //   原版 84 s 整屏亮红雾就是这个加色层；若改从 gScene 取源，D=1 时会把 bloom 全丢掉
+    //   （实测均值 26.2，原版 45.0）。第二路只差 0.001/0.014 的 uv，用同点近似。
+    // 6.176/6.178：两段模式的第一段在这里收尾（bloom 与 m·sc 都留给第二段）
+    if (arcade_on > 0.5 && copy_mode < 5.5) {
+        // 6.243：arcade 全程在 **sRGB(显示)空间** 里算，不进线性空间。
+        //   证据：原版关 ARCADE 后 86.63 行 y=540 边缘是 0，开了才 5.6；
+        //   而 +0.05 若当线性值再编码回 sRGB 会被抬成 ~0.20（×4.9），
+        //   我方 `arcblk`（NOIMG+NOBG+NOBLOOM 纯黑场景）实测 x=120 → 30.6，
+        //   原版同处 5.6 —— 差 5.5×，正好是 0.05 在两种空间里的换算差。
+        float3 c = (col + 0.05) + col * float3(0.08, 0.05, 0.08);
+        c = saturate(c * 0.6 + 0.4 * c * c);
+        // 6.199：m/sc 必须用**桶形变形 + 重映射后**的坐标（arcade_1.asm 见台账 6.197/6.199）：
+        //   duv=(uv-0.5)*2.2 → 两次桶形 → wuv*0.5+0.5 → wuv*0.92+0.04 → 按 Fade 与原 uv 插值
+        float2 duv = (uv - 0.5) * 2.2;
+        float wx = duv.x * (1.0 + duv.y * 0.2 * (duv.y * 0.2));
+        float wy = duv.y * (1.0 + wx * 0.25 * (wx * 0.25));
+        float2 wuv = float2(wx, wy) * 0.5 + 0.5;
+        wuv = wuv * 0.92 + 0.04;
+        float2 auv = saturate(uv + (wuv - uv) * saturate(arcade_d));
+        
+        float m = ArcMaskRect(auv, float2(inv_w, inv_h));
+        float sc = cos(arcade_time * 3.5) * 0.35 + 0.35;
+        sc = pow(max(sc, 1e-4), 1.7) * 0.7 + 0.4;
+        sc *= 1.0 + 0.01 * sin(arcade_time * 110.0);   // 6.263：asm 是 sincos 的 sin 分量，原来写成 cos 错了
+        c *= m * sc * float3(2.66, 2.94, 2.66);
+        col = lerp(col, c, saturate(arcade_d));
+    }
+
+    // Glow 已在 ARCADE 之前加过（见上方 6.246）
+    }  // end：6.176 第一段（滤镜→Glow→Arcade）到此为止，bloom/黑边留给第二段
+    // 6.176：两段模式的第一段在这里收尾 —— 只做 Arcade 的「CRT 非线性 + 增益」，
+    //   边缘遮罩 m 与扫描线 sc 留给第二段（bloom 之后乘），bloom 本身也留给第二段。
+    if (copy_mode > 5.5 && copy_mode < 6.5) {
+        if (arcade_on > 0.5) {
+            // 6.243：同上，sRGB 空间（不再 SrgbToLin3/LinToSrgb3）
+            float3 c = (col + 0.05) + col * float3(0.08, 0.05, 0.08);
+            c = saturate(c * 0.6 + 0.4 * c * c);
+            // 6.188：m·sc 从第二段搬到这里 —— 原版 `out = lerp(src, CRT·m·sc·gain, D)` 里
+            //   掩码乘的是**线性空间**的 CRT 分支；先编码到 sRGB 再乘 0.55 会多暗一档。
+            // 6.199：同上，m/sc 用桶形变形 + 重映射后的坐标
+            float2 duv = (uv - 0.5) * 2.2;
+            float wx = duv.x * (1.0 + duv.y * 0.2 * (duv.y * 0.2));
+            float wy = duv.y * (1.0 + wx * 0.25 * (wx * 0.25));
+            float2 wuv = float2(wx, wy) * 0.5 + 0.5;
+            wuv = wuv * 0.92 + 0.04;
+            float2 auv = saturate(uv + (wuv - uv) * saturate(arcade_d));
+            
+            float m = ArcMaskRect(auv, float2(inv_w, inv_h));
+            float sc = cos(arcade_time * 3.5) * 0.35 + 0.35;
+            sc = pow(max(sc, 1e-4), 1.7) * 0.7 + 0.4;
+            sc *= 1.0 + 0.01 * sin(arcade_time * 110.0);   // 6.263：asm 是 sincos 的 sin 分量，原来写成 cos 错了
+            // 6.251：m·sc 的归属反转 —— 原版 VideoBloom 的 **源** 是「c0×gain、不含 m·sc」，
+            //   加回时再整体乘 m·sc。证据（86.746/86.810 同一段，两帧开关 bloom 对比）：
+            //     关 bloom：y=150 内部 (11,13,11) → G/R=1.18（正是 2.94/2.66=1.105 的 arcade 本体）
+            //     开 bloom：y=150 内部 (7,21,7) → G/R=3.0 ⇒ bloom 贡献 +1.8·R
+            //   若源里含 m·sc（我方旧法，G=1.105R×0.625）加回 1.11 倍最多 0.785R，差 2.3×；
+            //   若源是 c0×gain（1.105R/0.625=1.77R）再乘 m·sc 加回 = 1.26R，叠加 gate 实测≈1.8R ✓。
+            //   x=120 处开/关 bloom 都是 (4,4,4) ⇒ bloom 被 m 硬切 ⇒ 加回必须在 m·sc **之前**。
+            if (arcade_d > 0.5) {
+                c *= m * float3(2.66, 2.94, 2.66);   // 6.251：只留 m 与增益，sc 挪到第二段单独乘
+            } else {
+                c *= m * sc * float3(2.66, 2.94, 2.66);
+            }
+            col = lerp(col, c, saturate(arcade_d));
+        }
+        return float4(saturate(col), 1.0);
+    }
+
+    // Bloom（VideoBloom 组件在滤镜链之后，见 AddBloom 注释）
+    // 6.178：两段模式的第一段（copy_mode 6）在这里就返回，bloom 由第二段在 Arcade 之前加
+    if (copy_mode < 6.5) col = AddBloom(col, uv, float2(inv_w, inv_h));
+
+    // CameraFilterPack_TV_PlanetMars（EXACT：planetmars_ps.asm + il_all.txt:23518-23630）
+    {
+        uint mp = asuint(mars_pack);
+        float mars_fade = float(mp >> 16) * 0.001;
+        if (mars_fade > 0.0005 && (copy_mode > 6.5 || copy_mode < 0.5)) {
+            float d = max(float(mp & 0xFFFFu) * 0.001, 1e-4);
+            float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+            float l2 = lum * lum;
+            float r1x = 1.0 - lum * 0.115897 + l2 * 2.583297;
+            float3 r2 = float3(0.860118, 1.0, 0.317399)
+                      + lum * float3(0.616473, 3.369681, 0.169123)
+                      + l2  * float3(2.058259, 11.330322, 0.672771);
+            float2 r1zw = (lum * d) * float2(2.4, 1.6);
+            r1zw = r1zw * r1zw;
+            r1zw = r1zw * r1zw;
+            float w = r2.z / r1x;
+            float x = r2.x / r2.y;
+            float denom = (x + x) - w * 8.0 + 4.0;
+            float nx = (x * 3.0) / denom;
+            float nw = (w + w) / denom;
+            float ny = 1.0 - nx - nw;
+            float inv_nw = 1.0 / nw;
+            float3 mars;
+            mars.x = (r1zw.x * (nx * inv_nw)) / d;
+            mars.y = r1zw.y / d;
+            mars.z = (r1zw.y * (ny * inv_nw)) * d;
+            col = saturate(lerp(col, mars, mars_fade));
+        }
+    }
+
+    // CameraFilterPack_Gradients_Therma (EXACT: therma_1.asm)
+    if (gtherma_on > 0.5 && gtherma_fade > 0.0005 && (copy_mode > 6.5 || copy_mode < 0.5)) {
+        float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
+        luma = gtherma_switch * (1.0 - 2.0 * luma) + luma;
+        float rx = saturate(luma * 2.857143);
+        float r = rx * rx * (3.0 - 2.0 * rx) + luma * 0.5;
+        float gy = saturate((luma - 0.5) * 2.0);
+        float g = gy * gy * (3.0 - 2.0 * gy);
+        float b = max(1.0 - luma * 1.7, luma * 7.0 - 6.0);
+        float sc = (luma > 0.0 ? pow(luma, 1.5) : 0.0) * 0.8 + 0.2;
+        float3 grad = saturate(float3(r, g, b) * sc);
+        col = lerp(col, grad, gtherma_fade);
+    }
+
+    // CameraFilterPack_Gradients_NeonGradient (EXACT: neon_1.asm)
+    if (gneon_on > 0.5 && gneon_fade > 0.0005 && (copy_mode > 6.5 || copy_mode < 0.5)) {
+        float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
+        luma = gneon_switch * (1.0 - 2.0 * luma) + luma;
+        float r = saturate(luma * 1.3 + 0.1);
+        float gt = abs(0.43 - luma) * 1.7;
+        float g = saturate(gt * gt);
+        float b = saturate(luma * -1.7 + 1.7);
+        col = lerp(col, float3(r, g, b), gneon_fade);
+    }
+
+
+    // WideScreen 黑边（EXACT：CameraFilterPack/TV_WideScreenHorizontal/Vertical，temp\ws_h.asm、temp\wsv.asm）
+    //   PS 反汇编逐条：
+    //     d  = |0.5 - uv.y|                              （水平版；垂直版用 uv.x）
+    //     t  = saturate((cb0[2].y - d) / cb0[2].z)       （注意是「除以」cb0[2].z）
+    //     s  = t*t*(3-2t)                                （smoothstep）
+    //     out = c * s                                    （边缘 d>X 时 s=0 ⇒ 纯黑）
+    //   ⇒ cb0[2].y = 压暗阈值 X，cb0[2].z = 过渡宽度 Y（= filter_Smooth）。
+    //   Size → X 的定标用两点实测（台账 6.80/6.81）：
+    //     Size=61（floor 9067 事件）→ 原版 75 px；Size 缺省 → 120 px(=1/9)
+    //     bar_uv = 0.1778 * (1 - Size/100)，即 X = 0.5 - bar_uv，缺省 Size 等效 37.5
+    //   位置在 bloom 之后：原版黑边是纯黑，同一帧画面里却有红噪雾 ⇒ 黑边最后裁。
+    // 6.82 实测修正：Smooth<=0 时谱面的 Size 不生效，黑边取组件缺省 120 px（等效 Size 37.5）
+    //   （206.4–206.8 / 198–199 / 209.3 / 211 / 213 s 原版恒 120 px，判据=每行 98 分位 > 12）
+    if (fmod(ws_flags, 2.0) > 0.5) {
+        float sm_h = floor(ws_h / 1000.0);
+        float size_h = ws_h - sm_h * 1000.0 - 1.0;
+        float Xh = (size_h > 0.0) ? (size_h * 0.01) : 0.55;
+        float Yh = (sm_h > 0.0) ? (sm_h * 0.01) : 0.0004;
+        float dh = 1.41421356 * abs(i.uv.y - 0.5);
+        float t = saturate((Xh - dh) / max(Yh, 1e-4));
+        col *= t * t * (3.0 - 2.0 * t);
+    }
+    if (fmod(ws_flags, 4.0) > 1.5) {
+        float sm_v = floor(ws_v / 1000.0);
+        float size_v = ws_v - sm_v * 1000.0 - 1.0;
+        float Xv = (size_v > 0.0) ? (size_v * 0.01) : 0.55;
+        float Yv = (sm_v > 0.0) ? (sm_v * 0.01) : 0.0004;
+        float dv = 1.41421356 * abs(i.uv.x - 0.5);
+        float tv = saturate((Xv - dv) / max(Yv, 1e-4));
+        col *= tv * tv * (3.0 - 2.0 * tv);
+    }
+
+    // 调试哨兵 0.44：bloom/glow/黑边之后、TV 噪声之前
+    if (show_bloom > 0.43 && show_bloom < 0.45) return float4(saturate(col), 1.0);
+
+    // CameraFilterPack_Noise_TV_3（EXACT：temp\ov\sh\noise_tv3_p1.asm + il_all.txt L18755）
+    //   PS 反汇编（noise_tv3_p1.asm，与 noise_tv2_p1.dxbc **字节完全相同**）：
+    //     uv2   = uv + _TimeX * (10, 0.5)
+    //     main  = tex(_MainTex, uv2)
+    //     uv3   = uv2 + main.r * _Value3 * 0.03125
+    //     noise = tex(Texture2, uv3)
+    //     out   = noise + _Value * (noise - main) + _Value2 * main
+    //           = lerp(noise, main, 1 + _Value) + _Value2 * noise
+    //   IL（il_all.txt，Noise_TV_3.OnRenderImage）：_Value=Fade、_Value2=Fade_Additive、
+    //   _Value3=Fade_Distortion，三者都是百分比直接 SetFloat（/100 后使用）。
+    //   ⇒ **Fade=0 是「没有效果」**（lerp 权重 1），Fade=-100 才是满屏雪花；
+    //     旧实现把权重写成 Fade/100，于是谱面里大量 Fade=0 的短事件被画成纯雪花。
+    //   Pass state 是 srcBlend=One / destBlend=Zero（直接覆盖），输出即最终画面。
+    //   Unity 的 uv 原点在左下，我们的 uv 原点在左上，所以时间滚动和 x 偏移之外的 y 方向取负。
+    if (tvn_on > 0.5) {
+        // uv 溢出要循环（电视卷动），不能用 CLAMP：原版画面在 _TimeX 推进时仍然完整、只被撕裂
+        float2 uv2 = float2(i.uv.x + tvn_time * 10.0, i.uv.y - tvn_time * 0.5);
+        // 6.210：**必须取合成后的画面**（前景 over 背景层），不能只采样 gScene。
+        // 原版 Noise_TV_3 是最后一段 Blit，输入是已经合成好的整屏；分层（HOM 背景累积）后
+        // 只取 gScene 会把背景层整块丢掉 —— 实测 86.563 连"背景清成纯蓝"都不影响输出，
+        // 说明这一句就是背景层消失的真正原因（不是黑罩、不是黑罩混合方式）。
+        // 6.255：noise 的 main 必须取**链上当前结果**。原版 Noise_TV_3 与 VideoBloom 同为相机组件，
+        //   `_MainTex` 就是上一步的输出（含 bloom 加回）；旧实现固定取 `SceneColAt(uv2)`，
+        //   等于把刚加回的 bloom 整块丢掉 —— 86.708 实测：AddBloom 内部算出的增量是 16/255，
+        //   最终画面只多出 4.8/255（0.29×，正好等于 noise 的 (w+additive) 混合权重）。
+        float4 mcol = float4(((copy_mode > 6.5) ? col.rgb : SceneColAt(uv2)), 1.0);
+        float2 uvn = float2(uv2.x + mcol.r * tvn_dist * 0.03125, uv2.y);
+        float4 nz = gNoise.Sample(gNoiseSamp, uvn);
+        // shader 原文就是 lerp(noise, main, _Value)：_Value(=Fade)=100 → 原画面，
+        // _Value2(=Fade_Additive) 再把主画面加回来。**不要改成 (1+Fade)**：
+        // 谱面 floor 2 有一条 `Fade=100, Additive=0` 的开启事件（我们 t=52.125），
+        // 原版 52.1 那一帧是亮的（均值 133.4），只有 w=Fade=1 → 恒等才能对上；
+        // 用 (1+Fade) 会变成 2*main-noise，实测整帧压到 2.1（纯黑），明显错误。
+        // Fade 可负：floor 6718 的 Noise_TV_2 用 -100 → w=-1 → lerp(noise,main,-1)=2*noise-main（高反差雪花）
+        float w = clamp(tvn_fade, -1.0, 1.0);
+        if (show_bloom > 0.15 && show_bloom < 0.17) return float4(nz.rgb, 1.0);      // 0.16 只看 noise
+        if (show_bloom > 0.18 && show_bloom < 0.20) return float4(mcol.rgb, 1.0);    // 0.19 只看 main
+        col = float4(lerp(nz.rgb, mcol.rgb, w) + tvn_add * mcol.rgb, 1.0);
+    }
+
+    // 6.179：HallOfMirrors 下整屏 Flash 平面**不能**画进 camRT——它会把累积画面按 (1-a) 擦掉，
+    //   实测我方等效 keep≈0.43（正好等于 Flash alpha），原版 keep≈0.96。原版里 Flash 是在累积之后叠加的。
+    //   所以这里在最终合成（copy_mode 7 = 两段模式、0 = 单段模式）之后补这一层。
+    if (copy_mode > 6.5 || copy_mode < 0.5) {
+        uint fp = asuint(flash_pack);
+        float fa = float(fp & 255u) / 255.0;
+        if (fa > 0.0001) {
+            float3 fc = float3(float((fp >> 8) & 255u), float((fp >> 16) & 255u), float((fp >> 24) & 255u)) / 255.0;
+            col.rgb = lerp(col.rgb, fc, fa);
+        }
+        // 6.307 全局 0.70 显示压暗（camRT -> Quad 合成上屏）：只作用在最终上屏 pass
+        col.rgb *= display_dim;
+    }
+
+    return float4(saturate(col), 1.0);
+}
+)HLSL"

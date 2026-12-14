@@ -1,0 +1,79 @@
+R"HLSL(
+cbuffer SpriteInstCB : register(b0) {
+    float2 cam_pos;
+    float cam_cos;
+    float cam_sin;
+    float2 view_scale;
+    float premul;
+};
+
+struct SpriteInst {
+    float2 pos;
+    float2 half_v;
+    float cos_v;
+    float sin_v;
+    float4 tint;
+    float2 tile_uv;
+    float rel_to;
+    float pad;
+};
+
+StructuredBuffer<SpriteInst> gInst : register(t1);
+Texture2D gTex : register(t0);
+SamplerState gSamp : register(s0);   // sprite 管线本来就是 wrap（装饰 tile 是真平铺）
+
+struct SpriteVSOut {
+    float4 pos : SV_POSITION;
+    float2 uv  : TEXCOORD0;
+    float4 col : COLOR0;
+};
+
+SpriteVSOut SpriteVS(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    SpriteInst d = gInst[iid];
+    float2 corners[4] = {
+        float2(-1.0, -1.0),
+        float2( 1.0, -1.0),
+        float2(-1.0,  1.0),
+        float2( 1.0,  1.0)
+    };
+    float2 c = corners[vid];
+    float2 local = c * d.half_v;
+    float2 rot_local = float2(local.x * d.cos_v - local.y * d.sin_v,
+                              local.x * d.sin_v + local.y * d.cos_v);
+    float2 p = d.pos + rot_local;
+    float2 cam_space;
+    if (d.rel_to > 0.5) {
+        cam_space = p;
+    } else {
+        float2 w = p - cam_pos;
+        cam_space = float2(w.x * cam_cos + w.y * cam_sin,
+                           -w.x * cam_sin + w.y * cam_cos);
+    }
+    SpriteVSOut o;
+    o.pos = float4(cam_space * view_scale, 0.0, 1.0);
+    o.uv = (c * float2(0.5, -0.5) + 0.5) * d.tile_uv;
+    o.col = d.tint;
+    return o;
+}
+
+float4 SpritePS(SpriteVSOut i) : SV_TARGET {
+#if USE_HW_MIP
+    float4 c = gTex.Sample(gSamp, i.uv);
+#else
+    float2 span = abs(ddx(i.uv)) + abs(ddy(i.uv));
+    float4 c;
+    if (max(span.x, span.y) > 0.25) {
+        float2 o = span * 0.25;
+        c = (gTex.Sample(gSamp, i.uv + float2( o.x,  o.y))
+           + gTex.Sample(gSamp, i.uv + float2(-o.x,  o.y))
+           + gTex.Sample(gSamp, i.uv + float2( o.x, -o.y))
+           + gTex.Sample(gSamp, i.uv + float2(-o.x, -o.y))) * 0.25;
+    } else {
+        c = gTex.Sample(gSamp, i.uv);
+    }
+#endif
+    c *= i.col;
+    if (premul > 0.5) c.rgb *= c.a;
+    return c;
+}
+)HLSL"

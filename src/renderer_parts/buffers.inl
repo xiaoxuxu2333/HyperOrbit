@@ -1,0 +1,392 @@
+// renderer_parts/buffers.inl — 弹字/实例上传 buffer、identity 槽、色表、紧凑砖表、砖缓存、容量、resize（来源 renderer.cpp 原 2970-3361 行）
+bool D3D12Renderer::create_popup_upload_buffer() {
+    if (const char* s = EngineConfig::get().raw("HYPERORBIT_POPUPS")) {
+        long v = std::strtol(s, nullptr, 10);
+        if (v > 0) popup_cap_ = static_cast<size_t>(v);
+    }
+    if (popup_cap_ < 1024) popup_cap_ = 1024;
+    if (popup_cap_ > POPUP_MAX_HARD) popup_cap_ = POPUP_MAX_HARD;
+    const UINT64 total_bytes = static_cast<UINT64>(FRAME_COUNT) * popup_cap_ * sizeof(InstanceData);
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = total_bytes;
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.Format = DXGI_FORMAT_UNKNOWN;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+    if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+            __uuidof(ID3D12Resource), reinterpret_cast<void**>(&popup_upload_)))) {
+        return false;
+    }
+
+    D3D12_RANGE read_range{0, 0};
+    return SUCCEEDED(popup_upload_->Map(0, &read_range, reinterpret_cast<void**>(&popup_mapped_)));
+}
+
+bool D3D12Renderer::create_instance_upload_buffer() {
+    const UINT64 total_bytes = static_cast<UINT64>(FRAME_COUNT) * inst_cap_ * sizeof(InstanceData);
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = total_bytes;
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+    if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+            __uuidof(ID3D12Resource), reinterpret_cast<void**>(&inst_upload_)))) {
+        return false;
+    }
+
+    D3D12_RANGE read_range{0, 0};
+    return SUCCEEDED(inst_upload_->Map(0, &read_range, reinterpret_cast<void**>(&inst_mapped_)));
+}
+
+// 恒等槽位表：iid → iid。所有走旧上传堆（inst_upload_）的绘制都用它，
+// 保证 "实例号 = 槽位号"，和加间接层之前完全等价。
+bool D3D12Renderer::ensure_identity_slots(size_t cap) {
+    if (ident_slots_ && ident_slots_cap_ >= cap) return true;
+    if (ident_slots_) {
+        ident_slots_->Unmap(0, nullptr);
+        ident_slots_->Release();
+        ident_slots_ = nullptr;
+        ident_slots_mapped_ = nullptr;
+    }
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = static_cast<UINT64>(cap) * sizeof(uint32_t);
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+            __uuidof(ID3D12Resource), reinterpret_cast<void**>(&ident_slots_)))) {
+        return false;
+    }
+    D3D12_RANGE rr{0, 0};
+    if (FAILED(ident_slots_->Map(0, &rr, reinterpret_cast<void**>(&ident_slots_mapped_)))) return false;
+    for (size_t i = 0; i < cap; ++i) ident_slots_mapped_[i] = static_cast<uint32_t>(i);
+    ident_slots_cap_ = cap;
+    return true;
+}
+
+// 色波颜色表：每帧只有 pulseLength 个颜色（EX4096 = 50），CPU 算好直接映射进上传堆。
+bool D3D12Renderer::ensure_color_lut(size_t entries) {
+    const size_t need = entries * 2;   // [0,P) 主色 + [P,2P) 暗部色
+    if (col_lut_up_ && col_lut_cap_ >= need) return true;
+    if (col_lut_up_) {
+        col_lut_up_->Unmap(0, nullptr);
+        col_lut_up_->Release();
+        col_lut_up_ = nullptr;
+        col_lut_mapped_ = nullptr;
+        col_lut_cap_ = 0;
+    }
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = static_cast<UINT64>(FRAME_COUNT) * need * 4 * sizeof(float);
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+            __uuidof(ID3D12Resource), reinterpret_cast<void**>(&col_lut_up_)))) {
+        return false;
+    }
+    D3D12_RANGE rr{0, 0};
+    if (FAILED(col_lut_up_->Map(0, &rr, reinterpret_cast<void**>(&col_lut_mapped_)))) return false;
+    col_lut_cap_ = need;
+    return true;
+}
+
+// 紧凑剔除数组：槽位表那一步只判断"这块砖画不画"，不需要 Tile 的其它字段。
+// Tile 是 72 字节，逐砖读等于一行 cache line 就为一块砖；紧凑数组是 16B(x,y) + 1B 标志，
+// 视口里 36 万砖时内存流量从 26MB 掉到 6MB，而且是纯顺序流读。
+// x/y 保持 double 原值，判定 (`|x-cam_x| > cull_hx`) 与旧路径逐位一致。
+bool D3D12Renderer::ensure_compact_tiles(const Chart& chart) {
+    const size_t n = chart.tiles.size();
+    if (tc_compact_ptr_ == static_cast<const void*>(chart.tiles.data()) && tc_compact_n_ == n &&
+        tc_cx_.size() == n) {
+        return true;
+    }
+    tc_compact_ptr_ = nullptr;
+    tc_compact_n_ = 0;
+    tc_cx_.clear(); tc_cy_.clear(); tc_flags_.clear();
+    if (n == 0) return false;
+    const double t0 = prof_now_ms();
+    try {
+        tc_cx_.resize(n);
+        tc_cy_.resize(n);
+        tc_flags_.resize(n);
+    } catch (...) {
+        tc_cx_.clear(); tc_cy_.clear(); tc_flags_.clear();
+        std::fprintf(stderr, "[TileCache] 紧凑剔除数组内存不足，退回逐砖读 Tile\n");
+        return false;
+    }
+    const Tile* src = chart.tiles.data();
+    double* cx = tc_cx_.data();
+    double* cy = tc_cy_.data();
+    uint8_t* fl = tc_flags_.data();
+    run_parallel(6, [&](unsigned t) {
+        g_par_worker = true;
+        const size_t chunk = (n + 5) / 6;
+        size_t lo = static_cast<size_t>(t) * chunk;
+        size_t hi = std::min(n, lo + chunk);
+        for (size_t i = lo; i < hi; ++i) {
+            const Tile& s = src[i];
+            cx[i] = s.x;
+            cy[i] = s.y;
+            uint8_t f = 0;
+            if (s.is_midspin) f |= 1u;
+            if (s.scale > 0.001f && s.opacity > 0.001f) f |= 2u;
+            fl[i] = f;
+        }
+    });
+    tc_compact_ptr_ = static_cast<const void*>(chart.tiles.data());
+    tc_compact_n_ = n;
+    if (!g_par_worker || true) {
+        std::fprintf(stderr, "[TileCache] 紧凑剔除数组就绪：%zu 块，%.0f MB（%.1f ms）\n", n,
+                     static_cast<double>(n * (2 * sizeof(double) + 1)) / (1024.0 * 1024.0),
+                     prof_now_ms() - t0);
+    }
+    return true;
+}
+
+// 常驻砖实例缓存：4.29GB（6700 万砖 × 64B）直接落在显存里，砖下标就是槽位。
+// 分配失败（显存不够 / 别的程序占着）就老老实实退回"每帧推一遍"的老路径。
+bool D3D12Renderer::ensure_tile_cache(size_t n_tiles) {
+    if (tile_cache_ready_ && tile_cache_n_ >= n_tiles) return true;
+    release_tile_cache();
+    if (n_tiles == 0) return false;
+
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = static_cast<UINT64>(n_tiles) * sizeof(InstanceData);
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    const double mb = static_cast<double>(rd.Width) / (1024.0 * 1024.0);
+    HRESULT hr = device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+        __uuidof(ID3D12Resource), reinterpret_cast<void**>(&tile_cache_vram_));
+    if (FAILED(hr)) {
+        std::fprintf(stderr, "[TileCache] 显存分配失败（%.0f MB, hr=0x%08lX），退回每帧上传\n",
+                     mb, static_cast<unsigned long>(hr));
+        return false;
+    }
+    tile_cache_n_ = n_tiles;
+
+    // 每帧槽位表：FRAME_COUNT 份切片，宽度按实例硬上限的一半起步够用，用时再扩
+    {
+        D3D12_HEAP_PROPERTIES hu{};
+        hu.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC sd = rd;
+        sd.Width = static_cast<UINT64>(FRAME_COUNT) * MAX_INSTANCES_HARD * sizeof(uint32_t);
+        if (FAILED(device_->CreateCommittedResource(&hu, D3D12_HEAP_FLAG_NONE, &sd,
+                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                __uuidof(ID3D12Resource), reinterpret_cast<void**>(&tile_slots_up_)))) {
+            release_tile_cache();
+            return false;
+        }
+        D3D12_RANGE rr{0, 0};
+        if (FAILED(tile_slots_up_->Map(0, &rr, reinterpret_cast<void**>(&tile_slots_mapped_)))) {
+            release_tile_cache();
+            return false;
+        }
+        tile_slots_cap_ = MAX_INSTANCES_HARD;
+    }
+
+    // 新砖块暂存（每帧一份切片，一次最多 256 个 4096 砖的大块）
+    // 必须按 FRAME_COUNT 切片：单块暂存区被 CPU 下一帧覆盖时，上一帧的 CopyBufferRegion
+    // 可能还没被 GPU 执行，拷过去的就是被覆盖后的字节（实测偶发几行砖错色）。
+    // 视口越大、砖越密，一屏要首次上传的块就越多（EX4096 极限视角 572 块），
+    // 一帧补不完就分几帧补，补齐之前继续走旧路径（宁可慢几帧，不许画错）。
+    {
+        // 每帧上传量已被 HYPERORBIT_TC_UPBLK（默认 24 块）限死，暂存区跟着降到 96 块/帧，
+        // 3 帧共 ~72MB（原来是 640 块/帧、481MB）。小一点的内存占用对帧率抖动也更友好。
+        blk_stage_cap_ = 288;
+        D3D12_HEAP_PROPERTIES hu{};
+        hu.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC sd = rd;
+        // 每片多留一整块，给"进度高亮"那两条 64 字节的重写当暂存
+        sd.Width = static_cast<UINT64>(FRAME_COUNT) * (blk_stage_cap_ + 1) * 4096u * sizeof(InstanceData);
+        if (FAILED(device_->CreateCommittedResource(&hu, D3D12_HEAP_FLAG_NONE, &sd,
+                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                __uuidof(ID3D12Resource), reinterpret_cast<void**>(&blk_stage_)))) {
+            release_tile_cache();
+            return false;
+        }
+        D3D12_RANGE rr{0, 0};
+        if (FAILED(blk_stage_->Map(0, &rr, reinterpret_cast<void**>(&blk_stage_mapped_)))) {
+            release_tile_cache();
+            return false;
+        }
+    }
+
+    // 索引缓冲：一条四顶点三角带，恒为 {0,1,2,3}，实例差别全在槽位表里
+    if (!ensure_quad_ib()) {
+        release_tile_cache();
+        return false;
+    }
+
+    tile_cache_ready_ = true;
+    std::fprintf(stderr, "[TileCache] 常驻砖实例缓存就绪：%zu 块，%.0f MB 显存\n", n_tiles, mb);
+    return true;
+}
+
+// 四顶点三角带的索引缓冲（{0,1,2,3}）：所有走主管线的实例绘制都改成索引绘制，
+// 实例本体由槽位表间接寻址，这样同一批实例可以被任意顺序的绘制序列复用。
+bool D3D12Renderer::ensure_quad_ib() {
+    if (quad_ib_) return true;
+    D3D12_HEAP_PROPERTIES hu{};
+    hu.Type = D3D12_HEAP_TYPE_UPLOAD;
+    D3D12_RESOURCE_DESC sd{};
+    sd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    sd.Width = 4 * sizeof(uint16_t);
+    sd.Height = 1;
+    sd.DepthOrArraySize = 1;
+    sd.MipLevels = 1;
+    sd.SampleDesc.Count = 1;
+    sd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(device_->CreateCommittedResource(&hu, D3D12_HEAP_FLAG_NONE, &sd,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+            __uuidof(ID3D12Resource), reinterpret_cast<void**>(&quad_ib_)))) {
+        return false;
+    }
+    void* p = nullptr;
+    D3D12_RANGE rr{0, 0};
+    if (FAILED(quad_ib_->Map(0, &rr, &p)) || !p) {
+        quad_ib_->Release();
+        quad_ib_ = nullptr;
+        return false;
+    }
+    static const uint16_t idx4[4] = {0, 1, 2, 3};
+    std::memcpy(p, idx4, sizeof(idx4));
+    return true;
+}
+
+void D3D12Renderer::release_tile_cache() {
+    tile_cache_ready_ = false;
+    tile_cache_n_ = 0;
+    if (tile_cache_vram_) { tile_cache_vram_->Release(); tile_cache_vram_ = nullptr; }
+    if (tile_slots_up_) {
+        tile_slots_up_->Unmap(0, nullptr);
+        tile_slots_up_->Release();
+        tile_slots_up_ = nullptr;
+        tile_slots_mapped_ = nullptr;
+    }
+    tile_slots_cap_ = 0;
+    if (blk_stage_) {
+        blk_stage_->Unmap(0, nullptr);
+        blk_stage_->Release();
+        blk_stage_ = nullptr;
+        blk_stage_mapped_ = nullptr;
+    }
+    blk_stage_cap_ = 0;
+    // quad_ib_ 是通用管线资源（不属于砖缓存），由 shutdown 负责释放
+    blk_up_.clear();
+    blk_up_chart_ = 0;
+    boost_slot_prev_ = -1;
+}
+
+// 视口里的砖比当前容量多时，按需翻倍扩容实例缓冲（只增不减，最多到硬上限）
+bool D3D12Renderer::ensure_inst_capacity(size_t need) {    if (need <= inst_cap_) return true;
+    // 一次扩到“够用”为止（按 4096 对齐），不再翻倍到两倍多，省内存也少一次重建
+    size_t cap = (need + 4095u) & ~static_cast<size_t>(4095u);
+    if (cap > MAX_INSTANCES_HARD) cap = MAX_INSTANCES_HARD;
+    if (cap <= inst_cap_) return false;
+    wait_for_gpu();
+    if (inst_upload_) {
+        inst_upload_->Unmap(0, nullptr);
+        inst_upload_->Release();
+        inst_upload_ = nullptr;
+        inst_mapped_ = nullptr;
+    }
+    inst_cap_ = cap;
+    if (!create_instance_upload_buffer()) {
+        inst_cap_ = 0;
+        return false;
+    }
+    instances_.reserve(inst_cap_ + 4096);
+    // 恒等槽位表要跟着实例容量一起长（容量不够会被 GPU 读越界）
+    if (!ident_slots_ || ident_slots_cap_ < inst_cap_) ensure_identity_slots(inst_cap_);
+    std::fprintf(stderr, "[Instances] 实例缓冲扩容到 %zu（%.0f MB/帧）\n",
+                 inst_cap_, static_cast<double>(inst_cap_ * sizeof(InstanceData)) / (1024.0 * 1024.0));
+    return true;
+}
+
+bool D3D12Renderer::ensure_popup_capacity(size_t need) {
+    if (need <= popup_cap_) return true;
+    size_t cap = (need + 4095u) & ~static_cast<size_t>(4095u);
+    if (cap > POPUP_MAX_HARD) cap = POPUP_MAX_HARD;
+    if (cap <= popup_cap_) return false;
+    wait_for_gpu();
+    if (popup_upload_) {
+        popup_upload_->Unmap(0, nullptr);
+        popup_upload_->Release();
+        popup_upload_ = nullptr;
+        popup_mapped_ = nullptr;
+    }
+    popup_cap_ = cap;
+    if (!create_popup_upload_buffer()) {
+        popup_cap_ = 0;
+        return false;
+    }
+    popup_instances_.reserve(popup_cap_ + 4096);
+    std::fprintf(stderr, "[Popups] 弹字实例缓冲扩容到 %zu（%.0f MB/帧）\n",
+                 popup_cap_, static_cast<double>(popup_cap_ * sizeof(InstanceData)) / (1024.0 * 1024.0));
+    return true;
+}
+
+void D3D12Renderer::wait_for_gpu() {
+    if (!queue_ || !fence_ || !fence_event_) return;
+    const uint64_t fv = next_fence_++;
+    queue_->Signal(fence_, fv);
+    if (fence_->GetCompletedValue() < fv) {
+        fence_->SetEventOnCompletion(fv, fence_event_);
+        WaitForSingleObject(fence_event_, INFINITE);
+    }
+}
+
+void D3D12Renderer::resize(int width, int height) {
+    if (!swapchain_ || width <= 0 || height <= 0) return;
+    wait_for_gpu();
+    for (UINT i = 0; i < FRAME_COUNT; ++i) {
+        if (backbuffers_[i]) { backbuffers_[i]->Release(); backbuffers_[i] = nullptr; }
+        fence_values_[i] = 0;
+    }
+    if (scene_rt_) { scene_rt_->Release(); scene_rt_ = nullptr; }
+    if (grab_rt_) { grab_rt_->Release(); grab_rt_ = nullptr; }
+    if (mask_rt_) { mask_rt_->Release(); mask_rt_ = nullptr; }
+    if (feedback_rt_) { feedback_rt_->Release(); feedback_rt_ = nullptr; feedback_valid_ = false; }
+    if (readback_buf_) { readback_buf_->Release(); readback_buf_ = nullptr; readback_size_ = 0; }
+    width_ = width;
+    height_ = height;
+    UINT flags = allow_tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+    swapchain_->ResizeBuffers(FRAME_COUNT, width_, height_, DXGI_FORMAT_R8G8B8A8_UNORM, flags);
+    create_rtvs();
+    create_scene_rt();
+}
