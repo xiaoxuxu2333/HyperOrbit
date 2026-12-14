@@ -2028,6 +2028,9 @@ struct SpriteVSOut {
 };
 
 float4 SampleSprite(float2 uv) {
+#if USE_HW_MIP
+    return gTex.Sample(gSamp, uv);
+#else
     float2 span = abs(ddx(uv)) + abs(ddy(uv));
     if (max(span.x, span.y) > 0.25) {
         float2 o = span * 0.25;
@@ -2037,6 +2040,7 @@ float4 SampleSprite(float2 uv) {
               + gTex.Sample(gSamp, uv + float2(-o.x, -o.y))) * 0.25;
     }
     return gTex.Sample(gSamp, uv);
+#endif
 }
 
 SpriteVSOut SpriteVS(uint vid : SV_VertexID) {
@@ -2127,14 +2131,13 @@ float4 SpriteBlendPS(SpriteVSOut i) : SV_TARGET {
 )HLSL";
 
 // ---------------- 精灵实例化（批量）----------------
-// 每组常量只含“整组相同”的量：相机、tileUV、rel_to、premul；逐精灵的量走实例缓冲。
+// 每组常量只含“整组相同”的量：相机、premul；逐精灵的量（含 tileUV/rel_to）走实例缓冲。
 // PS 逐字复制 SPRITE_SHADER_SRC 的 4-tap 盒式平均，保证缩小采样逐像素一致。
 struct SpriteInstCB {
     float cam_x, cam_y;
     float cam_cos, cam_sin;
     float scale_x, scale_y;
-    float tile_x, tile_y;
-    float rel_to, premul;
+    float premul;
 };
 
 const char* SPRITE_INST_SHADER_SRC = R"HLSL(
@@ -2143,8 +2146,6 @@ cbuffer SpriteInstCB : register(b0) {
     float cam_cos;
     float cam_sin;
     float2 view_scale;
-    float2 tile_uv;
-    float rel_to;
     float premul;
 };
 
@@ -2154,14 +2155,14 @@ struct SpriteInst {
     float cos_v;
     float sin_v;
     float4 tint;
+    float2 tile_uv;
+    float rel_to;
+    float pad;
 };
 
 StructuredBuffer<SpriteInst> gInst : register(t1);
 Texture2D gTex : register(t0);
-Texture2D gGrab : register(t1);
-Texture2D<float> gMask : register(t2);
 SamplerState gSamp : register(s0);   // sprite 管线本来就是 wrap（装饰 tile 是真平铺）
-SamplerState gSampPoint : register(s1);   // 点采样 + wrap（tutorial_tile 48×48 二值贴图）
 
 struct SpriteVSOut {
     float4 pos : SV_POSITION;
@@ -2183,7 +2184,7 @@ SpriteVSOut SpriteVS(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
                               local.x * d.sin_v + local.y * d.cos_v);
     float2 p = d.pos + rot_local;
     float2 cam_space;
-    if (rel_to > 0.5) {
+    if (d.rel_to > 0.5) {
         cam_space = p;
     } else {
         float2 w = p - cam_pos;
@@ -2192,12 +2193,15 @@ SpriteVSOut SpriteVS(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     }
     SpriteVSOut o;
     o.pos = float4(cam_space * view_scale, 0.0, 1.0);
-    o.uv = (c * float2(0.5, -0.5) + 0.5) * tile_uv;
+    o.uv = (c * float2(0.5, -0.5) + 0.5) * d.tile_uv;
     o.col = d.tint;
     return o;
 }
 
 float4 SpritePS(SpriteVSOut i) : SV_TARGET {
+#if USE_HW_MIP
+    float4 c = gTex.Sample(gSamp, i.uv);
+#else
     float2 span = abs(ddx(i.uv)) + abs(ddy(i.uv));
     float4 c;
     if (max(span.x, span.y) > 0.25) {
@@ -2209,6 +2213,7 @@ float4 SpritePS(SpriteVSOut i) : SV_TARGET {
     } else {
         c = gTex.Sample(gSamp, i.uv);
     }
+#endif
     c *= i.col;
     if (premul > 0.5) c.rgb *= c.a;
     return c;
@@ -2217,7 +2222,51 @@ float4 SpritePS(SpriteVSOut i) : SV_TARGET {
 
 } // namespace
 
-// ---------------- 常驻工作线程池 ----------------
+static bool is_deco_mip_on() {
+    static const bool on = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_DECOMIP");
+        return !s || *s != '0';
+    }();
+    return on;
+}
+
+static size_t build_rgba_mips(const uint8_t* base_rgba, UINT gpu_w, UINT gpu_h,
+                              std::vector<std::vector<uint8_t>>& out_mips) {
+    out_mips.clear();
+    if (!base_rgba || gpu_w == 0 || gpu_h == 0) return 0;
+    UINT mip_count = 1;
+    UINT s = std::max(gpu_w, gpu_h);
+    while (s > 1) { s >>= 1; ++mip_count; }
+    out_mips.reserve(mip_count - 1);
+    size_t total_mip_bytes = 0;
+    UINT mw = gpu_w, mh = gpu_h;
+    const uint8_t* cf = base_rgba;
+    while (mw > 1 || mh > 1) {
+        const UINT nw = std::max<UINT>(1, mw / 2), nh = std::max<UINT>(1, mh / 2);
+        std::vector<uint8_t> nxt(static_cast<size_t>(nw) * nh * 4);
+        for (UINT y = 0; y < nh; ++y) {
+            const UINT y0 = std::min(mh - 1, y * 2), y1 = std::min(mh - 1, y * 2 + 1);
+            for (UINT x = 0; x < nw; ++x) {
+                const UINT x0 = std::min(mw - 1, x * 2), x1 = std::min(mw - 1, x * 2 + 1);
+                for (int c = 0; c < 4; ++c) {
+                    const uint32_t v = static_cast<uint32_t>(cf[(static_cast<size_t>(y0) * mw + x0) * 4 + c])
+                        + cf[(static_cast<size_t>(y0) * mw + x1) * 4 + c]
+                        + cf[(static_cast<size_t>(y1) * mw + x0) * 4 + c]
+                        + cf[(static_cast<size_t>(y1) * mw + x1) * 4 + c];
+                    nxt[(static_cast<size_t>(y) * nw + x) * 4 + c] = static_cast<uint8_t>((v + 2) >> 2);
+                }
+            }
+        }
+        total_mip_bytes += nxt.size();
+        out_mips.push_back(std::move(nxt));
+        cf = out_mips.back().data();
+        mw = nw; mh = nh;
+    }
+    return total_mip_bytes;
+}
+
+// -----------------------------------------------------------------------------
+// 常驻工作线程池
 // 之前每帧 create/join N 条 std::thread：Windows 上单条创建 10~30µs，六条就是 0.1~0.2ms 的
 // 纯系统调用，还会带进几毫秒的调度毛刺（p95/p99）。这里改成常驻线程 + 自旋等待，
 // 一次派遣只有几微秒。空闲时先自旋约 3ms 再 Sleep(1)，不吃 CPU。
@@ -3088,7 +3137,9 @@ bool D3D12Renderer::create_sprite_pipeline() {
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_STATIC_SAMPLER_DESC samp[2]{};
-    samp[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    const bool use_mip = is_deco_mip_on();
+    samp[0].Filter = use_mip ? D3D12_FILTER_ANISOTROPIC : D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    samp[0].MaxAnisotropy = use_mip ? 4 : 1;
     samp[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samp[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samp[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -3099,7 +3150,13 @@ bool D3D12Renderer::create_sprite_pipeline() {
 
     samp[1] = samp[0];
     samp[1].Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+    samp[1].MaxAnisotropy = 1;
     samp[1].ShaderRegister = 1;
+
+    const D3D_SHADER_MACRO spr_macros[] = {
+        { "USE_HW_MIP", use_mip ? "1" : "0" },
+        { nullptr, nullptr }
+    };
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
     rsd.NumParameters = 2;
@@ -3121,11 +3178,11 @@ bool D3D12Renderer::create_sprite_pipeline() {
 
     ID3DBlob* vs_blob = nullptr;
     ID3DBlob* ps_blob = nullptr;
-    if (FAILED(D3DCompile(SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), nullptr, nullptr, nullptr, "SpriteVS", "vs_5_1", 0, 0, &vs_blob, &err_blob))) {
+    if (FAILED(D3DCompile(SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), nullptr, spr_macros, nullptr, "SpriteVS", "vs_5_1", 0, 0, &vs_blob, &err_blob))) {
         if (err_blob) { std::fprintf(stderr, "SpriteVS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }
         return false;
     }
-    if (FAILED(D3DCompile(SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), nullptr, nullptr, nullptr, "SpritePS", "ps_5_1", 0, 0, &ps_blob, &err_blob))) {
+    if (FAILED(D3DCompile(SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), nullptr, spr_macros, nullptr, "SpritePS", "ps_5_1", 0, 0, &ps_blob, &err_blob))) {
         if (err_blob) { std::fprintf(stderr, "SpritePS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }
         vs_blob->Release();
         return false;
@@ -3246,7 +3303,7 @@ bool D3D12Renderer::create_sprite_pipeline() {
         }
         ID3DBlob* bps_blob = nullptr;
         if (SUCCEEDED(hr)) {
-            if (FAILED(D3DCompile(SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), nullptr, nullptr, nullptr, "SpriteBlendPS", "ps_5_1", 0, 0, &bps_blob, &berr_blob))) {
+            if (FAILED(D3DCompile(SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), nullptr, spr_macros, nullptr, "SpriteBlendPS", "ps_5_1", 0, 0, &bps_blob, &berr_blob))) {
                 if (berr_blob) { std::fprintf(stderr, "SpriteBlendPS error: %s\n", static_cast<const char*>(berr_blob->GetBufferPointer())); berr_blob->Release(); }
                 hr = E_FAIL;
             }
@@ -3277,7 +3334,7 @@ bool D3D12Renderer::create_sprite_pipeline() {
 
         ID3DBlob* mps_blob = nullptr;
         if (SUCCEEDED(hr)) {
-            if (FAILED(D3DCompile(SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), nullptr, nullptr, nullptr, "SpriteMaskWritePS", "ps_5_1", 0, 0, &mps_blob, &berr_blob))) {
+            if (FAILED(D3DCompile(SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), nullptr, spr_macros, nullptr, "SpriteMaskWritePS", "ps_5_1", 0, 0, &mps_blob, &berr_blob))) {
                 if (berr_blob) { std::fprintf(stderr, "SpriteMaskWritePS error: %s\n", static_cast<const char*>(berr_blob->GetBufferPointer())); berr_blob->Release(); }
                 hr = E_FAIL;
             }
@@ -3449,7 +3506,9 @@ bool D3D12Renderer::create_sprite_inst_pipeline() {
     params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
 
     D3D12_STATIC_SAMPLER_DESC samp{};
-    samp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    const bool use_mip = is_deco_mip_on();
+    samp.Filter = use_mip ? D3D12_FILTER_ANISOTROPIC : D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    samp.MaxAnisotropy = use_mip ? 4 : 1;
     samp.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samp.AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -3457,6 +3516,11 @@ bool D3D12Renderer::create_sprite_inst_pipeline() {
     samp.MaxLOD = D3D12_FLOAT32_MAX;
     samp.ShaderRegister = 0;
     samp.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    const D3D_SHADER_MACRO spr_macros[] = {
+        { "USE_HW_MIP", use_mip ? "1" : "0" },
+        { nullptr, nullptr }
+    };
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
     rsd.NumParameters = 3;
@@ -3478,11 +3542,11 @@ bool D3D12Renderer::create_sprite_inst_pipeline() {
 
     ID3DBlob* vs_blob = nullptr;
     ID3DBlob* ps_blob = nullptr;
-    if (FAILED(D3DCompile(SPRITE_INST_SHADER_SRC, std::strlen(SPRITE_INST_SHADER_SRC), nullptr, nullptr, nullptr, "SpriteVS", "vs_5_1", 0, 0, &vs_blob, &err_blob))) {
+    if (FAILED(D3DCompile(SPRITE_INST_SHADER_SRC, std::strlen(SPRITE_INST_SHADER_SRC), nullptr, spr_macros, nullptr, "SpriteVS", "vs_5_1", 0, 0, &vs_blob, &err_blob))) {
         if (err_blob) { std::fprintf(stderr, "SpriteInstVS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }
         return false;
     }
-    if (FAILED(D3DCompile(SPRITE_INST_SHADER_SRC, std::strlen(SPRITE_INST_SHADER_SRC), nullptr, nullptr, nullptr, "SpritePS", "ps_5_1", 0, 0, &ps_blob, &err_blob))) {
+    if (FAILED(D3DCompile(SPRITE_INST_SHADER_SRC, std::strlen(SPRITE_INST_SHADER_SRC), nullptr, spr_macros, nullptr, "SpritePS", "ps_5_1", 0, 0, &ps_blob, &err_blob))) {
         if (err_blob) { std::fprintf(stderr, "SpriteInstPS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }
         vs_blob->Release();
         return false;
@@ -3514,6 +3578,24 @@ bool D3D12Renderer::create_sprite_inst_pipeline() {
         pso_desc.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_ONE;
         pso_desc.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
         hr = device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&sprite_i_pso_add_));
+    }
+    if (SUCCEEDED(hr)) {
+        pso_desc.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
+        pso_desc.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_COLOR;
+        pso_desc.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
+        hr = device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&sprite_i_pso_screen_));
+    }
+    if (SUCCEEDED(hr)) {
+        pso_desc.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_DEST_COLOR;
+        pso_desc.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+        pso_desc.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
+        hr = device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&sprite_i_pso_mul_));
+    }
+    if (SUCCEEDED(hr)) {
+        pso_desc.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_INV_DEST_COLOR;
+        pso_desc.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_COLOR;
+        pso_desc.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
+        hr = device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&sprite_i_pso_diff_));
     }
     vs_blob->Release();
     ps_blob->Release();
@@ -3658,37 +3740,12 @@ bool D3D12Renderer::load_png_to_gpu(const std::wstring& wpath, UINT srv_slot, UI
     // 台账 6.289：砖面贴图（2048² 裂纹）在 163 px 的砖上要缩到 1/125，需要 mip 链。
     // 原版 Unity Texture2D 默认开 mipmap + 三线性，所以它的大理石纹是"大块柔和"；
     // 我们只有 1 级 mip 时只能靠 PS 里 4 点盒式近似，缩到 1/125 等于没滤，出细密噪点。
-    UINT mip_count = 1;
-    if (gen_mips) {
-        UINT s = std::max(gpu_w, gpu_h);
-        while (s > 1) { s >>= 1; ++mip_count; }
-    }
     std::vector<std::vector<uint8_t>> mips;   // mips[k] = 第 k+1 级
-    if (gen_mips) {
-        mips.reserve(mip_count - 1);
-        UINT mw = gpu_w, mh = gpu_h;
-        const std::vector<uint8_t>* cf = &pixels;
-        while (mw > 1 || mh > 1) {
-            const UINT nw = std::max<UINT>(1, mw / 2), nh = std::max<UINT>(1, mh / 2);
-            std::vector<uint8_t> nxt(static_cast<size_t>(nw) * nh * 4);
-            for (UINT y = 0; y < nh; ++y) {
-                const UINT y0 = std::min(mh - 1, y * 2), y1 = std::min(mh - 1, y * 2 + 1);
-                for (UINT x = 0; x < nw; ++x) {
-                    const UINT x0 = std::min(mw - 1, x * 2), x1 = std::min(mw - 1, x * 2 + 1);
-                    for (int c = 0; c < 4; ++c) {
-                        const uint32_t v = static_cast<uint32_t>((*cf)[(static_cast<size_t>(y0) * mw + x0) * 4 + c])
-                            + (*cf)[(static_cast<size_t>(y0) * mw + x1) * 4 + c]
-                            + (*cf)[(static_cast<size_t>(y1) * mw + x0) * 4 + c]
-                            + (*cf)[(static_cast<size_t>(y1) * mw + x1) * 4 + c];
-                        nxt[(static_cast<size_t>(y) * nw + x) * 4 + c] = static_cast<uint8_t>((v + 2) >> 2);
-                    }
-                }
-            }
-            mips.push_back(std::move(nxt));
-            cf = &mips.back();
-            mw = nw; mh = nh;
-        }
+    const bool do_mips = gen_mips && (std::max(gpu_w, gpu_h) >= 32);
+    if (do_mips) {
+        build_rgba_mips(pixels.data(), gpu_w, gpu_h, mips);
     }
+    const UINT mip_count = static_cast<UINT>(1 + mips.size());
 
     D3D12_RESOURCE_DESC td{};
     td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -3793,13 +3850,15 @@ bool D3D12Renderer::load_png_to_gpu(const std::wstring& wpath, UINT srv_slot, UI
 }
 
 bool D3D12Renderer::upload_rgba_texture(const uint8_t* rgba, UINT w, UINT h, UINT srv_slot,
-                                        UINT frame_idx, GpuTexture& gt) {
+                                        UINT frame_idx, GpuTexture& gt,
+                                        const std::vector<std::vector<uint8_t>>* mips) {
+    const UINT mip_count = (mips && !mips->empty()) ? static_cast<UINT>(1 + mips->size()) : 1u;
     D3D12_RESOURCE_DESC td{};
     td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     td.Width = w;
     td.Height = h;
     td.DepthOrArraySize = 1;
-    td.MipLevels = 1;
+    td.MipLevels = static_cast<UINT16>(mip_count);
     td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     td.SampleDesc.Count = 1;
 
@@ -3810,11 +3869,11 @@ bool D3D12Renderer::upload_rgba_texture(const uint8_t* rgba, UINT w, UINT h, UIN
         return false;
     }
 
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
-    UINT num_rows = 0, gpu_h = 0;
-    UINT64 row_bytes = 0, total_bytes = 0;
-    device_->GetCopyableFootprints(&td, 0, 1, 0, &fp, &num_rows, &row_bytes, &total_bytes);
-    gpu_h = num_rows;
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> fps(mip_count);
+    std::vector<UINT> nrows(mip_count);
+    std::vector<UINT64> rbytes(mip_count);
+    UINT64 total_bytes = 0;
+    device_->GetCopyableFootprints(&td, 0, mip_count, 0, fps.data(), nrows.data(), rbytes.data(), &total_bytes);
 
     D3D12_HEAP_PROPERTIES hp_up{};
     hp_up.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -3837,24 +3896,29 @@ bool D3D12Renderer::upload_rgba_texture(const uint8_t* rgba, UINT w, UINT h, UIN
     uint8_t* mapped = nullptr;
     D3D12_RANGE rr{0, 0};
     if (SUCCEEDED(up_buf->Map(0, &rr, reinterpret_cast<void**>(&mapped)))) {
-        const size_t src_pitch = static_cast<size_t>(w) * 4;
-        for (UINT y = 0; y < gpu_h; ++y) {
-            uint8_t* dst = mapped + fp.Offset + static_cast<size_t>(y) * fp.Footprint.RowPitch;
-            if (y < h) std::memcpy(dst, rgba + static_cast<size_t>(y) * src_pitch, src_pitch);
-            else std::memset(dst, 0, src_pitch);
+        for (UINT m = 0; m < mip_count; ++m) {
+            const uint8_t* srcpix = (m == 0) ? rgba : (*mips)[m - 1].data();
+            const UINT mw = fps[m].Footprint.Width, mh = fps[m].Footprint.Height;
+            const size_t src_pitch = static_cast<size_t>(mw) * 4;
+            for (UINT y = 0; y < mh; ++y) {
+                uint8_t* dst = mapped + fps[m].Offset + static_cast<size_t>(y) * fps[m].Footprint.RowPitch;
+                std::memcpy(dst, srcpix + static_cast<size_t>(y) * src_pitch, src_pitch);
+            }
         }
         up_buf->Unmap(0, nullptr);
     }
 
-    D3D12_TEXTURE_COPY_LOCATION dst_loc{};
-    dst_loc.pResource = gt.res;
-    dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    dst_loc.SubresourceIndex = 0;
-    D3D12_TEXTURE_COPY_LOCATION src_loc{};
-    src_loc.pResource = up_buf;
-    src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    src_loc.PlacedFootprint = fp;
-    cmd_->CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, nullptr);
+    for (UINT m = 0; m < mip_count; ++m) {
+        D3D12_TEXTURE_COPY_LOCATION dst_loc{};
+        dst_loc.pResource = gt.res;
+        dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dst_loc.SubresourceIndex = m;
+        D3D12_TEXTURE_COPY_LOCATION src_loc{};
+        src_loc.pResource = up_buf;
+        src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        src_loc.PlacedFootprint = fps[m];
+        cmd_->CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, nullptr);
+    }
 
     D3D12_RESOURCE_BARRIER b{};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -3876,7 +3940,7 @@ bool D3D12Renderer::upload_rgba_texture(const uint8_t* rgba, UINT w, UINT h, UIN
     srvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     srvd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     srvd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    srvd.Texture2D.MipLevels = 1;
+    srvd.Texture2D.MipLevels = mip_count;
     device_->CreateShaderResourceView(gt.res, &srvd, cpu_h);
     return true;
 }
@@ -4173,12 +4237,20 @@ void D3D12Renderer::deco_pre_worker() {
 
         UINT orig_w = 0, orig_h = 0, gpu_w = 0, gpu_h = 0;
         std::vector<uint8_t> pixels;
+        std::vector<std::vector<uint8_t>> mips;
+        size_t total_bytes = 0;
         bool ok = false;
         int wlen = MultiByteToWideChar(CP_UTF8, 0, full_utf8.c_str(), -1, nullptr, 0);
         if (wlen > 0) {
             std::wstring wpath(static_cast<size_t>(wlen - 1), L'\0');
             MultiByteToWideChar(CP_UTF8, 0, full_utf8.c_str(), -1, wpath.data(), wlen);
             ok = decode_png_wic(fac, wpath, tex_cap, orig_w, orig_h, gpu_w, gpu_h, pixels);
+            if (ok) {
+                total_bytes = pixels.size();
+                if (is_deco_mip_on() && std::max(gpu_w, gpu_h) >= 32) {
+                    total_bytes += build_rgba_mips(pixels.data(), gpu_w, gpu_h, mips);
+                }
+            }
         }
 
         {
@@ -4190,8 +4262,10 @@ void D3D12Renderer::deco_pre_worker() {
                 item.gpu_w = gpu_w;
                 item.gpu_h = gpu_h;
                 item.rgba = std::move(pixels);
+                item.mips = std::move(mips);
+                item.total_bytes = total_bytes;
                 item.state = DecoDecodeState::Ready;
-                deco_pre_.ready_bytes += item.rgba.size();
+                deco_pre_.ready_bytes += total_bytes;
                 deco_pre_.ready_count += 1;
                 deco_pre_.ready_order.push_back(id);
             } else if (!deco_pre_.stop) {
@@ -4257,12 +4331,13 @@ void D3D12Renderer::reset_chart_textures(const Chart& chart) {
 }
 
 bool D3D12Renderer::upload_decoded_deco(int32_t image_id, UINT frame_idx, UINT orig_w, UINT orig_h,
-                                        UINT gpu_w, UINT gpu_h, const uint8_t* rgba, GpuTexture& gt) {
+                                        UINT gpu_w, UINT gpu_h, const uint8_t* rgba,
+                                        const std::vector<std::vector<uint8_t>>* mips, GpuTexture& gt) {
     (void)image_id;
     if (next_srv_slot_ >= 2 + BS_COUNT + MAX_DECO_TEXTURES) return false;
     const double t0 = g_prof.on ? prof_now_ms() : 0.0;
     const double tu0 = prof_now_ms();
-    if (!upload_rgba_texture(rgba, gpu_w, gpu_h, next_srv_slot_, frame_idx, gt)) {
+    if (!upload_rgba_texture(rgba, gpu_w, gpu_h, next_srv_slot_, frame_idx, gt, mips)) {
         return false;
     }
     gt.orig_w = orig_w;
@@ -4289,6 +4364,7 @@ void D3D12Renderer::pump_deco_uploads(const Chart& chart, UINT frame_idx, double
         int32_t id = -1;
         UINT orig_w = 0, orig_h = 0, gpu_w = 0, gpu_h = 0;
         std::vector<uint8_t> rgba;
+        std::vector<std::vector<uint8_t>> mips;
         {
             std::lock_guard<std::mutex> lk(deco_pre_.mu);
             while (deco_pre_.ready_head < deco_pre_.ready_order.size()) {
@@ -4303,7 +4379,9 @@ void D3D12Renderer::pump_deco_uploads(const Chart& chart, UINT frame_idx, double
                     gpu_w = item.gpu_w;
                     gpu_h = item.gpu_h;
                     rgba = std::move(item.rgba);
-                    deco_pre_.ready_bytes -= rgba.size();
+                    mips = std::move(item.mips);
+                    deco_pre_.ready_bytes -= item.total_bytes;
+                    item.total_bytes = 0;
                     deco_pre_.ready_count -= 1;
                     item.state = DecoDecodeState::Uploaded;
                     break;
@@ -4312,7 +4390,8 @@ void D3D12Renderer::pump_deco_uploads(const Chart& chart, UINT frame_idx, double
         }
         if (id < 0) break;
         deco_pre_.cv_work.notify_all();
-        upload_decoded_deco(id, frame_idx, orig_w, orig_h, gpu_w, gpu_h, rgba.data(), deco_textures_[id]);
+        upload_decoded_deco(id, frame_idx, orig_w, orig_h, gpu_w, gpu_h, rgba.data(),
+                            mips.empty() ? nullptr : &mips, deco_textures_[id]);
     }
 }
 
@@ -4340,13 +4419,16 @@ int D3D12Renderer::ensure_deco_texture(const Chart& chart, int32_t image_id, UIN
             if (!sync_mode && frame_deco_up_ms_ >= 4.0) return -1;
             UINT orig_w = item.orig_w, orig_h = item.orig_h, gpu_w = item.gpu_w, gpu_h = item.gpu_h;
             std::vector<uint8_t> rgba = std::move(item.rgba);
-            deco_pre_.ready_bytes -= rgba.size();
+            std::vector<std::vector<uint8_t>> mips = std::move(item.mips);
+            deco_pre_.ready_bytes -= item.total_bytes;
+            item.total_bytes = 0;
             deco_pre_.ready_count -= 1;
             item.state = DecoDecodeState::Uploaded;
             lk.unlock();
             deco_pre_.cv_work.notify_all();
             budget--;
-            return upload_decoded_deco(image_id, frame_idx, orig_w, orig_h, gpu_w, gpu_h, rgba.data(), gt) ? image_id : -1;
+            return upload_decoded_deco(image_id, frame_idx, orig_w, orig_h, gpu_w, gpu_h, rgba.data(),
+                                       mips.empty() ? nullptr : &mips, gt) ? image_id : -1;
         }
         if (item.state == DecoDecodeState::Failed) {
             gt.tried = true;
@@ -4376,7 +4458,7 @@ int D3D12Renderer::ensure_deco_texture(const Chart& chart, int32_t image_id, UIN
     std::wstring wpath(static_cast<size_t>(wlen - 1), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, full_utf8.c_str(), -1, wpath.data(), wlen);
 
-    const bool ok_load = load_png_to_gpu(wpath, next_srv_slot_, frame_idx, gt);
+    const bool ok_load = load_png_to_gpu(wpath, next_srv_slot_, frame_idx, gt, is_deco_mip_on());
     {
         std::lock_guard<std::mutex> lk2(deco_pre_.mu);
         if (static_cast<size_t>(image_id) < deco_pre_.items.size()) {
@@ -8615,12 +8697,136 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
                           static_cast<unsigned long long>(judge_count_[3]),
                           static_cast<unsigned long long>(judge_count_[4]));
             std::snprintf(l4, sizeof(l4), "Time | %s~%s", t_cur, t_tot);
-            if (hud.fps_limit > 0.0) {
-                std::snprintf(l5, sizeof(l5), "FPS | %.0f (%.2f ms)  cap %.0f",
-                              hud.fps, hud.frame_ms, hud.fps_limit);
-            } else {
-                std::snprintf(l5, sizeof(l5), "FPS | %.0f (%.2f ms)", hud.fps, hud.frame_ms);
+
+            auto pack_cached_text = [](std::vector<InstanceData>& dst, float x, float y, const char* s,
+                                       float cw, float ch, float sx, float r, float g, float b, float a) {
+                dst.clear();
+                if (!s || !*s) return;
+                const size_t len = std::strlen(s);
+                const bool snap_px = (cw < 12.0f);
+                const float qcw = snap_px ? std::max(2.0f, std::floor(cw + 0.5f)) : cw;
+                const float pitch = snap_px ? std::max(qcw + 1.0f, std::floor(sx + 0.5f)) : sx;
+                const float start_x = snap_px ? std::floor(x + 0.5f) : x;
+                const float cy = y + ch * 0.5f;
+                float sh_off = std::clamp(qcw * 0.2f, 0.5f, 1.6f);
+                if (snap_px) sh_off = std::floor(sh_off + 0.5f);
+                dst.reserve(len * 2);
+                for (size_t ci = 0; ci < len; ++ci) {
+                    if (s[ci] == ' ') continue;
+                    uint32_t b0 = 0, b1 = 0;
+                    hud_font::pack_glyph(s[ci], b0, b1);
+                    const float gx = start_x + static_cast<float>(ci) * pitch + qcw * 0.5f;
+
+                    InstanceData sh{};
+                    sh.x = gx + sh_off;
+                    sh.y = cy + sh_off;
+                    sh.half_w = qcw * 0.5f;
+                    sh.half_h = ch * 0.5f;
+                    sh.shape_type = 5.0f;
+                    sh.r = 0.0f; sh.g = 0.0f; sh.b = 0.0f; sh.a = 0.85f * a;
+                    std::memcpy(&sh.br, &b0, sizeof(uint32_t));
+                    std::memcpy(&sh.bg, &b1, sizeof(uint32_t));
+                    dst.push_back(sh);
+
+                    InstanceData g_inst{};
+                    g_inst.x = gx;
+                    g_inst.y = cy;
+                    g_inst.half_w = qcw * 0.5f;
+                    g_inst.half_h = ch * 0.5f;
+                    g_inst.shape_type = 5.0f;
+                    g_inst.r = r; g_inst.g = g; g_inst.b = b; g_inst.a = a;
+                    std::memcpy(&g_inst.br, &b0, sizeof(uint32_t));
+                    std::memcpy(&g_inst.bg, &b1, sizeof(uint32_t));
+                    dst.push_back(g_inst);
+                }
+            };
+
+            const double fps_val = (std::isfinite(hud.fps) && hud.fps >= 0.0) ? hud.fps : 0.0;
+            const double avg_val = (std::isfinite(hud.fps_avg) && hud.fps_avg >= 0.0) ? hud.fps_avg : 0.0;
+            const double low_val = (std::isfinite(hud.fps_1p_low) && hud.fps_1p_low >= 0.0) ? hud.fps_1p_low : 0.0;
+            const double ms_val = (std::isfinite(hud.frame_ms) && hud.frame_ms >= 0.0) ? hud.frame_ms : 0.0;
+            const double cap_val = (std::isfinite(hud.fps_limit) && hud.fps_limit > 0.0) ? hud.fps_limit : 0.0;
+
+            const int fps_key[6] = {
+                static_cast<int>(std::lround(fps_val)),
+                static_cast<int>(std::lround(avg_val)),
+                static_cast<int>(std::lround(low_val)),
+                static_cast<int>(std::lround(ms_val * 100.0)),
+                static_cast<int>(std::lround(cap_val)),
+                static_cast<int>(width_)
+            };
+            bool fps_dirty = false;
+            for (int ki = 0; ki < 6; ++ki) {
+                if (fps_key[ki] != hud_fps_key_[ki]) {
+                    fps_dirty = true;
+                    hud_fps_key_[ki] = fps_key[ki];
+                }
             }
+            if (fps_dirty) {
+                if (fps_key[1] > 0 && fps_key[2] > 0) {
+                    if (fps_key[4] > 0) {
+                        std::snprintf(l5, sizeof(l5), "FPS | %d  Avg %d  1%%L %d (%.2f ms)  cap %d",
+                                      fps_key[0], fps_key[1], fps_key[2], fps_key[3] * 0.01, fps_key[4]);
+                    } else {
+                        std::snprintf(l5, sizeof(l5), "FPS | %d  Avg %d  1%%L %d (%.2f ms)",
+                                      fps_key[0], fps_key[1], fps_key[2], fps_key[3] * 0.01);
+                    }
+                } else {
+                    if (fps_key[4] > 0) {
+                        std::snprintf(l5, sizeof(l5), "FPS | %d (%.2f ms)  cap %d",
+                                      fps_key[0], fps_key[3] * 0.01, fps_key[4]);
+                    } else {
+                        std::snprintf(l5, sizeof(l5), "FPS | %d (%.2f ms)",
+                                      fps_key[0], fps_key[3] * 0.01);
+                    }
+                }
+                const float fcw = (W >= 1280.0f) ? 9.0f : 8.0f;
+                const float fch = (W >= 1280.0f) ? 13.0f : 11.0f;
+                const float fsx = (W >= 1280.0f) ? 11.0f : 9.5f;
+                pack_cached_text(hud_fps_insts_, 18.0f, 118.0f, l5, fcw, fch, fsx, 0.45f, 1.00f, 0.58f, 0.95f);
+            }
+
+            const double cpu_val = (std::isfinite(hud.cpu_pct) && hud.cpu_pct >= 0.0) ? std::clamp(hud.cpu_pct, 0.0, 100.0) : -1.0;
+            const double gpu_val = (std::isfinite(hud.gpu_pct) && hud.gpu_pct >= 0.0) ? std::clamp(hud.gpu_pct, 0.0, 100.0) : -1.0;
+            const double ram_mb_val = (std::isfinite(hud.ram_mb) && hud.ram_mb >= 0.0) ? hud.ram_mb : -1.0;
+            const double ram_pct_val = (std::isfinite(hud.ram_pct) && hud.ram_pct >= 0.0) ? std::clamp(hud.ram_pct, 0.0, 100.0) : -1.0;
+
+            const int sys_key[5] = {
+                (cpu_val >= 0.0) ? static_cast<int>(std::lround(cpu_val)) : -1,
+                (gpu_val >= 0.0) ? static_cast<int>(std::lround(gpu_val)) : -1,
+                (ram_mb_val >= 0.0) ? static_cast<int>(std::lround(ram_mb_val)) : -1,
+                (ram_pct_val >= 0.0) ? static_cast<int>(std::lround(ram_pct_val)) : -1,
+                static_cast<int>(width_)
+            };
+            bool sys_dirty = false;
+            for (int ki = 0; ki < 5; ++ki) {
+                if (sys_key[ki] != hud_sys_key_[ki]) {
+                    sys_dirty = true;
+                    hud_sys_key_[ki] = sys_key[ki];
+                }
+            }
+            if (sys_dirty) {
+                char cpu_s[16], gpu_s[16], ram_s[32], l5_sys[96];
+                if (sys_key[0] >= 0) std::snprintf(cpu_s, sizeof(cpu_s), "%d%%", sys_key[0]);
+                else std::snprintf(cpu_s, sizeof(cpu_s), "N/A");
+                if (sys_key[1] >= 0) std::snprintf(gpu_s, sizeof(gpu_s), "%d%%", sys_key[1]);
+                else std::snprintf(gpu_s, sizeof(gpu_s), "N/A");
+                if (sys_key[2] >= 0 && sys_key[3] >= 0) {
+                    std::snprintf(ram_s, sizeof(ram_s), "%dMB (%d%%)", sys_key[2], sys_key[3]);
+                } else if (sys_key[2] >= 0) {
+                    std::snprintf(ram_s, sizeof(ram_s), "%dMB", sys_key[2]);
+                } else if (sys_key[3] >= 0) {
+                    std::snprintf(ram_s, sizeof(ram_s), "%d%%", sys_key[3]);
+                } else {
+                    std::snprintf(ram_s, sizeof(ram_s), "N/A");
+                }
+                std::snprintf(l5_sys, sizeof(l5_sys), "SYS | CPU %s  GPU %s  RAM %s", cpu_s, gpu_s, ram_s);
+                const float scw = (W >= 1280.0f) ? 8.0f : 7.0f;
+                const float sch = (W >= 1280.0f) ? 11.0f : 10.0f;
+                const float ssx = (W >= 1280.0f) ? 9.5f : 8.5f;
+                pack_cached_text(hud_sys_insts_, 18.0f, 136.0f, l5_sys, scw, sch, ssx, 0.52f, 0.92f, 0.88f, 0.92f);
+            }
+
             char l5b[96];
             std::snprintf(l5b, sizeof(l5b), "Cam:%s(F) VSync:%s(V) Hits:%s(H) HUD:F3",
                           hud.cam_free ? "Free" : (hud.cam_locked ? "Lock" : "Smooth"),
@@ -8644,19 +8850,26 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
             draw_text(18.0f, 60.0f, l3, 10.0f, 14.0f, 12.0f, 1.00f, 0.84f, 0.30f, 1.0f);
             draw_text(18.0f, 78.0f, l3b, 8.0f, 11.0f, 9.5f, 0.80f, 0.86f, 0.95f, 0.90f);
             draw_text(18.0f, 96.0f, l4, 10.0f, 14.0f, 12.0f, 0.94f, 0.96f, 1.00f, 1.0f);
-            draw_text(18.0f, 118.0f, l5, 9.0f, 13.0f, 11.0f, 0.45f, 1.00f, 0.58f, 0.95f);
-            draw_text(18.0f, 138.0f, l5c, 8.0f, 11.0f, 9.5f, 0.55f, 0.80f, 1.00f, 0.88f);
-            draw_text(18.0f, 156.0f, l5b, 8.0f, 11.0f, 9.5f, 0.65f, 0.70f, 0.78f, 0.85f);
-            draw_text(18.0f, 172.0f, l6, 8.0f, 11.0f, 9.5f, 0.65f, 0.78f, 0.95f, 0.85f);
+            for (const auto& inst : hud_fps_insts_) {
+                if (instances_.size() + tile_span >= inst_cap_) break;
+                instances_.push_back(inst);
+            }
+            for (const auto& inst : hud_sys_insts_) {
+                if (instances_.size() + tile_span >= inst_cap_) break;
+                instances_.push_back(inst);
+            }
+            draw_text(18.0f, 154.0f, l5c, 8.0f, 11.0f, 9.5f, 0.55f, 0.80f, 1.00f, 0.88f);
+            draw_text(18.0f, 172.0f, l5b, 8.0f, 11.0f, 9.5f, 0.65f, 0.70f, 0.78f, 0.85f);
+            draw_text(18.0f, 188.0f, l6, 8.0f, 11.0f, 9.5f, 0.65f, 0.78f, 0.95f, 0.85f);
             // 轨道动画（F7）状态单独占一行：它改变的是画面本身，不该混在上面的灰字里。
             // 关掉时用琥珀色，一眼能看出"现在看到的不是动画本来的样子"。
             {
                 char l7[40];
                 std::snprintf(l7, sizeof(l7), "Anim | %s  (F7)", track_anim_on_ ? "ON" : "OFF");
                 if (track_anim_on_) {
-                    draw_text(18.0f, 190.0f, l7, 8.0f, 11.0f, 9.5f, 0.65f, 0.70f, 0.78f, 0.85f);
+                    draw_text(18.0f, 206.0f, l7, 8.0f, 11.0f, 9.5f, 0.65f, 0.70f, 0.78f, 0.85f);
                 } else {
-                    draw_text(18.0f, 190.0f, l7, 8.0f, 11.0f, 9.5f, 1.00f, 0.78f, 0.30f, 0.95f);
+                    draw_text(18.0f, 206.0f, l7, 8.0f, 11.0f, 9.5f, 1.00f, 0.78f, 0.30f, 0.95f);
                 }
             }
         }
@@ -9292,6 +9505,29 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     pump_deco_uploads(chart, frame_idx, kPreupMs);
     int tex_budget = kDecoTexBudget;
     const double base_zoom = (chart.settings.cam_zoom > 1.0) ? chart.settings.cam_zoom : 100.0;
+
+    int bg_iters_est = 1;
+    if (hom_accum) {
+        if (const char* e = EngineConfig::get().raw("HYPERORBIT_HOMBGIT")) {
+            bg_iters_est = std::clamp(std::atoi(e), 1, 64);
+        }
+    }
+    size_t sprite_i_used = 0;
+    if (sprite_i_ready_) {
+        const size_t est_sprite_insts =
+            vfx_.bg_decos.size() * static_cast<size_t>(bg_iters_est) +
+            vfx_.particles.size() + world_sprites_.size() +
+            overlay_sprites_.size() + vfx_.fg_decos.size() + icon_draws_.size();
+        ensure_sprite_inst_capacity(est_sprite_insts);
+    }
+    const D3D12_GPU_DESCRIPTOR_HANDLE spr_hbase = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+    auto get_sprite_inst_pso = [&](uint8_t bm) -> ID3D12PipelineState* {
+        if (bm == 1) return sprite_i_pso_add_;
+        if (bm == 2 && sprite_i_pso_screen_) return sprite_i_pso_screen_;
+        if (bm == 3 && sprite_i_pso_mul_) return sprite_i_pso_mul_;
+        if (bm == 4 && sprite_i_pso_diff_) return sprite_i_pso_diff_;
+        return sprite_i_pso_alpha_;
+    };
     bool mask_built = false;
     int32_t mask_built_depth = 0;
     bool any_depth_mask = false;
@@ -9408,6 +9644,179 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
             return (s && *s) ? std::atof(s) : 1e9;
         }();
         const bool is_bg_pass = (std::strcmp(stat_tag, "bg") == 0);
+        const bool can_batch = sprite_i_ready_ && (sprite_i_used < sprite_i_cap_);
+        UINT batch_slot = 0;
+        uint8_t batch_blend = 0;
+        size_t batch_start = 0;
+        size_t batch_count = 0;
+        bool inst_cb_bound = false;
+        float bound_premul = -1.0f;
+        static const bool kGrabOpt = [] {
+            const char* s = EngineConfig::get().raw("HYPERORBIT_GRABOPT");
+            return !s || *s != '0';
+        }();
+        struct ProgDrawItem {
+            SpriteConstants sc;
+            UINT srv_slot;
+            int x0, y0, x1, y1;
+            int32_t depth;
+            bool need_mask;
+            bool need_grab;
+        };
+        std::vector<ProgDrawItem> prog_batch;
+        bool prog_has_mask = false;
+        bool prog_has_grab = false;
+        int32_t prog_mask_depth = 0;
+
+        auto calc_screen_rect = [&](float sp_x_f, float sp_y_f, float hw_f, float hh_f,
+                                    float c_v, float s_v, bool rel_cam,
+                                    int& x0, int& y0, int& x1, int& y1) -> bool {
+            if (hw_f == 0.0f || hh_f == 0.0f) return false;
+            const float cx[4] = {-1.0f, 1.0f, -1.0f, 1.0f};
+            const float cy[4] = {-1.0f, -1.0f, 1.0f, 1.0f};
+            float min_x = 1e30f, max_x = -1e30f, min_y = 1e30f, max_y = -1e30f;
+            const float fw = static_cast<float>(width_);
+            const float fh = static_cast<float>(height_);
+            for (int k = 0; k < 4; ++k) {
+                const float lx = cx[k] * hw_f;
+                const float ly = cy[k] * hh_f;
+                const float rx = lx * c_v - ly * s_v;
+                const float ry = lx * s_v + ly * c_v;
+                const float px_w = sp_x_f + rx;
+                const float py_w = sp_y_f + ry;
+                float csx, csy;
+                if (rel_cam) {
+                    csx = px_w;
+                    csy = py_w;
+                } else {
+                    const float wx = px_w - dfc.cam_x;
+                    const float wy = py_w - dfc.cam_y;
+                    csx = wx * dfc.cos_r + wy * dfc.sin_r;
+                    csy = -wx * dfc.sin_r + wy * dfc.cos_r;
+                }
+                const float ndc_x = csx * dfc.scale_x;
+                const float ndc_y = csy * dfc.scale_y;
+                const float sx = (ndc_x * 0.5f + 0.5f) * fw;
+                const float sy = (-ndc_y * 0.5f + 0.5f) * fh;
+                if (sx < min_x) min_x = sx;
+                if (sx > max_x) max_x = sx;
+                if (sy < min_y) min_y = sy;
+                if (sy > max_y) max_y = sy;
+            }
+            const int W = static_cast<int>(width_);
+            const int H = static_cast<int>(height_);
+            x0 = std::clamp(static_cast<int>(std::floor(min_x)) - 2, 0, W);
+            x1 = std::clamp(static_cast<int>(std::ceil(max_x)) + 2, 0, W);
+            y0 = std::clamp(static_cast<int>(std::floor(min_y)) - 2, 0, H);
+            y1 = std::clamp(static_cast<int>(std::ceil(max_y)) + 2, 0, H);
+            return (x0 < x1) && (y0 < y1);
+        };
+
+        auto flush_prog_batch = [&]() {
+            if (prog_batch.empty()) return;
+            D3D12_CPU_DESCRIPTOR_HANDLE cur_rtv = (bgsep && is_bg_pass) ? bg_rtv : main_rtv;
+            if (prog_has_mask) {
+                ensure_mask_for_depth(prog_mask_depth, cur_rtv);
+            }
+            if (prog_has_grab) {
+                ID3D12Resource* cur_rt_res = (bgsep && is_bg_pass) ? bg_rt_
+                                           : (need_post ? scene_rt_ : backbuffers_[frame_idx]);
+                D3D12_RESOURCE_BARRIER b_in[2]{};
+                b_in[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                b_in[0].Transition.pResource = cur_rt_res;
+                b_in[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                b_in[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                b_in[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                b_in[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                b_in[1].Transition.pResource = grab_rt_;
+                b_in[1].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                b_in[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+                b_in[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                cmd_->ResourceBarrier(2, b_in);
+
+                D3D12_TEXTURE_COPY_LOCATION dst_loc{};
+                dst_loc.pResource = grab_rt_;
+                dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                dst_loc.SubresourceIndex = 0;
+                D3D12_TEXTURE_COPY_LOCATION src_loc{};
+                src_loc.pResource = cur_rt_res;
+                src_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                src_loc.SubresourceIndex = 0;
+                for (const auto& item : prog_batch) {
+                    if (!item.need_grab) continue;
+                    D3D12_BOX box{};
+                    box.left = static_cast<UINT>(item.x0);
+                    box.top = static_cast<UINT>(item.y0);
+                    box.front = 0;
+                    box.right = static_cast<UINT>(item.x1);
+                    box.bottom = static_cast<UINT>(item.y1);
+                    box.back = 1;
+                    cmd_->CopyTextureRegion(&dst_loc, static_cast<UINT>(item.x0), static_cast<UINT>(item.y0), 0, &src_loc, &box);
+                }
+                if (g_prof.on) g_prof.grab_copy_cnt++;
+
+                D3D12_RESOURCE_BARRIER b_out[2]{};
+                b_out[0] = b_in[0];
+                b_out[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                b_out[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                b_out[1] = b_in[1];
+                b_out[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+                b_out[1].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                cmd_->ResourceBarrier(2, b_out);
+            }
+
+            set_pso(sprite_pso_blend_);
+            set_root(sprite_blend_root_sig_);
+            D3D12_GPU_DESCRIPTOR_HANDLE gbh = spr_hbase;
+            gbh.ptr += static_cast<SIZE_T>(GRAB_SRV_SLOT) * srv_inc_;
+            cmd_->SetGraphicsRootDescriptorTable(2, gbh);
+            D3D12_GPU_DESCRIPTOR_HANDLE mkh = spr_hbase;
+            mkh.ptr += static_cast<SIZE_T>(MASK_SRV_SLOT) * srv_inc_;
+            cmd_->SetGraphicsRootDescriptorTable(3, mkh);
+            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            for (const auto& item : prog_batch) {
+                cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteConstants) / 4, &item.sc, 0);
+                D3D12_GPU_DESCRIPTOR_HANDLE gh = spr_hbase;
+                gh.ptr += static_cast<SIZE_T>(item.srv_slot) * srv_inc_;
+                cmd_->SetGraphicsRootDescriptorTable(1, gh);
+                cmd_->DrawInstanced(4, 1, 0, 0);
+                if (prof) { ++g_prof.c_spr_draw; ++g_prof.c_pso_set; }
+            }
+            prog_batch.clear();
+            prog_has_mask = false;
+            prog_has_grab = false;
+        };
+        auto flush_deco_batch = [&]() {
+            if (batch_count == 0) return;
+            set_pso(get_sprite_inst_pso(batch_blend));
+            set_root(sprite_i_root_sig_);
+            const float want_premul = (batch_blend != 0) ? 1.0f : 0.0f;
+            if (!inst_cb_bound || bound_premul != want_premul) {
+                SpriteInstCB cb{};
+                cb.cam_x = dfc.cam_x;
+                cb.cam_y = dfc.cam_y;
+                cb.cam_cos = dfc.cos_r;
+                cb.cam_sin = dfc.sin_r;
+                cb.scale_x = dfc.scale_x;
+                cb.scale_y = dfc.scale_y;
+                cb.premul = want_premul;
+                cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteInstCB) / 4, &cb, 0);
+                inst_cb_bound = true;
+                bound_premul = want_premul;
+            }
+            D3D12_GPU_DESCRIPTOR_HANDLE gh = spr_hbase;
+            gh.ptr += static_cast<SIZE_T>(batch_slot) * srv_inc_;
+            cmd_->SetGraphicsRootDescriptorTable(1, gh);
+            cmd_->SetGraphicsRootShaderResourceView(
+                2, sprite_i_upload_->GetGPUVirtualAddress()
+                       + static_cast<UINT64>(frame_idx) * sprite_i_cap_ * sizeof(SpriteInst)
+                       + static_cast<UINT64>(batch_start) * sizeof(SpriteInst));
+            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            cmd_->DrawInstanced(4, static_cast<UINT>(batch_count), 0, 0);
+            if (prof) ++g_prof.c_inst_draw;
+            batch_count = 0;
+        };
+
         for (const auto& d : list) {
             if (kBgDepBisect && is_bg_pass &&
                 (static_cast<double>(d.depth) < kBgDepLo || static_cast<double>(d.depth) > kBgDepHi)) continue;
@@ -9532,76 +9941,153 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
                              px_x, px_y, px_x * 2.0, px_y * 2.0, static_cast<double>(d.a));
             }
             double drad = rot_deg * (PI / 180.0);
-            SpriteConstants sc{};
-            sc.cam_x = dfc.cam_x;
-            sc.cam_y = dfc.cam_y;
-            sc.cam_cos = dfc.cos_r;
-            sc.cam_sin = dfc.sin_r;
-            sc.scale_x = dfc.scale_x;
-            sc.scale_y = dfc.scale_y;
-            sc.sp_x = static_cast<float>(sp_x);
-            sc.sp_y = static_cast<float>(sp_y);
-            sc.half_w = hw;
-            sc.half_h = hh;
-            sc.sp_cos = static_cast<float>(std::cos(drad));
-            sc.sp_sin = static_cast<float>(std::sin(drad));
-            sc.tile_x = d.tile_x;
-            sc.tile_y = d.tile_y;
-            sc.rel_to = (d.rel_to == 1) ? 1.0f : 0.0f;
-            sc.premul = (d.blend_mode != 0) ? 1.0f : 0.0f;
-            sc.r = d.r; sc.g = d.g; sc.b = d.b; sc.a = d.a;
+            const float sp_cos = static_cast<float>(std::cos(drad));
+            const float sp_sin = static_cast<float>(std::sin(drad));
 
             const bool need_mask = (d.masking_type == 2 || d.masking_type == 3);
             const bool use_prog = (d.blend_mode >= 4 || need_mask) && sprite_pso_blend_ && grab_rt_ && mask_rt_ &&
                                   (need_post || scene_format_ == DXGI_FORMAT_R8G8B8A8_UNORM);
             if (use_prog) {
-                D3D12_CPU_DESCRIPTOR_HANDLE cur_rtv = (bgsep && is_bg_pass) ? bg_rtv : main_rtv;
-                if (need_mask) {
-                    ensure_mask_for_depth(d.depth, cur_rtv);
-                }
-                if (d.blend_mode >= 1) {
-                    ID3D12Resource* cur_rt_res = (bgsep && is_bg_pass) ? bg_rt_
-                                               : (need_post ? scene_rt_ : backbuffers_[frame_idx]);
-                    D3D12_RESOURCE_BARRIER b_in[2]{};
-                    b_in[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-                    b_in[0].Transition.pResource = cur_rt_res;
-                    b_in[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
-                    b_in[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
-                    b_in[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-                    b_in[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-                    b_in[1].Transition.pResource = grab_rt_;
-                    b_in[1].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-                    b_in[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-                    b_in[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-                    cmd_->ResourceBarrier(2, b_in);
-                    cmd_->CopyResource(grab_rt_, cur_rt_res);
-                    if (g_prof.on) g_prof.grab_copy_cnt++;
-                    D3D12_RESOURCE_BARRIER b_out[2]{};
-                    b_out[0] = b_in[0];
-                    b_out[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
-                    b_out[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-                    b_out[1] = b_in[1];
-                    b_out[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-                    b_out[1].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-                    cmd_->ResourceBarrier(2, b_out);
-                }
-
+                flush_deco_batch();
+                inst_cb_bound = false;
+                SpriteConstants sc{};
+                sc.cam_x = dfc.cam_x;
+                sc.cam_y = dfc.cam_y;
+                sc.cam_cos = dfc.cos_r;
+                sc.cam_sin = dfc.sin_r;
+                sc.scale_x = dfc.scale_x;
+                sc.scale_y = dfc.scale_y;
+                sc.sp_x = static_cast<float>(sp_x);
+                sc.sp_y = static_cast<float>(sp_y);
+                sc.half_w = hw;
+                sc.half_h = hh;
+                sc.sp_cos = sp_cos;
+                sc.sp_sin = sp_sin;
+                sc.tile_x = d.tile_x;
+                sc.tile_y = d.tile_y;
+                sc.rel_to = (d.rel_to == 1) ? 1.0f : 0.0f;
                 sc.premul = static_cast<float>(d.blend_mode + (need_mask ? (static_cast<int>(d.masking_type) * 16) : 0));
-                set_pso(sprite_pso_blend_);
-                set_root(sprite_blend_root_sig_);
-                cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteConstants) / 4, &sc, 0);
-                D3D12_GPU_DESCRIPTOR_HANDLE gh = srv_heap_->GetGPUDescriptorHandleForHeapStart();
-                gh.ptr += static_cast<SIZE_T>(gt.srv_slot) * srv_inc_;
-                cmd_->SetGraphicsRootDescriptorTable(1, gh);
-                D3D12_GPU_DESCRIPTOR_HANDLE gbh = srv_heap_->GetGPUDescriptorHandleForHeapStart();
-                gbh.ptr += static_cast<SIZE_T>(GRAB_SRV_SLOT) * srv_inc_;
-                cmd_->SetGraphicsRootDescriptorTable(2, gbh);
-                D3D12_GPU_DESCRIPTOR_HANDLE mkh = srv_heap_->GetGPUDescriptorHandleForHeapStart();
-                mkh.ptr += static_cast<SIZE_T>(MASK_SRV_SLOT) * srv_inc_;
-                cmd_->SetGraphicsRootDescriptorTable(3, mkh);
-                set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-                cmd_->DrawInstanced(4, 1, 0, 0);
+                sc.r = d.r; sc.g = d.g; sc.b = d.b; sc.a = d.a;
+
+                if (kGrabOpt) {
+                    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+                    if (!calc_screen_rect(sc.sp_x, sc.sp_y, hw, hh, sp_cos, sp_sin, d.rel_to == 1, x0, y0, x1, y1)) {
+                        continue;
+                    }
+                    const bool need_grab = (d.blend_mode >= 1);
+                    if (need_mask && any_depth_mask && prog_has_mask && d.depth != prog_mask_depth) {
+                        flush_prog_batch();
+                    }
+                    if (need_grab && !prog_batch.empty()) {
+                        bool overlap = false;
+                        for (const auto& prev : prog_batch) {
+                            if (!(x1 <= prev.x0 || x0 >= prev.x1 || y1 <= prev.y0 || y0 >= prev.y1)) {
+                                overlap = true;
+                                break;
+                            }
+                        }
+                        if (overlap) flush_prog_batch();
+                    }
+                    if (need_mask) {
+                        prog_has_mask = true;
+                        prog_mask_depth = d.depth;
+                    }
+                    if (need_grab) prog_has_grab = true;
+                    prog_batch.push_back(ProgDrawItem{sc, gt.srv_slot, x0, y0, x1, y1, d.depth, need_mask, need_grab});
+                } else {
+                    D3D12_CPU_DESCRIPTOR_HANDLE cur_rtv = (bgsep && is_bg_pass) ? bg_rtv : main_rtv;
+                    if (need_mask) {
+                        ensure_mask_for_depth(d.depth, cur_rtv);
+                    }
+                    if (d.blend_mode >= 1) {
+                        ID3D12Resource* cur_rt_res = (bgsep && is_bg_pass) ? bg_rt_
+                                                   : (need_post ? scene_rt_ : backbuffers_[frame_idx]);
+                        D3D12_RESOURCE_BARRIER b_in[2]{};
+                        b_in[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                        b_in[0].Transition.pResource = cur_rt_res;
+                        b_in[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                        b_in[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                        b_in[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                        b_in[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                        b_in[1].Transition.pResource = grab_rt_;
+                        b_in[1].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                        b_in[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+                        b_in[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                        cmd_->ResourceBarrier(2, b_in);
+                        cmd_->CopyResource(grab_rt_, cur_rt_res);
+                        if (g_prof.on) g_prof.grab_copy_cnt++;
+                        D3D12_RESOURCE_BARRIER b_out[2]{};
+                        b_out[0] = b_in[0];
+                        b_out[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                        b_out[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                        b_out[1] = b_in[1];
+                        b_out[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+                        b_out[1].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                        cmd_->ResourceBarrier(2, b_out);
+                    }
+                    set_pso(sprite_pso_blend_);
+                    set_root(sprite_blend_root_sig_);
+                    cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteConstants) / 4, &sc, 0);
+                    D3D12_GPU_DESCRIPTOR_HANDLE gh = spr_hbase;
+                    gh.ptr += static_cast<SIZE_T>(gt.srv_slot) * srv_inc_;
+                    cmd_->SetGraphicsRootDescriptorTable(1, gh);
+                    D3D12_GPU_DESCRIPTOR_HANDLE gbh = spr_hbase;
+                    gbh.ptr += static_cast<SIZE_T>(GRAB_SRV_SLOT) * srv_inc_;
+                    cmd_->SetGraphicsRootDescriptorTable(2, gbh);
+                    D3D12_GPU_DESCRIPTOR_HANDLE mkh = spr_hbase;
+                    mkh.ptr += static_cast<SIZE_T>(MASK_SRV_SLOT) * srv_inc_;
+                    cmd_->SetGraphicsRootDescriptorTable(3, mkh);
+                    set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                    cmd_->DrawInstanced(4, 1, 0, 0);
+                    if (prof) { ++g_prof.c_spr_draw; ++g_prof.c_pso_set; }
+                }
+            } else if (can_batch && sprite_i_used < sprite_i_cap_) {
+                flush_prog_batch();
+                if (batch_count > 0 && (gt.srv_slot != batch_slot || d.blend_mode != batch_blend)) {
+                    flush_deco_batch();
+                }
+                if (batch_count == 0) {
+                    batch_slot = gt.srv_slot;
+                    batch_blend = d.blend_mode;
+                    batch_start = sprite_i_used;
+                }
+                SpriteInst& it = sprite_i_mapped_[static_cast<size_t>(frame_idx) * sprite_i_cap_ + sprite_i_used];
+                it.x = static_cast<float>(sp_x);
+                it.y = static_cast<float>(sp_y);
+                it.half_w = hw;
+                it.half_h = hh;
+                it.cos_v = sp_cos;
+                it.sin_v = sp_sin;
+                it.r = d.r; it.g = d.g; it.b = d.b; it.a = d.a;
+                it.tile_x = d.tile_x;
+                it.tile_y = d.tile_y;
+                it.rel_to = (d.rel_to == 1) ? 1.0f : 0.0f;
+                it.pad = 0.0f;
+                ++sprite_i_used;
+                ++batch_count;
             } else {
+                flush_prog_batch();
+                flush_deco_batch();
+                inst_cb_bound = false;
+                SpriteConstants sc{};
+                sc.cam_x = dfc.cam_x;
+                sc.cam_y = dfc.cam_y;
+                sc.cam_cos = dfc.cos_r;
+                sc.cam_sin = dfc.sin_r;
+                sc.scale_x = dfc.scale_x;
+                sc.scale_y = dfc.scale_y;
+                sc.sp_x = static_cast<float>(sp_x);
+                sc.sp_y = static_cast<float>(sp_y);
+                sc.half_w = hw;
+                sc.half_h = hh;
+                sc.sp_cos = sp_cos;
+                sc.sp_sin = sp_sin;
+                sc.tile_x = d.tile_x;
+                sc.tile_y = d.tile_y;
+                sc.rel_to = (d.rel_to == 1) ? 1.0f : 0.0f;
+                sc.premul = (d.blend_mode != 0) ? 1.0f : 0.0f;
+                sc.r = d.r; sc.g = d.g; sc.b = d.b; sc.a = d.a;
+
                 ID3D12PipelineState* blend_pso = sprite_pso_alpha_;
                 if (d.blend_mode == 1) blend_pso = sprite_pso_add_;
                 else if (d.blend_mode == 2) blend_pso = sprite_pso_screen_;
@@ -9610,13 +10096,16 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
                 set_pso(blend_pso);
                 set_root(sprite_root_sig_);
                 cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteConstants) / 4, &sc, 0);
-                D3D12_GPU_DESCRIPTOR_HANDLE gh = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+                D3D12_GPU_DESCRIPTOR_HANDLE gh = spr_hbase;
                 gh.ptr += static_cast<SIZE_T>(gt.srv_slot) * srv_inc_;
                 cmd_->SetGraphicsRootDescriptorTable(1, gh);
                 set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
                 cmd_->DrawInstanced(4, 1, 0, 0);
+                if (prof) { ++g_prof.c_spr_draw; ++g_prof.c_pso_set; }
             }
         }
+        flush_deco_batch();
+        flush_prog_batch();
         if (kDecoStat) {
             std::fprintf(stderr, "[DecoStat] %s t=%.3f n=%d skip=%d sumA=%.2f sumPx=%.0f sumAPx=%.0f frame=%d\n",
                          stat_tag, static_cast<double>(hud.time_sec), stat_drawn, stat_skipped,
@@ -9687,39 +10176,86 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     // 而不是一大片纯色圆 quad（旧实现就是那样把整屏刷白的）。
     {
         int part_tex_budget = 8;
+        UINT p_batch_slot = 0;
+        size_t p_batch_start = 0;
+        size_t p_batch_count = 0;
+        bool p_cb_bound = false;
+        auto flush_part_batch = [&]() {
+            if (p_batch_count == 0) return;
+            set_pso(sprite_i_pso_alpha_);
+            set_root(sprite_i_root_sig_);
+            if (!p_cb_bound) {
+                SpriteInstCB cb{};
+                cb.cam_x = fc.cam_x; cb.cam_y = fc.cam_y;
+                cb.cam_cos = fc.cos_r; cb.cam_sin = fc.sin_r;
+                cb.scale_x = fc.scale_x; cb.scale_y = fc.scale_y;
+                cb.premul = 0.0f;
+                cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteInstCB) / 4, &cb, 0);
+                p_cb_bound = true;
+            }
+            D3D12_GPU_DESCRIPTOR_HANDLE gh = spr_hbase;
+            gh.ptr += static_cast<SIZE_T>(p_batch_slot) * srv_inc_;
+            cmd_->SetGraphicsRootDescriptorTable(1, gh);
+            cmd_->SetGraphicsRootShaderResourceView(
+                2, sprite_i_upload_->GetGPUVirtualAddress()
+                       + static_cast<UINT64>(frame_idx) * sprite_i_cap_ * sizeof(SpriteInst)
+                       + static_cast<UINT64>(p_batch_start) * sizeof(SpriteInst));
+            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            cmd_->DrawInstanced(4, static_cast<UINT>(p_batch_count), 0, 0);
+            if (prof) ++g_prof.c_inst_draw;
+            p_batch_count = 0;
+        };
         for (const auto& p : vfx_.particles) {
             if (p.image_id < 0) continue;                       // 无贴图的留给下面的白点路径
             int tid = ensure_deco_texture(chart, p.image_id, frame_idx, part_tex_budget);
             if (tid < 0) continue;
             const GpuTexture& gt = deco_textures_[tid];
-            SpriteConstants sc{};
-            sc.cam_x = fc.cam_x;
-            sc.cam_y = fc.cam_y;
-            sc.cam_cos = fc.cos_r;
-            sc.cam_sin = fc.sin_r;
-            sc.scale_x = fc.scale_x;
-            sc.scale_y = fc.scale_y;
-            sc.sp_x = p.x;
-            sc.sp_y = p.y;
-            sc.half_w = p.size;
-            sc.half_h = p.size;
-            sc.sp_cos = 1.0f;
-            sc.sp_sin = 0.0f;
-            sc.tile_x = 1.0f;
-            sc.tile_y = 1.0f;
-            sc.rel_to = 0.0f;
-            sc.premul = 0.0f;
-            sc.r = p.r; sc.g = p.g; sc.b = p.b; sc.a = p.a;
-            (void)gt;
-            set_pso(sprite_pso_alpha_);
-            set_root(sprite_root_sig_);
-            cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteConstants) / 4, &sc, 0);
-            D3D12_GPU_DESCRIPTOR_HANDLE gh = srv_heap_->GetGPUDescriptorHandleForHeapStart();
-            gh.ptr += static_cast<SIZE_T>(gt.srv_slot) * srv_inc_;
-            cmd_->SetGraphicsRootDescriptorTable(1, gh);
-            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-            cmd_->DrawInstanced(4, 1, 0, 0);
+            if (sprite_i_ready_ && sprite_i_used < sprite_i_cap_) {
+                if (p_batch_count > 0 && gt.srv_slot != p_batch_slot) flush_part_batch();
+                if (p_batch_count == 0) {
+                    p_batch_slot = gt.srv_slot;
+                    p_batch_start = sprite_i_used;
+                }
+                SpriteInst& it = sprite_i_mapped_[static_cast<size_t>(frame_idx) * sprite_i_cap_ + sprite_i_used];
+                it.x = p.x; it.y = p.y;
+                it.half_w = p.size; it.half_h = p.size;
+                it.cos_v = 1.0f; it.sin_v = 0.0f;
+                it.r = p.r; it.g = p.g; it.b = p.b; it.a = p.a;
+                it.tile_x = 1.0f; it.tile_y = 1.0f; it.rel_to = 0.0f; it.pad = 0.0f;
+                ++sprite_i_used;
+                ++p_batch_count;
+            } else {
+                flush_part_batch();
+                SpriteConstants sc{};
+                sc.cam_x = fc.cam_x;
+                sc.cam_y = fc.cam_y;
+                sc.cam_cos = fc.cos_r;
+                sc.cam_sin = fc.sin_r;
+                sc.scale_x = fc.scale_x;
+                sc.scale_y = fc.scale_y;
+                sc.sp_x = p.x;
+                sc.sp_y = p.y;
+                sc.half_w = p.size;
+                sc.half_h = p.size;
+                sc.sp_cos = 1.0f;
+                sc.sp_sin = 0.0f;
+                sc.tile_x = 1.0f;
+                sc.tile_y = 1.0f;
+                sc.rel_to = 0.0f;
+                sc.premul = 0.0f;
+                sc.r = p.r; sc.g = p.g; sc.b = p.b; sc.a = p.a;
+                set_pso(sprite_pso_alpha_);
+                set_root(sprite_root_sig_);
+                cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteConstants) / 4, &sc, 0);
+                D3D12_GPU_DESCRIPTOR_HANDLE gh = spr_hbase;
+                gh.ptr += static_cast<SIZE_T>(gt.srv_slot) * srv_inc_;
+                cmd_->SetGraphicsRootDescriptorTable(1, gh);
+                set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                cmd_->DrawInstanced(4, 1, 0, 0);
+                if (prof) { ++g_prof.c_spr_draw; ++g_prof.c_pso_set; }
+            }
         }
+        flush_part_batch();
     }
 
     // 绘制顺序：砖块 → 事件图标 → 行星拖尾 → 行星本体 → 前景
@@ -9917,10 +10453,13 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     // 混合模式 2/3/4（screen/mul/diff）数量极少，仍走单条路径，顺序不变。
     // 同一帧里 world / overlay 会各调一次 batch：命令列表整帧最后提交时才读缓冲，
     // 若两次都用段首地址，后一次会把前一次的数据覆盖掉，所以按游标往后追加。
-    size_t sprite_i_used = 0;
     auto draw_sprite_batch = [&](const std::vector<BuiltinSpriteDraw>& list) {
         if (!sprite_i_ready_ || list.empty()) { draw_sprite_list(list); return; }
-        if (!ensure_sprite_inst_capacity(sprite_i_used + list.size())) { draw_sprite_list(list); return; }
+        if (sprite_i_used + list.size() > sprite_i_cap_) {
+            // 仅当预估不足时才回退单条绘制（不销毁已录制命令引用的缓冲）
+            draw_sprite_list(list);
+            return;
+        }
         SpriteInst* dst_base = sprite_i_mapped_ + static_cast<size_t>(frame_idx) * sprite_i_cap_
                                + sprite_i_used;
         float last_rot = 1e30f, last_cos = 1.0f, last_sin = 0.0f;
@@ -9937,27 +10476,23 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
             }
             it.cos_v = last_cos; it.sin_v = last_sin;
             it.r = ws.r; it.g = ws.g; it.b = ws.b; it.a = ws.a;
+            it.tile_x = 1.0f; it.tile_y = 1.0f; it.rel_to = 0.0f; it.pad = 0.0f;
             ++n;
         }
-        const D3D12_GPU_DESCRIPTOR_HANDLE hbase = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+        const D3D12_GPU_DESCRIPTOR_HANDLE hbase = spr_hbase;
         size_t s = 0;
         while (s < list.size()) {
             const BuiltinSpriteDraw& h0 = list[s];
-            if (h0.blend_mode > 1) { draw_sprite_one(h0); ++s; continue; }
-            const bool add = (h0.blend_mode == 1);
             size_t e = s + 1;
-            while (e < list.size() && list[e].slot == h0.slot && list[e].blend_mode <= 1 &&
-                   ((list[e].blend_mode == 1) == add)) {
+            while (e < list.size() && list[e].slot == h0.slot && list[e].blend_mode == h0.blend_mode) {
                 ++e;
             }
             SpriteInstCB cb{};
             cb.cam_x = fc.cam_x; cb.cam_y = fc.cam_y;
             cb.cam_cos = fc.cos_r; cb.cam_sin = fc.sin_r;
             cb.scale_x = fc.scale_x; cb.scale_y = fc.scale_y;
-            cb.tile_x = 1.0f; cb.tile_y = 1.0f;
-            cb.rel_to = 0.0f;
-            cb.premul = add ? 1.0f : 0.0f;
-            set_pso(add ? sprite_i_pso_add_ : sprite_i_pso_alpha_);
+            cb.premul = (h0.blend_mode != 0) ? 1.0f : 0.0f;
+            set_pso(get_sprite_inst_pso(h0.blend_mode));
             set_root(sprite_i_root_sig_);
             cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteInstCB) / 4, &cb, 0);
             D3D12_GPU_DESCRIPTOR_HANDLE gh = hbase;
@@ -10859,6 +11394,11 @@ bool D3D12Renderer::render_and_capture(const Chart& chart, const CameraState& ca
 
 void D3D12Renderer::shutdown() {
     stop_deco_preloader();
+    hud_fps_insts_.clear();
+    hud_sys_insts_.clear();
+    for (int& k : hud_fps_key_) k = -1;
+    for (int i = 0; i < 4; ++i) hud_sys_key_[i] = -2;
+    hud_sys_key_[4] = -1;
     wait_for_gpu();
     release_tile_cache();
     if (quad_ib_) { quad_ib_->Release(); quad_ib_ = nullptr; }
@@ -10907,6 +11447,19 @@ void D3D12Renderer::shutdown() {
     if (sprite_pso_mask_write_) { sprite_pso_mask_write_->Release(); sprite_pso_mask_write_ = nullptr; }
     if (sprite_blend_root_sig_) { sprite_blend_root_sig_->Release(); sprite_blend_root_sig_ = nullptr; }
     if (sprite_root_sig_) { sprite_root_sig_->Release(); sprite_root_sig_ = nullptr; }
+    if (sprite_i_pso_alpha_) { sprite_i_pso_alpha_->Release(); sprite_i_pso_alpha_ = nullptr; }
+    if (sprite_i_pso_add_) { sprite_i_pso_add_->Release(); sprite_i_pso_add_ = nullptr; }
+    if (sprite_i_pso_screen_) { sprite_i_pso_screen_->Release(); sprite_i_pso_screen_ = nullptr; }
+    if (sprite_i_pso_mul_) { sprite_i_pso_mul_->Release(); sprite_i_pso_mul_ = nullptr; }
+    if (sprite_i_pso_diff_) { sprite_i_pso_diff_->Release(); sprite_i_pso_diff_ = nullptr; }
+    if (sprite_i_root_sig_) { sprite_i_root_sig_->Release(); sprite_i_root_sig_ = nullptr; }
+    if (sprite_i_upload_) {
+        sprite_i_upload_->Unmap(0, nullptr);
+        sprite_i_upload_->Release();
+        sprite_i_upload_ = nullptr;
+        sprite_i_mapped_ = nullptr;
+    }
+    sprite_i_cap_ = 0;
     if (hold_pso_) { hold_pso_->Release(); hold_pso_ = nullptr; }
     if (hold_root_sig_) { hold_root_sig_->Release(); hold_root_sig_ = nullptr; }
     if (hold_vb_upload_) {

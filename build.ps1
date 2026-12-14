@@ -27,7 +27,8 @@ $srcs = @(
     (Join-Path $root 'src\audio.cpp'),
     (Join-Path $root 'src\keyviewer.cpp'),
     (Join-Path $root 'src\vfx.cpp'),
-    (Join-Path $root 'src\renderer.cpp')
+    (Join-Path $root 'src\renderer.cpp'),
+    (Join-Path $root 'src\sysmon.cpp')
 )
 
 $extraObjs = @()
@@ -43,7 +44,7 @@ if ((Test-Path $rcFile) -and (Test-Path $windres)) {
 & $clang -std=c++20 -O3 -march=native -DNDEBUG -static -flto -Wall -Wextra -Wno-unused-parameter `
     @srcs @extraObjs `
     -o $outExe `
-    -ld3d12 -ldxgi -ld3dcompiler -lole32 -lcomdlg32 -luuid -lgdi32 -luser32 -lshell32 -lwindowscodecs -lwinmm
+    -ld3d12 -ldxgi -ld3dcompiler -lole32 -lcomdlg32 -luuid -lgdi32 -luser32 -lshell32 -lwindowscodecs -lwinmm -lpdh -lpsapi
 
 if ($LASTEXITCODE -ne 0) {
     throw "Build failed with exit code $LASTEXITCODE"

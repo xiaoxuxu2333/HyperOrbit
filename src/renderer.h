@@ -42,8 +42,14 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns);
 
 struct HudStats {
     double fps = 0.0;
+    double fps_avg = 0.0;
+    double fps_1p_low = 0.0;
     double frame_ms = 0.0;
     double fps_limit = 0.0;   // 0 = 不限帧；>0 时显示在 FPS 行（来自 SetFrameRate 事件或 HYPERORBIT_MAXFPS）
+    double cpu_pct = -1.0;    // <0 = N/A
+    double gpu_pct = -1.0;    // <0 = N/A
+    double ram_mb = -1.0;     // <0 = N/A
+    double ram_pct = -1.0;    // <0 = N/A
     size_t cur_tile = 0;
     size_t total_tiles = 0;
     double tbpm = 0.0;
@@ -310,10 +316,14 @@ private:
     struct SpriteInst {
         float x, y, half_w, half_h, cos_v, sin_v;
         float r, g, b, a;
+        float tile_x, tile_y, rel_to, pad;
     };
     ID3D12RootSignature* sprite_i_root_sig_ = nullptr;
     ID3D12PipelineState* sprite_i_pso_alpha_ = nullptr;
     ID3D12PipelineState* sprite_i_pso_add_ = nullptr;
+    ID3D12PipelineState* sprite_i_pso_screen_ = nullptr;
+    ID3D12PipelineState* sprite_i_pso_mul_ = nullptr;
+    ID3D12PipelineState* sprite_i_pso_diff_ = nullptr;
     ID3D12Resource* sprite_i_upload_ = nullptr;
     SpriteInst* sprite_i_mapped_ = nullptr;
     size_t sprite_i_cap_ = 0;
@@ -412,6 +422,8 @@ private:
         UINT gpu_w = 0;
         UINT gpu_h = 0;
         std::vector<uint8_t> rgba;
+        std::vector<std::vector<uint8_t>> mips;
+        size_t total_bytes = 0;
         DecoDecodeState state = DecoDecodeState::Idle;
         bool prioritized = false;
     };
@@ -439,7 +451,8 @@ private:
     void deco_pre_worker();
     void pump_deco_uploads(const Chart& chart, UINT frame_idx, double budget_ms);
     bool upload_decoded_deco(int32_t image_id, UINT frame_idx, UINT orig_w, UINT orig_h,
-                             UINT gpu_w, UINT gpu_h, const uint8_t* rgba, GpuTexture& gt);
+                             UINT gpu_w, UINT gpu_h, const uint8_t* rgba,
+                             const std::vector<std::vector<uint8_t>>* mips, GpuTexture& gt);
     // 真字形文字纹理缓存（GDI 光栅化 UTF-16 → RGBA8）
     struct TextTex {
         std::wstring text;
@@ -454,7 +467,8 @@ private:
     HDC text_gdi_dc_ = nullptr;
     std::unordered_map<int, HFONT> text_gdi_fonts_;
     std::vector<uint8_t> text_rgba_scratch_;
-    bool upload_rgba_texture(const uint8_t* rgba, UINT w, UINT h, UINT srv_slot, UINT frame_idx, GpuTexture& gt);
+    bool upload_rgba_texture(const uint8_t* rgba, UINT w, UINT h, UINT srv_slot, UINT frame_idx,
+                             GpuTexture& gt, const std::vector<std::vector<uint8_t>>* mips = nullptr);
     int ensure_text_texture(const std::string& utf8, int px, UINT frame_idx, UINT* out_w, UINT* out_h);
     // 本帧的砖面贴图 run（只在谱面真的用了 trackTexture 时非空）：
     // {实例槽位起点, 终点, tex_index}，槽位按发射顺序连续，相邻同贴图的 run 合并。
@@ -562,5 +576,9 @@ private:
     uint64_t judge_count_[5] = {0, 0, 0, 0, 0};
     // Timing Scale 下面的 9 个 margin 计数（0=TooEarly … 4=Perfect … 8=TooLate），与 judge_count_ 同源、同时清零。
     uint64_t margin_count_[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    int hud_fps_key_[6] = {-1, -1, -1, -1, -1, -1};
+    std::vector<InstanceData> hud_fps_insts_;
+    int hud_sys_key_[5] = {-2, -2, -2, -2, -1};
+    std::vector<InstanceData> hud_sys_insts_;
     VfxState vfx_;
 };

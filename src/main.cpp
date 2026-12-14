@@ -21,6 +21,7 @@
 #include "chart.h"
 #include "keyviewer.h"
 #include "renderer.h"
+#include "sysmon.h"
 
 namespace {
 
@@ -75,6 +76,7 @@ struct AppState {
     double fps_cap_user = 0.0;
     bool show_hud = true;
     bool quit = false;
+    bool reset_fps_stats = false;
     // 自由视角拖拽：左键按住后按鼠标位移平移，位移先攒在像素里，主循环按当前 ppu 换算成世界单位
     bool lmb_down = false;
     int last_mx = 0;
@@ -91,6 +93,9 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             app->renderer->resize(LOWORD(lp), HIWORD(lp));
         }
         return 0;
+    case WM_EXITSIZEMOVE:
+        if (app) app->reset_fps_stats = true;
+        return 0;
     case WM_KEYDOWN:
         if (app) {
             switch (wp) {
@@ -98,7 +103,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             case VK_SPACE:  if (app->audio) app->audio->toggle_pause();
                             if (app->renderer) app->renderer->input_event(0);
                             break;
-            case 'R':       if (app->audio && app->cam && app->chart) { app->audio->restart(); app->cam->reset(*app->chart); if (app->kv) app->kv->reset(); } break;
+            case 'R':       if (app->audio && app->cam && app->chart) { app->audio->restart(); app->cam->reset(*app->chart); if (app->kv) app->kv->reset(); app->reset_fps_stats = true; } break;
             case VK_LEFT:   if (app->audio) app->audio->seek_delta_sec(-5.0); break;
             case VK_RIGHT:  if (app->audio) app->audio->seek_delta_sec(5.0); break;
             case VK_UP:     if (app->cam) app->cam->adjust_user_zoom(1.15); break;
@@ -702,6 +707,17 @@ int main() {
     int total_smoke_frames = 0;
     double cur_fps = 0.0;
     double cur_ms = 0.0;
+    double cur_fps_avg = 0.0;
+    double cur_fps_1p_low = 0.0;
+    constexpr size_t kFpsRingCap = 1024;
+    double dt_ring[kFpsRingCap]{};
+    double dt_scratch[kFpsRingCap]{};
+    size_t dt_head = 0;
+    size_t dt_count = 0;
+
+    SysMonitor sysmon;
+    sysmon.start();
+    SysSnapshot cur_sys = sysmon.snapshot();
 
     // smoke 模式的起始时间：默认从谱面正中间那块砖开始
     int64_t smoke_start_ns = 0;
@@ -739,6 +755,23 @@ int main() {
         auto now = std::chrono::high_resolution_clock::now();
         double dt_sec = std::chrono::duration<double>(now - last_frame).count();
         last_frame = now;
+
+        if (app.reset_fps_stats) {
+            dt_head = 0;
+            dt_count = 0;
+            cur_fps_avg = 0.0;
+            cur_fps_1p_low = 0.0;
+            app.reset_fps_stats = false;
+        }
+        const double dt_ms = dt_sec * 1000.0;
+        if (total_smoke_frames > 0 && std::isfinite(dt_ms) && dt_ms > 0.0 && dt_ms <= 500.0) {
+            dt_ring[dt_head] = dt_ms;
+            dt_head = (dt_head + 1) % kFpsRingCap;
+            if (dt_count < kFpsRingCap) ++dt_count;
+        }
+        if (cur_sys.seq == 0) {
+            cur_sys = sysmon.snapshot();
+        }
 
         int64_t t_ns = smoke_mode
             ? (smoke_start_ns + static_cast<int64_t>(total_smoke_frames) * 16666667LL)
@@ -840,8 +873,14 @@ int main() {
 
         HudStats hud{};
         hud.fps = cur_fps;
+        hud.fps_avg = cur_fps_avg;
+        hud.fps_1p_low = cur_fps_1p_low;
         hud.frame_ms = cur_ms;
         hud.fps_limit = fps_limit;
+        hud.cpu_pct = cur_sys.cpu_pct;
+        hud.gpu_pct = cur_sys.gpu_pct;
+        hud.ram_mb = cur_sys.ram_mb;
+        hud.ram_pct = cur_sys.ram_pct;
         hud.cur_tile = ap.cur_tile;
         hud.total_tiles = chart.playable();   // 显示砖数（补的终点砖不算）
         hud.tbpm = std::abs(ap.bpm);
@@ -877,7 +916,7 @@ int main() {
                     char p[512];
                     std::snprintf(p, sizeof(p), "%s\\snap_0.ppm", d);
                     if (FILE* f = std::fopen(p, "wb")) {
-                        const int W = 1280, H = 720;
+                        const int W = renderer.width(), H = renderer.height();
                         std::fprintf(f, "P6\n%d %d\n255\n", W, H);
                         std::vector<uint8_t> rgb(static_cast<size_t>(W) * H * 3);
                         for (size_t i = 0; i < static_cast<size_t>(W) * H; ++i) {
@@ -956,11 +995,30 @@ int main() {
         if (fps_elapsed >= 0.25) {
             cur_fps = frames / fps_elapsed;
             cur_ms = 1000.0 / std::max(1.0, cur_fps);
+            if (dt_count > 0) {
+                double sum_ms = 0.0;
+                for (size_t i = 0; i < dt_count; ++i) {
+                    sum_ms += dt_ring[i];
+                    dt_scratch[i] = dt_ring[i];
+                }
+                cur_fps_avg = (sum_ms > 1e-6) ? (1000.0 * static_cast<double>(dt_count) / sum_ms) : cur_fps;
+                const size_t slow_n = std::max<size_t>(1, (dt_count + 99) / 100);
+                const size_t nth = dt_count - slow_n;
+                std::nth_element(dt_scratch, dt_scratch + nth, dt_scratch + dt_count);
+                double slow_sum = 0.0;
+                for (size_t i = nth; i < dt_count; ++i) {
+                    slow_sum += dt_scratch[i];
+                }
+                const double slow_mean_ms = slow_sum / static_cast<double>(slow_n);
+                cur_fps_1p_low = (slow_mean_ms > 1e-6) ? std::min(cur_fps_avg, 1000.0 / slow_mean_ms) : cur_fps_avg;
+            }
+            cur_sys = sysmon.snapshot();
             frames = 0;
             fps_timer = now;
         }
     }
 
+    sysmon.stop();
     if (!smoke_mode || true) audio.shutdown();
     renderer.shutdown();
     return 0;
