@@ -20,6 +20,9 @@ tools/*
 !tools/orbitprobe/
 tools/orbitprobe/*.dll
 tools/orbitprobe/*.exe
+# adofai_t5_gui：T5 工程源码已不在本机，只留 GUI 二进制 + 构建脚本作遗产（exe 不进 git）
+!tools/adofai_t5_gui/
+tools/adofai_t5_gui/*.exe
 charts/
 build_adofai_t5_gui.ps1
 build_wav2adofai.ps1

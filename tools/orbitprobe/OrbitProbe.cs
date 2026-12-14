@@ -21,11 +21,11 @@ public static class Startup
 // 原版真值探针 v3：全自动（进编辑器 -> 开谱 -> 选起播砖 -> 自动播放 -> 定时截图 -> 退出）
 public class Probe : MonoBehaviour
 {
-    const string LOGPATH = @"D:\HyperOrbit_Doubao\temp\orbitprobe.log";
-    const string CFGPATH = @"D:\HyperOrbit_Doubao\temp\orbitprobe_cfg.txt";
+    const string LOGPATH = @"D:\HyperOrbit\tools\orbitprobe\orbitprobe.log";
+    const string CFGPATH = @"D:\HyperOrbit\tools\orbitprobe\cfg.txt";
 
     static List<double> shots = new List<double>();
-    static string outdir = @"D:\HyperOrbit_Doubao\temp\orbit_shots";
+    static string outdir = @"D:\HyperOrbit\temp\orbit_shots";
     static List<string> ablate = new List<string>();
     static string chart = "";
     static double startTime = 0.0;
@@ -2904,7 +2904,7 @@ public class FrameDriver : MonoBehaviour
     bool highResSet = false;
     int nativeW = 1920, nativeH = 1080;
     double realStart = 0.0;
-    const string LOGPATH = @"D:\HyperOrbit_Doubao\temp\orbitprobe.log";
+    const string LOGPATH = @"D:\HyperOrbit\tools\orbitprobe\orbitprobe.log";
 
     static void Log(string s)
     {
@@ -3433,7 +3433,7 @@ public static class ProbeServer
     public static System.Collections.Concurrent.ConcurrentQueue<string> Out = new System.Collections.Concurrent.ConcurrentQueue<string>();
     static System.Net.Sockets.TcpListener lis = null;
     static bool started = false;
-    const string LOGPATH = @"D:\HyperOrbit_Doubao\temp\orbitprobe.log";
+    const string LOGPATH = @"D:\HyperOrbit\tools\orbitprobe\orbitprobe.log";
 
     static void L(string s) { try { File.AppendAllText(LOGPATH, DateTime.Now.ToString("HH:mm:ss.fff") + "  " + s + "\n"); } catch { } }
 
