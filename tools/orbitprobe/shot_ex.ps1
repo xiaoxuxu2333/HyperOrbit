@@ -1,4 +1,4 @@
-param([string]$chart = 'D:\Downloads\ex4096\EX4096.adofai', [int]$wait = 45, [string]$out = 'x.png', [string]$extra = '')
+param([string]$chart = 'D:\HyperOrbit\charts\ex4096\EX4096.adofai', [int]$wait = 45, [string]$out = 'x.png', [string]$extra = '')
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System;

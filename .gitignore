@@ -27,6 +27,10 @@ charts/
 build_adofai_t5_gui.ps1
 build_wav2adofai.ps1
 
+# 游戏内 Mods 目录（OrbitProbe 等运行时 DLL、Mono 编译缓存，用于同步进游戏，不进 git；
+# 源码与构建脚本仍留在 tools\orbitprobe\）
+Mods/
+
 # Runtime caches, renders & temporary files
 # temp/ = 唯一的临时根（对拍基线、取证证据、一次性产物都在这里，不进 git）
 temp/
