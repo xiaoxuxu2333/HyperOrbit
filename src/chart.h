@@ -45,6 +45,9 @@ enum class FilterType : uint8_t {
                   //   起点加 dither*(step/(Level-1))，dither ∈ {0.75, 0}（2×2 模式）
     BlurNoise,     // 6.404：CameraFilterPack_Blur_Noise（bnoise_01.asm）
                   //   同族 4-tap，但起点是 base + n*inc，n = frac(sin(dot(uv + frac(TimeX), K))*43758.55) - 0.5
+    TVArtefact,    // 6.405：CameraFilterPack_TV_Artefact（arto_01.asm）
+                   //   T = round(TimeX*12)；用 T 的哈希噪声做 RGB 通道横向错位 + 色彩偏移，
+                   //   Fade=cb0[3].x 是最终 lerp 系数
     WideScreenH,
     WideScreenV,
     Vignette,

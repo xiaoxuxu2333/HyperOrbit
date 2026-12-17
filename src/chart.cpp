@@ -204,6 +204,8 @@ if (has("Blur")) return FilterType::Blur;
     // CameraFilterPack_TV_Old_Movie_2（CameraFilterPack_TV_Old_Movie_2_1.asm）
     if (has("Old_Movie")) return FilterType::OldMovie2;
     if (has("VHS") || has("Vintage")) return FilterType::VHS;
+    // 6.405：TV_Artefact 是独立 shader（arto_01.asm），必须在通用 Artefact→Glitch 之前。
+    if (has("TV_Artefact") || has("TVArtefact")) return FilterType::TVArtefact;
     if (has("Glitch") || has("Artefact") || has("Psycho")) return FilterType::Glitch;
     // 6.375：AAA_SuperComputer 从 Glitch 借用映射里摘出（全库 98 条事件全是 enabled=false，
     //   其中 31 条落在 Glitch 开着的时候 ⇒ 原实现把 Glitch 误关）。shader 名是 AAA_Super_Computer。
@@ -1976,6 +1978,8 @@ std::vector<HoldEv> holds;
                     double cp_bright = -1e9;
                     // CameraFilterPack_Colors_BleachBypass 的 filter_Value（原始百分比，-1e9 = 没出现）
                     double cp_bleach = -1e9;
+                    // 6.405：TV_Artefact 的 Colorisation / Parasite / Noise（原始百分比，-9999 = 没出现）
+                    double av_c = -9999.0, av_p = -9999.0, av_n = -9999.0;
                     // CameraFilterPack_Glow_Glow_Color / Glow_Glow（原始值，-9999 = 没出现）
                     double gp_amount = -9999.0, gp_thr = -9999.0, gp_prec = -9999.0, gp_int = -9999.0;
                     uint32_t gp_rgb = 0xFFFFFFu;
@@ -2341,6 +2345,15 @@ std::vector<HoldEv> holds;
                             // 6.403：Blur_Dithering2x2 —— Level（int）与 Distance（Vector2 数组）。
                             //   组件 IL：SetFloat("_Level", (float)Level)、SetVector("_Distance", (Vector4)Distance)；
                             //   .ctor：Level = 4、Distance = (30, 0)。
+                            // 6.405：TV_Artefact —— filter_Fade/Colorisation/Parasite/Noise（均为 %）
+                            //   组件 IL：SetFloat("_Colorisation"/"_Parasite"/"_Noise"/"Fade")，.ctor 四个参数缺省 1.0。
+                            if (f_type == FilterType::TVArtefact) {
+                                double fdv = grab("filter_Fade");
+                                if (fdv > -1e8) cp_fade = fdv;
+                                av_c = grab("filter_Colorisation");
+                                av_p = grab("filter_Parasite");
+                                av_n = grab("filter_Noise");
+                            }
                             if (f_type == FilterType::BlurDither2x2 || f_type == FilterType::BlurNoise) {
                                 double lv = grab("filter_Level");
                                 if (lv >= 0.0) fp_smooth = lv;              // 复用：Level（→ FilterEvent.cp_smooth）
@@ -2627,7 +2640,9 @@ std::vector<HoldEv> holds;
                                                static_cast<uint8_t>(f_type == FilterType::Aberration && cp_aber >= 0.0 ? 1 : 0),
                                                // Noise_TV 的 Fade 允许负值：floor 6718 用的是 -100
                                                // （-1 = 满雪花，0 = 无效果，+100 = 反向）。不能 clamp 到 0。
-                                               tv_fade, tv_add, tv_dist,
+                                               (f_type == FilterType::TVArtefact ? av_c : tv_fade),
+                                               (f_type == FilterType::TVArtefact ? av_p : tv_add),
+                                               (f_type == FilterType::TVArtefact ? av_n : tv_dist),
                                                f_tvnoise,
                                                static_cast<float>(gp_amount < -9998.0 ? 0.0 : gp_amount),
                                                static_cast<float>(gp_thr < -9998.0 ? 0.0 : gp_thr),

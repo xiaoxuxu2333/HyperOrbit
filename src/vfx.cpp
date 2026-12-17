@@ -226,6 +226,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     int64_t lw_on_t = -1;
     int64_t bn_acc_ns = 0;   // 6.404：Blur_Noise 的 _TimeX 累加
     int64_t bn_on_t = -1;
+    int64_t tar_acc_ns = 0;  // 6.405：TV_Artefact 的 _TimeX 累加
+    int64_t tar_on_t = -1;
     // 6.358：TV_LED 的 _TimeX 与 Compression 同语义（1 + Σ启用时长），另需 _Size = RoundToInt(5fI)
     int64_t led_acc_ns = 0;
     int64_t led_on_t = -1;
@@ -562,6 +564,44 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     bn_on_t = -1;
                 }
                 if (u >= 1.0f) out.bnoise_on = false;
+            }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::TVArtefact)) {
+            // arto_01.asm（ps_4_0，单 pass）：
+            //   T  = round_ni(_TimeX*12)                       ; cb0[2].x
+            //   n0 = frac(sin(T*(127.1*7.2341+311.7))*43758.55)  ; 同一次 sincos 的 cos 给 n1
+            //   g  = round_ni((u,v,u,v)*(24,9,8,4)) * T
+            //   h2 = frac(sin(dot(g.xy,K))*43758.55) ; h3 = frac(sin(dot(g.zw,K))*43758.55) ; K=(127.1,311.7)
+            //   D  = Parasite*h2^8*h3^3 - 2*n0^17             ; cb0[2].z = Parasite
+            //   hA = frac(sin(T*T*(127.1*7.2341+311.7))*43758.55)    ; 横向通道错位量，乘 D
+            //   hB = frac(sin(T*127.1*31+311.7*T)*43758.55)
+            //   src = tex(uv) ; cp = tex(uv + (hB*D, 0)) ; cm = tex(uv - (n1*D, 0))
+            //   r3  = (src.r, cp.g, cm.b)
+            //   col = 0.08*((hA, 1-hA*Colorisation, 0.5*hA+0.5)*Noise - 2) + r3     ; cb0[2].y=Colorisation, cb0[2].w=Noise
+            //   out = lerp(src, col, Fade)                                          ; cb0[3].x = Fade
+            if (fe.enabled) {
+                float fd = (fe.cp_fade < -9000.0f) ? 1.0f : (fe.cp_fade / 100.0f);
+                float co = (fe.cp_tvfade < -9000.0f) ? 1.0f : (fe.cp_tvfade / 100.0f);
+                float pa = (fe.cp_tvadd < -9000.0f) ? 1.0f : (fe.cp_tvadd / 100.0f);
+                float no = (fe.cp_tvdist < -9000.0f) ? 1.0f : (fe.cp_tvdist / 100.0f);
+                if (!out.tar_on) {
+                    out.tar_fade = fd; out.tar_color = co; out.tar_para = pa; out.tar_noise = no;
+                } else {
+                    out.tar_fade += (fd - out.tar_fade) * u;
+                    out.tar_color += (co - out.tar_color) * u;
+                    out.tar_para += (pa - out.tar_para) * u;
+                    out.tar_noise += (no - out.tar_noise) * u;
+                }
+                out.tar_on = true;
+                if (tar_on_t < 0) tar_on_t = fe.t_ns;
+            } else {
+                // 关闭 ⇒ 组件销毁，_TimeX 停在事件时刻（同 6.404）
+                if (tar_on_t >= 0) {
+                    tar_acc_ns += std::max<int64_t>(0, fe.t_ns - tar_on_t);
+                    tar_on_t = -1;
+                }
+                if (u >= 1.0f) out.tar_on = false;
             }
             continue;
         }
@@ -1249,6 +1289,14 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         double wt = 1.0 + acc;
         if (wt > 100.0) wt = 0.0;
         out.bnoise_time = static_cast<float>(wt);
+    }
+    // 6.405：TV_Artefact 的 _TimeX 同语义（1.0 + Σ启用时长，>100 归 0）
+    if (out.tar_on) {
+        double acc = static_cast<double>(tar_acc_ns) / 1e9;
+        if (tar_on_t >= 0) acc += static_cast<double>(std::max<int64_t>(0, t_ns - tar_on_t)) / 1e9;
+        double wt = 1.0 + acc;
+        if (wt > 100.0) wt = 0.0;
+        out.tar_time = static_cast<float>(wt);
     }
     if (out.tvnoise_on && tv_seen) {
         double tv = static_cast<double>(t_ns - tv_t0_ns) / 1e9;        // 原版 OnRenderImage: TimeX += deltaTime; if (TimeX > 100) TimeX = 0

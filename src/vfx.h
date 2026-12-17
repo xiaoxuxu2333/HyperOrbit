@@ -269,6 +269,10 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     float bnoise_lx = 0.0f, bnoise_ly = 0.0f;
     float bnoise_level = 4.0f;
     float bnoise_time = 1.0f;   // _TimeX（.ctor 1.0，按启用时长累加，>100 归 0）
+    // 6.405：CameraFilterPack_TV_Artefact（Fade 是最终 lerp 系数；另三参各占一个槽）
+    bool  tar_on = false;
+    float tar_fade = 1.0f, tar_color = 1.0f, tar_para = 1.0f, tar_noise = 1.0f;
+    float tar_time = 1.0f;      // _TimeX（.ctor 1.0，按启用时长累加，>100 归 0）
     // CameraFilterPack_Noise_TV_3（电视雪花，noise_tv3_p1.asm / il_all.txt L18755）
     // 已 /100：fade=1 等价原画面（无雪），fade=0 全雪花；add 是叠加主画面的系数
     bool tvnoise_on = false;

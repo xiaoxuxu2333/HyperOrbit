@@ -6203,6 +6203,19 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.cbleach_on  = vfx_.cbleach_on ? 1.0f : 0.0f;
     pc.cbleach_val = vfx_.cbleach_val;
     // 6.402：Color_Noise（单参数 _Noise，可负；组件值 = 百分比/100）
+    // 6.405：TV_Artefact
+    pc.tar_on    = vfx_.tar_on ? 1.0f : 0.0f;
+    pc.tar_fade  = vfx_.tar_fade;
+    pc.tar_color = vfx_.tar_color;
+    pc.tar_para  = vfx_.tar_para;
+    pc.tar_noise = vfx_.tar_noise;
+    pc.tar_time  = vfx_.tar_time;
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Carto] t=%.3f on=%.0f fade=%.2f col=%.2f para=%.2f noise=%.2f tx=%.3f\n",
+                     hud.time_sec, static_cast<double>(pc.tar_on),
+                     static_cast<double>(pc.tar_fade), static_cast<double>(pc.tar_color),
+                     static_cast<double>(pc.tar_para), static_cast<double>(pc.tar_noise),
+                     static_cast<double>(pc.tar_time));
     // 6.404：Blur_Noise
     pc.bnoise_on    = vfx_.bnoise_on ? 1.0f : 0.0f;
     pc.bnoise_level = vfx_.bnoise_level;
