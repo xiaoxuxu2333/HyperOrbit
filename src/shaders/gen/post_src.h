@@ -2234,7 +2234,10 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float argN = (7.2341 * T) * K.x + T * K.y;              // dp2(T*(7.2341,1), K)
         float sc  = cos(argN);
         float n0  = frac(sc * 43758.546875);                    // r0.y = frac(cos)
-        float n1  = frac(sin(argN) * 43758.546875);             // r0.z = frac(sin)（sincos 第二输出）
+        // asm: sincos r0.yz, null, r0.yyzy —— dst2=null ⇒ 只有 cos；且 dst.z 用的是
+        //   r1.zw = T*(5,1) 那一路的参数（不是同一个 arg）。原先把 n1 当成同一 arg 的 sin 是错的。
+        float argB = (5.0 * T) * K.x + T * K.y;
+        float n1  = frac(cos(argB) * 43758.546875);
         float P17 = 2.0 * exp(17.0 * log(max(n0, 1.17549435e-38)));
 
         float4 gq = round(float4(i.uv.x, i.uv.y, i.uv.x, i.uv.y) * float4(24.0, 9.0, 8.0, 4.0)) * T;
@@ -2268,7 +2271,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     if (ctv_on > 0.5) {
         float cr0 = ctv_speed * ctv_time;
         float cca = cos(6.0 * cr0);
-        float csa = sin(12.0 * cr0);
+        // asm: sincos r0.xy, null, ... —— dst2 = null ⇒ 只有 cos 输出被保留，第二项也是 cos
+        float csa = cos(12.0 * cr0);
         float crr = (csa * 0.5 + 1.0) * ((cca + 1.0) * 0.5);
         float camp = 0.05 * (crr * crr * crr);
         float2 cdv = i.uv - 0.5;
