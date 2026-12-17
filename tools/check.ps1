@@ -23,7 +23,7 @@
         --snap 支持一次传多帧，但同一进程里第 2 帧及以后是从上一帧的 cur_ns 续跑的，
         像素与「该帧单独起进程」并不一致（实测 SUPERMIX t=88 差 12684 B / max_diff 25、
         t=268 差 2895 B / max_diff 96、CIFORANCE t=110 差 180487 B / max_diff 9，均确定性可复现）。
-        而冻结基线与 verify4 都是「一帧一进程」口径，单帧跑才 0 差。
+        而冻结基线与验收都是「一帧一进程」口径，单帧跑才 0 差。
         多帧省下的只是每帧约 0.4–2 s（进程启动 5–8 s 才是大头），却会污染判据 → 不用。
         本脚本因此固定 -Jobs 1（同一 GPU 并行互相干扰），一帧一进程串行。
 
@@ -97,7 +97,6 @@ $FrozenRoot = Join-Path $Root 'temp\baselines\frozen'
 $PointerFile = Join-Path $FrozenRoot 'CURRENT.json'
 $LogPath = Join-Path $Root 'temp\check.log'
 $BaseCmp = Join-Path $Root 'tools\analysis\base_cmp.py'
-$Verify4 = Join-Path $Root 'tools\verify4.ps1'
 
 # ---------------------------------------------------------------- 谱表 / 帧集
 $ChartMap = [ordered]@{
@@ -135,7 +134,7 @@ $ClearedVars = @('HYPERORBIT_PAR', 'HYPERORBIT_ZOOM', 'HYPERORBIT_FIT', 'HYPEROR
                  'HYPERORBIT_RSTART', 'HYPERORBIT_ORTHO', 'HYPERORBIT_SNAPHUD')
 
 $script:LogLines = New-Object System.Collections.Generic.List[string]
-$script:Timings = [ordered]@{ build = 0.0; snap = 0.0; verify4 = 0.0; frames = 0 }
+$script:Timings = [ordered]@{ build = 0.0; snap = 0.0; postcheck = 0.0; frames = 0 }
 
 function Write-Log([string]$line) {
     $script:LogLines.Add($line)
@@ -513,7 +512,7 @@ try {
                     }
                     charts = [ordered]@{}
                     pass_table = $passTable
-                    verify4 = [ordered]@{ ran = $false; pass = 0; total = 5 }
+                    postcheck = [ordered]@{ ran = $false; exit = -1; sec = 0.0 }
                     previous = $prevTag
                 }
                 foreach ($cn in $plan.Keys) {
@@ -538,7 +537,7 @@ try {
                     "- exe: $ExeRel（$($exeItem.LastWriteTime.ToString('yyyy-MM-dd HH:mm'))，SHA256 $exeSha）",
                     "- 环境: HYPERORBIT_W=1920 HYPERORBIT_H=1080 HYPERORBIT_NOANIM=1 HYPERORBIT_NOPOPUP=1 HYPERORBIT_RNOHUD=1 user_zoom=1.0",
                     "- assets 根: $AssetsRoot（$assetCount 文件）",
-                    "- 采样: 每帧独立进程（--snap <chart> <t> <dir>），与 verify4 同口径",
+                    "- 采样: 每帧独立进程（--snap <chart> <t> <dir>），验收口径一帧一进程",
                     "",
                     "帧表：$frameDesc",
                     "",
@@ -547,19 +546,18 @@ try {
                 ) -join "`n"
                 $readme | Set-Content -LiteralPath (Join-Path $tagDir 'README.md') -Encoding UTF8
 
-                # 冻结后立刻用 verify4 复跑（不许冻完没验）
-                Write-Log "[freeze] verify4 复跑…"
+                # 冻结后立刻自检：用新基线复跑 quick（不许冻完没验）
+                Write-Log "[freeze] 新基线自检（quick 复跑）…"
                 Clear-SnapEnv
                 $swV = [Diagnostics.Stopwatch]::StartNew()
-                $vout = & $Verify4 2>&1
+                & (Join-Path $Root 'tools\check.ps1') -Set quick -NoBuild -BaselineTag $Tag -Json 2>&1 | Out-Null
+                $selfExit = $LASTEXITCODE
                 $swV.Stop()
-                $script:Timings.verify4 = $swV.Elapsed.TotalSeconds
-                $vtrue = @($vout | Where-Object { $_ -match ':\s*True\s*$' }).Count
-                $vtotal = @($vout | Where-Object { $_ -match '==\s*基线' }).Count
-                $manifest.verify4 = [ordered]@{ ran = $true; pass = $vtrue; total = [math]::Max(5, $vtotal); sec = [math]::Round($swV.Elapsed.TotalSeconds, 1) }
+                $script:Timings.postcheck = $swV.Elapsed.TotalSeconds
+                $manifest.postcheck = [ordered]@{ ran = $true; exit = $selfExit; sec = [math]::Round($swV.Elapsed.TotalSeconds, 1) }
                 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $tagDir 'manifest.json') -Encoding UTF8
-                Write-Log ("[freeze] verify4 {0}/{1}（{2:N1}s）" -f $vtrue, [math]::Max(5, $vtotal), $swV.Elapsed.TotalSeconds)
-                if ($vtrue -lt 5) { throw "verify4 未过 5/5（$vtrue/5），放弃本次冻结并回滚" }
+                Write-Log ("[freeze] 自检退出码 {0}（{1:N1}s）" -f $selfExit, $swV.Elapsed.TotalSeconds)
+                if ($selfExit -ne 0) { throw "新基线自检未通过（quick 退出码 $selfExit），放弃本次冻结并回滚" }
 
                 # 提交：更新指针 + 按规则清旧
                 $history = @()
@@ -594,8 +592,8 @@ try {
                     Write-Log ("[freeze] -NoPrune：保留更老基线 {0}" -f ($prune -join ', '))
                 }
                 $committed = $true
-                Write-Log ("[freeze] 完成：{0}（{1} 帧，verify4 5/5）" -f $Tag, $totalFrames)
-                Write-Event @{ event = 'freeze'; tag = $Tag; frames = $totalFrames; verify4 = '5/5'; previous = $prevTag }
+                Write-Log ("[freeze] 完成：{0}（{1} 帧，自检 PASS）" -f $Tag, $totalFrames)
+                Write-Event @{ event = 'freeze'; tag = $Tag; frames = $totalFrames; postcheck = 'PASS'; previous = $prevTag }
             } catch {
                 Write-Log ("[freeze] 失败并回滚：{0}" -f $_.Exception.Message)
                 if (Test-Path -LiteralPath $tagDir) {
