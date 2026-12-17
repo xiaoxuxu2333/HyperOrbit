@@ -391,6 +391,11 @@ struct PostConstants {
     float tar_para;
     float tar_noise;
     float tar_time;
+    float ctv_on;
+    float ctv_fade;
+    float ctv_inten;
+    float ctv_speed;
+    float ctv_time;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).

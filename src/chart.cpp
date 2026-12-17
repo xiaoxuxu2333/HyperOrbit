@@ -164,6 +164,9 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     if (has("Colors_BleachBypass") || has("ColorsBleachBypass")) return FilterType::BleachBypass;
     if (has("Contrast") || has("Brightness") || has("BleachBypass")) return FilterType::Contrast;
     if (has("Posterize")) return FilterType::Posterize;
+    // 6.406：TV_Chromatical 与 TV_Chromatical2 是两个不同 shader，先分流
+    if (has("Chromatical2")) return FilterType::Aberration;
+    if (has("TV_Chromatical")) return FilterType::TVChromatical;
     if (has("Aberration") || has("Chromatical")) return FilterType::Aberration;
     if (has("WideScreenHorizontal")) return FilterType::WideScreenH;
     if (has("WideScreenVertical")) return FilterType::WideScreenV;
@@ -2347,6 +2350,18 @@ std::vector<HoldEv> holds;
                             //   .ctor：Level = 4、Distance = (30, 0)。
                             // 6.405：TV_Artefact —— filter_Fade/Colorisation/Parasite/Noise（均为 %）
                             //   组件 IL：SetFloat("_Colorisation"/"_Parasite"/"_Noise"/"Fade")，.ctor 四个参数缺省 1.0。
+                            // 6.406：TV_Chromatical —— filter_Fade / filter_Intensity / filter_Speed（%）
+                            //   IL：OnRenderImage 里 TimeX += dt*2、>100 归 0，再 SetFloat("_TimeX"/"Fade"/
+                            //   "Intensity"/"Speed")。三个属性不在 m_PropInfo 里但实测生效（Fade=0 帧 ==
+                            //   43871 B 无滤镜基线）。槽位复用：cp_fade=Fade、tv_fade=Intensity、tv_add=Speed。
+                            if (f_type == FilterType::TVChromatical) {
+                                double cf = grab("filter_Fade");
+                                double ci = grab("filter_Intensity");
+                                double cs = grab("filter_Speed");
+                                if (cf > -1e8) cp_fade = cf;
+                                if (ci > -1e8) tv_fade = ci;
+                                if (cs > -1e8) tv_add  = cs;
+                            }
                             if (f_type == FilterType::TVArtefact) {
                                 double fdv = grab("filter_Fade");
                                 if (fdv > -1e8) cp_fade = fdv;

@@ -47,6 +47,11 @@ enum class FilterType : uint8_t {
                   //   同族 4-tap，但起点是 base + n*inc，n = frac(sin(dot(uv + frac(TimeX), K))*43758.55) - 0.5
     TVArtefact,    // 6.405：CameraFilterPack_TV_Artefact（arto_01.asm）
                    //   T = round(TimeX*12)；用 T 的哈希噪声做 RGB 通道横向错位 + 色彩偏移，
+    TVChromatical, // 6.406：CameraFilterPack_TV_Chromatical（chroma_01.asm）
+                   //   _TimeX += dt*2（初值 0，>100 归 0）；cb0[2] = (_TimeX, Fade, Intensity, Speed)
+                   //   amp = 0.05*((sin(12t)*0.5+1)*((1+cos(6t))*0.5))^3；R/G 取右移采样的 R 通道，
+                   //   B 取中心图 G 通道（原版通道错位，按 asm 原样复刻）
+
                    //   Fade=cb0[3].x 是最终 lerp 系数
     WideScreenH,
     WideScreenV,

@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\artoD_0
-chart=D:\HyperOrbit\charts\filters\one\arto_D.adofai
+outdir=D:\HyperOrbit\temp\ctvB_0
+chart=D:\HyperOrbit\charts\filters\one\ctv_B.adofai
 start=0
 shots=13.5
 auto=1

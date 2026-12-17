@@ -228,6 +228,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     int64_t bn_on_t = -1;
     int64_t tar_acc_ns = 0;  // 6.405：TV_Artefact 的 _TimeX 累加
     int64_t tar_on_t = -1;
+    int64_t ctv_acc_ns = 0;  // 6.406：TV_Chromatical 的 _TimeX 累加（初值 0，×2）
+    int64_t ctv_on_t = -1;
     // 6.358：TV_LED 的 _TimeX 与 Compression 同语义（1 + Σ启用时长），另需 _Size = RoundToInt(5fI)
     int64_t led_acc_ns = 0;
     int64_t led_on_t = -1;
@@ -564,6 +566,38 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     bn_on_t = -1;
                 }
                 if (u >= 1.0f) out.bnoise_on = false;
+            }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::TVChromatical)) {
+            // chroma_01.asm（ps_4_0，单 pass）：cb0[2] = (_TimeX, Fade, Intensity, Speed)
+            //   r0 = Speed*TimeX
+            //   r  = (sin(12*r0)*0.5 + 1) * ((1 + cos(6*r0))*0.5)   ; D3D 的 sincos 第一输出是 cos
+            //   amp= 0.05 * r^3
+            //   d = length(uv-0.5) ; off = amp * (d*Fade) * Intensity
+            //   sL = tex(uv.x-off) —— asm 里采了但结果没进最终表达式（死采样）
+            //   sR = tex(uv.x+off) ; m = tex(uv)
+            //   bx = sR.r - 0.04*cos(uv.y*800) ; q = 1 - d*0.5
+            //   pre = (bx*q - m.r, bx*q - m.g, (m.g-0.04c)*q - m.b)     ; asm 的 r0.xzw / r0.xzwx
+            //   out = Fade*pre + m
+            if (fe.enabled) {
+                float fd = (fe.cp_fade < -9000.0f) ? 1.0f : (fe.cp_fade / 100.0f);
+                float it = (fe.cp_tvfade < -9000.0f) ? 1.0f : (fe.cp_tvfade / 100.0f);
+                float sp = (fe.cp_tvadd < -9000.0f) ? 1.0f : (fe.cp_tvadd / 100.0f);
+                if (!out.ctv_on) { out.ctv_fade = fd; out.ctv_inten = it; out.ctv_speed = sp; }
+                else {
+                    out.ctv_fade += (fd - out.ctv_fade) * u;
+                    out.ctv_inten += (it - out.ctv_inten) * u;
+                    out.ctv_speed += (sp - out.ctv_speed) * u;
+                }
+                out.ctv_on = true;
+                if (ctv_on_t < 0) ctv_on_t = fe.t_ns;
+            } else {
+                // 关闭 ⇒ 组件销毁。IL 里 TimeX 是**组件实例字段**，ffxSetFilterAdvanced 每段重建组件，
+                //   所以下一段从 0 重新计时，**不跨段累计**（6.406 实测：17.5 档按跨段累加 tx=15 时
+                //   错位量明显大于原版，按本段累加 tx=8 才对上）。
+                ctv_on_t = -1;
+                if (u >= 1.0f) out.ctv_on = false;
             }
             continue;
         }
@@ -1289,6 +1323,18 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         double wt = 1.0 + acc;
         if (wt > 100.0) wt = 0.0;
         out.bnoise_time = static_cast<float>(wt);
+    }
+    // 6.406：TV_Chromatical 的 _TimeX = 2*Σ启用秒（IL 里 TimeX += dt*2，初值 0，>100 归 0）
+    if (out.ctv_on) {
+        double acc = 0.0;   // 每段从 0 起算（组件实例重建）
+        if (ctv_on_t >= 0) acc = static_cast<double>(std::max<int64_t>(0, t_ns - ctv_on_t)) / 1e9;
+        double wt = 2.0 * acc;
+        if (wt > 100.0) wt = 0.0;
+        out.ctv_time = static_cast<float>(wt);
+    }
+    // 取证口：强制 _TimeX 以定位原版相位（HYPERORBIT_CTV_TX=8.0）
+    if (out.ctv_on) {
+        if (const char* et = std::getenv("HYPERORBIT_CTV_TX")) out.ctv_time = static_cast<float>(std::atof(et));
     }
     // 6.405：TV_Artefact 的 _TimeX 同语义（1.0 + Σ启用时长，>100 归 0）
     if (out.tar_on) {

@@ -192,6 +192,11 @@ float tar_color;
 float tar_para;
 float tar_noise;
 float tar_time;
+float ctv_on;
+float ctv_fade;
+float ctv_inten;
+float ctv_speed;
+float ctv_time;
 };
 
 Texture2D gScene : register(t0);
@@ -2252,6 +2257,33 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float3 r2 = float3(hA, 1.0 - hA * tar_color, 0.5 * hA + 0.5);
         float3 ccol = (r2 * tar_noise - 2.0) * 0.08 + r3;
         col = lerp(src, ccol, tar_fade);
+    }
+
+    // CameraFilterPack_TV_Chromatical (EXACT: chroma_01.asm，ps_4_0)
+    //   r0 = Speed*TimeX ; r = (sin(12r0)*0.5+1)*((1+cos(6r0))*0.5) ; amp = 0.05*r^3
+    //   d  = length(uv-0.5) ; off = amp*(d*Fade)*Intensity
+    //   sR = tex(uv.x+off) ; m = tex(uv)         （左偏移采样在 asm 里是死代码，不出图）
+    //   bx = sR.r - 0.04*cos(uv.y*800) ; q = 1 - d*0.5 ; c = 0.04*cos(uv.y*800)
+    //   out = Fade*(bx*q - m.r, bx*q - m.g, (m.g-c)*q - m.b) + m
+    if (ctv_on > 0.5) {
+        float cr0 = ctv_speed * ctv_time;
+        float cca = cos(6.0 * cr0);
+        float csa = sin(12.0 * cr0);
+        float crr = (csa * 0.5 + 1.0) * ((cca + 1.0) * 0.5);
+        float camp = 0.05 * (crr * crr * crr);
+        float2 cdv = i.uv - 0.5;
+        float cd = length(cdv);
+        float coff = camp * (cd * ctv_fade) * ctv_inten;
+        float3 cm = SceneColAt(i.uv);
+        float3 csr = SceneColAt(clamp(float2(i.uv.x + coff, i.uv.y), 0.0, 1.0));
+        float3 csl = SceneColAt(clamp(float2(i.uv.x - coff, i.uv.y), 0.0, 1.0));
+        // asm: mad r0.xzw, -cos*0.04, r2.xxyz  —— 目标 mask xzw 取 swizzle 的分量 0/2/3，
+        //   即 (sR.r-c, m.g-c, sL.b-c)：经典三分量错位（红取右、绿取中、蓝取左）
+        float cc4 = 0.04 * cos(i.uv.y * 800.0);
+        float cq  = 1.0 - cd * 0.5;
+        float3 cb3 = float3(csr.r, cm.g, csl.b) - cc4;
+        float3 cpre = cb3 * cq - cm;
+        col = ctv_fade * cpre + cm;
     }
 
     // CameraFilterPack_Color_Noise (EXACT: colornoise_01.asm，ps_4_0)

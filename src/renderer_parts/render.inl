@@ -6210,6 +6210,17 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.tar_para  = vfx_.tar_para;
     pc.tar_noise = vfx_.tar_noise;
     pc.tar_time  = vfx_.tar_time;
+    // 6.406：TV_Chromatical
+    pc.ctv_on    = vfx_.ctv_on ? 1.0f : 0.0f;
+    pc.ctv_fade  = vfx_.ctv_fade;
+    pc.ctv_inten = vfx_.ctv_inten;
+    pc.ctv_speed = vfx_.ctv_speed;
+    pc.ctv_time  = vfx_.ctv_time;
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Cctv] t=%.3f on=%.0f fade=%.2f int=%.2f spd=%.2f tx=%.3f\n",
+                     hud.time_sec, static_cast<double>(pc.ctv_on),
+                     static_cast<double>(pc.ctv_fade), static_cast<double>(pc.ctv_inten),
+                     static_cast<double>(pc.ctv_speed), static_cast<double>(pc.ctv_time));
     if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
         std::fprintf(stderr, "[Carto] t=%.3f on=%.0f fade=%.2f col=%.2f para=%.2f noise=%.2f tx=%.3f\n",
                      hud.time_sec, static_cast<double>(pc.tar_on),
