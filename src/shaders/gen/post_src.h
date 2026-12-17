@@ -201,6 +201,8 @@ float tvd_on;
 float tvd_dist;
 float tvd_rgb;
 float tvd_time;
+float gl2_on;
+float gl2_amt;
 };
 
 Texture2D gScene : register(t0);
@@ -2292,6 +2294,75 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float3 cb3 = float3(csr.r, cm.g, csl.b) - cc4;
         float3 cpre = cb3 * cq - cm;
         col = ctv_fade * cpre + cm;
+    }
+
+    // CameraFilterPack_FX_Glitch2 (EXACT: gl2_01.asm，ps_4_0)
+    //   取 (0.5,0.5) 的亮度 c0，用大于/小于 0.2/0.4/0.6/0.8 分出 5 档取样横坐标，
+    //   再用两行 (y=0.25 / y=0.35) 的亮度做哈希分形混合，得到 RGB 增益 gain，
+    //   最后 out = src*(1 + Glitch*(gain-1))。
+    //   asm 里的 sincos 绝大多数 dst2=null（只有 cos）；两处例外是
+    //   `sincos null, r0.z, r0.x`（sin(c0.x)）与 `sincos null, r0.yw, r3.yyyz`（sin(179x), sin(0.8468x)）。
+    if (gl2_on > 0.5) {
+        const float2 K = float2(12.9898, 78.233);   // 未用，占位说明：本支不用点积哈希
+        float3 src = SceneColAt(i.uv);
+        float c0 = SceneColAt(float2(0.5, 0.5)).x;
+        float lt1 = (c0 < 1.0) ? 1.0 : 0.0;
+        float2 uv = i.uv;
+        float r1x = uv.x + 100.05;
+        float r1y = uv.y - 0.5;
+        float r1z = uv.x - 0.5;
+        float r1w = uv.y - 0.5;
+        float r3x = r1z * 500000.0;
+        float r3y = r1w * 500000.0;
+        float r3z = r1z * 0.000045;
+        float r3w = r1w * 0.000045;
+        float2 r0yz = lt1 > 0.5 ? float2(r3z, r3w) : float2(r1z, r1w);
+        float4 r4 = (c0 < float4(0.2, 0.4, 0.6, 0.8)) ? 1.0 : 0.0;
+        r0yz = r4.w > 0.5 ? float2(r3x, r3y) : r0yz;
+        float b3x = r1x * 0.00005, b3y = r1y * 0.00005;
+        float b3z = r1z * 0.00045, b3w = r1w * 0.00045;
+        r0yz = r4.z > 0.5 ? float2(b3z, b3w) : r0yz;
+        r0yz = r4.y > 0.5 ? float2(b3x, b3y) : r0yz;
+        float2 r1xy = r4.x > 0.5 ? float2(r1z, r1w) : r0yz;
+
+        float a3 = SceneColAt(float2(r1xy.x, 0.25)).x;
+        float a4 = SceneColAt(float2(r1xy.x, 0.35)).x;
+        float c4 = cos(a4);
+        float lg = cos(6.931472 * log(max(a3, 1.17549435e-38)));
+        float lz = lg * 200.0;
+        float ry = lz * r1xy.x;
+        float rz = lz * r1xy.y;
+        float s0 = sin(c0);
+        float mad1 = rz * 40005.0 + s0;
+        float m2 = c4 * cos(mad1) + ry;
+        float rx = (c4 < 0.5) ? m2 : ry;
+        float c179 = cos(uv.x * 179.0);
+        float s225 = sin(uv.x * 2.25);
+        float s084 = sin(uv.x * 0.8468);
+        float gx = c179 * rx;
+        float gy = c179 * rz;
+        float f1 = frac(gx), f2 = frac(gy);
+        float n1 = round(gx), n2 = round(gy);
+        float q = n2 * 59.0 + n1;
+        float u1 = (3.0 - 2.0 * f1) * (f1 * f1);
+        float u2 = (3.0 - 2.0 * f2) * (f2 * f2);
+        float cq = cos(q);
+        float h0 = frac(cq * 43812.175781);
+        float g0 = s225 * 0.4;
+        float g2 = s084 * 0.8;
+        float hx0 = frac(cos(q + 1.0) * 43812.175781);
+        float hy0 = frac(cos(q + 59.0) * 43812.175781);
+        float hz0 = frac(cos(q + 60.0) * 43812.175781);
+        float t1 = u1 * (hz0 - hy0) + hy0;
+        float nz = u1 * (hx0 - h0) + h0;
+        nz = u2 * (t1 - nz) + nz;
+        g0 = nz * 6.2384 + g0;
+        g2 = nz * 6.2384 + g2;
+        float m3 = rz * nz * 6.238;
+        float gainR = frac(cos(m3) * 43812.175781);
+        float gainG = frac(sin(g0) * 43812.175781);
+        float gainB = frac(sin(g2) * 43812.175781);
+        col = src * (1.0 + gl2_amt * (float3(gainR, gainG, gainB) - 1.0));
     }
 
     // CameraFilterPack_TV_Distorted (EXACT: tvd_01.asm，ps_4_0)

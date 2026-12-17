@@ -209,6 +209,8 @@ if (has("Blur")) return FilterType::Blur;
     if (has("VHS") || has("Vintage")) return FilterType::VHS;
     // 6.405：TV_Artefact 是独立 shader（arto_01.asm），必须在通用 Artefact→Glitch 之前。
     if (has("TV_Artefact") || has("TVArtefact")) return FilterType::TVArtefact;
+    // 6.408：FX_Glitch2 必须排在 has("Glitch") 之前（否则被 FX_Glitch1 吃掉）
+    if (has("Glitch2")) return FilterType::FXGlitch2;
     if (has("Glitch") || has("Artefact") || has("Psycho")) return FilterType::Glitch;
     // 6.375：AAA_SuperComputer 从 Glitch 借用映射里摘出（全库 98 条事件全是 enabled=false，
     //   其中 31 条落在 Glitch 开着的时候 ⇒ 原实现把 Glitch 误关）。shader 名是 AAA_Super_Computer。
@@ -2357,6 +2359,11 @@ std::vector<HoldEv> holds;
                             //   "Intensity"/"Speed")。三个属性不在 m_PropInfo 里但实测生效（Fade=0 帧 ==
                             //   43871 B 无滤镜基线）。槽位复用：cp_fade=Fade、tv_fade=Intensity、tv_add=Speed。
                             // 6.407：TV_Distorted —— filter_Distortion（%）/ filter_RGB（直接值，.ctor 0.002）
+                            // 6.408：FX_Glitch2 —— filter_Glitch（%，.ctor 1）
+                            if (f_type == FilterType::FXGlitch2) {
+                                double cg = grab("filter_Glitch");
+                                if (cg > -1e8) cp_fade = cg;
+                            }
                             if (f_type == FilterType::TVDistorted) {
                                 double cd = grab("filter_Distortion");
                                 double cr = grab("filter_RGB");

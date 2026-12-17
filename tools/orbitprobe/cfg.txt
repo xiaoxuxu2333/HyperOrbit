@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\tv_17.5_0
-chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_tv_distorted.adofai
+outdir=D:\HyperOrbit\temp\g2_17.5_0
+chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_fx_glitch2.adofai
 start=0
 shots=17.5
 auto=1

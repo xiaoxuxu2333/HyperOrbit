@@ -281,6 +281,9 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     bool  tvd_on = false;
     float tvd_dist = 1.0f, tvd_rgb = 0.002f;
     float tvd_time = 1.0f;      // _TimeX：初值 1（.ctor），每帧 += dt，>100 归 0，每段重建
+    // 6.408：CameraFilterPack_FX_Glitch2（单参数 Glitch）
+    bool  gl2_on = false;
+    float gl2_amt = 1.0f;
     // CameraFilterPack_Noise_TV_3（电视雪花，noise_tv3_p1.asm / il_all.txt L18755）
     // 已 /100：fade=1 等价原画面（无雪），fade=0 全雪花；add 是叠加主画面的系数
     bool tvnoise_on = false;

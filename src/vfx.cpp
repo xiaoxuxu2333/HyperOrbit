@@ -230,6 +230,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     int64_t tar_on_t = -1;
     int64_t ctv_acc_ns = 0;  // 6.406：TV_Chromatical 的 _TimeX 累加（初值 0，×2）
     int64_t ctv_on_t = -1;
+    int64_t gl2_on_t = -1;       // 6.408：FX_Glitch2 的段起
     int64_t tvd_on_t = -1;       // 6.407：TV_Distorted 的段起（TimeX 每段从 1 起）
     // 6.358：TV_LED 的 _TimeX 与 Compression 同语义（1 + Σ启用时长），另需 _Size = RoundToInt(5fI)
     int64_t led_acc_ns = 0;
@@ -567,6 +568,20 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     bn_on_t = -1;
                 }
                 if (u >= 1.0f) out.bnoise_on = false;
+            }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::FXGlitch2)) {
+            // gl2_01.asm（ps_4_0）：只读 cb0[2].y = _Glitch 与 cb0[4] = _MainTex_ST。
+            //   _TimeX 虽然有 SetFloat，但 shader 不读 ⇒ 无时间项，无状态机。
+            // shader props 里**没有 _Glitch**：asm 只读 cb0[2].y，而按声明顺序它是 `_TimeX`
+            //   ⇒ 实际系数是时间而不是参数（原版三档 94.0/65.8/37.7 随时间单调变暗，与 0/50/100 无关）。
+            if (fe.enabled) {
+                if (gl2_on_t < 0) gl2_on_t = fe.t_ns;
+                out.gl2_on = true;
+            } else {
+                gl2_on_t = -1;
+                if (u >= 1.0f) out.gl2_on = false;
             }
             continue;
         }
@@ -1361,6 +1376,12 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     // 取证口：强制 _TimeX 以定位原版相位（HYPERORBIT_CTV_TX=8.0）
     if (out.ctv_on) {
         if (const char* et = std::getenv("HYPERORBIT_CTV_TX")) out.ctv_time = static_cast<float>(std::atof(et));
+    }
+    // 6.408：FX_Glitch2 的系数是 _TimeX = 1 + 本段秒（每段重建）
+    if (out.gl2_on) {
+        double acc = 0.0;
+        if (gl2_on_t >= 0) acc = static_cast<double>(std::max<int64_t>(0, t_ns - gl2_on_t)) / 1e9;
+        out.gl2_amt = static_cast<float>(1.0 + acc);
     }
     // 6.407：TV_Distorted 的 _TimeX = 1 + 本段秒（每段重建，>100 归 0）
     if (out.tvd_on) {
