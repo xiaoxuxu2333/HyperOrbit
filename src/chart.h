@@ -51,6 +51,9 @@ enum class FilterType : uint8_t {
                    //   _TimeX += dt*2（初值 0，>100 归 0）；cb0[2] = (_TimeX, Fade, Intensity, Speed)
     TVDistorted,   // 6.407：CameraFilterPack_TV_Distorted（tvd_01.asm）
                    //   d = Distortion*(0.004*h1*cos(25*T*y/35) + 0.003*hz*cos(80*T*y/35))
+    DistortionDream, // 6.409：CameraFilterPack_Distortion_Dream（cd_01.asm）
+                   //   t = TimeX*0.75；uv1 = (cos t, sin t) + uv)*D*0.15 → a = tex(uv1)
+                   //   out = tex((a.r*D*0.05 + uv.x, uv.y))；D = filter_Distortion/100
     FXGlitch2,     // 6.408：CameraFilterPack_FX_Glitch2（gl2_01.asm）
                    //   用中心亮度 + uv 哈希做分形混合，得 RGB 增益 (r1.xyz)；
                    //   out = r2*(1 + Glitch*(r1-1))，Glitch 是唯一参数（_TimeX 在 shader 里没被读）

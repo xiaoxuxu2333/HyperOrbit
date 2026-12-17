@@ -230,6 +230,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     int64_t tar_on_t = -1;
     int64_t ctv_acc_ns = 0;  // 6.406：TV_Chromatical 的 _TimeX 累加（初值 0，×2）
     int64_t ctv_on_t = -1;
+    int64_t dd_on_t = -1;        // 6.409：Distortion_Dream 的段起（_TimeX = 1 + 本段秒；实测跨段累加更差）
     int64_t gl2_on_t = -1;       // 6.408：FX_Glitch2 的段起
     int64_t tvd_on_t = -1;       // 6.407：TV_Distorted 的段起（TimeX 每段从 1 起）
     // 6.358：TV_LED 的 _TimeX 与 Compression 同语义（1 + Σ启用时长），另需 _Size = RoundToInt(5fI)
@@ -582,6 +583,23 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             } else {
                 gl2_on_t = -1;
                 if (u >= 1.0f) out.gl2_on = false;
+            }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::DistortionDream)) {
+            // cd_01.asm（ps_4_0）：cb0[2] = (_TimeX, _Distortion)
+            //   t = _TimeX*0.75 ; uv1 = ((cos t, sin t) + uv) * D * 0.15 ; a = tex(uv1)
+            //   out = tex((a.r*D*0.05 + uv.x, uv.y))
+            if (fe.enabled) {
+                float dd = (fe.cp_fade < -0.5f) ? 1.0f : (fe.cp_fade / 100.0f);   // cp_fade 缺省 -1 ⇒ 组件 .ctor 的 1.0
+                if (const char* ed = std::getenv("HYPERORBIT_DD_D")) dd = static_cast<float>(std::atof(ed));
+                if (!out.dd_on) out.dd_dist = dd;
+                else out.dd_dist += (dd - out.dd_dist) * u;
+                out.dd_on = true;
+                if (dd_on_t < 0) dd_on_t = fe.t_ns;
+            } else {
+                dd_on_t = -1;
+                out.dd_on = false;
             }
             continue;
         }
@@ -1390,6 +1408,15 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         double wt = 1.0 + acc;
         if (wt > 100.0) wt = 0.0;
         out.tvd_time = static_cast<float>(wt);
+    }
+    // 6.409：Distortion_Dream 的 _TimeX = 1 + 本段秒（.ctor 初值 1，每帧 += dt，>100 归 0）
+    if (out.dd_on) {
+        double acc = 0.0;
+        if (dd_on_t >= 0) acc = static_cast<double>(std::max<int64_t>(0, t_ns - dd_on_t)) / 1e9;
+        double wt = 1.0 + acc;
+        if (wt > 100.0) wt = 0.0;
+        out.dd_time = static_cast<float>(wt);
+        if (const char* et = std::getenv("HYPERORBIT_DD_TX")) out.dd_time = static_cast<float>(std::atof(et));
     }
     // 6.405：TV_Artefact 的 _TimeX 同语义（1.0 + Σ启用时长，>100 归 0）
     if (out.tar_on) {

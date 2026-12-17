@@ -235,6 +235,10 @@ if (has("Blur")) return FilterType::Blur;
     //   映射 ⇒ 走 Waves 的形变，幅度只有原版 1/3）。shader 名 CameraFilterPack/Light_Water2。
     if (has("LightWater") || has("Light_Water")) return FilterType::LightWater;
     // 6.407：TV_Distorted 是独立 shader（tvd_01.asm），不是 Legacy Waves
+    // 6.409：Distortion_Dream 独立 shader（cd_01.asm）。必须排在 has("Dream") 那行之前，
+    //   否则整支被 Waves 吃掉。Dream2 形状不同（多 Speed 字段、两贴图），暂不实现 → None。
+    if (has("Distortion_Dream2") || has("DistortionDream2")) return FilterType::None;
+    if (has("Distortion_Dream") || has("DistortionDream")) return FilterType::DistortionDream;
     if (has("TV_Distorted")) return FilterType::TVDistorted;
     if (has("Wave") || has("Dream") || has("Flag") || has("Distorted")) return FilterType::Waves;
     if (has("Pixel")) return FilterType::Pixelate;
@@ -2287,6 +2291,11 @@ std::vector<HoldEv> holds;
                             tv_fade = grab2("filter_Fade");
                             tv_add = grab2("filter_Fade_Additive");
                             tv_dist = grab2("filter_Fade_Distortion");
+                            // 6.409：Distortion_Dream 的 filter_Distortion（%，组件 .ctor 默认 1.0）
+                            if (f_type == FilterType::DistortionDream) {
+                                double d = grab2("filter_Distortion");
+                                if (d > -1e8) cp_fade = d;
+                            }
                             if (f_type == FilterType::PlanetMars) {
                                 cp_fade = grab2("filter_Fade");
                                 tv_dist = grab2("filter_Distortion");

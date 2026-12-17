@@ -1,7 +1,7 @@
-outdir=D:\HyperOrbit\temp\gl2F_0
-chart=D:\HyperOrbit\charts\filters\one\gl2_F.adofai
+outdir=D:\HyperOrbit\temp\dd_17_5_0
+chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_distortion_dream.adofai
 start=0
-shots=13.5
+shots=17.5
 auto=1
 nohud=1
 nobloom=0

@@ -281,6 +281,10 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     bool  tvd_on = false;
     float tvd_dist = 1.0f, tvd_rgb = 0.002f;
     float tvd_time = 1.0f;      // _TimeX：初值 1（.ctor），每帧 += dt，>100 归 0，每段重建
+    // 6.409：CameraFilterPack_Distortion_Dream（Distortion，% → /100；TimeX 初值 1、每帧 += dt、>100 归 0）
+    bool  dd_on = false;
+    float dd_dist = 1.0f;
+    float dd_time = 1.0f;
     // 6.408：CameraFilterPack_FX_Glitch2（单参数 Glitch）
     bool  gl2_on = false;
     float gl2_amt = 1.0f;

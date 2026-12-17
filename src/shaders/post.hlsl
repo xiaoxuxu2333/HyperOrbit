@@ -200,6 +200,9 @@ float tvd_rgb;
 float tvd_time;
 float gl2_on;
 float gl2_amt;
+float dd_on;
+float dd_dist;
+float dd_time;
 };
 
 Texture2D gScene : register(t0);
@@ -2291,6 +2294,18 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float3 cb3 = float3(csr.r, cm.g, csl.b) - cc4;
         float3 cpre = cb3 * cq - cm;
         col = ctv_fade * cpre + cm;
+    }
+
+    // CameraFilterPack_Distortion_Dream (EXACT: cd_01.asm，ps_4_0)
+    //   t = _TimeX*0.75 ; s = (cos t, sin t)
+    //   uv1 = (s + uv) * Distortion * 0.15 ; a = tex(uv1)
+    //   uv2 = (a.r * Distortion * 0.05 + uv.x, uv.y) ; out = tex(uv2)
+    if (dd_on > 0.5) {
+        float dt0 = dd_time * 0.75;
+        float2 duv1 = (float2(cos(dt0), sin(dt0)) + i.uv) * dd_dist * 0.15;
+        float dar = SceneColAt(duv1).r;
+        float2 duv2 = float2(dar * dd_dist * 0.05 + i.uv.x, i.uv.y);
+        col = SceneColAt(duv2);
     }
 
     // CameraFilterPack_FX_Glitch2 (EXACT: gl2_01.asm，ps_4_0)

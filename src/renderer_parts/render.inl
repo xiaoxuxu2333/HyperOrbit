@@ -6224,6 +6224,10 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     // 6.408：FX_Glitch2
     pc.gl2_on  = vfx_.gl2_on ? 1.0f : 0.0f;
     pc.gl2_amt = vfx_.gl2_amt;
+    // 6.409：Distortion_Dream
+    pc.dd_on   = vfx_.dd_on ? 1.0f : 0.0f;
+    pc.dd_dist = vfx_.dd_dist;
+    pc.dd_time = vfx_.dd_time;
     if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
         std::fprintf(stderr, "[Cgl2] t=%.3f on=%.0f amt=%.2f\n",
                      hud.time_sec, static_cast<double>(pc.gl2_on), static_cast<double>(pc.gl2_amt));
