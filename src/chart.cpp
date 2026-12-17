@@ -144,11 +144,24 @@ inline uint8_t parse_anim_type(std::string_view s) {
 
 inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std::string_view sub) { return s.find(sub) != std::string_view::npos; };
     // TV 雪花在下面 Grain 的 has("Noise") 之前判掉，否则 Noise_TV_3 会被当成普通颗粒
-    if (has("Noise_TV") || has("TV_Noise")) return FilterType::NoiseTV3;
-    if (has("Grayscale")) return FilterType::Grayscale;
+    // 6.394：只认 *_3 这一支 —— 我方 NoiseTV3 的 shader 真值就是 CameraFilterPack_Noise_TV_3。
+    //   此前 has("Noise_TV") 把 Noise_TV / Noise_TV_2 / TV_Noise 三支不同 shader 一并吞掉。
+    if (has("Noise_TV_3") || has("Noise_TV3")) return FilterType::NoiseTV3;
+    // 6.394：这几个是各自独立的 shader，我方尚未实现 ⇒ 显式落 None，不再借 Grain / NoiseTV3 顶替。
+    //   必须排在 Static / Grain 两行之前（那两行的 has("Noise") 会把它们吃掉）。
+    //   ⚠ Color_Noise 故意不在此列：SUPERMIX floor=3 起它一直 enabled，摘掉会让 t=268 掉出 quick 基线
+    //   （实测 MAE 0.0402 / max 4 / 233356 字节）。待 Color_Noise 的 shader 真值到手后单独实现再摘。
+    if (has("Noise_TV") || has("TV_Noise") || has("Distortion_Noise")) return FilterType::None;
+    // 6.394：原版类名是 Color_GrayScale（大写 S），只认 "Grayscale" 会漏
+    if (has("Grayscale") || has("GrayScale")) return FilterType::Grayscale;
     if (has("Sepia")) return FilterType::Sepia;
     if (has("Invert")) return FilterType::Invert;
     if (has("BrightContrastSaturation")) return FilterType::BrightContrastSat;
+    // 6.398：CameraFilterPack_Colors_Brightness 是独立 shader（bright_1.asm：
+    //   out = (B<1)? src*B : src+(B-1)），先于下面合并到 Contrast 的宽泛分支。
+    if (has("Colors_Brightness") || has("ColorsBrightness")) return FilterType::ColorsBrightness;
+    // 6.399：Colors_BleachBypass 也是独立 shader（bleach_ps.asm），先于下面把 BleachBypass 并进 Contrast 的那行。
+    if (has("Colors_BleachBypass") || has("ColorsBleachBypass")) return FilterType::BleachBypass;
     if (has("Contrast") || has("Brightness") || has("BleachBypass")) return FilterType::Contrast;
     if (has("Posterize")) return FilterType::Posterize;
     if (has("Aberration") || has("Chromatical")) return FilterType::Aberration;
@@ -177,7 +190,11 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     //   sharpen_sharpen_1.asm / tv_compressionfx_1.asm 已反汇编，参数真值见台账 6.355/6.356。
     if (has("Sharpen")) return FilterType::Sharpen;
     if (has("Compression")) return FilterType::Compression;
-    if (has("Blur")) return FilterType::Blur;
+    // 6.403：Blur_Dithering2x2 是独立 shader（dith_01.asm），必须排在通用 Blur 之前。
+    if (has("Dithering2x2") || has("Blur_Dithering")) return FilterType::BlurDither2x2;
+    // 6.404：Blur_Noise 也是独立 shader（bnoise_01.asm），字段与 Dithering2x2 同名。
+    if (has("Blur_Noise") || has("BlurNoise")) return FilterType::BlurNoise;
+if (has("Blur")) return FilterType::Blur;
     // CameraFilterPack/TV_ARCADE（CRT 桶形+扫描线）：名字里带 ARCADE / Arcade 的都走这里，
     // 与 VHS（Real_VHS / Old_Movie / Vintage）区分。SRC: scrVfxPlus.cs:122 把 Filter.Arcade 绑到
     // CameraFilterPackLegacy_TV_ARCADE，SetFilterAdvanced 里是 CameraFilterPack_TV_ARCADE，
@@ -205,8 +222,12 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     if (has("Distortion_Dissipation")) return FilterType::Dissipation;
     if (has("Colors_Adjust_FullColors")) return FilterType::FullColors;
     if (has("Gradients_ElectricGradient")) return FilterType::ElectricGradient;
-    if (has("Fisheye")) return FilterType::Fisheye;
-    if (has("Wave") || has("Dream") || has("LightWater") || has("Flag") || has("Distorted")) return FilterType::Waves;
+    // 6.394：原版类名是 Distortion_FishEye（大写 E），只认 "Fisheye" 会漏
+    if (has("Fisheye") || has("FishEye")) return FilterType::Fisheye;
+    // 6.393：CameraFilterPack_Light_Water2 从 Waves 里摘出（此前与 Wave/Dream/Flag/Distorted 共用一条
+    //   映射 ⇒ 走 Waves 的形变，幅度只有原版 1/3）。shader 名 CameraFilterPack/Light_Water2。
+    if (has("LightWater") || has("Light_Water")) return FilterType::LightWater;
+    if (has("Wave") || has("Dream") || has("Flag") || has("Distorted")) return FilterType::Waves;
     if (has("Pixel")) return FilterType::Pixelate;
     if (has("Glow_Glow_Color")) return FilterType::GlowColor;
     if (has("Glow")) return FilterType::Glow;
@@ -215,7 +236,9 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     //     uv2 = v0 + _TimeX*(10, 0.5)；out = _Value*(tex(uv2) - src) + src
     //   ⇒ _Value(=fI)=0 恒等、1 全雪花。必须排在 Grain 那行之前（那行把 Static 并进 Grain）。
     if (has("Static")) return FilterType::Static;
-    if (has("Grain") || has("Noise") || has("Static")) return FilterType::Grain;
+    // 6.402：Color_Noise 是独立 shader（colornoise_01.asm），必须排在下面把 Noise 并进 Grain 的那行之前。
+if (has("Color_Noise") || has("ColorNoise")) return FilterType::ColorNoise;
+if (has("Grain") || has("Noise") || has("Static")) return FilterType::Grain;
     if (has("HUE_Rotate")) return FilterType::HueRotate;
     if (has("Gradients_Therma")) return FilterType::GradTherma;
     if (has("Gradients_NeonGradient")) return FilterType::GradNeon;
@@ -236,7 +259,17 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     //   必须在 Grain 那行（has("Grain")||has("Noise")||has("Static")）之后判 —— "Grain" 里含 "rain" 子串。
     //   IL：第二贴图绑定名是字面 "Texture2"（Resources.Load("CameraFilterPack_Atmosphere_Rain_FX")），
     //   组件字段 Fade/Intensity/DirectionX/Speed/Size/Distortion/StormFlashOnOff，SetFilter 只写 Intensity。
+    // 6.394：Rainbow 系列（Gradients_Rainbow / Light_Rainbow / Light_Rainbow2 / Vision_Rainbow）
+    //   是彩虹渐变，与雨无关，此前被 has("Rain") 全部吃成下雨 ⇒ 显式落 None。
+    if (has("Rainbow")) return FilterType::None;
     if (has("Atmosphere_Rain") || s == "Rain" || has("Rain")) return FilterType::Rain;
+    // 6.395：legacy 家族（CameraFilterPackLegacy_*）里谱面真实用到的两支。
+    //   ffxSetFilterPlus.cs 里 `case Filter.Funk:` / `case Filter.EightiesTV:` 落在同一个空
+    //   fallthrough 组（与 Invert/Arcade/Glitch/Neon/Handheld/NightVision/FiftiesTV 同组）
+    //   ⇒ SetFilter 不给组件写任何字段，强度旋钮无效，只有开关。
+    //   shader 也只读 _TimeX（TV_80 另读 _ScreenResolution.y），全部常量硬编码。
+    if (has("Funk")) return FilterType::Funk;
+    if (has("EightiesTV") || has("TV_80")) return FilterType::EightiesTV;
     // 6.374：CameraFilterPack/FX_EarthQuake（eq_p1.asm）。名字独有，不与其它子串冲突。
     //   ⚠ 原版这条是 SetFilterAdvanced（ffxSetFilterAdvancedPlus）：filter 字段被
     //   Type.GetType(filterName + ", Assembly-CSharp-firstpass") 反射取类型，强度只走
@@ -762,6 +795,8 @@ struct RawFilterEv {
     uint32_t cp_glow_rgb = 0xFFFFFFu;
     uint8_t cp_glow = 0;
     double cp_smooth = -1.0;
+    double cp_bright = -1e9;   // 6.398：Colors_Brightness 的 filter__Brightness（%，-1e9 = 字段没出现）
+    double cp_bleach = -1e9;   // 6.399：Colors_BleachBypass 的 filter_Value（%）
     uint8_t advanced = 0;   // 1 = SetFilterAdvanced（见 chart.h FilterEvent）
     std::string event_tag;
     double cp_movx = 0.5, cp_movy = 0.5;
@@ -1937,6 +1972,10 @@ std::vector<HoldEv> holds;
                     double tv_fade = -9999.0, tv_add = -9999.0, tv_dist = -9999.0;
                     // CameraFilterPack_Color_Noise 的 Noise 字段（原始百分比，-9999 = 没出现）
                     double cp_noise = -9999.0;
+                    // CameraFilterPack_Colors_Brightness 的 filter__Brightness（原始百分比，-1e9 = 没出现）
+                    double cp_bright = -1e9;
+                    // CameraFilterPack_Colors_BleachBypass 的 filter_Value（原始百分比，-1e9 = 没出现）
+                    double cp_bleach = -1e9;
                     // CameraFilterPack_Glow_Glow_Color / Glow_Glow（原始值，-9999 = 没出现）
                     double gp_amount = -9999.0, gp_thr = -9999.0, gp_prec = -9999.0, gp_int = -9999.0;
                     uint32_t gp_rgb = 0xFFFFFFu;
@@ -2123,6 +2162,27 @@ std::vector<HoldEv> holds;
                                 while (p < val_str.size() && (val_str[p] == ' ' || val_str[p] == '"' || val_str[p] == ':')) ++p;
                                 return std::atof(val_str.c_str() + p);
                             };
+                            // 6.399：精确键匹配 —— filter_Value 是 filter_Value1 / filter_Value2 的前缀，
+                            //   grab() 的 find 会误抓到 "filter_Value1" 的数字。这里要求键名整体相等。
+                            auto grab_exact = [&](const char* name) -> double {
+                                std::string pat = std::string("\"") + name + "\"";
+                                size_t p = val_str.find(pat);
+                                if (p == std::string::npos) {
+                                    size_t q = val_str.find(name);
+                                    while (q != std::string::npos) {
+                                        size_t r = q + std::strlen(name);
+                                        if (r >= val_str.size() || (!std::isdigit(static_cast<unsigned char>(val_str[r])) && val_str[r] != '_')) {
+                                            while (r < val_str.size() && (val_str[r] == ' ' || val_str[r] == ':' || val_str[r] == '"')) ++r;
+                                            return std::atof(val_str.c_str() + r);
+                                        }
+                                        q = val_str.find(name, q + 1);
+                                    }
+                                    return -1e9;
+                                }
+                                p += pat.size();
+                                while (p < val_str.size() && (val_str[p] == ' ' || val_str[p] == ':')) ++p;
+                                return std::atof(val_str.c_str() + p);
+                            };
                             fp_radius = grab("filter_Radius");
                             if (fp_radius < 0.0) fp_radius = grab("filter_Size");
                             fp_smooth = grab("filter_Smooth");
@@ -2172,6 +2232,19 @@ std::vector<HoldEv> holds;
                             // 6.382：Gradients_ElectricGradient（Switch/Fade 不 /100）
                             fp_sw = grab_signed("filter_Switch");
                             fp_fd = grab_signed("filter_Fade");
+                            // 6.398：CameraFilterPack_Colors_Brightness 的谱面键是 **filter__Brightness**
+                            //   （双下划线：组件字段名 `_Brightness`，前缀 filter_ + 字段名）。
+                            //   单下划线版本一起兼容。
+                            {
+                                double b = grab("filter__Brightness");
+                                if (b < 0.0) b = grab("filter_Brightness");
+                                if (b >= 0.0) cp_bright = b;
+                            }
+                            // 6.399：Colors_BleachBypass 只有一个 filter_Value
+                            {
+                                double bv = grab_exact("filter_Value");
+                                if (bv > -1e8) cp_bleach = bv;
+                            }
                             {
                                 double mx = grab("filter_MovX");
                                 double my = grab("filter_MovY");
@@ -2192,7 +2265,10 @@ std::vector<HoldEv> holds;
                                     if (q >= val_str.size() || val_str[q] != '_') break;
                                     p = val_str.find(name, q);
                                 }
-                                if (p == std::string::npos) return -1.0;
+                                // 2026-12-17：未找到返回 -9999（哨兵），不能用 -1 —— Fade 合法值含 -100，
+                                //   而 vfx 侧用 (> -9000) 判「props 里有这一项」。返回 -1 会让「无 props」的
+                                //   Noise_TV_3 被当成 Fade=-1% ⇒ 整屏雪花（单滤镜谱实测 MAE 99）。
+                                if (p == std::string::npos) return -9999.0;
                                 size_t q = p + nl;
                                 while (q < val_str.size() && (val_str[q] == ' ' || val_str[q] == '"' || val_str[q] == ':')) ++q;
                                 return std::atof(val_str.c_str() + q);
@@ -2208,9 +2284,11 @@ std::vector<HoldEv> holds;
                                 double b = grab("filter_Brightness");
                                 double s = grab("filter_Saturation");
                                 double c = grab("filter_Contrast");
-                                cp_aber = (b >= 0.0) ? b : 200.0;
-                                cp_fade = (s >= 0.0) ? s : 150.0;
-                                cp_zoomfade = (c >= 0.0) ? c : 150.0;
+                                // 2026-12-17：原版无 props 的 BCS 帧整屏 0.5 灰 ⇒ bcs_1.asm 的 C 缺省为 0；
+                                //   传 -9999 哨兵让 vfx 走 B=S=C=0 的缺省（之前 200/150/150 是猜的）
+                                cp_aber = (b >= 0.0) ? b : -9999.0;
+                                cp_fade = (s >= 0.0) ? s : -9999.0;
+                                cp_zoomfade = (c >= 0.0) ? c : -9999.0;
                             }
                             if (f_type == FilterType::BlurHole) {
                                 auto grab_exact = [&](const char* name) -> double {
@@ -2238,7 +2316,7 @@ std::vector<HoldEv> holds;
                                 cp_aber = (spot >= 0.0) ? spot : 100.0;
                                 cp_movx = (cx >= 0.0) ? (cx / 100.0) : 0.5;
                                 cp_movy = (cy >= 0.0) ? (cy / 100.0) : 0.5;
-                                cp_fade = (ab >= 0.0) ? ab : 100.0;
+                                cp_fade = (ab < -9000.0) ? -9999.0 : ab;   // 无 props 零效果
                                 cp_zoomfade = (abi >= 0.0) ? abi : 0.0;
                             }
                             if (f_type == FilterType::OldMovie2) {
@@ -2251,15 +2329,43 @@ std::vector<HoldEv> holds;
                                 fp_factor = (con >= 0.0) ? con : 100.0;
                                 cp_aber   = (brn >= 0.0) ? brn : 0.0;
                                 cp_zoomfade = (sc >= 0.0) ? sc : 100.0;
-                                cp_fade   = (fd >= 0.0) ? fd : 100.0;
+                                cp_fade   = (fd < -9000.0) ? -9999.0 : fd;   // 无 props 时原版零效果（43871 B 帧 == 无滤镜基线）
                             }
                             if (f_type == FilterType::GradTherma || f_type == FilterType::GradNeon) {
                                 double sw = grab("filter_Switch");
                                 double fd = grab2("filter_Fade");
                                 cp_aber = (sw >= 0.0) ? sw : 100.0;
-                                cp_fade = (fd >= 0.0) ? fd : 100.0;
+                                cp_fade = (fd < -9000.0) ? -9999.0 : fd;   // 同上
                             }
                             cp_noise = grab("filter_Noise");
+                            // 6.403：Blur_Dithering2x2 —— Level（int）与 Distance（Vector2 数组）。
+                            //   组件 IL：SetFloat("_Level", (float)Level)、SetVector("_Distance", (Vector4)Distance)；
+                            //   .ctor：Level = 4、Distance = (30, 0)。
+                            if (f_type == FilterType::BlurDither2x2 || f_type == FilterType::BlurNoise) {
+                                double lv = grab("filter_Level");
+                                if (lv >= 0.0) fp_smooth = lv;              // 复用：Level（→ FilterEvent.cp_smooth）
+                                double dx = -1e9, dy = -1e9;
+                                {
+                                    size_t pp = val_str.find("filter_Distance");
+                                    if (pp != std::string::npos) {
+                                        size_t lb = val_str.find('[', pp);
+                                        size_t rb = val_str.find(']', pp);
+                                        if (lb != std::string::npos && rb != std::string::npos && rb > lb) {
+                                            std::string inner = val_str.substr(lb + 1, rb - lb - 1);
+                                            char* endp = nullptr;
+                                            const char* c0 = inner.c_str();
+                                            double v0 = std::strtod(c0, &endp);
+                                            if (endp && endp != c0) {
+                                                dx = v0;
+                                                double v1 = std::strtod(endp + 1, &endp);
+                                                dy = v1;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (dx > -1e8) fp_radius = dx;              // 复用：Distance.x（→ cp_radius，像素）
+                                if (dy > -1e8) fp_factor = dy;              // 复用：Distance.y（→ cp_factor，像素）
+                            }
                             // Glow 家族（HORB0038）：Amount 是像素量（不 /100），其余是 %
                             if (f_type == FilterType::Glow || f_type == FilterType::GlowColor) {
                                 gp_amount = grab("filter_Amount");
@@ -2483,13 +2589,21 @@ std::vector<HoldEv> holds;
                             if (cp_noise > -9998.0) ev_int = std::fabs(cp_noise);
                             else if (!has_ev_int) ev_int = 0.0;
                         }
+                        // 6.402：Color_Noise 唯一参数 filter_Noise（%，可为负 —— SUPERMIX 有 -10 / -15），
+                        //   保留符号（负值 = lerp 反向），用 ev_int 承载，不进 Grain 的 fabs 口径。
+                        if (f_type == FilterType::ColorNoise) {
+                            ev_int = (cp_noise > -9998.0) ? cp_noise : 0.0;
+                        }
                         // Glow 家族的强度全在 filterProperties 里（事件本身没有 intensity）
                         if (f_type == FilterType::Glow || f_type == FilterType::GlowColor) {
                             ev_int = (gp_int > -9998.0) ? gp_int : 0.0;
                         }
                         // 模糊类滤镜（Blur_Movie / Blur_Radial / GaussianBlur …）的强度从 filterProperties 取
                         if (f_type == FilterType::RadialBlur || f_type == FilterType::RadialBlur16) {
-                            ev_int = (fp_intensity > -1e8) ? fp_intensity : 12.5;
+                            // 2026-12-17 实测：两份单滤镜谱（Blur_Radial / Blur_Radial_Fast）无 filterProperties 时
+                            //   原版帧与无滤镜基线**逐像素完全相同**（MAE 0.000）⇒ 组件缺省强度=0。
+                            //   旧的 12.5 兜底会让整屏轻微径向模糊（MAE 24.7）。真实谱 100% 带 filter_Intensity。
+                            ev_int = (fp_intensity > -1e7) ? fp_intensity : 0.0;
                         }
                         if (f_type == FilterType::Blur) {
                             if (f_movie) {
@@ -2505,7 +2619,10 @@ std::vector<HoldEv> holds;
                         raw_filters.push_back({floor, dur_val, ao_val, ev_int, f_type, bl_en, f_dis_others,
                                                cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease,
                                                fp_radius, fp_factor, fp_fast, f_movie,
-                                               std::max(0.0, cp_aber), std::max(0.0, cp_fade),
+                                               std::max(0.0, cp_aber),
+                                               // 2026-12-17：cameraFilterPack 的 cp_fade 用 -9999 表示「props 里没有 filter_Fade」，
+                                               //   不能被下面的 max(0, ·) 钳成 0 —— 否则 PlanetMars 会拿到 Fade=0（原版是全强度）。
+                                               (cp_fade < -9000.0 ? -9999.0 : std::max(0.0, cp_fade)),
                                                std::max(0.0, cp_zoomfade), std::max(0.0, cp_zoomspeed),
                                                static_cast<uint8_t>(f_type == FilterType::Aberration && cp_aber >= 0.0 ? 1 : 0),
                                                // Noise_TV 的 Fade 允许负值：floor 6718 用的是 -100
@@ -2519,6 +2636,8 @@ std::vector<HoldEv> holds;
                                                gp_rgb,
                                                static_cast<uint8_t>((f_type == FilterType::Glow || f_type == FilterType::GlowColor) ? 1 : 0),
                                                fp_smooth,
+                                               cp_bright,
+                                               cp_bleach,
                                                static_cast<uint8_t>(et == "SetFilterAdvanced" ? 1 : 0),
                                                ev_tag, cp_movx, cp_movy, static_cast<uint8_t>(fl_plane),
                                                // 6.376：Color_Switching 的模式（缺省 = 组件 .ctor 的 Color=1，即 (R,B,G)）
@@ -3657,6 +3776,8 @@ std::vector<HoldEv> holds;
                                      static_cast<float>(rf.cp_glow_amount), static_cast<float>(rf.cp_glow_thr),
                                      static_cast<float>(rf.cp_glow_prec), static_cast<float>(rf.cp_glow_int),
                                      rf.cp_glow_rgb, rf.cp_glow, static_cast<float>(rf.cp_smooth),
+                                     static_cast<float>(rf.cp_bright == -1e9 ? -9999.0 : rf.cp_bright),
+                                     static_cast<float>(rf.cp_bleach == -1e9 ? -9999.0 : rf.cp_bleach),
                                      rf.advanced, rf.plane, 0,
                                      static_cast<float>(rf.cp_movx), static_cast<float>(rf.cp_movy),
                                      static_cast<float>(rf.fp_color > -1e8 ? rf.fp_color : 1.0),

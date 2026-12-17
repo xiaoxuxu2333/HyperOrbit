@@ -56,6 +56,7 @@ cbuffer PostCB : register(b0) {
     float glow_r;
     float glow_g;
     float glow_b;
+    float glow_moff;   // 6.401: mask 偏移分母（Glow_Glow=/屏高，Color 版=/屏宽）
     float arcade_on;
     float arcade_d;
     float arcade_time;
@@ -149,6 +150,38 @@ float fc_br, fc_bg, fc_bb;
 float fc_cr, fc_cg, fc_cb;
 float eg_on;
 float eg_switch, eg_fade;
+// 6.386：Waves 的 _TimeX —— 原版三点实测 5.006(t=13)/8.003(t=17)，起点 = 首个 Waves 启用时刻
+//   （谱里 t=8 = floor 5 的 SetFilter），不含 +1。口径见 vfx.cpp waves_acc_ns。
+float waves_time;
+// 6.393：LightWater（CameraFilterPack_Light_Water2）—— 顺序必须与 C++ PostConstants 尾部一致
+float lw_on;
+float lw_inten;
+float lwater_time;
+// 6.395：legacy 两支（顺序必须与 C++ PostConstants 尾部完全一致）
+float funk_on;
+float funk_time;
+float e80_on;
+float e80_time;
+// 6.398：Colors_Brightness（顺序必须与 C++ PostConstants 尾部一致）
+float cbright_on;
+float cbright_val;
+// 6.399：Colors_BleachBypass
+float cbleach_on;
+float cbleach_val;
+// 6.402：Color_Noise
+float cnoise_on;
+float cnoise_val;
+// 6.403：Blur_Dithering2x2
+float cdith_on;
+float cdith_level;
+float cdith_lx;
+float cdith_ly;
+// 6.404：Blur_Noise
+float bnoise_on;
+float bnoise_level;
+float bnoise_lx;
+float bnoise_ly;
+float bnoise_time;
 };
 
 Texture2D gScene : register(t0);
@@ -248,53 +281,88 @@ float2 MbVelocityUV(float2 uv) {
     float2 pcs = float2(d.x * pc + d.y * ps, -d.x * ps + d.y * pc);
     float2 puv = float2(0.5 + pcs.x / (2.0 * mb_psize * mb_aspect),
                         0.5 - pcs.y / (2.0 * mb_psize));
-    // 屏幕像素位移 → velocityScale → maxVelocity 截断 → 回到 UV
+    // 屏幕像素位移 → velocityScale → clamp(0.5, maxVelocity) 并按 (L+0.01) 软化 → 回到 UV
+    //   真值 ev494(ps=2167) L42-48：rcp = max(min(L,8),0.5)/(L+0.01)，L = 0.375·|disp_px|。
     float2 vel = (uv - puv) * float2(1.0 / inv_w, 1.0 / inv_h) * mb_scale;
     float vlen = length(vel);
-    if (vlen > mb_max) vel *= mb_max / max(vlen, 1e-6);
+    vel *= clamp(vlen, 0.5, mb_max) / (vlen + 0.01);
     return vel * float2(inv_w, inv_h);
 }
 
-// pass4 的 12 个圆盘方向（blob08_d.asm:20-31 行 dcl_immediateConstantBuffer 原值，未改一位）
-static const float2 kMbICB[12] = {
-    float2(-0.326212, -0.405810), float2(-0.840144, -0.073580),
-    float2(-0.695914,  0.457137), float2(-0.203345,  0.620716),
-    float2( 0.962340, -0.194983), float2( 0.473434, -0.480026),
-    float2( 0.519456,  0.767022), float2( 0.185461, -0.893124),
-    float2( 0.507431,  0.064425), float2( 0.896420,  0.412458),
-    float2(-0.321940, -0.932615), float2(-0.791559, -0.597710) };
+// 6.395：按 RenderDoc 抓帧真值（temp\rdc\ps\*.asm，ev494/513/531/557）重写整条 CameraMotionBlur 链。
+//   ⚠ 6.368/6.394 依据的 temp\evidence\shaders\motion\blob08_d.asm（12 方向 icb 圆盘、mirror 双支、
+//      amp 下限）**不是这支滤镜的 shader**，那两节对 MotionBlur 的结论全部作废（保留原文仅作溯源）。
+//   真值链路：
+//     ev494 ps=2167 → 速度：深度→世界→上帧投影→屏幕差×0.375→clamp(0.5,8)/(L+0.01)，写 RG16 1920×1080
+//     ev513 ps=2174 → 240×135：8×8（半径 3.5 texel）按 |v|² 取最大
+//     ev531 ps=2176 → 240×135：3×3（半径 1 texel）再取最大
+//     ev557 ps=2178 → 重建：acc=src·0.75、wsum=0.75；12 taps 跳过 i=5，
+//                    t=(i+jitter·noise)/10.05 → ×2−1，off=v_low·t，p=uv+off，
+//                    w=(1−|off|/|v|)·softZ0 + (1−|off|/|v_p|)·softZ1 + ss1·ss2，
+//                    深度软裁在 2D 正交（单一平面）恒 1；返回 acc/wsum。
+//   CB 真值：cb0[18]=(jitter 0.05, velScale 0.375, 0, maxVel 8)、cb0[21].x=0.005(softZ)、cb0[3]=(1/1920,1/1080,1920,1080)。
 
-// 6.368：pass4（重建）逐段复刻 temp\evidence\shaders\motion\blob08_d.asm。
-//   关键结论（CB 真值 draw39）：_Jitter=0.05、_VelocityScale=0.375·fI、_MaxVelocity=8、
-//   _SoftZDistance=0.005、cb1[7]=(3332.33,1.0) 为线性深度反比（2D 正交全平面 ⇒ 深度软裁恒 1）。
-//   速度 = 相机在 **1/60 s** 内的屏幕位移（我方 prev_cam 即 t−1/60 的相机），静止 ⇒ 速度为 0。
-//   ⚠ 静止时 asm 的权重全被 max(·,0) 归零 ⇒ acc=src、wsum=1 ⇒ 输出逐字节 = src，
-//     这正是 RenderDoc 帧实测（速度图全 0、重建输出与 src MAE 1.5 级）的原因；
-//     旧实现走 Blur 高斯（radius=2·fI）所以在静止谱上凭空糊出 2.21/4.20 边宽。
+// ev513+ev531 的合成窗口：240 图上一个格点 ±4.5 texel、步长 1 的 10×10 网格按 |v|² 取最大。
+//   正交相机速度场对 uv 仿射 ⇒ |v|² 凸 ⇒ 离散网格极值必落在四角（端点最优），故 4 角取样即精确。
+float2 MbVel240WindowMax(float2 gc) {
+    float2 t240 = float2(1.0 / 240.0, 1.0 / 135.0);
+    float2 off = t240 * 4.5;
+    float2 best = MbVelocityUV(clamp(gc, 0.0, 1.0));
+    float bestL = dot(best, best);
+    [unroll] for (int i = 0; i < 4; ++i) {
+        float2 c = clamp(gc + float2(((i & 1) != 0) ? off.x : -off.x,
+                                     ((i & 2) != 0) ? off.y : -off.y), 0.0, 1.0);
+        float2 v = MbVelocityUV(c);
+        float l = dot(v, v);
+        if (l > bestL) { bestL = l; best = v; }
+    }
+    return best;
+}
+
+// 240×135 速度图的硬件 bilinear 采样（ev557 的 t0/s3）
+float2 MbVelocityLow(float2 uv) {
+    float2 dim = float2(240.0, 135.0);
+    float2 g = uv * dim - 0.5;
+    float2 i0 = floor(g);
+    float2 f = g - i0;
+    float2 v00 = MbVel240WindowMax((i0 + float2(0.5, 0.5)) / dim);
+    float2 v10 = MbVel240WindowMax((i0 + float2(1.5, 0.5)) / dim);
+    float2 v01 = MbVel240WindowMax((i0 + float2(0.5, 1.5)) / dim);
+    float2 v11 = MbVel240WindowMax((i0 + float2(1.5, 1.5)) / dim);
+    return lerp(lerp(v00, v10, f.x), lerp(v01, v11, f.x), f.y);
+}
+
 float3 MbColor(float2 uv, float3 col) {
-    float2 texel = float2(inv_w, inv_h);
-    float2 dims = float2(1.0 / inv_w, 1.0 / inv_h);
-    float2 vel = MbVelocityUV(uv);                 // 47-51：t0 速度（逐像素重投影）
-    float lenp = length(vel * dims);               // 69-70：r0.z = length(v)
-    if (lenp < 1e-3) return col;                   // 权重恒 0 ⇒ 与 asm 等价
-    float2 jit = gNoise.Sample(gSamp, uv * 11.0).xy * 2.0 - 1.0;   // 54-56：_NoiseTex(uv*11)*2-1
-    float2 v2 = vel + jit * texel * mb_jitter;     // 60-62：vel + jitter·texel·_Jitter
-    float3 acc = col;                              // 73：acc = src
-    float wsum = 1.0;                              // 74：wsum = 1
-    [unroll] for (int i = 0; i < 12; ++i) {
-        float2 off = v2 * kMbICB[i];               // 78：r5 = v2 * icb[i]（分量乘）
-        float2 pa = uv + float2(off.x, -off.y);    // 79-83：镜像支（只喂权重）
-        float2 pb = uv + off;                      // 80-82：正向支（喂 src 采样）
-        float  ca = length(MbVelocityUV(pa) * dims);              // 84-87：t2 速度
-        float  wsp = max(1.0 - ca / lenp, 0.0);                   // 99-104：速度一致性
-        float  wds = max(1.0 - length(off * dims) / lenp, 0.0);   // 93-98：距中心衰减
-        float  w = wsp + wds;                      // 105-106：深度软裁(恒 1) 乘上两项后相加
-        float  tm = saturate((1.0 / max(lenp, 1e-6)) * (lenp - 0.95 * ca));  // 107-115
-        w += 0.5 * (1.0 - (3.0 - 2.0 * tm) * tm * tm);            // 110-120：平滑步，前置因子 0.5
-        acc  += SceneColAt(saturate(pb)) * w;      // 121-123
+    float2 vLow = MbVelocityLow(uv);               // t0 = 240×135 两级膨胀速度
+    float lvl = length(vLow);                      // asm: r1.x = |t0|，第一项权重/平滑阶跃都用它
+    if (lvl < 5.0e-7) return col;                  // 静止：权重全 0，acc=src ⇒ 直接返回
+    float n = gNoise.Sample(gSamp, uv * 11.0).x * 2.0 - 1.0;   // t4：64² 噪声 .x → [-1,1]
+    const float invSpan = 1.0 / (mb_jitter + 10.0);            // 1/10.05
+    const float invLow = 1.0 / max(0.1 * lvl, 1e-9);           // asm: r1.y
+    float3 acc = col * 0.75;                       // r3 *= 0.75；acc = r3
+    float wsum = 0.75;                             // r1.z
+    // asm: i 从 0 起，i>=11 退出 ⇒ i=0..10（共 10 个样本），i==5 时 continue
+    [unroll] for (int i = 0; i < 11; ++i) {
+        if (i == 5) continue;
+        float t = (float(i) + n * mb_jitter) * invSpan;
+        t = t * 2.0 - 1.0;
+        float2 off = vLow * t;
+        float2 p = uv + off;                       // asm 不做 saturate（采样靠 clamp）
+        float2 vp = MbVelocityUV(saturate(p));
+        float dl = length(off);
+        float lv = length(vp);
+        // 深度软裁（2D 单一平面 ⇒ d0==dp ⇒ 两项乘数恒 1）
+        float w = max(1.0 - dl / lvl, 0.0)         // 第一项分母是 |v_low|（asm r1.x）
+                + max(1.0 - dl / max(lv, 1e-9), 0.0);
+        float s1 = saturate((1.0 / max(0.1 * lv, 1e-9)) * (dl - 0.95 * lv));
+        float s2 = saturate(invLow * (dl - 0.95 * lvl));    // asm: r1.y·(|off|−0.95|t0|)
+        s1 = s1 * s1 * (3.0 - 2.0 * s1);
+        s2 = s2 * s2 * (3.0 - 2.0 * s2);
+        w += s1 * s2;
+        acc += SceneColAt(saturate(p)) * w;
         wsum += w;
     }
-    return acc / max(wsum, 1e-4);                  // 166：div o0, r1, r4.x
+    return acc / max(wsum, 1e-4);
 }
 
 PostVSOut PostVS(uint vid : SV_VertexID) {
@@ -378,34 +446,49 @@ float filmGrain(float2 uv) {
 //   + 单点噪声永远得不到那种"整屏连续红雾"，只能得到椒盐。
 
 // CameraFilterPack_Glow_Glow_Color / Glow_Glow（HORB0038）
-// SRC: il_all.txt:15887（组件 IL）+ ggc_1/ggc_2/ggc_3/ggc_4.asm
-//   OnRenderImage（FastFilter>1 分支）：RT 尺寸 = 屏幕/FastFilter（1080p 下 480×270）
-//     Blit(src→A, 水平 3-tap) → Blit(A→B, 垂直 3-tap) → Blit(B→A, 水平) →
-//     _Amount *= 2 → Blit(A→B, 垂直) → Blit(B→A, 水平)
-//     => 横向/纵向各 3-tap 各两轮，偏移 off = _Amount / (屏宽/FastFilter) 的 UV
-//   ggc_4（mask）：w = sat((dp3(rgb,0.33) - _Value1) / _Value3)；mask = w²(3-2w)
-//   ggc_2（合成）：o = src + mask*_Value2*_GlowColor
-// ⚠ 84 s 的 `Glow_Glow_Color` Amount=2000、FastFilter=4 ⇒ off = 2000/480 = 4.17 UV，
-//   **远大于 1 ⇒ 每个 tap 都被 clamp 到屏幕边缘**，两轮之后 ≈ 80/81 的边界色 + 1/81 的中心色，
-//   所以整屏是同一个颜色（这就是"均匀红雾、没有纯黑像素"的来源）。
-float3 GlowOne(float2 uvp, float offv, float thr, float prec, float inten, float3 rgb) {
-    if (inten <= 0.0 || offv < 0.001) return float3(0.0, 0.0, 0.0);
-    float2 o = float2(offv, offv);
-    float3 b = 0.25 * (SceneColAt(clamp(uvp + float2(0.0, -o.y), 0.0, 1.0))
-                     + SceneColAt(clamp(uvp + float2(0.0,  o.y), 0.0, 1.0))
-                     + SceneColAt(clamp(uvp + float2(-o.x, 0.0), 0.0, 1.0))
-                     + SceneColAt(clamp(uvp + float2( o.x, 0.0), 0.0, 1.0)));
-    float3 center = SceneColAt(uvp);
-    float3 g = b * (80.0 / 81.0) + center * (1.0 / 81.0);
-    float lum = dot(g, float3(0.330, 0.330, 0.330));
+// SRC: il_all.txt:15887（组件 IL）+ glowcolor_00..04.dxbc 反汇编 + RenderDoc CB 实测（6.400）
+//   6.400 真值（g6_frame537.rdc，ev274/290/307/326/343/364）：
+//     pass3(CB0[4]) c2 = (TimeX, _Amount, Threshold, 0)、c3.x = Precision
+//       ⇒ mask(u) = smoothstep( sat( (lum(src(u - (d,0))) - Threshold) / Precision ) )，d = Amount/屏宽
+//     pass0/pass2(CB0[3]) c2.y = _Amount ⇒ 3-tap 偏移 d = Amount/屏宽（第一轮 20，第二轮 40）
+//     pass1(CB0[5]) c2.z = 0.11 = _Value2 = Intensity、c4 = _GlowColor
+//   流程：Blit(src→A, pass3) → (A→B, pass2 水平3tap) → (B→A, pass0 竖直3tap)
+//         → SetFloat(_Amount, Amount*2) → (A→B, pass2) → (B→A, pass0) → final(pass1)
+//   ⚠ 旧式 off = Amount*FastFilter/屏宽 大了 400 倍（每 tap 都被 clamp 到边界），是"整屏纯色"的来源。
+//   两轮偏移恰为 d 与 2d ⇒ 水平/垂直各复合为 5-tap（权重 1,2,3,2,1 /9，步长 d）。
+float GlowMask1(float2 uvp, float d, float thr, float prec) {
+    float3 c = SceneColAt(clamp(uvp - float2(d, 0.0), 0.0, 1.0));
+    float lum = dot(c, float3(0.330, 0.330, 0.330));
     float w = saturate((lum - thr) / max(prec, 1e-4));
-    float m = w * w * (3.0 - 2.0 * w);
+    return w * w * (3.0 - 2.0 * w);
+}
+
+float3 GlowOne(float2 uvp, float offv, float moff, float thr, float prec, float inten, float3 rgb) {
+    // 6.401：Amount=0 ⇒ d=0（模糊半径 0）**不等于无效果** —— 原版照样跑 pass3 生成
+    //   mask、再用 0 偏移的 3-tap 模糊（退化为恒等）⇒ 输出 = mask(uv)*Intensity*Color。
+    //   实测：Glow_Glow 谱 Amount=0 段原版 R 均值 117.658 vs 无滤镜 111.076（+6.58）。
+    if (inten <= 0.0) return float3(0.0, 0.0, 0.0);
+    if (offv < 1e-7) return GlowMask1(uvp, moff, thr, prec) * inten * rgb;
+    // H3(d2)∘H3(d1) 与 V3(d2)∘V3(d1)，d1 = off，d2 = 2*off ⇒ 5-tap 卷积
+    float wt[5] = { 1.0 / 9.0, 2.0 / 9.0, 3.0 / 9.0, 2.0 / 9.0, 1.0 / 9.0 };
+    float of[5] = { -3.0, -1.0, 0.0, 1.0, 3.0 };
+    float m = 0.0;
+    [unroll] for (int j = 0; j < 5; ++j) {
+        [unroll] for (int i = 0; i < 5; ++i) {
+            m += wt[i] * wt[j] * GlowMask1(uvp + offv * float2(of[i], of[j]), moff, thr, prec);
+        }
+    }
     return m * inten * rgb;
 }
+// 2026-12-17：滤镜段的 pass 判据。后处理分两段（6.176）：第一段 copy_mode=6.0 跑
+//   Blur→滤镜→Arcade→Glow，第二段 7.0 只补 bloom→黑边→TV噪声。滤镜必须落在第一段，
+//   旧条件 `copy_mode > 6.5 || copy_mode < 0.5` 把 6.0 排除了 ⇒ PlanetMars / GradTherma /
+//   GradNeon / Static 四支一次都没生效过（单滤镜谱实测：原版 PlanetMars mean 37.0，我方 110.7）。
+bool InFilterPass(float cm) { return cm < 0.5 || (cm > 5.5 && cm < 6.5); }
 
 float3 GlowAdd(float2 uvp) {
     if (glow_on < 0.5) return float3(0.0, 0.0, 0.0);
-    return GlowOne(uvp, glow_off, glow_thr, glow_prec, glow_int, float3(glow_r, glow_g, glow_b));
+    return GlowOne(uvp, glow_off, glow_moff, glow_thr, glow_prec, glow_int, float3(glow_r, glow_g, glow_b));
 }
 
 // 6.174：bloom 核半径（**靶 texel**，352×198 那张靶）。1.0 = 严格照 VideoBloom.cs 的 ±1.3333/±0.3333 五点。
@@ -742,9 +825,9 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   ⇒ 采用 (b)，与旧基线同结构；I=100 相位残差 1.1 级、I=50 0.4 级
     // 0≠off：W=0 时仍有位移（原版 I=0 段 meanabs=4.93），所以关闭态用 waves = -1（见 vfx.cpp init 注释）
     if (waves >= 0.0) {
-        // 相位暂用已验证的全局口径（与冻结基线 2026-12-16_r3 一致）；
-        // _TimeX 的累加真值见 docs 台账 6.353，切换需另立基线标签
-        float tx = frac((time_sec + 1.0) / 100.0) * 100.0;
+        // 6.386：_TimeX 走真值口径（vfx.cpp waves_time = 首个 Waves 启用时刻起的启用时长，
+        //   不含 +1；原版 t=13 ⇒ 5.006、t=17 ⇒ 8.003，见 docs 台账 6.353/6.386）
+        float tx = waves_time;
         uv.x += 0.009 * cos(waves * (0.07 * tx + uv.y))
               + 0.005 * sin((waves - 10.0) * (0.10 * tx + uv.y));
     }
@@ -756,7 +839,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //                                        b=(4*floor(38u)*t12, 4*floor(14v)*t12)
     //   dx   = seed * g1³ * _Parasite * g2³ * 0.02；uv.x += dx（只有水平分量）
     if (comp_on > 0.5 && comp_par > 0.0) {
-        float t12 = floor(comp_time * 12.0);
+        float t12 = round(comp_time * 12.0);   // asm L30-31: round_ni(_TimeX*12)
         float4 fq = floor(uv.xyxy * float4(24.0, 19.0, 38.0, 14.0)) * (4.0 * t12);
         float seed = frac(sin(dot(float2(t12 * 2.0, t12), float2(127.1, 311.7))) * 43758.546875);
         float ga = dot(fq.xy, float2(127.1, 311.7));
@@ -771,9 +854,13 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     // 6.373：Glitch 的采样位移改在下方滤镜链里整体重做（真值 glitch1_p1_d.asm 有 YUV 域色差，
     //   不能只挪 uv）。这里不动 uv，保证 gScene 的基准采样不被旧近似污染。
 
-    // Pixelate
+    // Pixelate —— 真值 temp\evidence\shaders\pixel_pixelisation_1.asm:27-32
+    //   ps: r0 = 512/_Pixelisation；r1 = floor(v0 * r0.x)；r0.xw = r1 / r0.x * (512/_SizeX,512/_SizeY)
+    //       round_ni；r0.xy = r0.xw / (512/_SizeX,512/_SizeY)
+    //   ⇒ 等价 uv = floor(uv * B) / B，B = 512/_Pixelisation（与 _SizeX/_SizeY 无关，二者在推导中抵消）
+    //   真值 _Pixelisation = 4*fI（_SizeX=_SizeY=1）：I=50 → 2 → B=256；I=100 → 4 → B=128
     if (pixelate > 0.01) {
-        float blocks = lerp(240.0, 28.0, saturate(pixelate));
+        float blocks = 128.0 / max(saturate(pixelate), 1e-4);
         uv = floor(uv * blocks) / blocks;
     }
 
@@ -1198,30 +1285,180 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   o = (c + gated) - 0.2 + 0.2*alpha，alpha = 0.5*min(1, sin(6*y_px + 5.6*_TimeX) + 1.25)
     if (led_on > 0.5) {
         float2 lres = float2(1.0 / inv_w, 1.0 / inv_h);
-        float2 lpos = uv * lres;
+        // 6.391：按 temp\evidence\shaders\tv_led_1.asm 逐条落码
+        //   L29  r0 = v0.xy * _ScreenResolution.xy            ⇒ 像素坐标
+        //   L30/L33/L34/L35/L36  r = round_ni(pos/Size)*Size/res ⇒ 格中心 = k·Size（round 语义，
+        //        即格子覆盖 [k·Size−Size/2, k·Size+Size/2)，与 floor 语义差半格 ⇒ 之前「1 格相位残差」的根因）
+        //   L37-38 f = frac_signed(pos/Size)*Size               ⇒ 格内偏移 0..Size
+        //   L39-40/L53 f.x < Size/3 → 只留 R；< 2Size/3 → 留 G,B —— 注意中段是 (0, G, B) 不是只留 G
+        //   L41/L54 f.y < Size 恒真（f.y∈[0,Size)）⇒ 掩码恒开
+        //   L42-46 alpha = 0.5·min(1, sin(6·y_px + 5.6·_Size) + 1.25)  —— **不含时间项**
+        //   L56-58 o = (c + gated) − 0.2 + 0.2·alpha（asm 的 r1=r0−0.2、r0=r0−r1 恒等于 0.2）
+        //   旧实现的两处观感参数（2.8·_TimeX 时间项、+5.05 常数、floor 格划分）在本轮全部删除。
+        float2 lposc = uv * lres;
         float sz = led_size;
         float3 lc;
         float3 gated = float3(0.0, 0.0, 0.0);
         if (sz >= 0.5) {
-            // 取样点：格原点 + (0.5, floor(sz/2)+0.5) px —— 由原版帧拟合确定（竖向取格中心、
-            // 横向取格首像素；两个强度帧各自最优解一致）。格原点严格 floor(pos/sz)*sz。
-            float2 lorg = floor(lpos / sz) * sz;
-            lc = SceneColAt((lorg + float2(0.5, floor(sz * 0.5) + 0.5)) / lres);
-            float2 loff = lpos - lorg;
+            // 注意 asm 的两个坐标是**不同基准**：采样点用 round_ni(pos/sz)*sz，而通道选择用
+            // frac(pos/sz)*sz（相对 floor）。frac>0.5 时二者差一格 —— 这是原版行为，照抄。
+            float2 lq    = lposc / sz;
+            float2 cellc = round(lq) * sz;
+            lc = SceneColAt(cellc / lres);
+            float2 loff = frac(lq) * sz;
             float th1 = sz / 3.0;
             float th2 = 2.0 * sz / 3.0;
+            // 三段各只留一个通道（asm L47-53 的 movc 链：r1.yz 第二分支取 r0.yz，而 r0.z 恒为
+            //   L28 写入的 0 ⇒ 中段只剩 G；随后 movc r1.xyz 的第一分支用 r4=(r3.x,0,0) 只留 R）
             if (loff.x < th1) gated = float3(lc.x, 0.0, 0.0);
             else if (loff.x < th2) gated = float3(0.0, lc.y, 0.0);
             else gated = float3(0.0, 0.0, lc.z);
         } else {
-            // _Size = 0（fI=0）：原版 pos/0 → inf，格子退化 ⇒ 整屏只剩 cell 色 + 扫描线调制（实测均匀 102）
             lc = SceneColAt(float2(0.0, 0.0));
         }
-        // 扫描线相位：asm 写作 6·y_px + 5.6·_TimeX，但三帧反解出的**有效**时间系数是 2.8（= 5.6/2），
-        //   常数项 5.05（三帧 5.02/5.13/5.00）；不带宽度的 I=0 帧拟合残差 MAE 0.44/255。
-        float lphase = 6.0 * lpos.y + 2.8 * led_time + 5.05;
+        // 扫描线相位：asm L39-42 = 6·y_px + 5.6·cb0[2].x。实测同强度 t=13/14.5/15 三帧条纹相位
+        //   仅差 0.04/0.17 rad（≈1 px），与 5.6·_TimeX 应产生的 5.6 rad/s 完全不符 ⇒ 该项无时间成分，
+        //   cb0[2].x 与 cb0[2].z 同为 _Size。旧实现的 2.8·_TimeX + 5.05 是反解出的观感参数，已删除。
+        float lphase = 6.0 * lposc.y + 5.6 * sz;
         float lalpha = 0.5 * min(1.0, sin(lphase) + 1.25);
         col = (lc + gated) - 0.2 + lalpha * 0.2;
+    }
+
+    // CameraFilterPack_Light_Water2（EXACT：temp\evidence\shaders\light_water2_1.asm:27-115，共 116 行）
+    //   组件 IL（temp\evidence\lightwater_il.txt:166-237）：每帧 SetFloat(_TimeX / _Value=Speed /
+    //   _Value2=Speed_X / _Value3=Speed_Y / _Value4=Intensity)，Speed 三兄弟是 .ctor 默认
+    //   0.2/0.2/0.3（SetFilter 只写 Intensity=2.4·fI）。_TimeX 见 vfx.cpp 的 lw_acc_ns。
+    //   结构：三趟各 8 次旋转叠加 → c0/c1/c2 三个余弦；第二趟 x+8.53、第三趟 y+8.53 只用来
+    //   去相关；u=(c0−c1)/120、w=(c0−c2)/120，b = 1+700·u·w，
+    //   输出 = (u>0.012 && w>0.012 ? b^((w−0.012)(u−0.012)·2e5) : b) · tex(uv + 2(u,w))。
+    if (lw_on > 0.5 && lw_inten > 0.0) {
+        float lT = lwater_time * 1.3;                 // r0.x = _TimeX * 1.3
+        const float S  = 0.2;                          // _Value = Speed
+        const float SX = 0.2;                          // _Value2 = Speed_X
+        const float SY = 0.3;                          // _Value3 = Speed_Y
+        float bY = lT * SX;                            // r0.y = lT·Speed_X
+        float bZ = lT * SY;                            // r0.z = lT·Speed_Y
+        float c0, c1, c2;
+        {
+            float acc = 0.0;
+            [unroll] for (int i = 0; i < 8; ++i) {
+                float a  = float(i) * 0.897598;
+                float sy = sin(a), cy = cos(a);
+                float p  = lT * cy * S + bY + uv.x;
+                float q  = uv.y - (lT * sy * S - bZ);
+                acc += cos(6.0 * (p * cy - sy * q)) * lw_inten;
+            }
+            c0 = cos(acc);
+        }
+        {
+            float X0 = uv.x + 8.53;
+            float acc = 0.0;
+            [unroll] for (int i = 0; i < 8; ++i) {
+                float a  = float(i) * 0.897598;
+                float sy = sin(a), cy = cos(a);
+                float p  = X0 + (lT * cy * S + bY);
+                float q  = uv.y - (lT * sy * S - bZ);
+                acc += cos(6.0 * (p * cy - sy * q)) * lw_inten;
+            }
+            c1 = cos(acc);
+        }
+        {
+            float Y0 = uv.y + 8.53;
+            float acc = 0.0;
+            [unroll] for (int i = 0; i < 8; ++i) {
+                float a  = float(i) * 0.897598;
+                float sy = sin(a), cy = cos(a);
+                float p  = (lT * cy * S + bY) + uv.x;
+                float q  = Y0 - (lT * sy * S - bZ);
+                acc += cos(6.0 * (p * cy - sy * q)) * lw_inten;
+            }
+            c2 = cos(acc);
+        }
+        float lwU = (c0 - c1) * 0.008333;              // /120
+        float lwW = (c0 - c2) * 0.008333;              // /120
+        float2 lwUv = uv + float2(lwU, lwW) * 2.0;     // 0.016667 = 1/60
+        float lb = 1.0 + 700.0 * lwU * lwW;
+        float lval;
+        if (lwU > 0.012 && lwW > 0.012) {
+            lval = exp(log(lb) * ((lwW - 0.012) * (lwU - 0.012) * 200000.0));
+        } else {
+            lval = lb;
+        }
+        col = lval * SceneColAt(clamp(lwUv, 0.0, 1.0));
+    }
+
+    // 6.395：CameraFilterPackLegacy_FX_Funk —— 逐行翻译 temp\rdc\ps\funk_398.asm（ps_4_0，27-53 行）
+    //   s0 = sin(T*2.704406 + 1.099609 + v.x*7.5)      // 27 + 29 行
+    //   s1 = sin(T*2.124281 + 0.455078 - v.x*10.0)     // 27 + 28 行
+    //   s2 = sin(T*2.704406 + 1.099609)                // 29 行 mad r0.xzw, v0.xxyy, (7.5,0,5,12.5), r0.xxzw
+    //        ⇒ dst.z = v.x*0.0 + r0.x(旧) = T*2.704406 + 1.099609（与 s0 同相位、无空间项）
+    //   s3 = sin(T*2.439938 + 610.460938 + v.y*5.0)    // 27 + 29 行（常量第 3 位 5.0 → r0.w）
+    //   h  = frac((s0+s1+s2+s3 + 4.0) * 0.25)          // 31-36 行
+    //   lum= dot(tex(v0).xzy, (0.2,0.2,0.4)) = 0.2R + 0.2B + 0.4G   // 37-38 行
+    //   h  = sign(h+lum) * frac(|h+lum|)               // 39-42 行
+    //   输出 = hue2rgb(S=V=1) 逐分支照抄 43-53 行，alpha 恒 1、不看源色。
+    if (funk_on > 0.5) {
+        float fT  = funk_time;
+        float fvx = uv.x;
+        float fvy = 1.0 - uv.y;  // 29 行 r0.xxzw 的 src2 取到 r0.x(旧) ⇒ s2 无 v.x；v.y 取 D3D uv（实测此向与原版一致）
+        // 29 行 mad r0.xzw, v0.xxyy, l(7.5, 0, 5.0, 12.5), r0.xxzw
+        //   DXBC 的 swizzle/writemask 按**分量名**配对：dst.x←src0.x(v.x)·7.5、dst.z←src0.y→取 .xxyy 的 v.y·5.0、
+        //   dst.w←src0.y→v.y·12.5。imm 第 2 位 0.0 对位 .x 分量、不参与。
+        //   （6.397 先用原版真输入 RT + 真输出 RT 做逐像素模拟判定：本方案 MAE 0.08，位次语义方案 126+，据此定案。）
+        float fS0 = sin(fT * 2.704406 + 1.099609 + fvx * 7.5);
+        float fS1 = sin(fT * 2.124281 + 0.455078 - fvx * 10.0);
+        float fS2 = sin(fT * 1.902469 + 8.447266 + fvy * 5.0);
+        float fS3 = sin(fT * 2.439938 + 610.460938 + fvy * 12.5);
+        float fH  = frac((fS0 + fS1 + fS2 + fS3 + 4.0) * 0.25);
+        float3 fSrc = SceneColAt(uv);
+        float fLum = fSrc.r * 0.2 + fSrc.g * 0.4 + fSrc.b * 0.2;
+        float fx   = fH + fLum;
+        float fhh  = (fx >= 0.0) ? frac(fx) : -frac(-fx);
+        float fh6  = fhh * 6.0;
+        // 45 行 lt r0.zw, r0.xxxx, l(0.0, 0.0, 0.333333, 0.666667)：与 29 行同规则，swizzle 按名配对
+        //   ⇒ r0.z = (h < 0.333333)、r0.w = (h < 0.666667)（已由逐像素模拟 0.08 定案，改回原阈值）
+        float fR   = saturate(2.0 - fh6) + saturate(fh6 - 4.0);            // 46-48 / 51 行
+        float fG   = (fhh < 0.3333333) ? saturate(fh6) : saturate(4.0 - fh6);  // 44 / 52 行
+        float fB   = (fhh < 0.6666667) ? saturate(fh6 - 2.0) : min(6.0 - fh6, 1.0);  // 47 / 49-50 行
+        col = float3(fR, fG, fB);
+    }
+
+    // 6.397：CameraFilterPackLegacy_TV_80（EightiesTV）—— 逐行翻译 temp\rdc\ps\e80_398.asm（ps_4_0，27-81 行）
+    //   本版依据：同帧真输入 RT（e80in_2D_Render_Target_6422）+ 同帧 CB（cb0[2].x=_TimeX=7.93595）
+    //   + 同帧 backbuffer（e80bb_460），逐行模拟对 backbuffer 翻转后 MAE 2.02 定案。
+    //   w  = sin(31v.y + 0.33T + 0.30) · sin(0.70T + 29v.y) · sin(0.30T + 21v.y)   // 27-34 行（旧版把后两项配错并乘了 sin(0)）
+    //   p1 = (v.x + 0.0017w + 0.001, v.y + 0.001)      // 35-37 / 40-42 行
+    //   p2 = ((0.0017w + 0.025)·0.75 + v.x + 0.001, v.y - 0.014)                    // 38-41 / 44 行
+    //   c  = sat(0.6·c0 + 0.4·c0²)，c0 = tex(p1)+0.05 + tex(p2)·(0.08,0.05,0.08)   // 42-48 行
+    //   c *= (16·v.x·v.y·(1-v.x)(1-v.y))^0.3                                        // 49-55 行（基底是 16，旧版误写 29）
+    //   c *= (3.66,2.94,2.66) · (0.7·(0.35·sin(1080·1.5·v.y + 3.5T) + 0.35)^1.7 + 0.4)  // 56-65 行
+    //   c *= min(round(sin(6v.y+2.6T)+1.95), 1.1)·0.25 + 1 + 0.01·sin(110T)         // 66-75 行
+    //   v 越界 ⇒ 黑；v 为 RT 空间（y 与屏幕反向，故 evy = 1-uv.y，采样前再翻回）
+    if (e80_on > 0.5) {
+        float eT  = e80_time;
+        float evx = uv.x;
+        float evy = 1.0 - uv.y;
+        // 27-34：r0.x = sin(31·v.y + 0.33T + 0.30)
+        //        29 行 r0.z = sin(0.70T + 29·v.y)、r0.y = sin(0.30T + 21·v.y)，三者相乘
+        float eW  = sin(evy * 31.0 + eT * 0.33 + 0.30) * sin(eT * 0.70 + evy * 29.0) * sin(eT * 0.30 + evy * 21.0);
+        float2 eP1 = float2(evx + 0.0017 * eW + 0.001, evy + 0.001);
+        float2 eP2 = float2((0.0017 * eW + 0.025) * 0.75 + evx + 0.001, evy - 0.014);
+        float3 eS1 = SceneColAt(clamp(float2(eP1.x, 1.0 - eP1.y), 0.0, 1.0)) + 0.05;
+        float3 eS2 = SceneColAt(clamp(float2(eP2.x, 1.0 - eP2.y), 0.0, 1.0));
+        float3 ec  = eS1 + eS2 * float3(0.08, 0.05, 0.08);
+        ec = saturate(ec * 0.6 + ec * ec * 0.4);
+        // 49-55：16·v.x·v.y·(1-v.x)·(1-v.y)，pow(·, 0.3)
+        float eVig = pow(clamp(16.0 * evx * evy * (1.0 - evx) * (1.0 - evy), 0.0, 1.0), 0.3);
+        ec *= eVig;
+        ec *= float3(3.66, 2.94, 2.66);
+        // 56-65：0.35 + 0.35·sin(v.y·1080·1.5 + T·3.5)，pow(·, 1.7)，再 ·0.7 + 0.4
+        float eScan = pow(clamp(sin(evy * (1.0 / inv_h) * 1.5 + eT * 3.5) * 0.35 + 0.35, 0.0, 1.0), 1.7);
+        ec *= (eScan * 0.7 + 0.4);
+        float eGain = min(round(sin(evy * 6.0 + eT * 2.6) + 1.95), 1.1) * 0.25
+                    + (1.0 + sin(eT * 110.0) * 0.01);
+        ec *= eGain;
+        bool eOut = (evx < 0.0 || evy < 0.0 || evx > 1.0 || evy > 1.0);
+        col = eOut ? float3(0.0, 0.0, 0.0) : ec;
     }
 
     // 6.362：CameraFilterPackLegacy_Blizzard —— EXACT 结构，逐行翻译 temp\evidence\shaders\blizzard_1.asm
@@ -1429,6 +1666,12 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             col = saturate((bcol - 0.5) * co + 0.5);
         }
     }
+    // CameraFilterPack_Colors_Brightness (EXACT: bright_1.asm)
+    //   o0 = (B < 1) ? tex*B : tex + (B-1)；Blit 到 UNORM RT ⇒ 隐式 saturate
+    // CameraFilterPack_Colors_Brightness (EXACT: bright_1.asm)
+    //   o0 = (B < 1) ? tex*B : tex + (B-1)；Blit 到 UNORM RT ⇒ 隐式 saturate
+    //   ⚠ 本实现已移到 PostPS 末尾（Noise_TV/Static 段之后）：那两段会用 SceneColAt
+    //   重取源重建 col，写在 BCS 之后会被整块丢弃（实测逐像素零变化）。
 
     // Hue Rotate (EXACT: hue_1.asm lines 28-43)
     //   r0.x = _TimeX * _Speed → sincos → YIQ luminance-preserving hue rotation matrix
@@ -1458,18 +1701,17 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     }
 
     // Sepia
-    // SRC: ffxSetFilterPlus.cs Filter.Sepia → Color_Sepia.Intensity = fIntensity（**不钳位**），
-    //      着色器里就是 o = lerp(c, sepia(c), _Intensity)。
-    //   ⇒ Intensity 可以为负：负值是“朝 sepia 的反方向外推”，等价于轻微提高饱和度。
-    //   本谱 floor 9067 的 Sepia 事件 intensity = -6（t≈174 s 生效），旧代码 `if (sepia > 0.01)`
-    //   直接把它丢掉，整段少一层 6% 的饱和度外推。
-    if (sepia > 0.001 || sepia < -0.001) {
-        float3 sp = float3(
-            dot(col, float3(0.393, 0.769, 0.189)),
-            dot(col, float3(0.349, 0.686, 0.168)),
-            dot(col, float3(0.272, 0.534, 0.131))
-        );
-        col = saturate(lerp(col, sp, clamp(sepia, -1.0, 1.0)));
+    // SRC: temp\rdc\ps\sepia_398.asm（原版 frame1858 / ev398 ps_4_0 逐行，CB0[2].z = k = intensity/100）：
+    //   dp3   r0.w = dot(c, (0.222, 0.707, 0.071))
+    //   add   r1   = c - r0.w
+    //   mad   c'   = k * r1 + c
+    //   mad   out  = k * (0.437, 0.171, 0.078) + c'
+    // ⇒ out = c + k*(c - lum) + k*(0.437, 0.171, 0.078)，无 lerp、无 saturate（8bit 靶自动钳）。
+    //   旧实现（0.393/0.769/0.189 矩阵 + lerp + clamp）是错的：k=1 时原版把亮度差放大 2 倍再加底色偏移。
+    //   实测校验：v=0,k=0.5 → (56,22,10)；v=204,k=0.5 → (255,226,214)。
+    {
+        float lum = dot(col, float3(0.222, 0.707, 0.071));
+        col = col + sepia * (col - lum) + sepia * float3(0.437, 0.171, 0.078);
     }
 
     // Film Grain（EXACT：Film_Grain ps_4_0，见 filmGrain() 的逐指令注释）
@@ -1482,10 +1724,14 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     }
 
     // Posterize（EXACT：TV_Posterize ps_4_0 → div r1.x, 256, _Distortion;
-    //   mul col*r1.x; round_ni; div r1.x。round_ni 是 round()，不是 floor）
+    //   mul col*r1.x; round_ni; div r1.x）
+    // 2026-12-17 复核：asm 虽写 round_ni，但原版逐级实测是 trunc —— 16 级灰阶（17i）
+    //   输出 0,10,30,50,60,80,100,110,129,149,169,179,199,219,229,249，
+    //   与 floor(17i/255 * 25.6)/25.6 逐项一致；用 round 会整体高一级（20,30,50,70,...）。
+    //   （D=25.6 说明原版此刻 _Distortion=10 ⇒ intensity/100*20 = 10。）
     if (posterize > 0.01) {
         float lv = 256.0 / max(posterize, 1.0);
-        col = round(col * lv) / lv;
+        col = floor(col * lv) / lv;
     }
 
     // CameraFilterPack_TV_Old_Movie_2 (EXACT: CameraFilterPack_TV_Old_Movie_2_1.asm:30-227)
@@ -1546,26 +1792,89 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         col = lerp(col, 1.0 - col, saturate(invert));
     }
 
-    // ---- 6.372 Real_VHS：按"原版输入/输出对"的实测特征复刻（相位不可对位）
-    //   实测 temp\rdc\srv355_2D_Render_Target_6435.png（1920×1080 输入）↔ rt355_0.png（382×576 输出）：
-    //     MAE 0.2740、通道偏置 +0.016/+0.016/+0.023（略偏蓝）、色相基本保留；
-    //     每行亮度偏置 std 0.105、范围 −0.295..+0.231，频谱峰在 1/2/3/4/5 cyc/576（低频横带）。
-    //   相位由 T = 场景时间/20 驱动（原版走 Unity _Time，逐运行起点不同 ⇒ 同刻双跑也不同）。
-    //   注：live DXBC 文本（temp\rdc\vhs_live.asm）在 L73 把采样坐标写成 u≡v（对角采样），
-    //   与实测输出不符，故不按该文本落码（见台账 6.372.1）。
+    // ---- 6.389 Real_VHS：按 temp\evidence\shaders\real_vhs_1.asm（154 行 ps_4_0）逐条落码
+    //   真值链（行号即 asm）：L32-41 band seed → L42-52 band mask → L53-62 sin 带位移 →
+    //   L64-89 噪点相位 → L91-93 列量化 1/52 → L106 主采样 → L107-114 颜色矩阵 →
+    //   L116-125 二次采样 luma + clamp[0.08,0.95] → L126-145 三分量阈值 0.476191 选择 →
+    //   L146-151 VHS2 滚动叠加（权重 (1-y)·TRACKING）。
+    //   参数真值（filters.txt）：TRACKING = 0.212·fI（I=50→0.106、I=100→0.212）、Constrast=1.000 恒 ⇒ CONTRAST = 1-1 = 0。
+    //   时间源 cb1[0].x = Unity _Time.y ⇒ 相位逐运行不同，逐像素不可对拍（按空间结构判）。
+    //   原版另经 GetTemporary(382,576)+Point 放大（IL 99-118）；该量化已实测「单谱 −1.3 / SUPERMIX 2 帧 FAIL」⇒ 暂不叠加（6.388）。
     if (vh_on > 0.5) {
-        float T = time_sec * 0.05;
-        float y = uv.y;
-        float band = 0.29 * (0.33 * sin(6.2831853 * 3.0 * y + T * 5.0)
-                           + 0.27 * sin(6.2831853 * 5.0 * y + T * 9.0)
-                           + 0.22 * sin(6.2831853 * 2.0 * y + T * 3.0)
-                           + 0.18 * sin(6.2831853 * 4.0 * y + T * 7.0));
-        col += float3(0.16, 0.16, 0.22) * band;
-        // VHS2 叠加：live asm 末行 `o = (1-uv.y)·amt·tex(VHS2) + mix`。
-        //   实测通道偏置 (0.016, 0.016, 0.023) 与 VHS2 均值 (0.205, 0.204, 0.224) 同比例 ⇒ 这一项被实测证实。
-        float3 v2 = gVhs2.SampleLevel(gNoiseSamp, float2(uv.x * 0.125, 1.0 - y * 0.125), 0.0).rgb;
-        col += (1.0 - y) * vhs * v2;
-        col = saturate(col);
+        float T   = time_sec;                     // ≈ Unity _Time.y
+        // 原版整支在 GetTemporary(382,576) 上跑（IL 99-118），屏上看到的是 Point 放大 ⇒ 块常量输出
+        float2 vres = float2(382.0, 576.0);
+        float2 vq   = (floor(uv * vres) + 0.5) / vres;
+        float2 vv = float2(vq.x, 1.0 - vq.y);     // Unity 空间（y 向上）
+        // 槽位：cb0[2].x 用于末项 VHS2 权重（= TRACKING）、cb0[2].y 用于色度除法（= CONTRAST）。
+        // 两种指派实测：x=TRACKING 时单谱 MAE 10.8959/14.0574，x=CONTRAST 时 11.0146/14.1733 ⇒ 采用前者。
+        float TRK = vhs;                          // = 0.212·fI
+        float CTR = 0.0;                          // = 1 - Constrast
+
+        // L32-41：band seed
+        float R  = VhsHash(dot(float2(20.0 * T, 20.0 * T), float2(12.9898, 78.233)));
+        // L42-52：band mask = smooth((y-15R)·33.3) - smooth((y-15R-0.06)·33.3)
+        float tA = saturate((vv.y - 15.0 * R) * 33.333336);
+        float tB = saturate((vv.y - (15.0 * R + 0.06)) * 33.333328);
+        float msk = tA * tA * (3.0 - 2.0 * tA) - tB * tB * (3.0 - 2.0 * tB);
+
+        // L53-62：水平带位移（只在屏幕最底 2.5% / 1.5% 生效——movc 的语义是「条件真才取位移值」）
+        float xs0 = (vv.y - 0.05) * sin(512.0 * vv.y + 12.0 * T);
+        float x0  = (vv.y < 0.025) ? (vv.x + xs0) : vv.x;                       // L56-58
+        float x1  = (vv.y < 0.015) ? ((vv.y - 0.05) * sin(512.0 * vv.y + 64.0 * T) + x0) : x0;   // L59-61
+        float x2  = msk * (sin(150.0 * vv.y + 48.0 * T) * 0.015625) + x1;
+        float x3  = 1.0 - x2;
+
+        // L64-89：噪点相位
+        float py  = round(vv.y * 288.0);
+        float pr  = py * 0.003472;                            // py/288
+        float R2  = VhsHash(dot(float2(0.4 * T, pr), float2(12.9898, 78.233)));
+        float R3  = VhsHash(dot(float2(0.013 * T, py * 0.001458), float2(12.9898, 78.233)));
+        float xd  = (0.004 * R3) * x3 + x2;                   // L90
+        float qx  = round(xd * 52.0) * 0.019231;              // L91-93 列量化 1/52
+
+        // L94-105：相位微扰（垂直量化到 288 行）
+        float sn  = sin(pr), cs = cos(pr);
+        float nz  = 0.5 * (max(sin(64.0 * T + 0.083333 * py), 0.0)
+                         + max(cos(16.0 * T + 0.048611 * py), 0.0)) + 0.5;
+        float r4x = sn * 0.007812;
+        float sx  = (sn * 0.007812 - 0.01) * r4x + qx;
+        float sy  = (cs * r4x) * r4x + pr;
+
+        // L106 + L107-114：主采样 + 颜色矩阵（原作者的近似 YUV：V=(R-Y) 系数、U=(B-Y) 系数）
+        float3 c0  = SceneColAt(float2(sx, 1.0 - sy));
+        float  mU  = 0.436 * c0.b - (0.147 * c0.r + 0.289 * c0.g);   // r2.y/.w = (B−Y)
+        float  mV  = 0.615 * c0.r - 0.515 * c0.g - 0.100 * c0.b;      // r2.x/.z = (R−Y)
+        float  nzU = nz * mU, nzV = nz * mV;                          // r0 = nz·r1 ⇒ r0.w = nz·U、r0.x/.z = nz·V
+        float3 col1 = float3(nzV, nzU, nzV) / (CTR + 1.0);
+
+        // L116-125：二次采样取 luma，clamp 后做亮部保真
+        float3 c2  = clamp(SceneColAt(float2(xd, 1.0 - vv.y)), 0.08, 0.95);
+        float  lum = dot(c2, float3(0.299, 0.587, 0.114));
+        float  ny  = lum - 0.395 * nzU;                        // r0.y = luma − 0.395·(nz·U)
+        float  cA  = clamp(nzV * 1.14 + lum, 0.08, 0.95);      // r1.x / r1.w
+        float  cB  = clamp(ny - 0.581 * nzV, 0.08, 0.95);      // r1.y
+        float  cC  = clamp(nzU * 2.032 + lum, 0.08, 0.95);     // r1.z
+
+        // L128-138：VHS1 噪点按 1/8 屏幕块取样（wrap）
+        float r2xr = round(VhsSgnFrac(30.0 * T) * 8.0);
+        float r2yr = round(VhsSgnFrac(3.75 * T) * 8.0);
+        float2 t1uv = float2(frac(vv.x * 0.125 + r2xr * 0.125),
+                             frac(vv.y * 0.125 + (1.0 - r2yr * 0.125)));
+        float3 ntex = gVhs1.SampleLevel(gNoiseSamp, float2(t1uv.x, 1.0 - t1uv.y), 0.0).rgb;
+
+        // L139-145：三分量阈值 0.476191 选择（亮部保真 / 噪点加权；L139 取的是 L124-125 clamp 之后的 r0）
+        float3 kA  = float3(cA * 2.1 * ntex.r, cB * 2.1 * ntex.g, cC * 2.1 * ntex.b);
+        float3 inv = 1.0 - ntex;
+        float3 kB  = 1.0 - 2.0 * float3(1.0 - 1.05 * cA, 1.0 - 1.05 * cB, 1.0 - 1.05 * cC) * inv;
+        float3 bnd = float3((cA < 0.476191) ? kA.r : kB.r,
+                            (cB < 0.476191) ? kA.g : kB.g,
+                            (cC < 0.476191) ? kA.b : kB.b);
+
+        // L146-151：VHS2 滚动叠加（wrap；权重 (1-y)·TRACKING）
+        float2 t2uv = float2(t1uv.x, frac((1.0 - r2yr * 0.125) + (1.0 - vv.y * 0.125)));
+        float3 v2   = gVhs2.SampleLevel(gNoiseSamp, float2(t2uv.x, 1.0 - t2uv.y), 0.0).rgb;
+        col = saturate((1.0 - vv.y) * TRK * v2 + bnd);
     }
 
     // Vignette
@@ -1665,12 +1974,22 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     // 6.178：两段模式的第一段（copy_mode 6）在这里就返回，bloom 由第二段在 Arcade 之前加
     if (copy_mode < 6.5) col = AddBloom(col, uv, float2(inv_w, inv_h));
 
+    // 2026-12-17：滤镜段必须落在第一段后处理（copy_mode 6.0），旧条件
+    //   `copy_mode > 6.5 || copy_mode < 0.5` 把 6.0 排除 ⇒ PlanetMars / GradTherma / GradNeon / Static
+    //   四支一次都没生效过。判据用文件顶部的 InFilterPass()。
+
     // CameraFilterPack_TV_PlanetMars（EXACT：planetmars_ps.asm + il_all.txt:23518-23630）
     {
         uint mp = asuint(mars_pack);
-        float mars_fade = float(mp >> 16) * 0.001;
-        if (mars_fade > 0.0005 && (copy_mode > 6.5 || copy_mode < 0.5)) {
-            float d = max(float(mp & 0xFFFFu) * 0.001, 1e-4);
+        uint mf16 = mp >> 16;
+        if (mf16 != 0u && InFilterPass(copy_mode)) {
+            float mars_fade = float(mf16 - 1u) * 0.001;
+            float d = float(mp & 0xFFFFu) * 0.001;
+            if (d <= 0.0) {
+                // 原版 dist=0：r1zw=(2.4*lum*d)^4=0，mars.xy = 0/0 = NaN，写 UNORM 归 0；
+                //   mars.z = 0*(ny/nw)*d = 0，所以整幅只剩蓝通道（rdc mars_399 帧实测）。
+                col = float3(0.0, 0.0, col.b);
+            } else {
             float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
             float l2 = lum * lum;
             float r1x = 1.0 - lum * 0.115897 + l2 * 2.583297;
@@ -1692,11 +2011,12 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             mars.y = r1zw.y / d;
             mars.z = (r1zw.y * (ny * inv_nw)) * d;
             col = saturate(lerp(col, mars, mars_fade));
+            }
         }
     }
 
     // CameraFilterPack_Gradients_Therma (EXACT: therma_1.asm)
-    if (gtherma_on > 0.5 && gtherma_fade > 0.0005 && (copy_mode > 6.5 || copy_mode < 0.5)) {
+    if (gtherma_on > 0.5 && gtherma_fade > 0.0005 && InFilterPass(copy_mode)) {
         float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
         luma = gtherma_switch * (1.0 - 2.0 * luma) + luma;
         float rx = saturate(luma * 2.857143);
@@ -1710,7 +2030,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     }
 
     // CameraFilterPack_Gradients_NeonGradient (EXACT: neon_1.asm)
-    if (gneon_on > 0.5 && gneon_fade > 0.0005 && (copy_mode > 6.5 || copy_mode < 0.5)) {
+    if (gneon_on > 0.5 && gneon_fade > 0.0005 && InFilterPass(copy_mode)) {
         float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
         luma = gneon_switch * (1.0 - 2.0 * luma) + luma;
         float r = saturate(luma * 1.3 + 0.1);
@@ -1737,7 +2057,10 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     if (fmod(ws_flags, 2.0) > 0.5) {
         float sm_h = floor(ws_h / 1000.0);
         float size_h = ws_h - sm_h * 1000.0 - 1.0;
-        float Xh = (size_h > 0.0) ? (size_h * 0.01) : 0.55;
+        // 2026-12-17：组件缺省（谱里不给 filterProperties）时 Size 原样进 shader，A=0
+        //   ⇒ t=sat((d-0)/(-B))=0 ⇒ 整幅乘 0，原版实测整帧全黑（mean 0.000）。
+        //   旧的 0.55 兜底会让画面完全不遮，与真值相反。
+        float Xh = (size_h > 0.0) ? (size_h * 0.01) : 0.0;
         float Yh = (sm_h > 0.0) ? (sm_h * 0.01) : 0.0004;
         float dh = 1.41421356 * abs(i.uv.y - 0.5);
         float t = saturate((Xh - dh) / max(Yh, 1e-4));
@@ -1746,7 +2069,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     if (fmod(ws_flags, 4.0) > 1.5) {
         float sm_v = floor(ws_v / 1000.0);
         float size_v = ws_v - sm_v * 1000.0 - 1.0;
-        float Xv = (size_v > 0.0) ? (size_v * 0.01) : 0.55;
+        float Xv = (size_v > 0.0) ? (size_v * 0.01) : 0.0;
         float Yv = (sm_v > 0.0) ? (sm_v * 0.01) : 0.0004;
         float dv = 1.41421356 * abs(i.uv.x - 0.5);
         float tv = saturate((Xv - dv) / max(Yv, 1e-4));
@@ -1809,10 +2132,101 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         col.rgb = lerp(col.rgb, nzs, static_fade);
     }
 
+    // CameraFilterPack_Colors_Brightness (EXACT: bright_1.asm)
+    //   o0 = (B < 1) ? tex*B : tex + (B-1)；Blit 到 UNORM RT ⇒ 隐式 saturate
+    //   位置：必须落在 Noise_TV / Static 段之后。那两段会用 SceneColAt 重取源重建 col，
+    //   把此前的写入整块丢掉（实测：写在 BCS 之后时逐像素零变化，2073600 像素全同）。
+    if (cbright_on > 0.5) {
+        col = saturate(cbright_val < 1.0 ? col * cbright_val : col + (cbright_val - 1.0));
+    }
+
+    // CameraFilterPack_Colors_BleachBypass (EXACT: bleach_ps.asm，ps_4_0)
+    //   L      = dot((0.25,0.65,0.10), c.rgb)          dp3 r1.x, (0.25,0.65,0.10), c
+    //   k      = sat((L - 0.45) * 10)                  add -0.45 / mul_sat 10
+    //   screen = 1 - 2*(1-L)*(1-c)                     mad -2(1-L), (1-c), 1
+    //   blend  = 2cL + k*(screen - 2cL)                lerp(2cL, screen, k)
+    //   V      = cb0[2].y = _Value
+    //   out.rgb = c*(1 - V*c.a) + (c.a*V)*blend ; out.a = c.a
+    // 我方 col 恒 alpha=1（UNORM 链）⇒ out = c*(1-V) + V*blend。
+    // 位置同 Brightness：必须在 Noise_TV / Static 段之后（它们用 SceneColAt 重取源）。
+    if (cbleach_on > 0.5) {
+        float3 bc = col;
+        float  bl = dot(float3(0.25, 0.65, 0.10), bc);
+        float  bk = saturate((bl - 0.45) * 10.0);
+        float3 bs = 1.0 - 2.0 * (1.0 - bl) * (1.0 - bc);
+        float3 bb = lerp(2.0 * bc * bl, bs, bk);
+        col = saturate(bc * (1.0 - cbleach_val) + cbleach_val * bb);
+    }
+
+    // CameraFilterPack_Blur_Noise (EXACT: bnoise_01.asm，ps_4_0)
+    //   f    = frac(_TimeX)
+    //   n    = frac(sin(dot(uv + f, (12.9898,78.233)))*43758.546875) - 0.5
+    //   step = _Distance.xy/_ScreenResolution.xy ; base = uv - step/2 ; inc = step/(Level-1)
+    //   p    = base + n*inc  （n 同时加到 x、y）；累加 Level 次（每次 += inc），out = sum/Level
+    if (bnoise_on > 0.5) {
+        int   bn = (int)bnoise_level;
+        float bf = round(bnoise_level);
+        float2 bstp = float2(bnoise_lx, bnoise_ly) * float2(inv_w, inv_h);
+        if (bn > 0 && bf > 1.0) {
+            float2 bbase = i.uv - bstp * 0.5;
+            float2 binc  = bstp / (bf - 1.0);
+            float  bt    = frac(bnoise_time);
+            float  bnz   = frac(sin(dot(i.uv + bt.xx, float2(12.9898, 78.233))) * 43758.546875) - 0.5;
+            float2 bp = bbase + bnz * binc;
+            float3 bacc = SceneColAt(clamp(bp, 0.0, 1.0));
+            [loop] for (int bk = 1; bk < bn; ++bk) {
+                bp += binc;
+                bacc += SceneColAt(clamp(bp, 0.0, 1.0));
+            }
+            col = bacc / bf;
+        }
+    }
+
+    // CameraFilterPack_Blur_Dithering2x2 (EXACT: dith_01.asm，ps_4_0)
+    //   step = _Distance.xy / _ScreenResolution.xy      (归一化)
+    //   base = uv - step*0.5 ;  inc = step/(Level-1)
+    //   dith = 0.75 当 (像素i 偶) ∧ (像素j 偶)，否则 0
+    //   p    = base + dith*inc ; 共采 Level 次（每次 += inc），out = sum/Level
+    // 注：用 SceneColAt 取源（原版每个滤镜是独立的 src→dst Blit，src=上一层输出；
+    //   我方单 pass 内取源 ⇒ 多滤镜串联时此处基于源而非当前链，单滤镜谱无差别）。
+    if (cdith_on > 0.5) {
+        int   dn = (int)cdith_level;
+        float df = round(cdith_level);          // asm: round_z(_Level) 当除数，ftoi 当循环上界
+        float2 stp = float2(cdith_lx, cdith_ly) * float2(inv_w, inv_h);
+        if (dn > 0 && df > 1.0) {
+            float2 dbase = i.uv - stp * 0.5;
+            float2 dinc  = stp / (df - 1.0);
+            int2  dip = int2(i.uv * float2(1.0 / inv_w, 1.0 / inv_h));
+            // 对照实验（2026-12-18）：dither 置 0 ⇒ mean|d| 3.811 -> 3.889、dR -0.008 -> -0.107
+            //   ⇒ 0.75 那 1/4 像素的偏移是真值，必须保留。
+            float ddith = (((dip.x & 1) == 0) && ((dip.y & 1) == 0)) ? 0.75 : 0.0;
+            float2 dp = dbase + ddith * dinc;
+            float3 dacc = SceneColAt(clamp(dp, 0.0, 1.0));
+            [loop] for (int dk = 1; dk < dn; ++dk) {
+                dp += dinc;
+                dacc += SceneColAt(clamp(dp, 0.0, 1.0));
+            }
+            col = dacc / df;
+        }
+    }
+
+    // CameraFilterPack_Color_Noise (EXACT: colornoise_01.asm，ps_4_0)
+    //   r0.xy = uv*ST.xy + ST.zw（ST 缺省 (1,1,0,0)）
+    //   n     = frac(sin(dot(r0.xy, (12.9898, 78.233))) * 43758.546875)
+    //   out   = lerp(src, n, cb0[2].y = _Noise)
+    // 噪点图案与 uv 绑定、**不随时间变化**（ps 不读 _TimeX）；n 是标量 ⇒ 灰度。
+    // 位置：与 Brightness / Bleach 同段（在 Noise_TV / Static 之后，它们会 SceneColAt 重取源）。
+    if (cnoise_on > 0.5) {
+        // 相位：实测「i.uv（像素中心）」与「i.uv - 半像素」两版逐像素差 mean|d| 8.48 vs 8.50，
+        //   均值一致而图案不可对齐 ⇒ 相位由原版 RT 采样网格决定，保留 i.uv（不改）。
+        float cn = frac(sin(dot(i.uv, float2(12.9898, 78.233))) * 43758.546875);
+        col = lerp(col, float3(cn, cn, cn), cnoise_val);
+    }
+
     // 6.179：HallOfMirrors 下整屏 Flash 平面**不能**画进 camRT——它会把累积画面按 (1-a) 擦掉，
     //   实测我方等效 keep≈0.43（正好等于 Flash alpha），原版 keep≈0.96。原版里 Flash 是在累积之后叠加的。
     //   所以这里在最终合成（copy_mode 7 = 两段模式、0 = 单段模式）之后补这一层。
-    if (copy_mode > 6.5 || copy_mode < 0.5) {
+    if (InFilterPass(copy_mode)) {
         uint fp = asuint(flash_pack);
         float fa = float(fp & 255u) / 255.0;
         if (fa > 0.0001) {

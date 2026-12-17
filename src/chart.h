@@ -37,6 +37,14 @@ enum class FilterType : uint8_t {
     Waves,
     Pixelate,
     Grain,
+    ColorNoise,   // 6.402：CameraFilterPack_Color_Noise（colornoise_01.asm）
+                  //   n = frac(sin(dot(uv,(12.9898,78.233)))*43758.546875)；out = lerp(src, n, _Noise)
+                  //   噪点是**静态**的（_TimeX 传了但 ps 不读），且为灰度单值
+    BlurDither2x2, // 6.403：CameraFilterPack_Blur_Dithering2x2（dith_01.asm）
+                  //   Level 次采样沿 Distance 方向从 uv-step/2 到 uv+step/2，
+                  //   起点加 dither*(step/(Level-1))，dither ∈ {0.75, 0}（2×2 模式）
+    BlurNoise,     // 6.404：CameraFilterPack_Blur_Noise（bnoise_01.asm）
+                  //   同族 4-tap，但起点是 base + n*inc，n = frac(sin(dot(uv + frac(TimeX), K))*43758.55) - 0.5
     WideScreenH,
     WideScreenV,
     Vignette,
@@ -79,6 +87,21 @@ enum class FilterType : uint8_t {
     Dissipation,     // 6.380：CameraFilterPack_Distortion_Dissipation（60 tap 扭曲消散）
     FullColors,      // 6.381：CameraFilterPack_Colors_Adjust_FullColors（3×3 矩阵 + 常量）
     ElectricGradient,// 6.382：CameraFilterPack_Gradients_ElectricGradient（按亮度渐变着色）
+    // 6.393：CameraFilterPack_Light_Water2（light_water2_1.asm，三次 8 旋转叠加算 u/v，
+    //   再用 b^(a·200000) 做亮度增益 + 波纹位移）。此前被并进 Waves（chart.cpp 旧映射）⇒ 幅度只 1/3。
+    LightWater,
+    // 6.395：legacy 家族里谱面真实用到的唯二两支（其余 14 项全库零使用，按口径不做）
+    //   Funk      → CameraFilterPackLegacy_FX_Funk（扫谱：NceS - Burn/main.adofai floor=2 起 enabled）
+    //   EightiesTV→ CameraFilterPackLegacy_TV_80（扫谱：Hiraeth - HyuN/level.adofai floor 0→774）
+    //   两者的 shader 真值分别是 temp\rdc\ps\funk_398.asm、e80_398.asm（ps_4_0 全式）。
+    Funk,
+    EightiesTV,
+    // 6.398：CameraFilterPack_Colors_Brightness（bright_1.asm）
+    //   out = (B<1) ? src*B : src+(B-1)，B = _Brightness（组件 .ctor 缺省 1.5）
+    ColorsBrightness,
+    // 6.399：CameraFilterPack_Colors_BleachBypass（bleach_ps.asm，path_id 2914）
+    //   漂白旁路：L=0.25R+0.65G+0.10B，k=sat((L-0.45)*10)，out=c*(1-V)+V*lerp(2cL, screen, k)
+    BleachBypass,
     Count
 };
 
@@ -311,6 +334,15 @@ struct FilterEvent {
     // SRC: ffxSetFilterAdvancedPlus.cs:446-451（filter_Smooth → 组件字段 Smooth）
     //      + temp\ws_h.asm（shader 用 cb0[2].z 当过渡宽度 Y）
     float cp_smooth;
+    // 6.398：CameraFilterPack_Colors_Brightness 的 filter__Brightness（原始百分比，<0 = 没出现）
+    //   SRC: IL temp\evidence\shaders\il_all.txt:5065 —— OnRenderImage 里 SetFloat("_Val", _Brightness)，
+    //   .ctor 缺省 _Brightness = 1.5（⇒ 无 props 时画面 +0.5，不是恒等）
+    float cp_bright;
+    // 6.399：CameraFilterPack_Colors_BleachBypass 的 filter_Value（原始百分比，<0 = 没出现）
+    //   SRC: IL il_all.txt:4962 —— OnRenderImage 只 SetFloat "_TimeX"/"_Value" + SetVector "_ScreenResolution"；
+    //   shader（bleach_ps.asm）只用 cb0[2].y 当 alpha 权重 ⇒ 那是 _Value（_TimeX 不被读）；
+    //   .ctor Value = 1 ⇒ 无 props 时是 100% 漂白。
+    float cp_bleach;
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的
@@ -346,6 +378,8 @@ struct FilterEvent {
     float fc_cr, fc_cg, fc_cb;
     // 6.382：Gradients_ElectricGradient 的 Switch/Fade（**不 /100**，.ctor 缺省各 1.0）
     float eg_switch, eg_fade;
+    // 6.386：Waves 的 _TimeX（首个 Waves 启用时刻起的启用时长，不含 +1）
+    float waves_time;
 };
 
 struct ScreenTileEvent {

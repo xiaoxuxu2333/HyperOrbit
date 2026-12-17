@@ -623,12 +623,20 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
     }
     if (EngineConfig::get().raw("HYPERORBIT_NOFILTER")) {
         for (size_t fi = 0; fi < static_cast<size_t>(FilterType::Count); ++fi) vfx_.filter_val[fi] = 0.0f;
+        // 6.396：清 0 不等于关。Fisheye 的中性值是 0.5（0 ⇒ t=-0.5 枕形畸变，整幅会被折成同心弧），
+        //   Waves 的关闭值是 -1（0 是有效波形量）。NOFILTER 的语义是「画面回到无滤镜」，
+        //   必须落在这两个中性值上，否则取「干净源图」时会被畸变污染（本轮源图偏差的根因）。
+        vfx_.filter_val[static_cast<size_t>(FilterType::Fisheye)] = 0.5f;
+        vfx_.filter_val[static_cast<size_t>(FilterType::Waves)] = -1.0f;
         vfx_.mars_on = false;
         vfx_.mars_fade = 0.0f;
         vfx_.bcs_on = false;
         vfx_.bh_on = false;
         vfx_.om2_on = false;
         vfx_.om2_fade = 0.0f;
+        // 6.395：legacy 开关型滤镜（没有 filter_val，只有 *_on 旗标），NOFILTER 必须显式关
+        vfx_.funk_on = false;
+        vfx_.e80_on = false;
         vfx_.screen_tile_x = 1.0f;
         vfx_.screen_tile_y = 1.0f;
         vfx_.scroll_x = 0.0f;
@@ -661,7 +669,8 @@ c.t_vfx = prof ? prof_now_ms() : 0.0;
                      vfx_.gtherma_on || vfx_.gneon_on ||
                      vfx_.comp_on || vfx_.sharpen_on ||
                      vfx_.neon_on ||
-                     vfx_.led_on ||
+                     vfx_.led_on || vfx_.lw_on ||
+                     vfx_.funk_on || vfx_.e80_on ||
                      vfx_.screen_tile_x != 1.0f || vfx_.screen_tile_y != 1.0f ||
                      vfx_.scroll_x != 0.0f || vfx_.scroll_y != 0.0f;
     if (!need_post) {
@@ -5213,6 +5222,11 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 cb.scale_x = dfc.scale_x;
                 cb.scale_y = dfc.scale_y;
                 cb.premul = want_premul;
+                if (EngineConfig::get().raw("HYPERORBIT_DEBUG_SCALE")) {
+                    std::fprintf(stderr, "[VS] scale=(%.6f,%.6f) cam=(%.3f,%.3f)\n",
+                                 static_cast<double>(cb.scale_x), static_cast<double>(cb.scale_y),
+                                 static_cast<double>(cb.cam_x), static_cast<double>(cb.cam_y));
+                }
                 cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteInstCB) / 4, &cb, 0);
                 inst_cb_bound = true;
                 bound_premul = want_premul;
@@ -5312,6 +5326,27 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             }
             float hw = (static_cast<float>(gt.orig_w) / kDecoPpu) * 0.5f * eff_sx;
             float hh = (static_cast<float>(gt.orig_h) / kDecoPpu) * 0.5f * eff_sy;
+            // 6.396：relativeTo=Camera 的装饰是**屏幕空间**（render.inl 里 rel_cam 分支直接把 sp_x/hw 当像素用），
+            //   尺寸口径也与世界空间不同：scrDecoration.UpdateScreenClamp 把 position 归一到
+            //   (pos+pivot)/20+0.5，scale 走 camScaleMultiplier（zoom≈100 时 ≈1），即
+            //   「贴图px × scale/100」直接就是屏幕像素（stimulus 1920×1080 scale 92.59 ⇒ 半宽 888.9 px）。
+            //   按世界空间的 /150 ppu 折一遍会小 1.5 倍（旧值 592.6 ⇒ 屏上 1185 px）。
+            if (d.rel_to == 1) {
+                // 目标：装饰在屏幕上正好是「贴图px × scale/100」。NDC 半宽 = 屏半宽px / 屏半宽px，
+                // 再除以 dfc.scale_x（世界→NDC 比例）换成 shader 里的 cam_space 量。
+                const float ndc_hw = (static_cast<float>(gt.orig_w) * 0.5f * eff_sx) / (static_cast<float>(width_) * 0.5f);
+                const float ndc_hh = (static_cast<float>(gt.orig_h) * 0.5f * eff_sy) / (static_cast<float>(height_) * 0.5f);
+                hw = ndc_hw / dfc.scale_x;
+                hh = ndc_hh / dfc.scale_y;
+                // 诊断：HYPERORBIT_DECOFIXNDC=<NDC 半宽> 直接钉死尺寸，用来判定 GPU 路径本身是否正常。
+                if (const char* fx = EngineConfig::get().raw("HYPERORBIT_DECOFIXNDC")) {
+                    if (*fx) {
+                        const float k = static_cast<float>(std::atof(fx));
+                        hw = k / dfc.scale_x;
+                        hh = k / dfc.scale_y;
+                    }
+                }
+            }
             double sp_x = d.x;
             double sp_y = d.y;
             if (EngineConfig::get().raw("HYPERORBIT_DECOLIST") || (EngineConfig::get().raw("HYPERORBIT_DECODBG") && frame_idx < 2)) {
@@ -5325,7 +5360,19 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                              static_cast<int>(d.blend_mode), static_cast<double>(d.r), static_cast<double>(d.g), static_cast<double>(d.b), d.depth);
             }
             if (d.lock_scale != 0) {
-                float lock_mul = static_cast<float>(eff_zoom / base_zoom);
+                // 6.396：relativeTo=Camera 的锁缩放走原版 scrDecoration.camScaleMultiplier：
+                //   orthographicSize * 0.2 / (camZoom/100)（scrDecoration.cs:178）。原版 ortho=5.4 世界单位
+                //   （1080 px / 100 px·单位⁻¹ / 2），camZoom=100 ⇒ ×1.08；实测原版 clean 帧的刺激图正好铺满
+                //   1920×1080（内容起点 x=96 与 stimulus 内灰阶条起点一致），即 92.59 × 1.08 = 100.0%。
+                //   不能用 eff_zoom/base_zoom —— base_zoom=4 时会把尺寸放大 20 多倍。
+                float lock_mul = 1.0f;
+                if (d.rel_to == 1) {
+                    const float src_ortho = 5.4f;
+                    const float cam_zoom = static_cast<float>(chart.settings.cam_zoom);
+                    lock_mul = src_ortho * 0.2f / ((cam_zoom > 1.0f) ? cam_zoom / 100.0f : 1.0f);
+                } else {
+                    lock_mul = static_cast<float>(eff_zoom / base_zoom);
+                }
                 hw *= lock_mul;
                 hh *= lock_mul;
             }
@@ -6123,12 +6170,14 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     // 6.354：Legacy Blur 家族三支各走各的公式（不再共用一个 8+8 点近似）
     //   Blur_Blurry      : Amount = 2*fIntensity（ffxSetFilterPlus.cs case Filter.Blur）⇒ 采样步长 px
     //   Blur_GaussianBlur: Size   = fIntensity（组件字段实测 0.000/0.500/1.000）⇒ 像素步长
-    //   Blur_Focus       : _Size 按 0.2 量化（实测 taps=ceil(5*fI)），位移上限 = 0.1*(taps-1)
+    //   Blur_Focus       : IL 真值（bfocus_il.txt:91-102）_Size 上材质前做
+    //                      q = Mathf.Round(_Size/0.2)*0.2（银行家舍入）⇒ taps = q/0.2 = round(5*fI)
+    //                      不是 ceil；I=50 (Mathf.Round(2.5)=2) ⇒ taps=2、位移上限 0.1*(taps-1)
     pc.blur_amt     = 2.0f * pc.blur;
     pc.blur_gauss   = vfx_.filter_val[static_cast<size_t>(FilterType::BlurGaussian)];
     {
         float fz = vfx_.filter_val[static_cast<size_t>(FilterType::BlurFocus)];
-        int taps = static_cast<int>(std::ceil(fz * 5.0f - 1e-4f));
+        int taps = static_cast<int>(std::nearbyint(fz * 5.0f));
         if (taps < 1) taps = 1;
         if (taps > 32) taps = 32;
         pc.focus_n    = static_cast<float>(taps);
@@ -6142,6 +6191,46 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.comp_on     = vfx_.comp_on ? 1.0f : 0.0f;
     pc.comp_par    = vfx_.filter_val[static_cast<size_t>(FilterType::Compression)];
     pc.comp_time   = vfx_.comp_time;
+    // 6.395：legacy 两支（Funk / EightiesTV=TV_80）—— 只有开关 + _TimeX
+    pc.funk_on     = vfx_.funk_on ? 1.0f : 0.0f;
+    pc.funk_time   = vfx_.funk_time;
+    pc.e80_on      = vfx_.e80_on ? 1.0f : 0.0f;
+    pc.e80_time    = vfx_.e80_time;
+    // 6.398：Colors_Brightness（单参数 B）
+    pc.cbright_on  = vfx_.cbright_on ? 1.0f : 0.0f;
+    pc.cbright_val = vfx_.cbright_val;
+    // 6.399：Colors_BleachBypass（单参数 V）
+    pc.cbleach_on  = vfx_.cbleach_on ? 1.0f : 0.0f;
+    pc.cbleach_val = vfx_.cbleach_val;
+    // 6.402：Color_Noise（单参数 _Noise，可负；组件值 = 百分比/100）
+    // 6.404：Blur_Noise
+    pc.bnoise_on    = vfx_.bnoise_on ? 1.0f : 0.0f;
+    pc.bnoise_level = vfx_.bnoise_level;
+    pc.bnoise_lx    = vfx_.bnoise_lx;
+    pc.bnoise_ly    = vfx_.bnoise_ly;
+    pc.bnoise_time  = vfx_.bnoise_time;
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Cbn] t=%.3f on=%.0f lv=%.1f d=(%.1f,%.1f) tx=%.3f\n",
+                     hud.time_sec, static_cast<double>(pc.bnoise_on),
+                     static_cast<double>(pc.bnoise_level),
+                     static_cast<double>(pc.bnoise_lx), static_cast<double>(pc.bnoise_ly),
+                     static_cast<double>(pc.bnoise_time));
+    // 6.403：Blur_Dithering2x2
+    pc.cdith_on    = vfx_.cdith_on ? 1.0f : 0.0f;
+    pc.cdith_level = vfx_.cdith_level;
+    pc.cdith_lx    = vfx_.cdith_lx;
+    pc.cdith_ly    = vfx_.cdith_ly;
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Cdith] t=%.3f on=%.0f lv=%.1f d=(%.1f,%.1f)\n",
+                     hud.time_sec, static_cast<double>(pc.cdith_on),
+                     static_cast<double>(pc.cdith_level),
+                     static_cast<double>(pc.cdith_lx), static_cast<double>(pc.cdith_ly));
+    pc.cnoise_on  = vfx_.cnoise_on ? 1.0f : 0.0f;
+    pc.cnoise_val = vfx_.cnoise_val;
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Cnoise] t=%.3f on=%.0f raw=%.1f v=%.4f\n",
+                     hud.time_sec, static_cast<double>(pc.cnoise_on),
+                     static_cast<double>(vfx_.cnoise_val), static_cast<double>(pc.cnoise_val));
     pc.neon_on     = vfx_.neon_on ? 1.0f : 0.0f;
     pc.led_on      = vfx_.led_on ? 1.0f : 0.0f;
     pc.led_size    = vfx_.led_size;
@@ -6185,6 +6274,12 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.eg_on = vfx_.eg_on ? 1.0f : 0.0f;
     pc.eg_switch = vfx_.eg_switch;
     pc.eg_fade = vfx_.eg_fade;
+    pc.waves_time = vfx_.waves_time;   // 6.386: Waves 的 _TimeX
+    // 6.393：LightWater（CameraFilterPack_Light_Water2，cb0[2].x=_TimeX / y=Speed / z=Speed_X / w=Speed_Y，
+    //   cb0[3].x=Intensity）。Speed 三兄弟是 .ctor 默认 0.2/0.2/0.3，SetFilter 不写。
+    pc.lw_on = vfx_.lw_on ? 1.0f : 0.0f;
+    pc.lw_inten = vfx_.lw_inten;
+    pc.lwater_time = vfx_.lwater_time;
     // 6.373：FX_Glitch1 —— glitch 位即 FI（0.25 起，0 不是关；见 vfx.cpp 的 Glitch 分支）
     pc.glitch       = vfx_.glitch_on ? vfx_.filter_val[static_cast<size_t>(FilterType::Glitch)] : 0.0f;
     pc.fisheye      = vfx_.filter_val[static_cast<size_t>(FilterType::Fisheye)];
@@ -6197,8 +6292,10 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                     + (vfx_.edge_edge_on ? 512.0f : 0.0f)   // 6.376：bit9 = Edge_Edge_filter 开关
                     + (vfx_.cs_on ? (1024.0f + static_cast<float>(vfx_.cs_mode) * 1048576.0f) : 0.0f);   // 6.376：bit10 = Color_Switching 开关，bits20..23 = 模式
     {
-        uint32_t mf = vfx_.mars_on ? static_cast<uint32_t>(std::clamp(vfx_.mars_fade, 0.0f, 10.0f) * 1000.0f + 0.5f) : 0u;
-        uint32_t md = static_cast<uint32_t>(std::clamp(vfx_.mars_dist, 0.001f, 10.0f) * 1000.0f + 0.5f);
+        // 2026-12-17：高位用 +1 偏移表示「组件启用」——原版 fade=0/dist=0 时画面仍变 (0,0,b)
+        //   （shader 里 0/0=NaN 写 UNORM 归 0），所以不能用 fade>0 当启用判据。
+        uint32_t mf = vfx_.mars_on ? (static_cast<uint32_t>(std::clamp(vfx_.mars_fade, 0.0f, 10.0f) * 1000.0f + 0.5f) + 1u) : 0u;
+        uint32_t md = static_cast<uint32_t>(std::clamp(vfx_.mars_dist, 0.0f, 10.0f) * 1000.0f + 0.5f);
         uint32_t mp = ((mf & 0xFFFFu) << 16) | (md & 0xFFFFu);
         std::memcpy(&pc.mars_pack, &mp, sizeof(float));
     }
@@ -6213,12 +6310,14 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.bloom_on = (vfx_.bloom_intensity > 0.02f) && (bloom_rt_ != nullptr) &&
                   (bloom_tw_ > 1 && bloom_th_ > 1) && !EngineConfig::get().raw("HYPERORBIT_NOBLOOMRT") ? 1.0f : 0.0f;
     {
-        // Glow（HORB0038）：_Amount 是像素，除以「降采样宽 = 屏宽/FastFilter」得到 UV 偏移
-        // （ggc_1/ggc_3：`div r1.y, cb0[2].y, cb1[6].x`）。FastFilter 谱面固定 4/7，取 4。
+        // Glow（HORB0038）：UV 偏移 = _Amount / _ScreenParams.x
+        //   真值（RenderDoc CB 实测，6.400）：pass3/pass0/pass2 的 `div r1.y, cb0[2].y, cb1[6].x`
+        //   中 cb1[6] = (1920, 1080, 1.00052, 1.00093) = Unity _ScreenParams，**分母是全屏宽**；
+        //   cb0[2].y = 20 / 40（= 谱面 Amount 2000/100，第二轮 SetFloat(_Amount, Amount*2) ⇒ 40）。
+        //   ⇒ off = (amount/100)/屏宽，不是 amount*FastFilter/屏宽（旧式大了 400 倍，靠 clamp 蒙对）。
         bool use_color = vfx_.glow_color_on;
         bool use_plain = vfx_.glow_on;
         float sw = static_cast<float>(width_);
-        float ff = 4.0f;
         pc.glow_on = (use_color || use_plain) ? 1.0f : 0.0f;
         if (EngineConfig::get().raw("HYPERORBIT_NOGLOW")) pc.glow_on = 0.0f;
         // 6.245：原版 Glow_Glow 与 Glow_Glow_Color 是两个独立组件，各跑一遍自己的 blit 链后**相加**。
@@ -6229,14 +6328,34 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         float sum_int = (use_color ? vfx_.glow_color_int : 0.0f)
                       + (use_plain ? std::max(0.0f, vfx_.glow_int) : 0.0f);
         pc.glow_off = (sw > 1.0f)
-            ? ((use_color ? vfx_.glow_color_amount : vfx_.glow_amount) * ff / sw)
+            ? (((use_color ? vfx_.glow_color_amount : vfx_.glow_amount) / 100.0f) / sw)
             : 0.0f;
+        // 6.401：mask 偏移的分母不同 —— Glow_Glow（无 Color）的 pass3 是
+        //   `div r0.x, cb0[2].y, cb1[6].y`（glowplain_04.asm），分母 = **屏高 1080**；
+        //   Color 版是 `.x`（屏宽）。blur 的 pass0/pass2 两者都是 `.x`。
+        {
+            float sh2 = static_cast<float>(height_);
+            float mo = 0.0f;
+            if (use_color) mo = (sw > 1.0f) ? (vfx_.glow_color_amount / 100.0f) / sw : 0.0f;
+            else if (use_plain) mo = (sh2 > 1.0f) ? (vfx_.glow_amount / 100.0f) / sh2 : 0.0f;
+            pc.glow_moff = mo;
+        }
         pc.glow_thr = (use_color ? vfx_.glow_color_thr : vfx_.glow_thr) / 100.0f;
         pc.glow_prec = (use_color ? vfx_.glow_color_prec : vfx_.glow_prec) / 100.0f;
         pc.glow_int = sum_int / 100.0f;
         pc.glow_r = use_color ? vfx_.glow_color_rgb[0] : 1.0f;
         pc.glow_g = use_color ? vfx_.glow_color_rgb[1] : 1.0f;
         pc.glow_b = use_color ? vfx_.glow_color_rgb[2] : 1.0f;
+        if (EngineConfig::get().raw("HYPERORBIT_FDBG")) {
+            std::fprintf(stderr, "[Cglow] t=%.3f on=%.0f col=%d on_c=%d amt=%.1f off=%.6f moff=%.6f thr=%.4f prec=%.4f int=%.4f rgb=%.2f,%.2f,%.2f\n",
+                         hud.time_sec, static_cast<double>(pc.glow_on),
+                         static_cast<int>(use_plain), static_cast<int>(use_color),
+                         static_cast<double>(vfx_.glow_color_amount),
+                         static_cast<double>(pc.glow_off), static_cast<double>(pc.glow_moff),
+                         static_cast<double>(pc.glow_thr),
+                         static_cast<double>(pc.glow_prec), static_cast<double>(pc.glow_int),
+                         static_cast<double>(pc.glow_r), static_cast<double>(pc.glow_g), static_cast<double>(pc.glow_b));
+        }
     }
     {
         pc.arcade_on = vfx_.arcade_on ? 1.0f : 0.0f;
@@ -6263,11 +6382,14 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             pc.ws_h = sh + 1000.0f * smh;
             pc.ws_v = sv + 1000.0f * smv;
             if (EngineConfig::get().raw("HYPERORBIT_FDBG")) {
-                std::fprintf(stderr, "[Ws] t=%.3f enH=%.2f size=%.2f smooth=%.2f block=%d pack=%.2f\n",
+                std::fprintf(stderr, "[Ws] t=%.3f enH=%.2f size=%.2f smooth=%.2f block=%d pack=%.2f | fonV=%d sizeV=%.2f smoothV=%.2f packV=%.2f flags=%.1f\n",
                              hud.time_sec,
                              static_cast<double>(vfx_.filter_val[static_cast<size_t>(FilterType::WideScreenH)]),
                              static_cast<double>(vfx_.ws_h_size), static_cast<double>(vfx_.ws_h_smooth),
-                             vfx_.ws_h_block ? 1 : 0, static_cast<double>(pc.ws_h));
+                             vfx_.ws_h_block ? 1 : 0, static_cast<double>(pc.ws_h),
+                             vfx_.ws_v_on ? 1 : 0, static_cast<double>(vfx_.ws_v_size),
+                             static_cast<double>(vfx_.ws_v_smooth), static_cast<double>(pc.ws_v),
+                             static_cast<double>(pc.ws_flags));
             }
         }
     }

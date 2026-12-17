@@ -224,6 +224,26 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     // 6.382：Gradients_ElectricGradient（不 /100）
     bool  eg_on = false;
     float eg_switch = 1.0f, eg_fade = 1.0f;
+    float waves_time = 0.0f;   // 6.386: Waves 的 _TimeX（首个启用时刻起的启用时长）
+    // 6.393：CameraFilterPack_Light_Water2。真值 temp\evidence\lightwater_il.txt：
+    //   字段 TimeX(初值 1) / Speed(0.2) / Speed_X(0.2) / Speed_Y(0.3) / Intensity(2.4)，
+    //   OnRenderImage 里 `TimeX += deltaTime`（不乘 Speed）、>100 归 0，然后
+    //   SetFloat _TimeX / _Value=Speed / _Value2=Speed_X / _Value3=Speed_Y / _Value4=Intensity。
+    //   SetFilter 只写 Intensity = 2.4·fI（台账 6.356），Speed 三兄弟保持 .ctor 默认。
+    bool  lw_on = false;
+    float lw_inten = 0.0f;     // = 2.4·fI
+    float lw_speed = 0.2f;
+    float lw_speedx = 0.2f;
+    float lw_speedy = 0.3f;
+    float lwater_time = 1.0f;  // _TimeX（.ctor 初值 1.0，只能由区间累加推进）
+    // 6.395：CameraFilterPackLegacy_FX_Funk / CameraFilterPackLegacy_TV_80（legacy 15 项里唯二
+    //   被谱面真实用到的）。两者在 ffxSetFilterPlus.cs 里都是空 fallthrough ⇒ 只写开关、
+    //   强度无效；shader（funk_398.asm / e80_398.asm）只读 _TimeX（+ TV_80 的 _ScreenResolution.y）。
+    //   _TimeX 与 Compression 同口径：1 + Σ启用时长，>100 归零。
+    bool  funk_on = false;
+    float funk_time = 1.0f;
+    bool  e80_on = false;
+    float e80_time = 1.0f;
     bool mars_on = false;
     float mars_fade = 0.0f;
     float mars_dist = 1.0f;
@@ -231,6 +251,24 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     float bcs_bright = 1.0f;
     float bcs_sat = 1.0f;
     float bcs_cont = 1.0f;
+    // 6.398：CameraFilterPack_Colors_Brightness（bright_1.asm，单参数 B = _Brightness）
+    bool  cbright_on = false;
+    float cbright_val = 1.5f;   // 组件 .ctor 缺省 1.5
+    // 6.399：CameraFilterPack_Colors_BleachBypass（_Value，0..1；关闭时回 0 = 恒等）
+    bool  cbleach_on = false;
+    float cbleach_val = 1.0f;   // 组件 .ctor 缺省 1.0（= 100% 漂白）
+    // 6.402：CameraFilterPack_Color_Noise（_Noise，可负；.ctor 缺省 0.235）
+    bool  cnoise_on = false;
+    float cnoise_val = 0.235f;
+    // 6.403：CameraFilterPack_Blur_Dithering2x2（_Level / _Distance，Distance 是像素）
+    bool  cdith_on = false;
+    float cdith_lx = 0.0f, cdith_ly = 0.0f;
+    float cdith_level = 4.0f;
+    // 6.404：CameraFilterPack_Blur_Noise（同族参数 + _TimeX 噪声相位）
+    bool  bnoise_on = false;
+    float bnoise_lx = 0.0f, bnoise_ly = 0.0f;
+    float bnoise_level = 4.0f;
+    float bnoise_time = 1.0f;   // _TimeX（.ctor 1.0，按启用时长累加，>100 归 0）
     // CameraFilterPack_Noise_TV_3（电视雪花，noise_tv3_p1.asm / il_all.txt L18755）
     // 已 /100：fade=1 等价原画面（无雪），fade=0 全雪花；add 是叠加主画面的系数
     bool tvnoise_on = false;

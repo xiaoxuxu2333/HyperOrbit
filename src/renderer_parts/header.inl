@@ -234,6 +234,7 @@ struct PostConstants {
     float glow_r;
     float glow_g;
     float glow_b;
+    float glow_moff;   // 6.401: mask 偏移（Glow_Glow=/屏高，Color=/屏宽）
     // CameraFilterPack_TV_ARCADE（arcade_1.asm）：开关 / _Distortion / _TimeX
     float arcade_on;
     float arcade_d;
@@ -352,6 +353,37 @@ struct PostConstants {
     float fc_cr, fc_cg, fc_cb;
     float eg_on;
     float eg_switch, eg_fade;
+    float waves_time;   // 6.386: Waves 的 _TimeX
+    // 6.393：LightWater（CameraFilterPack_Light_Water2）
+    float lw_on;
+    float lw_inten;     // _Value4 = Intensity = 2.4·fI
+    float lwater_time;  // _TimeX（.ctor 初值 1.0，OnRenderImage 里 += deltaTime，>100 归 0）
+    // 6.395：legacy 两支（Funk / EightiesTV=TV_80）—— 只有开关 + _TimeX，强度无效。
+    //   顺序必须与 post.hlsl 的 PostCB 完全一致。
+    float funk_on;
+    float funk_time;
+    float e80_on;
+    float e80_time;
+    // 6.398：Colors_Brightness（bright_1.asm，B<1 ⇒ src*B，B>=1 ⇒ src+(B-1)）
+    float cbright_on;
+    float cbright_val;
+    // 6.399：Colors_BleachBypass（bleach_ps.asm，V = _Value，out = c*(1-V) + V*lerp(2cL, screen, k)）
+    float cbleach_on;
+    float cbleach_val;
+    // 6.402：Color_Noise（colornoise_01.asm，单参数 _Noise，可负）
+    float cnoise_on;
+    float cnoise_val;
+    // 6.403：Blur_Dithering2x2（Level 采样数 + 像素位移向量）
+    float cdith_on;
+    float cdith_level;
+    float cdith_lx;
+    float cdith_ly;
+    // 6.404：Blur_Noise（同族 + _TimeX 噪声相位）
+    float bnoise_on;
+    float bnoise_level;
+    float bnoise_lx;
+    float bnoise_ly;
+    float bnoise_time;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).

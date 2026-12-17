@@ -1,0 +1,13 @@
+outdir=D:\HyperOrbit\temp\baselines\orig\BURN_probe
+chart=D:\HyperOrbit\charts\NceS - Burn [Featured ver.]\main.adofai
+start=0
+auto=1
+nohud=1
+nobloom=0
+exit=0
+format=raw
+encode=1
+rfps=60
+rserve=1
+rtcp=127.0.0.1:7777
+shots=38
