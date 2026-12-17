@@ -1,7 +1,7 @@
-outdir=D:\HyperOrbit\temp\g2_17.5_0
-chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_fx_glitch2.adofai
+outdir=D:\HyperOrbit\temp\gl2F_0
+chart=D:\HyperOrbit\charts\filters\one\gl2_F.adofai
 start=0
-shots=17.5
+shots=13.5
 auto=1
 nohud=1
 nobloom=0

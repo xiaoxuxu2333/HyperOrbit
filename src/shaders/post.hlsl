@@ -2328,7 +2328,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float lg = cos(6.931472 * log(max(a3, 1.17549435e-38)));
         float lz = lg * 200.0;
         float ry = lz * r1xy.x;
-        float rz = lz * r1xy.y;
+        float rz = lz * r1xy.x;     // asm: mul r1.yz, r0.zzzz, r1.xxyx —— 两路都是 r1.x
         float s0 = sin(c0);
         float mad1 = rz * 40005.0 + s0;
         float m2 = c4 * cos(mad1) + ry;
@@ -2357,8 +2357,9 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         g2 = nz * 6.2384 + g2;
         float m3 = rz * nz * 6.238;
         float gainR = frac(cos(m3) * 43812.175781);
-        float gainG = frac(sin(g0) * 43812.175781);
-        float gainB = frac(sin(g2) * 43812.175781);
+        // asm: sincos r0.xy, null, r0.ywyy —— dst2=null ⇒ 两个都是 cos（先前列作 sin 是错的）
+        float gainG = frac(cos(g0) * 43812.175781);
+        float gainB = frac(cos(g2) * 43812.175781);
         col = src * (1.0 + gl2_amt * (float3(gainR, gainG, gainB) - 1.0));
     }
 
