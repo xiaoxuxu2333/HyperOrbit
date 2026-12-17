@@ -275,8 +275,87 @@ struct PostConstants {
     float gneon_on;
     float gneon_switch;
     float gneon_fade;
-    float display_dim;
+    // 6.374：原 display_dim（HYPERORBIT_DISPLAY_DIM 调试压暗，§38 已证为伪影、默认恒 1.0）
+    //   的 CB 位回收给 FX_EarthQuake 的振幅：eq_amt = filter_X/0.008（0 = 关）。
+    //   CB 512 B 已满（core.inl:908 static_assert），不再新增槽位。
+    float eq_amt;
+    // UnityStandardAssets CameraMotionBlur（filterType=Reconstruction）：
+    //   mb_scale = velocityScale（0.375*intensity/100），mb_max = 8 px，mb_soft = 0.005，mb_jitter = 0.05
+    //   cur/prev = 相机世界位置、rotZ、ortho 半高；速度由两帧正交投影反解（shader 内 11-tap）
+    float mb_on;
+    float mb_scale;
+    float mb_max;
+    float mb_soft;
+    float mb_jitter;
+    float mb_cx, mb_cy, mb_crot, mb_csize;
+    float mb_px, mb_py, mb_prot, mb_psize;
+    float mb_aspect;
+    // 6.354：Legacy Blur 家族三支分流（真值 temp\evidence\shaders\blur_*_1.asm）
+    //   blur_amt   = Blur_Blurry 的 _Amount（采样像素步长，= 2*fIntensity）
+    //   blur_gauss = Blur_GaussianBlur 的 Size（像素步长，两趟 5-tap ×0.2）
+    //   focus_n / focus_tmax = Blur_Focus 的采样数与位移上限（_Size 按 0.2 量化后 / _Circle=2）
+    float blur_amt;
+    float blur_gauss;
+    float focus_n;
+    float focus_tmax;
+    // 6.356：Sharpen_Sharpen（sharpen_sharpen_1.asm）
+    //   sharpen_amt = 组件 Value（实测恒 4.000）；sharpen_off = 组件 Value2 = fIntensity（像素偏移/@1920）
+    float sharpen_on;
+    float sharpen_amt;
+    float sharpen_off;
+    float static_on;   // 6.370：原 sharpen_pad 位 → Static(Noise_TV) 开关（CB 512 B 已满，只能回收 pad）
+    // 6.356：TV_CompressionFX（tv_compressionfx_1.asm）
+    //   comp_par = _Parasite = 3*fIntensity；comp_time = _TimeX = 1 + Σ(启用时长)
+    float comp_on;
+    float comp_par;
+    float comp_time;
+    float static_fade;   // 6.370：原 comp_pad 位 → Static 的 _Value（= Fade = fI）
+    // 6.357：Edge_Neon（edge_neon_1.asm）：只有开关，_EdgeWeight 恒 7.500（采样步长 = 1/(100*EdgeWeight)）
+    float neon_on;
+    // 6.358：TV_LED（tv_led_1.asm）：_Size = RoundToInt(5*fI)、_TimeX = 1 + Σ启用时长
+    float led_on;
+    float led_size;
+    float led_time;
+    // 6.362：Blizzard（blizzard_1.asm）：_Speed/_Size/_Fade 恒 1.0；_TimeX = 1 + Σ启用时长
+    float bliz_on;
+    float bliz_time;
+    float bliz_scale;
+    float static_time;   // 6.370：原 bliz_pad 位 → Static 的 _TimeX
+    // 6.364：Rain（atmosphere_rain_1.asm）。CB 只带 3 个自由度 —— 其余 6 个属性是原版 .ctor 默认值
+    //   （Fade=1 / DirX=0.12 / Size=1.5 / Dist=0.05 / Storm=1 / TimeX 不进可见计算），直接写成 shader 字面量。
+    float rain_on;
+    float rain_intensity;   // K = 0.5·fI
+    float rain_a;           // A = cb0[2].x·cb0[3].x（未定常量，台账 6.364.5）
+    float vh_on;   // 6.372：原 rain_pad 位 → Real_VHS 启用位（intensity=0 仍算启用）
+    // 6.378：CameraFilterPack/Colors_RgbClamp（rgbclamp_p1.asm 9 条指令）。
+    //   ps CB 布局：cb0[2].x=_TimeX，_Value.._Value8 紧排 2.y→4.x ⇒ R:[2.y,2.z] G:[2.w,3.x] B:[3.y,3.z]
+    //   全:[3.w,4.x]，即 _Value=Red_Start、_Value2=Red_End、_Value3=Green_Start、_Value4=Green_End、
+    //   _Value5=Blue_Start、_Value6=Blue_End、_Value7=RGB_Start、_Value8=RGB_End（由组件 IL 逐个 SetFloat 印证）。
+    //   9 float 使 PostConstants 越过旧 512 B 槽 ⇒ 本批把 CB 步长放宽到 1024 B（core.inl / render.inl 同步）。
+    float rgbc_on;
+    float rgbc_r0, rgbc_r1;
+    float rgbc_g0, rgbc_g1;
+    float rgbc_b0, rgbc_b1;
+    float rgbc_s0, rgbc_s1;
+    // 6.379：CameraFilterPack/EXTRA_Rotation（er1.asm ps_4_0）—— uv 变换，4 个自由度
+    //   er_deg = -Rotation（度）、er_px/er_py = PositionX/PositionY（0..1）
+    float er_on;
+    float er_deg;
+    float er_px, er_py;
+    // 6.380-6.382：Dissipation(1) + FullColors(13) + ElectricGradient(3)
+    float diss_on;
+    float diss_val;
+    float fc_on;
+    float fc_rr, fc_rg, fc_rb;
+    float fc_gr, fc_gg, fc_gb;
+    float fc_br, fc_bg, fc_bb;
+    float fc_cr, fc_cg, fc_cb;
+    float eg_on;
+    float eg_switch, eg_fade;
 };
+
+// 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).
+static constexpr UINT POST_CB_BYTES = 1024;
 
 const char* POST_SHADER_SRC =
 #include "../shaders/gen/post_src.h"

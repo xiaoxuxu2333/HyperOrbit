@@ -156,10 +156,28 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     if (has("WideScreenVertical")) return FilterType::WideScreenV;
     // BlurHole 是中心清晰孔洞模糊（CameraFilterPack_BlurHole_1.asm），不是暗角 Vignette
     if (has("BlurHole")) return FilterType::BlurHole;
+    // UnityStandardAssets/ImageEffects/CameraMotionBlur：filterType=Reconstruction(2)，
+    // OnRenderImage 走 motionBlurMaterial pass 2/3/4（velocity buffer + 24-tap），不是高斯。
+    // 6.368：真值已取全（temp\evidence\shaders\motion\blob08_d.asm = pass4 全式，
+    //   RenderDoc frame2317 draw35-40 给出 _VelocityScale/_Jitter/_MaxVelocity/_SoftZDistance），
+    //   因此默认就走重建路径；旧的「MotionBlur → Blur 高斯」映射（radius=2·fI，边宽 2.21/4.20）作废。
+    //   ⚠ 必须放在 has("Blur") 之前：名字里 "MotionBlur" 含 "Blur" 子串。
+    if (has("MotionBlur")) return FilterType::MotionBlur;
     if (has("WideScreenCircle") || has("WideScreenHV") || has("Tunnel") || has("Tilt_Shift")) return FilterType::Vignette;
     if (has("Blur_Radial_Fast")) return FilterType::RadialBlur;
     if (has("Blur_Radial")) return FilterType::RadialBlur16;
-    if (has("Blur") || has("GaussianBlur") || has("MotionBlur") || has("BlurFocus")) return FilterType::Blur;
+    // 6.354：Legacy Blur 家族是三个独立组件（scrVfxPlus.cs:122-138 分别绑 Blur_Blurry /
+    //   Blur_Focus / Blur_GaussianBlur，各自 OnRenderImage 一趟），此前合并成一个 FilterType::Blur
+    //   导致一支实现顶四支（原版 4.25/5.99/14.27 我方全 8.37）。三支的 shader 真值已反汇编：
+    //   temp\evidence\shaders\blur_{blurry,gaussianblur,focus}_1.asm。名字逐个分流，Blur 只留给
+    //   Blur_Blurry 与 Blur_Movie（后者另由 cp_movie 字段走精确路径）。
+    if (has("Blur_GaussianBlur") || has("GaussianBlur")) return FilterType::BlurGaussian;
+    if (has("Blur_Focus") || has("BlurFocus")) return FilterType::BlurFocus;
+    // 6.356：Sharpen_Sharpen / TV_CompressionFX 此前一直落到 None（Top-20 特性表里的"缺失"两支）。
+    //   sharpen_sharpen_1.asm / tv_compressionfx_1.asm 已反汇编，参数真值见台账 6.355/6.356。
+    if (has("Sharpen")) return FilterType::Sharpen;
+    if (has("Compression")) return FilterType::Compression;
+    if (has("Blur")) return FilterType::Blur;
     // CameraFilterPack/TV_ARCADE（CRT 桶形+扫描线）：名字里带 ARCADE / Arcade 的都走这里，
     // 与 VHS（Real_VHS / Old_Movie / Vintage）区分。SRC: scrVfxPlus.cs:122 把 Filter.Arcade 绑到
     // CameraFilterPackLegacy_TV_ARCADE，SetFilterAdvanced 里是 CameraFilterPack_TV_ARCADE，
@@ -169,16 +187,63 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     // CameraFilterPack_TV_Old_Movie_2（CameraFilterPack_TV_Old_Movie_2_1.asm）
     if (has("Old_Movie")) return FilterType::OldMovie2;
     if (has("VHS") || has("Vintage")) return FilterType::VHS;
-    if (has("Glitch") || has("Artefact") || has("Psycho") || has("SuperComputer")) return FilterType::Glitch;
+    if (has("Glitch") || has("Artefact") || has("Psycho")) return FilterType::Glitch;
+    // 6.375：AAA_SuperComputer 从 Glitch 借用映射里摘出（全库 98 条事件全是 enabled=false，
+    //   其中 31 条落在 Glitch 开着的时候 ⇒ 原实现把 Glitch 误关）。shader 名是 AAA_Super_Computer。
+    if (has("SuperComputer") || has("Super_Computer")) return FilterType::SuperComputer;
+    // 6.376：CameraFilterPack/Edge_Edge_filter（此前落 None）。与 Edge_Neon 是两支不同 shader：
+    //   Edge_Neon 输出 Sobel 幅值替换原图，Edge_Edge_filter 是"中心 + amp·|∇|"的加性绿描边。
+    if (has("Edge_Edge_filter")) return FilterType::EdgeEdge;
+    // 6.376：CameraFilterPack/Color_Switching（此前落 None）。6 路通道重排，模式来自 filter_Color。
+    //   必须先于任何含 "Color" 的宽泛匹配，且不能与 Color_Adjust_FullColors / Colors_* 混淆。
+    if (has("Color_Switching")) return FilterType::ColorSwitching;
+    // 6.378：CameraFilterPack/Colors_RgbClamp（此前落 None）。8 个上下限链式钳制，不含通道运算。
+    if (has("RgbClamp")) return FilterType::ColorsRgbClamp;
+    // 6.379：CameraFilterPack/EXTRA_Rotation（此前落 None）。名字唯一，与 Edge_*/EXTRA_* 系列无前缀冲突。
+    if (has("EXTRA_Rotation")) return FilterType::ExtraRotation;
+    // 6.380-6.382：三个此前落 None 的 CameraFilterPack 原名直出（名字互不为前缀）
+    if (has("Distortion_Dissipation")) return FilterType::Dissipation;
+    if (has("Colors_Adjust_FullColors")) return FilterType::FullColors;
+    if (has("Gradients_ElectricGradient")) return FilterType::ElectricGradient;
     if (has("Fisheye")) return FilterType::Fisheye;
     if (has("Wave") || has("Dream") || has("LightWater") || has("Flag") || has("Distorted")) return FilterType::Waves;
     if (has("Pixel")) return FilterType::Pixelate;
     if (has("Glow_Glow_Color")) return FilterType::GlowColor;
     if (has("Glow")) return FilterType::Glow;
+    // 6.370：Static = CameraFilterPackLegacy_Noise_TV（不是 Film_Grain）。真值
+    //   temp\evidence\shaders\noise_tv_leg_1.asm：
+    //     uv2 = v0 + _TimeX*(10, 0.5)；out = _Value*(tex(uv2) - src) + src
+    //   ⇒ _Value(=fI)=0 恒等、1 全雪花。必须排在 Grain 那行之前（那行把 Static 并进 Grain）。
+    if (has("Static")) return FilterType::Static;
     if (has("Grain") || has("Noise") || has("Static")) return FilterType::Grain;
     if (has("HUE_Rotate")) return FilterType::HueRotate;
     if (has("Gradients_Therma")) return FilterType::GradTherma;
     if (has("Gradients_NeonGradient")) return FilterType::GradNeon;
+    // 6.357：Edge_Neon 必须在 Gradients_NeonGradient 之后判，否则渐变霓虹会被吃掉。
+    //   edge_neon_1.asm 输出就是 Sobel 幅值（整屏只剩彩色边缘），组件 _EdgeWeight 实测恒 7.500
+    //   （0/50/100 三点相同 ⇒ SetFilter 不写这个字段，只有开关生效）。
+    if (has("Edge_Neon") || has("Neon")) return FilterType::Neon;
+    // 6.358：CameraFilterPackLegacy_TV_LED（tv_led_1.asm）此前落到 None。组件字段
+    //   {TimeX, Distortion(private), Size}；_Distortion 实测三点恒 1.000（shader 也未引用它），
+    //   _Size = RoundToInt(5·fIntensity)（原版网格周期实测 0 整屏单格 / 2 px / 5 px）。
+    if (has("TV_LED") || s == "LED") return FilterType::LED;
+    // 6.362：CameraFilterPackLegacy_Blizzard（Top-20 里"完全缺失"的一支）。IL 已确认：
+    //   第二贴图绑定名 _MainTex2（Resources.Load("CameraFilterPack_Blizzard1")），组件字段
+    //   _Speed/_Size/_Fade 的 .ctor 默认都是 1.0000 且 SetFilter 不写 ⇒ 强度旋钮无效、
+    //   恒满强度（台账 6.360 实测 I=0/50/100 三帧均值 150.21/150.07/149.87）。
+    if (has("Blizzard")) return FilterType::Blizzard;
+    // 6.364：CameraFilterPackLegacy_Atmosphere_Rain（Top-20 最后一支「完全缺失」）。
+    //   必须在 Grain 那行（has("Grain")||has("Noise")||has("Static")）之后判 —— "Grain" 里含 "rain" 子串。
+    //   IL：第二贴图绑定名是字面 "Texture2"（Resources.Load("CameraFilterPack_Atmosphere_Rain_FX")），
+    //   组件字段 Fade/Intensity/DirectionX/Speed/Size/Distortion/StormFlashOnOff，SetFilter 只写 Intensity。
+    if (has("Atmosphere_Rain") || s == "Rain" || has("Rain")) return FilterType::Rain;
+    // 6.374：CameraFilterPack/FX_EarthQuake（eq_p1.asm）。名字独有，不与其它子串冲突。
+    //   ⚠ 原版这条是 SetFilterAdvanced（ffxSetFilterAdvancedPlus）：filter 字段被
+    //   Type.GetType(filterName + ", Assembly-CSharp-firstpass") 反射取类型，强度只走
+    //   事件顶层 filter_X / filter_Y / filter_Speed 三个字段，intensity 完全不参与。
+    //   我方面只有 intensity 一个旋钮 ⇒ 约定：intensity = filter_X/Y 的百分比
+    //   （100 = 组件 .ctor 默认 0.008）。见台账 6.374。
+    if (has("EarthQuake")) return FilterType::EarthQuake;
     return FilterType::None;
 }
 
@@ -561,6 +626,14 @@ struct RawBgEv {
     uint32_t color = 0xFF000000;
     uint8_t has_image = 0;
     std::string event_tag;
+    // 6.315：CustomBackground 的图像真值（ffxCustomBackgroundPlus.cs / scnGame.cs:1767-1773）
+    int32_t image_id = -1;
+    std::string image_name;
+    uint32_t image_color = 0xFFFFFFFF;
+    uint8_t display_mode = 0;   // 0=FitToScreen 1=Unscaled 2=Tiled
+    uint8_t lock_rot = 0;
+    uint8_t loop_bg = 0;
+    float scaling = 1.0f;
 };
 
 struct RawFpsEv {   // SetFrameRate（ffxSetFrameRatePlus.cs）
@@ -693,6 +766,19 @@ struct RawFilterEv {
     std::string event_tag;
     double cp_movx = 0.5, cp_movy = 0.5;
     uint8_t plane = 1;      // 0 = Background, 1 = Foreground
+    double fp_color = -1e9;   // 6.376：Color_Switching 的 filter_Color（int 模式 0..5）
+    // 6.378：Colors_RgbClamp 的 8 个上下限（未出现的字段留 -1e9，由 push 时按 .ctor 缺省补 0/1）
+    double fp_r0 = -1e9, fp_r1 = -1e9, fp_g0 = -1e9, fp_g1 = -1e9;
+    double fp_b0 = -1e9, fp_b1 = -1e9, fp_s0 = -1e9, fp_s1 = -1e9;
+    // 6.379：EXTRA_Rotation 的 Rotation/PositionX/PositionY（缺省 -1e9 ⇒ push 时按 .ctor 补 0/50/50）
+    double fp_rot = -1e9, fp_posx = -1e9, fp_posy = -1e9;
+    // 6.380-6.382：Dissipation 1 参 / FullColors 12 参 / ElectricGradient 2 参
+    double fp_diss = -1e9;
+    double fp_rr = -1e9, fp_rg = -1e9, fp_rb = -1e9;
+    double fp_gr = -1e9, fp_gg = -1e9, fp_gb = -1e9;
+    double fp_br = -1e9, fp_bg = -1e9, fp_bb = -1e9;
+    double fp_cr = -1e9, fp_cg = -1e9, fp_cb = -1e9;
+    double fp_sw = -1e9, fp_fd = -1e9;
 };
 
 struct RawScreenTileEv {
@@ -766,7 +852,9 @@ struct RawPlanetRotEv {
 struct RawCondEv {
     int32_t floor = 0;
     double angle_offset = 0.0;
-    std::string perfect, early, late, very_early, very_late, too_early, too_late, loss;
+    // SRC: scnGame.cs:995-1008 —— 9 个判定槽位。tooLateTag 为空时回落到 missTag；
+    //   hitTag / barelyTag 不在槽位表里（原版不把它们注册成条件事件）。
+    std::string perfect, early, late, very_early, very_late, too_early, too_late, miss, loss, oncp;
 };
 struct RawInputEv {
     int32_t floor = 0;
@@ -877,7 +965,7 @@ bool save_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t s
 
     // 版本号必须在“摆砖/时间/砖形等影响 Tile 内容的代码”改动时 +1，否则旧的 .horb
     // 会被继续当成有效缓存读回来，改动等于没生效（EX4096 的 wing 偏移就是这么复现的）。
-    const char magic[8] = {'H','O','R','B','0','0','7','6'};  // HORB0076: DefaultBG 3-state shape + bgImage flag
+    const char magic[8] = {'H','O','R','B','0','0','8','8'};  // HORB0088: MotionBlur 实验开关（默认仍走 Blur 近似）
     std::fwrite(magic, 1, 8, f);
     std::fwrite(&src_size, sizeof(uint64_t), 1, f);
     std::fwrite(&src_mtime, sizeof(uint64_t), 1, f);
@@ -918,6 +1006,9 @@ bool save_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t s
     std::fwrite(&chart.settings.bg_default_shape_type, sizeof(uint8_t), 1, f);
     std::fwrite(&chart.settings.bg_default_shape_color, sizeof(uint32_t), 1, f);
     std::fwrite(&chart.settings.bg_has_image, sizeof(bool), 1, f);
+    // 6.315：背景图 id + 颜色（CustomBackground 图像通路）
+    std::fwrite(&chart.settings.bg_image_id, sizeof(int32_t), 1, f);
+    std::fwrite(&chart.settings.bg_image_color, sizeof(uint32_t), 1, f);
     std::fwrite(&chart.countdown_ns, sizeof(int64_t), 1, f);
     std::fwrite(&chart.total_duration_ns, sizeof(int64_t), 1, f);
 
@@ -1147,7 +1238,7 @@ bool load_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t s
 
     char magic[8]{};
     uint64_t fsize = 0, fmtime = 0;
-    if (std::fread(magic, 1, 8, f) != 8 || std::memcmp(magic, "HORB0076", 8) != 0) {
+    if (std::fread(magic, 1, 8, f) != 8 || std::memcmp(magic, "HORB0085", 8) != 0) {
         std::fclose(f);
         return false;
     }
@@ -1194,6 +1285,8 @@ bool load_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t s
     std::fread(&out.settings.bg_default_shape_type, sizeof(uint8_t), 1, f);
     std::fread(&out.settings.bg_default_shape_color, sizeof(uint32_t), 1, f);
     std::fread(&out.settings.bg_has_image, sizeof(bool), 1, f);
+    if (std::fread(&out.settings.bg_image_id, sizeof(int32_t), 1, f) != 1) { std::fclose(f); return false; }
+    if (std::fread(&out.settings.bg_image_color, sizeof(uint32_t), 1, f) != 1) { std::fclose(f); return false; }
     std::fread(&out.countdown_ns, sizeof(int64_t), 1, f);
     std::fread(&out.total_duration_ns, sizeof(int64_t), 1, f);
 
@@ -1714,6 +1807,7 @@ std::vector<HoldEv> holds;
                     }
                     else if (key == "rotation") out.settings.cam_rot = sc.read_number();
                     else if (key == "zoom") out.settings.cam_zoom = sc.read_number();
+                    else if (key == "pulseOnFloor") out.settings.cam_pulse_on_floor = sc.read_bool();
                     // 原版 trackSettings 里"砖块动画提前量"用的就是 beatsAhead/beatsBehind 这两个键
                     // （EditorConstants.key_trackBeatsAhead = "beatsAhead"），和相机那套同名不同义
                     else if (key == "beatsAhead") { out.settings.beats_ahead = sc.read_number(); out.settings.track_beats_ahead = out.settings.beats_ahead; }
@@ -1751,7 +1845,12 @@ std::vector<HoldEv> holds;
                     }
                     // 原版默认背景（LevelData.bgShowDefaultBGIfNoImage / bgShowDefaultBGTile /
                     //   bgDefaultBGTileColor / bgDefaultBGShapeType / bgDefaultBGShapeColor / bgImage）
-                    else if (key == "bgImage") { sc.read_string(val_str); out.settings.bg_has_image = !val_str.empty(); }
+                    else if (key == "bgImage") {
+                        sc.read_string(val_str);
+                        out.settings.bg_has_image = !val_str.empty();
+                        // 6.315：把图名也记下来（原版 scnGame.cs:1905-1912 用它 SetCustomBG）
+                        out.settings.bg_image_id = intern_image(out.image_names, img_map, val_str);
+                    }
                     else if (key == "showDefaultBGIfNoImage") out.settings.bg_show_default_if_no_image = sc.read_bool();
                     else if (key == "showDefaultBGTile") out.settings.bg_default_tile = sc.read_bool();
                     else if (key == "defaultBGTileColor") { sc.read_string(val_str); out.settings.bg_default_tile_color = parse_hex_color(val_str.data(), val_str.size(), out.settings.bg_default_tile_color); }
@@ -1795,6 +1894,11 @@ std::vector<HoldEv> holds;
                     uint8_t st_rel = 0, en_rel = 0;
                     uint32_t fl_scol = 0xFFFFFFFF, fl_ecol = 0xFFFFFFFF, ev_col = 0xFFFFFFFF;
                     uint8_t bg_has_img = 0;
+                    // 6.315：CustomBackground 的图像参数（默认值取 LevelEvent 字段缺省）
+                    std::string bg_img_name;
+                    uint32_t bg_img_col = 0xFFFFFFFF;
+                    uint8_t bg_mode = 0, bg_lock = 0, bg_loop = 0;
+                    float bg_scaling = 1.0f;
                     double fl_sop = 100.0, fl_eop = 0.0;
                     uint8_t fl_plane = 1, sh_fade = 1, bl_en = 1, sp_target = 0;
                     // SetFrameRate（ffxSetFrameRatePlus.cs）：enabled + frameRate
@@ -1812,6 +1916,19 @@ std::vector<HoldEv> holds;
                     double fp_factor = -1.0;
                     // HORB0040：filter_Smooth（TV_WideScreen 的过渡宽度，%）。缺省 -1 = 该字段没出现。
                     double fp_smooth = -1.0;
+                    // 6.376：Color_Switching 的 filter_Color（int 模式的原始值）
+                    double fp_color = -1e9;
+                    double fp_r0 = -1e9, fp_r1 = -1e9, fp_g0 = -1e9, fp_g1 = -1e9;
+                    double fp_b0 = -1e9, fp_b1 = -1e9, fp_s0 = -1e9, fp_s1 = -1e9;
+                    // 6.379：EXTRA_Rotation 三参（局部副本，缺省同 .ctor）
+                    double fp_rot = -1e9, fp_posx = -1e9, fp_posy = -1e9;
+                    // 6.380-6.382 局部副本
+                    double fp_diss = -1e9;
+                    double fp_rr = -1e9, fp_rg = -1e9, fp_rb = -1e9;
+                    double fp_gr = -1e9, fp_gg = -1e9, fp_gb = -1e9;
+                    double fp_br = -1e9, fp_bg = -1e9, fp_bb = -1e9;
+                    double fp_cr = -1e9, fp_cg = -1e9, fp_cb = -1e9;
+                    double fp_sw = -1e9, fp_fd = -1e9;
                     int32_t fp_fast = 1;
                     uint8_t f_movie = 0;
                     // TV_Chromatical2 的四个字段（原始百分比，-1 = 该字段没出现）
@@ -1854,7 +1971,7 @@ std::vector<HoldEv> holds;
                     double sc_x = 0.0, sc_y = 0.0;
                     uint8_t sc_has_x = 0, sc_has_y = 0;
                     double pr_rot = 0.0; uint8_t pr_rel = 1;
-                    std::string cond_p, cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl, cond_loss;
+                    std::string cond_p, cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl, cond_miss, cond_loss, cond_oncp;
                     std::string in_tag; uint8_t in_target = 0, in_state = 0;
                     std::string snd_hitsound, hold_start, hold_loop, hold_end, hold_mid;
                     std::string hold_mid_type, hold_mid_rel;
@@ -1956,7 +2073,21 @@ std::vector<HoldEv> holds;
                         else if (key == "startColor") { sc.read_string(val_str); fl_scol = parse_hex_color(val_str.data(), val_str.size(), fl_scol); }
                         else if (key == "endColor") { sc.read_string(val_str); fl_ecol = parse_hex_color(val_str.data(), val_str.size(), fl_ecol); }
                         else if (key == "color") { sc.read_string(val_str); ev_col = parse_hex_color(val_str.data(), val_str.size(), ev_col); md_mask |= (1u << 6); }
-                        else if (key == "bgImage") { sc.read_string(val_str); bg_has_img = val_str.empty() ? 0 : 1; }
+                        else if (key == "bgImage") {
+                            sc.read_string(val_str); bg_has_img = val_str.empty() ? 0 : 1;
+                            bg_img_name = val_str;
+                        }
+                        else if (key == "imageColor") {
+                            sc.read_string(val_str);
+                            bg_img_col = parse_hex_color(val_str.data(), val_str.size(), bg_img_col);
+                        }
+                        else if (key == "bgDisplayMode") {
+                            sc.read_string(val_str);
+                            bg_mode = (val_str == "Unscaled") ? 1 : (val_str == "Tiled") ? 2 : 0;
+                        }
+                        else if (key == "lockRot") bg_lock = sc.read_bool() ? 1 : 0;
+                        else if (key == "loopBG") bg_loop = sc.read_bool() ? 1 : 0;
+                        else if (key == "scalingRatio") bg_scaling = static_cast<float>(sc.read_number() / 100.0);
                         else if (key == "startOpacity") fl_sop = sc.read_number();
                         else if (key == "endOpacity") fl_eop = sc.read_number();
                         else if (key == "plane") { sc.read_string(val_str); fl_plane = (val_str == "Background") ? 0 : 1; }
@@ -2008,6 +2139,39 @@ std::vector<HoldEv> holds;
                             cp_fade = grab("filter_Fade");
                             cp_zoomfade = grab("filter_ZoomFade");
                             cp_zoomspeed = grab("filter_ZoomSpeed");
+                            // 6.376：Color_Switching 只有一个 int 字段 filter_Color（0..5 的 swizzle 模式）
+                            fp_color = grab_signed("filter_Color");
+                            // 6.378：Colors_RgbClamp 的 8 个上下限（全名互不为前缀，grab_signed 精确即可）
+                            fp_r0 = grab_signed("filter_Red_Start");
+                            fp_r1 = grab_signed("filter_Red_End");
+                            fp_g0 = grab_signed("filter_Green_Start");
+                            fp_g1 = grab_signed("filter_Green_End");
+                            fp_b0 = grab_signed("filter_Blue_Start");
+                            fp_b1 = grab_signed("filter_Blue_End");
+                            fp_s0 = grab_signed("filter_RGB_Start");
+                            fp_s1 = grab_signed("filter_RGB_End");
+                            // 6.379：EXTRA_Rotation（Rot 以度为单位直接进 shader，不 /100；Pos 是 0..100 百分比）
+                            fp_rot = grab_signed("filter_Rotation");
+                            fp_posx = grab_signed("filter_PositionX");
+                            fp_posy = grab_signed("filter_PositionY");
+                            // 6.380：Distortion_Dissipation
+                            fp_diss = grab_signed("filter_Dissipation");
+                            // 6.381：Colors_Adjust_FullColors（12 个字段，名字互不为前缀）
+                            fp_rr = grab_signed("filter_Red_R");
+                            fp_rg = grab_signed("filter_Red_G");
+                            fp_rb = grab_signed("filter_Red_B");
+                            fp_gr = grab_signed("filter_Green_R");
+                            fp_gg = grab_signed("filter_Green_G");
+                            fp_gb = grab_signed("filter_Green_B");
+                            fp_br = grab_signed("filter_Blue_R");
+                            fp_bg = grab_signed("filter_Blue_G");
+                            fp_bb = grab_signed("filter_Blue_B");
+                            fp_cr = grab_signed("filter_Red_Constant");
+                            fp_cg = grab_signed("filter_Green_Constant");
+                            fp_cb = grab_signed("filter_Blue_Constant");
+                            // 6.382：Gradients_ElectricGradient（Switch/Fade 不 /100）
+                            fp_sw = grab_signed("filter_Switch");
+                            fp_fd = grab_signed("filter_Fade");
                             {
                                 double mx = grab("filter_MovX");
                                 double my = grab("filter_MovY");
@@ -2207,7 +2371,9 @@ std::vector<HoldEv> holds;
                         else if (key == "veryLateTag") sc.read_string(cond_vl);
                         else if (key == "tooEarlyTag") sc.read_string(cond_te);
                         else if (key == "tooLateTag") sc.read_string(cond_tl);
+                        else if (key == "missTag") sc.read_string(cond_miss);
                         else if (key == "lossTag") sc.read_string(cond_loss);
+                        else if (key == "onCheckpointTag") sc.read_string(cond_oncp);
                         else if (key == "targetEventTag") sc.read_string(in_tag);
                         else if (key == "ignoreInput") { (void)sc.read_bool(); }
                         else if (key == "target") {
@@ -2274,7 +2440,12 @@ std::vector<HoldEv> holds;
                     } else if (et == "ShakeScreen") {
                         raw_shakes.push_back({floor, dur_val, ao_val, sh_str, ev_int, sh_fade, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
                     } else if (et == "CustomBackground") {
-                        raw_bgs.push_back({floor, ao_val, ev_col, bg_has_img, ev_tag});
+                        const int32_t bg_im = bg_img_name.empty()
+                                                  ? -1
+                                                  : intern_image(out.image_names, img_map, bg_img_name);
+                        raw_bgs.push_back({floor, ao_val, ev_col, static_cast<uint8_t>(bg_im >= 0 ? 1 : 0),
+                                           ev_tag, bg_im, std::string(), bg_img_col, bg_mode, bg_lock,
+                                           bg_loop, bg_scaling});
                     } else if (et == "Bloom") {
                         raw_blooms.push_back({floor, dur_val, ao_val, bl_thresh, ev_int, ev_col, bl_en, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
                     } else if (et == "SetFrameRate") {
@@ -2349,7 +2520,41 @@ std::vector<HoldEv> holds;
                                                static_cast<uint8_t>((f_type == FilterType::Glow || f_type == FilterType::GlowColor) ? 1 : 0),
                                                fp_smooth,
                                                static_cast<uint8_t>(et == "SetFilterAdvanced" ? 1 : 0),
-                                               ev_tag, cp_movx, cp_movy, static_cast<uint8_t>(fl_plane)});
+                                               ev_tag, cp_movx, cp_movy, static_cast<uint8_t>(fl_plane),
+                                               // 6.376：Color_Switching 的模式（缺省 = 组件 .ctor 的 Color=1，即 (R,B,G)）
+                                               static_cast<float>(fp_color > -1e8 ? fp_color : 1.0),
+                                               // 6.378：RgbClamp 的 Start 缺省 0、End 缺省 100（= .ctor 的 0.0/1.0）
+                                               static_cast<float>(fp_r0 > -1e8 ? fp_r0 : 0.0),
+                                               static_cast<float>(fp_r1 > -1e8 ? fp_r1 : 100.0),
+                                               static_cast<float>(fp_g0 > -1e8 ? fp_g0 : 0.0),
+                                               static_cast<float>(fp_g1 > -1e8 ? fp_g1 : 100.0),
+                                               static_cast<float>(fp_b0 > -1e8 ? fp_b0 : 0.0),
+                                               static_cast<float>(fp_b1 > -1e8 ? fp_b1 : 100.0),
+                                               static_cast<float>(fp_s0 > -1e8 ? fp_s0 : 0.0),
+                                               static_cast<float>(fp_s1 > -1e8 ? fp_s1 : 100.0),
+                                                // 6.379：EXTRA_Rotation —— Rotation 缺省 0（.ctor 未赋），
+                                                //   PositionX/PositionY 缺省 50 = .ctor 的 0.5
+                                                static_cast<float>(fp_rot > -1e8 ? fp_rot : 0.0),
+                                                static_cast<float>(fp_posx > -1e8 ? fp_posx : 50.0),
+                                                static_cast<float>(fp_posy > -1e8 ? fp_posy : 50.0),
+                                                // 6.380：Dissipation 缺省 1.0（.ctor）
+                                                static_cast<float>(fp_diss > -1e8 ? fp_diss : 1.0),
+                                                // 6.381：FullColors 缺省 Red_R=Green_G=Blue_B=100，其余 0（.ctor）
+                                                static_cast<float>(fp_rr > -1e8 ? fp_rr : 100.0),
+                                                static_cast<float>(fp_rg > -1e8 ? fp_rg : 0.0),
+                                                static_cast<float>(fp_rb > -1e8 ? fp_rb : 0.0),
+                                                static_cast<float>(fp_gr > -1e8 ? fp_gr : 0.0),
+                                                static_cast<float>(fp_gg > -1e8 ? fp_gg : 100.0),
+                                                static_cast<float>(fp_gb > -1e8 ? fp_gb : 0.0),
+                                                static_cast<float>(fp_br > -1e8 ? fp_br : 0.0),
+                                                static_cast<float>(fp_bg > -1e8 ? fp_bg : 0.0),
+                                                static_cast<float>(fp_bb > -1e8 ? fp_bb : 100.0),
+                                                static_cast<float>(fp_cr > -1e8 ? fp_cr : 0.0),
+                                                static_cast<float>(fp_cg > -1e8 ? fp_cg : 0.0),
+                                                static_cast<float>(fp_cb > -1e8 ? fp_cb : 0.0),
+                                                // 6.382：ElectricGradient 缺省 Switch=1 / Fade=1（.ctor）
+                                                static_cast<float>(fp_sw > -1e8 ? fp_sw : 1.0),
+                                                static_cast<float>(fp_fd > -1e8 ? fp_fd : 1.0)});
                     } else if (et == "ScreenTile") {
                         raw_screen_tiles.push_back({floor, dur_val, ao_val, st_x, st_y, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
                     } else if (et == "HallOfMirrors") {
@@ -2394,7 +2599,7 @@ std::vector<HoldEv> holds;
                     } else if (et == "SetPlanetRotation") {
                         raw_planrots.push_back({floor, ao_val, prot, pr_rel, ev_tag});
                     } else if (et == "SetConditionalEvents") {
-                        raw_conds.push_back({floor, ao_val, cond_p, cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl, cond_loss});
+                        raw_conds.push_back({floor, ao_val, cond_p, cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl, cond_miss, cond_loss, cond_oncp});
                     } else if (et == "SetInputEvent") {
                         raw_inputs.push_back({floor, ao_val, in_target, in_state, in_tag});
                     } else if (et == "SetHitsound") {
@@ -3088,7 +3293,9 @@ std::vector<HoldEv> holds;
                             vec.push_back(std::move(copy));
                         }
                     } else {
-                        int32_t cnt = std::clamp(rep.repetitions, 0, 128);
+                        // SRC: scnGame.cs:1758 `for (int num6=0; num6<=num4; num6++)` ——
+                        // 原版对 repetitions 不做 128 截断；BURN 的 change 是 62、change2 是 300。
+                        int32_t cnt = std::clamp(rep.repetitions, 0, 4096);
                         for (int32_t r = 1; r <= cnt; ++r) {
                             auto copy = vec[i];
                             copy.angle_offset += static_cast<double>(r) * rep.interval * 180.0;
@@ -3106,6 +3313,44 @@ std::vector<HoldEv> holds;
         expand_vec(raw_recolors);
         expand_vec(raw_filters);
         expand_vec(raw_move_decos);
+        // SRC: scnGame.cs:1740-1787 —— CustomBackground 也按 eventTag 参与 RepeatEvents，
+        // 每重复一次 degreeOffset += interval*180（= interval 整圈）。BURN floor1 的四张
+        // nightBG1..4 都挂 change，被 62 次 repeat 展开成 63 组，按当前时间轮转；
+        // 旧实现漏了 raw_bgs，永远停在最后一条 nightBG4（t50 原版是 nightBG3）。
+        expand_vec(raw_bgs);
+        // SRC: scnGame.cs:1013-1084 + ffxPlusBase.conditionalInfo —— 命中 SetConditionalEvents
+        //   某个判定槽位的 eventTag 不是"进砖即执行"，而是挂进 floorConditionalEvents，
+        //   等对应判定（或 loss）真的发生才 StartEffect。自动播放恒 Perfect，所以只有
+        //   完美槽位的 tag 留在主时间线上，其余槽位一律不进时间线。
+        //   Burn 的 floor 2 就是典型：noob（loss）的 MoveCamera Global(-40,0)/zoom40、
+        //   noob.png 黑背景、Grayscale+Funk 滤镜，此前被当成普通事件在 2.4 s 全部执行，
+        //   导致整首前半首黑屏 + 全画面灰度 + 相机锁在 -40。
+        {
+            std::unordered_map<int32_t, std::vector<std::string>> cond_tags;
+            auto none_tag = [](const std::string& s) { return s.empty() || s == "NONE"; };
+            for (const auto& rc : raw_conds) {
+                auto& dst = cond_tags[rc.floor];
+                for (const std::string* p : {&rc.early, &rc.late, &rc.very_early, &rc.very_late, &rc.too_early, &rc.loss, &rc.oncp}) {
+                    if (!none_tag(*p)) dst.push_back(*p);
+                }
+                const std::string& tl = none_tag(rc.too_late) ? rc.miss : rc.too_late;
+                if (!none_tag(tl)) dst.push_back(tl);
+            }
+            auto is_gated = [&](int32_t f, const std::string& tag) {
+                if (tag.empty()) return false;
+                const auto it = cond_tags.find(f);
+                if (it == cond_tags.end()) return false;
+                return std::find(it->second.begin(), it->second.end(), tag) != it->second.end();
+            };
+            auto gate_vec = [&](auto& vec) {
+                vec.erase(std::remove_if(vec.begin(), vec.end(),
+                          [&](const auto& ev) { return is_gated(ev.floor, ev.event_tag); }), vec.end());
+            };
+            gate_vec(raw_cams); gate_vec(raw_flashes); gate_vec(raw_shakes);
+            gate_vec(raw_bgs); gate_vec(raw_blooms); gate_vec(raw_moves);
+            gate_vec(raw_recolors); gate_vec(raw_filters); gate_vec(raw_move_decos);
+            gate_vec(raw_screen_tiles); gate_vec(raw_halls);
+        }
         if (!std::is_sorted(raw_cams.begin(), raw_cams.end(), cmp_floor)) std::stable_sort(raw_cams.begin(), raw_cams.end(), cmp_floor);
     }
 
@@ -3269,7 +3514,9 @@ std::vector<HoldEv> holds;
     for (const auto& rb : raw_bgs) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rb.floor, rb.angle_offset, 0.0, t_ns, dur_ns, fl);
-        out.bg_color_events.push_back({t_ns, rb.color, rb.has_image ? 1u : 0u});
+        out.bg_color_events.push_back({t_ns, rb.color, rb.has_image ? 1u : 0u,
+                                       rb.image_id, rb.image_color, rb.display_mode, rb.lock_rot,
+                                       rb.loop_bg, rb.scaling});
     }
     if (!std::is_sorted(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t)) std::stable_sort(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t);
 
@@ -3411,7 +3658,19 @@ std::vector<HoldEv> holds;
                                      static_cast<float>(rf.cp_glow_prec), static_cast<float>(rf.cp_glow_int),
                                      rf.cp_glow_rgb, rf.cp_glow, static_cast<float>(rf.cp_smooth),
                                      rf.advanced, rf.plane, 0,
-                                     static_cast<float>(rf.cp_movx), static_cast<float>(rf.cp_movy)});
+                                     static_cast<float>(rf.cp_movx), static_cast<float>(rf.cp_movy),
+                                     static_cast<float>(rf.fp_color > -1e8 ? rf.fp_color : 1.0),
+                                     static_cast<float>(rf.fp_r0), static_cast<float>(rf.fp_r1),
+                                     static_cast<float>(rf.fp_g0), static_cast<float>(rf.fp_g1),
+                                     static_cast<float>(rf.fp_b0), static_cast<float>(rf.fp_b1),
+                                     static_cast<float>(rf.fp_s0), static_cast<float>(rf.fp_s1),
+                                     static_cast<float>(rf.fp_rot), static_cast<float>(rf.fp_posx), static_cast<float>(rf.fp_posy),
+                                     static_cast<float>(rf.fp_diss),
+                                     static_cast<float>(rf.fp_rr), static_cast<float>(rf.fp_rg), static_cast<float>(rf.fp_rb),
+                                     static_cast<float>(rf.fp_gr), static_cast<float>(rf.fp_gg), static_cast<float>(rf.fp_gb),
+                                     static_cast<float>(rf.fp_br), static_cast<float>(rf.fp_bg), static_cast<float>(rf.fp_bb),
+                                     static_cast<float>(rf.fp_cr), static_cast<float>(rf.fp_cg), static_cast<float>(rf.fp_cb),
+                                     static_cast<float>(rf.fp_sw), static_cast<float>(rf.fp_fd)});
     }
     if (!std::is_sorted(out.filter_events.begin(), out.filter_events.end(), cmp_t)) std::stable_sort(out.filter_events.begin(), out.filter_events.end(), cmp_t);
 
@@ -3523,7 +3782,7 @@ std::vector<HoldEv> holds;
         auto pick = [](const std::string& a, const std::string& b) { return a.empty() ? b : a; };
         ce.early = rc.early; ce.late = rc.late;
         ce.very_early = rc.very_early; ce.very_late = rc.very_late;
-        ce.too_early = rc.too_early; ce.too_late = rc.too_late;
+        ce.too_early = rc.too_early; ce.too_late = pick(rc.too_late, rc.miss);
         ce.loss = rc.loss;
         out.cond_events.push_back(std::move(ce));
     }
@@ -3775,4 +4034,12 @@ std::vector<HoldEv> holds;
     dump_tile_times(out);
     return true;
 }
+
+
+
+
+
+
+
+
 

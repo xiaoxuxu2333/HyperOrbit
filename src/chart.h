@@ -53,6 +53,32 @@ enum class FilterType : uint8_t {
     RadialBlur16, // CameraFilterPack_Blur_Radial（blur_radial_1.asm，16-tap）
     GradTherma,   // CameraFilterPack_Gradients_Therma（therma_1.asm）
     GradNeon,     // CameraFilterPack_Gradients_NeonGradient（neon_1.asm）
+    MotionBlur,   // UnityStandardAssets CameraMotionBlur（filterType=Reconstruction，pass 2/3/4）
+    BlurGaussian, // CameraFilterPackLegacy_Blur_GaussianBlur（blur_gaussianblur_1.asm，两趟 5-tap）
+    BlurFocus,    // CameraFilterPackLegacy_Blur_Focus（blur_focus_1.asm，径向拖尾）
+    Sharpen,      // CameraFilterPackLegacy_Sharpen_Sharpen（sharpen_sharpen_1.asm，5 点 unsharp + 局部钳位）
+    Compression,  // CameraFilterPackLegacy_TV_CompressionFX（tv_compressionfx_1.asm，24×19 宏块水平抖动）
+    Neon,         // CameraFilterPackLegacy_Edge_Neon（edge_neon_1.asm，Sobel 幅值：整屏只剩边缘）
+    LED,          // CameraFilterPackLegacy_TV_LED（tv_led_1.asm，RGB 子像素网格 + 竖直扫描线调制）
+    Blizzard,     // CameraFilterPackLegacy_Blizzard（blizzard_1.asm，5 采雪花贴图叠加，强度恒满）
+    Rain,         // CameraFilterPackLegacy_Atmosphere_Rain（atmosphere_rain_1.asm，5 级级联雨贴图 + K² 混合）
+    Static,       // CameraFilterPackLegacy_Noise_TV（noise_tv_leg_1.asm，电视雪花：lerp(src, 贴图滚动, Fade)）
+    EarthQuake,   // CameraFilterPack/FX_EarthQuake（eq_p1.asm，整屏 uv 随机平移，15 Hz 重掷）
+    // 6.375：CameraFilterPack/AAA_SuperComputer 独立出来。
+    //   ⚠ 此前 `has("SuperComputer")` 并进 Glitch（借用映射），而 SUPERMIX 里 **49 条全是 enabled=false**，
+    //   其中 31 条落在 Glitch 正开着的时候 ⇒ 把 Glitch 误关了。原版这里关的是 SuperComputer 组件，
+    //   不碰 Glitch。全库扫一遍：98 条 SuperComputer 事件（SUPERMIX 49 + 其 backup 49）**没有一条开启**。
+    SuperComputer,
+    // 6.376：CameraFilterPack/Edge_Edge_filter（edge_p1.asm，中心 + amp·|∇| 的加性绿描边）
+    EdgeEdge,
+    // 6.376：CameraFilterPack/Color_Switching（cs_p1.asm，6 路通道 swizzle，模式走 filter_Color）
+    ColorSwitching,
+    // 6.378：CameraFilterPack/Colors_RgbClamp（rgbclamp_p1.asm，逐通道 [Start,End] + 整体 [RGB_Start,RGB_End] 链式钳制）
+    ColorsRgbClamp,
+    ExtraRotation,   // 6.379：CameraFilterPack_EXTRA_Rotation（整幅画面位移+旋转）
+    Dissipation,     // 6.380：CameraFilterPack_Distortion_Dissipation（60 tap 扭曲消散）
+    FullColors,      // 6.381：CameraFilterPack_Colors_Adjust_FullColors（3×3 矩阵 + 常量）
+    ElectricGradient,// 6.382：CameraFilterPack_Gradients_ElectricGradient（按亮度渐变着色）
     Count
 };
 
@@ -147,6 +173,13 @@ struct BgColorEvent {
     int64_t t_ns;
     uint32_t color;
     uint32_t flags;   // bit 0: has_bg_image (CustomBackground bgImage 非空)
+    // 6.315：CustomBackground 的 bgImage / imageColor。image_id < 0 = 该事件没指定图，沿用上一张。
+    int32_t image_id = -1;
+    uint32_t image_color = 0xFFFFFFFF;
+    uint8_t bg_display_mode = 0;   // 0=FitToScreen 1=Unscaled 2=Tiled（BgDisplayMode）
+    uint8_t bg_lock_rot = 0;
+    uint8_t bg_loop = 0;
+    float bg_scaling = 1.0f;       // scalingRatio / 100
 };
 
 struct BloomEvent {
@@ -288,6 +321,31 @@ struct FilterEvent {
     uint8_t pad_f;
     float cp_movx;
     float cp_movy;
+    // 6.376：CameraFilterPack_Color_Switching 的通道重排模式（filter_Color，int 0..5）。
+    //   组件把 int 字段 Color 直接 SetFloat 到 `_Distortion`，shader 拿 cb0[2].y 做 6 路 swizzle 比较。
+    float cs_mode;
+    // 6.378：CameraFilterPack_Colors_RgbClamp 的 8 个上下限（filterProperties 原始百分比 0..100）。
+    //   真值 rgbclamp_il.txt：每帧 SetFloat(_Value.._Value8) ⇐ Red_Start/Red_End/Green_Start/Green_End/
+    //   Blue_Start/Blue_End/RGB_Start/RGB_End；.ctor 只赋 End 全 1.0，Start 是 C# 字段默认 0.0
+    //   ⇒ 缺省 [0,1] 恒等。时间项 TimeX 不进 ps（>100 归零后未引用）。
+    float clamp_r0, clamp_r1;   // Red_Start / Red_End
+    float clamp_g0, clamp_g1;
+    float clamp_b0, clamp_b1;
+    float clamp_s0, clamp_s1;   // RGB_Start / RGB_End
+    // 6.379：CameraFilterPack_EXTRA_Rotation 的三个自由度（filterProperties 原始百分比）。
+    //   真值 extrarot_il.txt：每帧 SetFloat(_Value=-Rotation, _Value2=PositionX, _Value3=PositionY)；
+    //   .ctor 只给 PositionX=PositionY=0.5（Value4=1.0 不进 ps）⇒ 缺省恒等。
+    float er_deg;              // filter_Rotation（度，vfx 侧取负后进 shader）
+    float er_px, er_py;        // PositionX/PositionY（0..100 百分比）
+    // 6.380：Distortion_Dissipation 唯一参数（组件 .ctor 缺省 1.0，ps 只读 cb0[2].y）
+    float diss_val;
+    // 6.381：Colors_Adjust_FullColors 的 3×3 矩阵 + 3 个常量（filterProperties 原始百分比）
+    float fc_rr, fc_rg, fc_rb;
+    float fc_gr, fc_gg, fc_gb;
+    float fc_br, fc_bg, fc_bb;
+    float fc_cr, fc_cg, fc_cb;
+    // 6.382：Gradients_ElectricGradient 的 Switch/Fade（**不 /100**，.ctor 缺省各 1.0）
+    float eg_switch, eg_fade;
 };
 
 struct ScreenTileEvent {
@@ -598,6 +656,14 @@ struct ChartSettings {
     uint8_t bg_default_shape_type = 0;   // 0=Default, 1=SingleColor, 2=Disabled
     uint32_t bg_default_shape_color = 0xFFFFFFFF;
     bool bg_has_image = false;           // settings.bgImage 非空
+    // settings.bgImage 的贴图 id（chart.image_names 下标）；bg_has_image 仍保留给旧逻辑
+    int32_t bg_image_id = -1;
+    uint32_t bg_image_color = 0xFFFFFFFF;   // settings 没有 imageColor，恒白
+    // SRC: ADOFAI/LevelData.cs:314 `pulseCamOnLandingFloor => cameraSettings["pulseOnFloor"]`
+    // SRC: scrCamera.cs:446-464 Pulse()：每次落砖 fromsize=5.0-pulsemagnitude、tosize=5.0、1 s 回弹。
+    // 真值：BURN_probe/rottrace.csv 实测 pulsemagnitude=0.100（C# 字段初值 0.2，prefab 序列化为 0.1）。
+    bool cam_pulse_on_floor = false;
+    double cam_pulse_mag = 0.1;
 };
 
 // 原版 AnimateTrack（以及 level settings 的同名项）驱动的砖块出现/消失动画。

@@ -388,7 +388,7 @@ bool D3D12Renderer::init(HWND hwnd, int width, int height) {
     rtv_inc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
     D3D12_DESCRIPTOR_HEAP_DESC srv_hd{};
-    srv_hd.NumDescriptors = MASK_SRV_SLOT + 1;
+    srv_hd.NumDescriptors = VHS2_SRV_SLOT + 1;   // 6.372：堆尾扩到 t10（VHS1/VHS2）
     srv_hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     srv_hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(device_->CreateDescriptorHeap(&srv_hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&srv_heap_)))) {
@@ -763,7 +763,7 @@ bool D3D12Renderer::create_pipeline() {
 bool D3D12Renderer::create_post_pipeline() {
     // 四个 SRV：t0 = scene，t1 = Blur_Movie 低分辨率靶，t2 = Noise_TV_3 的噪点贴图，
     // t3 = VideoBloom 亮部靶（352×198）
-    D3D12_DESCRIPTOR_RANGE ranges[6]{};
+    D3D12_DESCRIPTOR_RANGE ranges[11]{};
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[0].NumDescriptors = 1;
     ranges[0].BaseShaderRegister = 0;      // t0 = scene
@@ -795,6 +795,40 @@ bool D3D12Renderer::create_post_pipeline() {
     ranges[5].RegisterSpace = 0;
     ranges[5].OffsetInDescriptorsFromTableStart = POST_SRV_SLOT;
 
+    // 6.362：t6 = Blizzard 的雪花贴图（原版 _MainTex2）。追加在第 7 个 range 上，
+    //   post 的表句柄仍然只绑 srv_heap 起点，槽位偏移由这个 range 自己带（堆尾 SNOW_SRV_SLOT），
+    //   所以 grab/mask 等已有槽位与所有既有 post 绘制调用一字不改。
+    ranges[6].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[6].NumDescriptors = 1;
+    ranges[6].BaseShaderRegister = 6;      // t6 = CameraFilterPack_Blizzard1
+    ranges[6].RegisterSpace = 0;
+    ranges[6].OffsetInDescriptorsFromTableStart = SNOW_SRV_SLOT;
+    // 6.364：t7 = Rain 的雨贴图（原版 Texture2）。同法追加，槽位走堆尾 RAIN_SRV_SLOT。
+    ranges[7].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[7].NumDescriptors = 1;
+    ranges[7].BaseShaderRegister = 7;      // t7 = CameraFilterPack_Atmosphere_Rain_FX
+    ranges[7].RegisterSpace = 0;
+    ranges[7].OffsetInDescriptorsFromTableStart = RAIN_SRV_SLOT;
+    // 6.370：t8 = Static(Noise_TV) 的雪花贴图（256×256 白噪）。同法追加，槽位走堆尾。
+    ranges[8].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[8].NumDescriptors = 1;
+    ranges[8].BaseShaderRegister = 8;      // t8 = Static 雪花贴图
+    ranges[8].RegisterSpace = 0;
+    ranges[8].OffsetInDescriptorsFromTableStart = STATIC_NOISE_SRV_SLOT;
+
+    // 6.372：t9 / t10 = Real_VHS 的两张胶片贴图（2048×2048）。同法追加。
+    ranges[9].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[9].NumDescriptors = 1;
+    ranges[9].BaseShaderRegister = 9;      // t9 = CameraFilterPack_VHS1
+    ranges[9].RegisterSpace = 0;
+    ranges[9].OffsetInDescriptorsFromTableStart = VHS1_SRV_SLOT;
+
+    ranges[10].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[10].NumDescriptors = 1;
+    ranges[10].BaseShaderRegister = 10;    // t10 = CameraFilterPack_VHS2
+    ranges[10].RegisterSpace = 0;
+    ranges[10].OffsetInDescriptorsFromTableStart = VHS2_SRV_SLOT;
+
     D3D12_ROOT_PARAMETER params[2]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[0].Descriptor.ShaderRegister = 0;
@@ -802,7 +836,7 @@ bool D3D12Renderer::create_post_pipeline() {
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[1].DescriptorTable.NumDescriptorRanges = 6;
+    params[1].DescriptorTable.NumDescriptorRanges = 11;
     params[1].DescriptorTable.pDescriptorRanges = ranges;
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
@@ -871,13 +905,14 @@ bool D3D12Renderer::create_post_pipeline() {
     ps_blob->Release();
     if (FAILED(hr)) return false;
 
-    static_assert(sizeof(PostConstants) <= 512, "PostConstants exceeds 512-byte CBV slot");
+    // 6.378：RgbClamp 的 9 个 float 越过旧 512 B 槽 ⇒ 步长放宽到 1024 B（uint 常量见 POST_CB_BYTES）
+    static_assert(sizeof(PostConstants) <= POST_CB_BYTES, "PostConstants exceeds CBV slot");
     if (!post_cb_upload_) {
         D3D12_HEAP_PROPERTIES hp{};
         hp.Type = D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC rd{};
         rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        rd.Width = static_cast<UINT64>(FRAME_COUNT) * 8 * 512;
+        rd.Width = static_cast<UINT64>(FRAME_COUNT) * 8 * POST_CB_BYTES;
         rd.Height = 1;
         rd.DepthOrArraySize = 1;
         rd.MipLevels = 1;

@@ -30,6 +30,109 @@ public class Probe : MonoBehaviour
     static string chart = "";
     static double startTime = 0.0;
     static bool nohud = true;
+    // 6.363：setprop 实验面（黑盒定位 CB 槽语义；FrameDriver 每帧重申）
+    internal static readonly System.Collections.Generic.List<string[]> SetProps = new System.Collections.Generic.List<string[]>();
+
+    // 6.363：setprop 应用侧（Probe 静态；Probe.Update 与 FrameDriver.Update 都会调）
+    static System.Collections.Generic.List<Material> propMats = new System.Collections.Generic.List<Material>();
+    static double nextPropScan = 0.0;
+    static bool propEntryLogged = false;
+    static bool propLogged = false;
+
+    internal static readonly System.Collections.Generic.List<string[]> SetFields = new System.Collections.Generic.List<string[]>();
+    static System.Collections.Generic.List<MonoBehaviour> fieldComps = new System.Collections.Generic.List<MonoBehaviour>();
+    static System.Collections.Generic.List<System.Reflection.FieldInfo> fieldInfos = new System.Collections.Generic.List<System.Reflection.FieldInfo>();
+    static double nextFieldScan = 0.0;
+    static string fieldScanFrag = "";
+    static bool fieldLogged = false;
+
+    internal static void ApplySetFields()
+    {
+        if (SetFields.Count == 0) return;
+        double now = Time.realtimeSinceStartup;
+        if (fieldScanFrag != SetFields[0][0] || now > nextFieldScan)
+        {
+            nextFieldScan = now + 0.5;
+            fieldScanFrag = SetFields[0][0];
+            fieldComps.Clear(); fieldInfos.Clear();
+            UnityEngine.Object[] cs = Resources.FindObjectsOfTypeAll(typeof(MonoBehaviour));
+            for (int i = 0; i < cs.Length; i++)
+            {
+                MonoBehaviour mb = cs[i] as MonoBehaviour;
+                if (mb == null) continue;
+                Type ty = mb.GetType();
+                if (ty.Name.IndexOf(fieldScanFrag, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                System.Reflection.FieldInfo f = ty.GetField(SetFields[0][1],
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                if (f == null || f.FieldType != typeof(float)) continue;
+                fieldComps.Add(mb); fieldInfos.Add(f);
+            }
+            Log("SETFIELD scan " + fieldScanFrag + "." + SetFields[0][1] + " comps=" + fieldComps.Count);
+        }
+        for (int k2 = 0; k2 < SetFields.Count; k2++)
+        {
+            string[] sf = SetFields[k2];
+            float val = float.Parse(sf[2], CultureInfo.InvariantCulture);
+            for (int c = 0; c < fieldComps.Count; c++)
+            {
+                MonoBehaviour mb = fieldComps[c];
+                if (mb == null) continue;
+                Type ty = mb.GetType();
+                System.Reflection.FieldInfo f = ty.GetField(sf[1],
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                if (f == null || f.FieldType != typeof(float)) continue;
+                try { f.SetValue(mb, val); } catch { }
+            }
+            if (!fieldLogged && fieldComps.Count > 0)
+            {
+                fieldLogged = true;
+                string back = "?";
+                try { back = ((float)fieldInfos[0].GetValue(fieldComps[0])).ToString("F4", CultureInfo.InvariantCulture); } catch { back = "read-fail"; }
+                Log("SETFIELD apply " + sf[0] + " " + sf[1] + "=" + sf[2] + " comps=" + fieldComps.Count + " back=" + back);
+            }
+        }
+    }
+
+    internal static void ApplySetProps()
+    {
+        if (!propEntryLogged) { propEntryLogged = true; Log("SETPROP entry n=" + SetProps.Count); }
+        ApplySetFields();
+        if (SetProps.Count == 0) return;
+        double now = Time.realtimeSinceStartup;
+        if (now > nextPropScan)
+        {
+            nextPropScan = now + 0.5;
+            propMats.Clear();
+            UnityEngine.Object[] ms = Resources.FindObjectsOfTypeAll(typeof(Material));
+            for (int i = 0; i < ms.Length; i++)
+            {
+                Material mm = ms[i] as Material;
+                if (mm != null && mm.shader != null) propMats.Add(mm);
+            }
+            Log("SETPROP scan mats=" + propMats.Count);
+        }
+        for (int i = 0; i < SetProps.Count; i++)
+        {
+            string[] sp = SetProps[i];
+            float val = float.Parse(sp[2], CultureInfo.InvariantCulture);
+            int hit = 0;
+            string back = "?";
+            for (int j = 0; j < propMats.Count; j++)
+            {
+                Material mm = propMats[j];
+                if (mm == null || mm.shader == null) continue;
+                if (mm.shader.name.IndexOf(sp[0], StringComparison.OrdinalIgnoreCase) < 0) continue;
+                try { mm.SetFloat(sp[1], val); hit++; } catch { }
+                if (back == "?" && hit == 1)
+                {
+                    try { back = mm.GetFloat(sp[1]).ToString("F5", CultureInfo.InvariantCulture); }
+                    catch (Exception ge) { back = "readback-fail:" + ge.Message; }
+                }
+            }
+            if (!propLogged) { Log("SETPROP apply frag=" + sp[0] + " " + sp[1] + "=" + sp[2] + " mats=" + hit + " back=" + back); propLogged = true; }
+        }
+    }
+    bool loggedHudNames = false;
     static bool autoRun = false;
     static bool dumpdeco = true;
     static bool dumpall = false;
@@ -66,6 +169,8 @@ public class Probe : MonoBehaviour
     // orderdump：按顺序列出相机上的组件（顺序 = OnRenderImage 执行顺序），用于定 Glow/Bloom/ARCADE 的链路先后
     static bool orderDump = false;
     static int orderDumpN = 0;
+    // 6.359：texdump=1 时把材质上可读的 Texture2D 像素落成 raw（Rain/Blizzard 的 _MainTex2 噪点/雪花）
+    static bool texDump = true;
     static bool killAll = false;
     static bool killMesh = false;   // 6.184：只关 MeshRenderer
     static bool meshList = false;   // 6.184b：打印 MeshRenderer 名直方图
@@ -457,6 +562,7 @@ public class Probe : MonoBehaviour
                 else if (pr.Length == 2 && int.TryParse(pr[0].Trim(), out i0) && int.TryParse(pr[1].Trim(), out i1)) { probeIdxMin = i0; probeIdxMax = i1; }
             }
             else if (k == "orderdump") orderDump = (v == "1" || v.ToLowerInvariant() == "true");
+            else if (k == "texdump") texDump = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "nofilter") noFilter = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "delfilter") { delFilter = v; noFilter = true; }
             else if (k == "killall") killAll = (v == "1" || v.ToLowerInvariant() == "true");
@@ -481,6 +587,38 @@ public class Probe : MonoBehaviour
                 {
                     int iv;
                     if (int.TryParse(ps2[j], NumberStyles.Integer, CultureInfo.InvariantCulture, out iv)) ablateSo.Add(iv);
+                }
+            }
+            else if (k == "setfield")
+            {
+                // 6.363：setfield=TypeFragment:FieldName:Value —— 直接改组件 C# 字段。
+                //   必须用字段而不是材质 SetFloat：IL 显示 OnRenderImage 每帧都 SetFloat 一遍全部属性，
+                //   Update 里写的材质值会被覆盖；而字段只在 SetFilter/构造时写，所以改字段才是稳定的注入点。
+                string[] sf = v.Split(':');
+                if (sf.Length >= 3)
+                {
+                    float sv;
+                    if (float.TryParse(sf[2], NumberStyles.Float, CultureInfo.InvariantCulture, out sv))
+                    {
+                        Probe.SetFields.Add(new string[] { sf[0].Trim(), sf[1].Trim(), sv.ToString("R", CultureInfo.InvariantCulture) });
+                        Log("SETFIELD parsed " + sf[0].Trim() + " " + sf[1].Trim() + "=" + sf[2].Trim() + " n=" + Probe.SetFields.Count);
+                    }
+                }
+            }
+            else if (k == "setprop")
+            {
+                // 6.363：黑盒槽位定位 —— setprop=ShaderNameFragment:PropName:Value
+                //   对 shader 名含 Fragment 的所有已加载材质每帧重申 SetFloat，用来定位 CB 槽语义。
+                //   注意：只能用「改谁 ⇒ 哪个约束动」来判读，绝不拿它调参。
+                string[] sp = v.Split(':');
+                if (sp.Length >= 3)
+                {
+                    float sv;
+                    if (float.TryParse(sp[2], NumberStyles.Float, CultureInfo.InvariantCulture, out sv))
+                    {
+                        Probe.SetProps.Add(new string[] { sp[0].Trim(), sp[1].Trim(), sv.ToString("R", CultureInfo.InvariantCulture) });
+                        Log("SETPROP parsed " + sp[0].Trim() + " " + sp[1].Trim() + "=" + sp[2].Trim() + " n=" + Probe.SetProps.Count);
+                    }
                 }
             }
             else if (k == "nobloom") nobloom = (v == "1" || v.ToLowerInvariant() == "true");
@@ -994,18 +1132,60 @@ public class Probe : MonoBehaviour
     {
         int hidden = 0;
         UnityEngine.Object[] all = Resources.FindObjectsOfTypeAll(typeof(GameObject));
+        if (nohud && !loggedHudNames)
+        {
+            loggedHudNames = true;
+            int n = 0;
+            for (int i = 0; i < all.Length && n < 40; i++)
+            {
+                GameObject g = all[i] as GameObject;
+                if (g == null || !g.activeInHierarchy) continue;
+                Component[] cs = g.GetComponents<Component>();
+                bool hasCanvas = false;
+                for (int k = 0; k < cs.Length; k++) if (cs[k] is Canvas) { hasCanvas = true; break; }
+                if (!hasCanvas) continue;
+                Log("HUD canvas: " + g.name);
+                n++;
+            }
+        }
         for (int i = 0; i < all.Length; i++)
         {
             GameObject go = all[i] as GameObject;
             if (go == null) continue;
             string nm = go.name;
-            if (nm.IndexOf("Mod Manager", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                nm.IndexOf("UnityModManager", StringComparison.OrdinalIgnoreCase) >= 0)
+            // RDC.noHud 只关游戏自带 Canvas；实测 UMM/Jipper 的 KeyViewer 与 BPM/KPS 面板
+            // 会重新显示（见 t52 原版截图）。这里按对象名关掉这些 Mod HUD，不碰谱面 scrHUDText。
+            bool isUmm =
+                nm.IndexOf("Mod Manager", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                nm.IndexOf("UnityModManager", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                // 6.336：UMM 的 blocking UI 是一个常驻全屏黑罩（alpha≈0.285），
+                // 之前未按名关闭，导致所有原版帧被整屏压暗 ×0.715（见 render.inl §38 / 6.307）。
+                // 它不属于游戏画面，取帧前必须关掉，否则基线不是原版真值。
+                nm.IndexOf("blocking", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool isModHud =
+                nm.IndexOf("Jipper", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                nm.IndexOf("KeyViewer", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                nm.IndexOf("KeyView", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                nm.IndexOf("Overlayer", StringComparison.OrdinalIgnoreCase) >= 0;
+            // 游戏自带 judgment/状态 HUD 在 editor autoplay 下不受 hideGameplayUI 控制，按常见根名补关。
+            bool isGameHud =
+                nm.IndexOf("Judgement", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                nm.IndexOf("Judgment", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                nm.IndexOf("Progress", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                nm.IndexOf("BPM", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                nm.IndexOf("TimingScale", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                nm.IndexOf("Attempt", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (isUmm || isModHud || isGameHud)
             {
-                if (go.activeSelf) { go.SetActive(false); hidden++; }
+                if (go.activeSelf)
+                {
+                    go.SetActive(false);
+                    hidden++;
+                    if (hidden <= 8) Log("hid HUD obj: " + nm);
+                }
             }
         }
-        if (hidden > 0) Log("hid UMM windows(late): " + hidden);
+        if (hidden > 0) Log("hid UMM/HUD objects(late): " + hidden);
     }
 
     void OnApplicationQuit()
@@ -1883,6 +2063,7 @@ public class Probe : MonoBehaviour
 
     void Update()
     {
+        ApplySetProps();
         if (refWhite > 0f)
         {
             if (refWhiteGo == null) { try { MakeRefWhite(); } catch (Exception e) { Log("refwhite FAILED " + e.Message); } }
@@ -2153,6 +2334,7 @@ public class Probe : MonoBehaviour
     IEnumerator CaptureAt(int i, double tNow)
     {
         yield return new WaitForEndOfFrame();
+        try { HideUmm(); } catch { }
 
         scrConductor c = scrConductor.instance;
         double t = (c != null) ? c.songposition_minusi : tNow;
@@ -2269,6 +2451,18 @@ public class Probe : MonoBehaviour
 
     Camera PickCam()
     {
+        // 6.334：编辑器场景里同时存在多个 1920x1080 的 enabled 相机（Editor 场景视图 /
+        // OverlayCam / BGStaticCam / BGMovingCam / 游戏主相机）。旧逻辑“面积最大”会按
+        // Camera.allCameras 的顺序撞上编辑器相机，cam.txt 的 pos/rot 根本不是游戏主相机
+        // （t52 曾读到 pos=62.79，与我方 42.03 差 20 格，属取证错误）。
+        // 游戏主相机只有一个：scrCamera.instance.camobj（scnGame 里 depth=-1 的 "Camera"）。
+        try
+        {
+            if (scrCamera.instance != null && scrCamera.instance.camobj != null
+                && scrCamera.instance.camobj.enabled)
+                return scrCamera.instance.camobj;
+        }
+        catch (Exception) { }
         allCams.Clear();
         Camera best = null;
         int bestArea = -1;
@@ -2277,6 +2471,7 @@ public class Probe : MonoBehaviour
         {
             Camera c = cams[i];
             if (c == null || !c.enabled) continue;
+            if (c.name == "Camera") return c;
             int area = c.pixelWidth * c.pixelHeight;
             if (area > bestArea) { bestArea = area; best = c; }
         }
@@ -2369,6 +2564,24 @@ public class Probe : MonoBehaviour
         sb.Append("ffxBloomPlus total=").Append(fbCount).Append('\n');
         // 6.141：把每个滤镜组件的实际参数值打出来（只靠 enabled 无法复刻强度）
         sb.Append("## filterParams\n");
+        // 6.352：TimeX 是各滤镜内部相位时钟（CameraFilterPack 的 *TimeX 字段），
+        //   原实现里由脚本 OnRenderImage 里 TimeX += deltaTime 推进。
+        //   这里单独打出来，用来定死「组件 enabled 期间累加」还是「全局时间」这一模型。
+        sb.Append("## timex\n");
+        foreach (KeyValuePair<Filter, MonoBehaviour> kv in v.filterToComp)
+        {
+            MonoBehaviour mbx = kv.Value;
+            if (mbx == null) continue;
+            Type tyx = mbx.GetType();
+            FieldInfo fxa = tyx.GetField("TimeX", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            if (fxa == null) fxa = tyx.GetField("timeX", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            if (fxa == null) continue;
+            string tx = "?";
+            try { tx = F((float)fxa.GetValue(mbx)); } catch { tx = "err"; }
+            sb.Append(kv.Key.ToString()).Append('\t').Append(tyx.Name)
+              .Append(" en=").Append(mbx.enabled ? "1" : "0")
+              .Append(" TimeX=").Append(tx).Append('\n');
+        }
         foreach (KeyValuePair<Filter, MonoBehaviour> kv in v.filterToComp)
         {
             MonoBehaviour mb = kv.Value;
@@ -2429,7 +2642,18 @@ public class Probe : MonoBehaviour
                 && sname.IndexOf("Sharpen", StringComparison.OrdinalIgnoreCase) < 0
                 && sname.IndexOf("Aberration", StringComparison.OrdinalIgnoreCase) < 0
                 && sname.IndexOf("FishEye", StringComparison.OrdinalIgnoreCase) < 0
-                && sname.IndexOf("Glow", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                && sname.IndexOf("Glow", StringComparison.OrdinalIgnoreCase) < 0
+                && sname.IndexOf("Wave", StringComparison.OrdinalIgnoreCase) < 0
+                && sname.IndexOf("Blur", StringComparison.OrdinalIgnoreCase) < 0
+                // 6.355：把还缺真值的 7 支 legacy 组件的材质也纳入（Compression/LED/Neon/Rain/
+                //   Blizzard/LightWater/Sharpn/Static(Noise_TV)），一次启动即可拿到振幅与时钟
+                && sname.IndexOf("Compression", StringComparison.OrdinalIgnoreCase) < 0
+                && sname.IndexOf("TV_LED", StringComparison.OrdinalIgnoreCase) < 0
+                && sname.IndexOf("Neon", StringComparison.OrdinalIgnoreCase) < 0
+                && sname.IndexOf("Rain", StringComparison.OrdinalIgnoreCase) < 0
+                && sname.IndexOf("Blizzard", StringComparison.OrdinalIgnoreCase) < 0
+                && sname.IndexOf("Light_Water", StringComparison.OrdinalIgnoreCase) < 0
+                && sname.IndexOf("Noise_TV", StringComparison.OrdinalIgnoreCase) < 0) continue;
             sb.Append("mat ").Append(mm.name).Append(" shader=").Append(sname);
             int pc2 = 0;
             try { pc2 = mm.shader.GetPropertyCount(); } catch { pc2 = 0; }
@@ -2458,9 +2682,89 @@ public class Probe : MonoBehaviour
                 }
             }
             sb.Append('\n');
+            // 6.360：主贴图与常见第二贴图名 + UV 偏移/缩放（Rain/Blizzard 的 FX 贴图在运行时才绑定，
+            //   若用 SetTextureOffset 做滚动，这里能直接看到 offset 随 t 变化）。
+            try
+            {
+                Texture mt = mm.mainTexture;
+                Vector2 mo = mm.mainTextureOffset, ms = mm.mainTextureScale;
+                sb.Append("  mt=").Append(mt == null ? "null" : mt.name + " " + mt.width + "x" + mt.height)
+                  .Append(" off=(").Append(mo.x.ToString("F5", CultureInfo.InvariantCulture)).Append(',')
+                  .Append(mo.y.ToString("F5", CultureInfo.InvariantCulture)).Append(") scale=(")
+                  .Append(ms.x.ToString("F5", CultureInfo.InvariantCulture)).Append(',')
+                  .Append(ms.y.ToString("F5", CultureInfo.InvariantCulture)).Append(")\n");
+            }
+            catch (Exception e) { sb.Append("  mt?err:").Append(e.GetType().Name).Append('\n'); }
+            string[] texCand = new string[] { "_MainTex2", "_MainTex3", "_Tex2", "_Texture2", "_Tex1", "_Mask" };
+            for (int ti = 0; ti < texCand.Length; ti++)
+            {
+                Texture tx2 = null;
+                try { tx2 = mm.GetTexture(texCand[ti]); } catch { tx2 = null; }
+                if (tx2 == null) continue;
+                Vector2 o2 = Vector2.zero;
+                try { o2 = mm.GetTextureOffset(texCand[ti]); } catch { }
+                sb.Append("  t2.").Append(texCand[ti]).Append('=').Append(tx2.name).Append(' ')
+                  .Append(tx2.width).Append('x').Append(tx2.height)
+                  .Append(" off=(").Append(o2.x.ToString("F5", CultureInfo.InvariantCulture)).Append(',')
+                  .Append(o2.y.ToString("F5", CultureInfo.InvariantCulture)).Append(')');
+                Texture2D t2d2 = tx2 as Texture2D;
+                if (t2d2 != null && texDump && tx2.name.IndexOf("TempBuffer") < 0)
+                {
+                    try
+                    {
+                        Color32[] px2 = t2d2.GetPixels32();
+                        byte[] b2 = new byte[px2.Length * 4];
+                        for (int k2 = 0; k2 < px2.Length; k2++)
+                        {
+                            b2[k2 * 4 + 0] = px2[k2].r; b2[k2 * 4 + 1] = px2[k2].g;
+                            b2[k2 * 4 + 2] = px2[k2].b; b2[k2 * 4 + 3] = px2[k2].a;
+                        }
+                        string tf2 = path + "_t2" + texCand[ti].TrimStart('_') + "_" + tx2.width + "x" + tx2.height + ".raw";
+                        File.WriteAllBytes(tf2, b2);
+                        sb.Append(" [raw+").Append(tf2.Substring(tf2.LastIndexOf('\\') + 1)).Append(']');
+                    }
+                    catch (Exception e) { sb.Append(" [rawfail:").Append(e.GetType().Name).Append(']'); }
+                }
+                sb.Append('\n');
+            }
+            for (int j = 0; j < pc2; j++)
+            {
+                UnityEngine.Rendering.ShaderPropertyType pt3;
+                try { pt3 = mm.shader.GetPropertyType(j); } catch { continue; }
+                if (pt3 != UnityEngine.Rendering.ShaderPropertyType.Texture) continue;
+                string pn4;
+                try { pn4 = mm.shader.GetPropertyName(j); } catch { continue; }
+                Texture tx = null;
+                try { tx = mm.GetTexture(pn4); } catch { tx = null; }
+                if (tx == null) { sb.Append("  t.").Append(pn4).Append("=null"); continue; }
+                sb.Append("  t.").Append(pn4).Append('=').Append(tx.name).Append(' ')
+                  .Append(tx.width).Append('x').Append(tx.height);
+                Texture2D t2d = tx as Texture2D;
+                if (t2d != null && texDump && tx.name != "TempBuffer" && tx.name.IndexOf("PlaceHolder") < 0)
+                {
+                    try
+                    {
+                        Color32[] px = t2d.GetPixels32();
+                        byte[] buf = new byte[px.Length * 4];
+                        for (int k = 0; k < px.Length; k++)
+                        {
+                            buf[k * 4 + 0] = px[k].r; buf[k * 4 + 1] = px[k].g;
+                            buf[k * 4 + 2] = px[k].b; buf[k * 4 + 3] = px[k].a;
+                        }
+                        string tf = path + "_" + pn4.TrimStart('_') + "_" + tx.width + "x" + tx.height + ".raw";
+                        File.WriteAllBytes(tf, buf);
+                        sb.Append(" [raw+").Append(tf.Substring(tf.LastIndexOf('\\') + 1)).Append(']');
+                    }
+                    catch (Exception e) { sb.Append(" [rawfail:").Append(e.GetType().Name).Append(']'); }
+                }
+            }
+            sb.Append('\n');
             // 6.143：未在 Properties 里声明的 uniform 也要探（着色器里直接 CB 传的强度/时间）
             string[] cand = new string[] { "_TimeX", "_Value", "_Value2", "Value", "Value2", "_Intensity", "_Intensity2",
-                "_GrainIntensity", "GrainIntensity", "_Speed", "_Amount", "_Offset", "_RedFade", "_MainTex_TexelSize", "_Value1", "_Value3", "_Value4", "_Value5", "_ScreenResolution", "FastFilter" };
+                "_GrainIntensity", "GrainIntensity", "_Speed", "_Amount", "_Offset", "_RedFade", "_MainTex_TexelSize", "_Value1", "_Value3", "_Value4", "_Value5", "_ScreenResolution", "FastFilter",
+                // 6.355：7 支 legacy 组件的真实 uniform（属性名不在 Properties 里，只能这样探）
+                "_Parasite", "_Size", "_Distortion", "_EdgeWeight", "_Circle", "_Eyes", "_CenterX", "_CenterY",
+                "_BlurDirection", "_Fade", "_StormFlashOnOff", "_Bias", "_Fade_With_Original", "_Threshold", "_Value6", "_Value7" };
             for (int ci2 = 0; ci2 < cand.Length; ci2++)
             {
                 float cv = 0f;
@@ -2495,6 +2799,23 @@ public class Probe : MonoBehaviour
         sb.Append("pos=").Append(F(p.x)).Append(',').Append(F(p.y)).Append(',').Append(F(p.z)).Append('\n');
         sb.Append("ortho=").Append(cam.orthographic ? "1" : "0").Append(" size=").Append(F(cam.orthographicSize)).Append('\n');
         sb.Append("rotZ=").Append(F(cam.transform.eulerAngles.z)).Append('\n');
+        // 6.338：相机跟随目标真值。原版 UpdateFollowCam 的 topos 是
+        // furthestPlanet.transform.position，不是砖心；t52 的 20px 偏差必须用这颗行星的实际位置判定。
+        try
+        {
+            scrPlanet cp = (scrController.instance != null) ? scrController.instance.chosenPlanet : null;
+            if (cp != null)
+            {
+                Vector3 pp = cp.transform.position;
+                float spd = -1f;
+                try { if (cp.planetarySystem != null) spd = (float)cp.planetarySystem.speed; } catch { }
+                int fl = -1;
+                try { if (cp.currfloor != null) fl = cp.currfloor.seqID; } catch { }
+                sb.Append("PLANET chosen pos=").Append(F(pp.x)).Append(',').Append(F(pp.y))
+                  .Append(" floor=").Append(fl).Append(" speed=").Append(F(spd)).Append('\n');
+            }
+        }
+        catch (Exception) { }
         sb.Append("pixelRect=").Append(cam.pixelWidth).Append('x').Append(cam.pixelHeight).Append('\n');
         sb.Append("clearFlags=").Append(cam.clearFlags.ToString()).Append(" bgColor=")
           .Append(F(cam.backgroundColor.r)).Append(',').Append(F(cam.backgroundColor.g)).Append(',')
@@ -2513,6 +2834,60 @@ public class Probe : MonoBehaviour
               .Append(im.transform.parent != null ? im.transform.parent.name : "-")
               .Append(" color=").Append(F(c.r)).Append(',').Append(F(c.g)).Append(',').Append(F(c.b)).Append(',').Append(F(c.a))
               .Append(" size=").Append(F(sz.x)).Append('x').Append(F(sz.y)).Append('\n');
+        }
+        // 6.334：背景真值 —— 原版把背景拆成 BGStaticCam / BGMovingCam 两层再交给主相机合成，
+        // 只看主相机截图无法判断当前 custBG 用的是哪张图、什么颜色、是否 Tiled/Loop。
+        Camera[] allbg = Camera.allCameras;
+        for (int i = 0; i < allbg.Length; i++)
+        {
+            Camera bc = allbg[i];
+            if (bc == null) continue;
+            Vector3 bp = bc.transform.position;
+            Vector3 br = bc.transform.eulerAngles;
+            sb.Append("BGCAM ").Append(bc.name).Append(" en=").Append(bc.enabled)
+              .Append(" depth=").Append(F(bc.depth))
+              .Append(" pos=").Append(F(bp.x)).Append(',').Append(F(bp.y)).Append(',').Append(F(bp.z))
+              .Append(" rot=").Append(F(br.x)).Append(',').Append(F(br.y)).Append(',').Append(F(br.z))
+              .Append(" size=").Append(F(bc.orthographicSize))
+              .Append(" clear=").Append(bc.clearFlags)
+              .Append(" bg=").Append(F(bc.backgroundColor.r)).Append(',').Append(F(bc.backgroundColor.g))
+              .Append(',').Append(F(bc.backgroundColor.b)).Append(',').Append(F(bc.backgroundColor.a))
+              .Append(" mask=").Append(bc.cullingMask)
+              .Append(" rt=").Append(bc.targetTexture == null ? "-" : bc.targetTexture.width + "x" + bc.targetTexture.height)
+              .Append('\n');
+        }
+        UnityEngine.Object[] custs = Resources.FindObjectsOfTypeAll(typeof(scrCustomBackgroundSprite));
+        for (int i = 0; i < custs.Length; i++)
+        {
+            scrCustomBackgroundSprite cb = custs[i] as scrCustomBackgroundSprite;
+            if (cb == null || cb.displayedSprite == null) continue;
+            SpriteRenderer sr = cb.displayedSprite;
+            Sprite sp = sr.sprite;
+            Texture tx = sp != null ? sp.texture : null;
+            Color col = sr.color;
+            Vector3 cp = cb.transform.position;
+            Vector3 cr = cb.transform.eulerAngles;
+            Vector3 cs = cb.transform.localScale;
+            sb.Append("CUSTBG go=").Append(cb.gameObject.name)
+              .Append(" active=").Append(cb.gameObject.activeInHierarchy)
+              .Append(" layer=").Append(cb.gameObject.layer)
+              .Append(" tex=").Append(tx != null ? tx.name : "-")
+              .Append(" texSize=").Append(tx != null ? tx.width + "x" + tx.height : "-")
+              .Append(" sprite=").Append(sp != null ? sp.name : "-")
+              .Append(" color=").Append(F(col.r)).Append(',').Append(F(col.g)).Append(',').Append(F(col.b)).Append(',').Append(F(col.a))
+              .Append(" size=").Append(F(sr.size.x)).Append('x').Append(F(sr.size.y))
+              .Append(" drawMode=").Append(sr.drawMode)
+              .Append(" order=").Append(sr.sortingOrder)
+              .Append(" sh=").Append(sr.sharedMaterial != null && sr.sharedMaterial.shader != null ? sr.sharedMaterial.shader.name : "-")
+              .Append(" fit=").Append(cb.fitScreen).Append(" tiled=").Append(cb.tiled)
+              .Append(" loop=").Append(cb.looping).Append(" lockRot=").Append(cb.lockRot)
+              .Append(" imgSize=").Append(F(cb.imgSize.x)).Append('x').Append(F(cb.imgSize.y))
+              .Append(" pos=").Append(F(cp.x)).Append(',').Append(F(cp.y)).Append(',').Append(F(cp.z))
+              .Append(" rot=").Append(F(cr.x)).Append(',').Append(F(cr.y)).Append(',').Append(F(cr.z))
+              .Append(" scale=").Append(F(cs.x)).Append(',').Append(F(cs.y))
+              .Append(" par=").Append(F(cb.parallax != null ? cb.parallax.multiplier_x : 0f))
+              .Append(',').Append(F(cb.parallax != null ? cb.parallax.multiplier_y : 0f))
+              .Append('\n');
         }
         File.WriteAllText(path, sb.ToString());
     }
@@ -3006,6 +3381,7 @@ public class FrameDriver : MonoBehaviour
     void Update()
     {
         if (finished) return;
+        Probe.ApplySetProps();
         scrConductor c = scrConductor.instance;
         if (c == null || c.song == null) return;
 
@@ -3239,6 +3615,11 @@ public class FrameDriver : MonoBehaviour
         }
         catch (Exception e) { Log("SERVE seek fail " + e.Message); return false; }
     }
+
+    // 6.363：setprop 实验面（黑盒定位 CB 槽语义用）
+    System.Collections.Generic.List<Material> propMats = new System.Collections.Generic.List<Material>();
+    double nextPropScan = 0.0;
+    bool propLogged = false;
 
     void PollServe()
     {

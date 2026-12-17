@@ -58,7 +58,16 @@ public:
     void set_hold_offset(double hx, double hy) { hold_off_x_ = hx; hold_off_y_ = hy; }
     void update(const Chart& chart, int64_t t_ns, double dt_sec, double player_x, double player_y, double cur_bpm, int cur_tile = -1);
 
-    CameraState state() const { return current_; }
+    CameraState state() const {
+        CameraState s = current_;
+        // SRC: scrCamera.cs:405-421 orthographicSize = pulseSize * userSizeMultiplier * zoomSize。
+        // 我方 current_.zoom 对应 zoomSize*100，pulse 是独立乘子（不写回 current_.zoom，避免累积）。
+        s.zoom *= pulse_mul_;
+        return s;
+    }
+    // CameraMotionBlur 的 prevViewProjMat 取的是**上一渲染帧**的相机。
+    // 离线逐帧推时间时 update() 的上一帧状态就是 Unity 的上一帧。
+    const CameraState& prev_state() const { return prev_state_; }
     void adjust_user_zoom(double factor);
     void reset_user_zoom() { user_zoom_ = 1.0; fit_all_ = false; }
     double user_zoom() const { return user_zoom_; }
@@ -89,6 +98,7 @@ private:
     };
 
     CameraState current_{};
+    CameraState prev_state_{};
     CamRelativeTo base_rel_ = CamRelativeTo::Player;
     double base_anchor_x_ = 0.0;
     double base_anchor_y_ = 0.0;
@@ -110,6 +120,13 @@ private:
     double user_zoom_ = 1.0;
     bool locked_follow_ = false;
     bool free_cam_ = false;
+    // scrCamera.Pulse()：落砖时 ortho size 5.0→5.0-pulsemagnitude→5.0（1 s）。只影响取景，
+    // 不改 zoom 事件值；state() 输出时乘 pulse_mul_。
+    double pulse_mul_ = 1.0;
+    double pulse_timer_ = 0.0;
+    double pulse_dur_ = 1.0;
+    double pulse_mag_ = 0.1;
+    bool pulse_on_ = false;
     // 整谱俯视：只要开着，update() 就不接受谱面运镜，每帧按 bbox + 宽高比重新取景
     bool fit_all_ = false;
     bool fit_logged_ = false;

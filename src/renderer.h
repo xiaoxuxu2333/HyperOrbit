@@ -98,8 +98,10 @@ public:
     // 的实时开关。关掉后每块砖直接按"动画跑完的终态"绘制，只影响运行时，不改谱面数据。
     bool track_anim() const { return track_anim_on_; }
     bool toggle_track_anim() { track_anim_on_ = !track_anim_on_; return track_anim_on_; }
-    void render(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud);
-    bool render_and_capture(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, const HudStats& hud, std::vector<uint8_t>& out_rgba);
+    void render(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud,
+                const CameraState* prev_cam = nullptr);
+    bool render_and_capture(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, const HudStats& hud,
+                            std::vector<uint8_t>& out_rgba, const CameraState* prev_cam = nullptr);
 
     const char* adapter_name() const { return adapter_name_; }
     int width() const { return width_; }
@@ -200,6 +202,23 @@ private:
     static constexpr UINT GRAB_SRV_SLOT = POST_SRV_SLOT + 1;
     // SpriteMask 裁剪靶（R8_UNORM，SpriteBlendPS 的 t2）
     static constexpr UINT MASK_SRV_SLOT = GRAB_SRV_SLOT + 1;
+    // 6.362：CameraFilterPackLegacy_Blizzard 的雪花贴图（原版 Resources.Load("CameraFilterPack_Blizzard1")，
+    //   1024×1024 DXT5 → assets\textures\cfp_blizzard1.png）。跑在 post 的 t6，用独立的单槽
+    //   描述符表（root 参数 7），不并进 post 的 t0..t5 连续表 —— 否则 grab/mask 槽位要整体后移。
+    static constexpr UINT SNOW_SRV_SLOT = MASK_SRV_SLOT + 1;
+    // 6.364：CameraFilterPackLegacy_Atmosphere_Rain 的雨贴图（原版 SetTexture("Texture2",
+    //   Resources.Load("CameraFilterPack_Atmosphere_Rain_FX"))，1024×1024 → assets\textures\cfp_rain.png）。
+    //   跑在 post 的 t7，与 SNOW 一样用独立单槽 range（root 参数 7），不动已有槽位。
+    static constexpr UINT RAIN_SRV_SLOT = SNOW_SRV_SLOT + 1;
+    // 6.370：CameraFilterPackLegacy_Noise_TV（Static）的雪花贴图（256×256 白噪，post 的 t8）。
+    //   与 NOISE_SRV_SLOT 分开 —— 后者是 Noise_TV_3 的 Noise3（低频斑），两支的贴图统计不同。
+    //   顺带修正：SRV 堆此前只开到 MASK+1，SNOW/RAIN 实际写在堆外（core.inl 的 NumDescriptors 一并改）。
+    static constexpr UINT STATIC_NOISE_SRV_SLOT = RAIN_SRV_SLOT + 1;
+    // 6.372：CameraFilterPackLegacy_Real_VHS 的两张胶片贴图（原版 Resources.Load("CameraFilterPack_VHS1"/"VHS2")，
+    //   各 2048×2048 → assets\textures\CameraFilterPack_VHS1.png / VHS2.png）。
+    //   live DXBC（temp\rdc\vhs_live.asm）里是 t1 / t2，这里跟 t9 / t10 对应；与既有 range 一样单槽。
+    static constexpr UINT VHS1_SRV_SLOT = STATIC_NOISE_SRV_SLOT + 1;
+    static constexpr UINT VHS2_SRV_SLOT = VHS1_SRV_SLOT + 1;
     // 判定弹字独立实例缓冲（不跟砖块抢）：起步 262144 个实例，弹字更多时按需扩容
     static constexpr size_t POPUP_MAX = 262144;
     static constexpr size_t POPUP_MAX_HARD = 4194304;   // 最后一道显存保险（4M 实例 = 128MB/帧）
@@ -283,12 +302,17 @@ private:
     ID3D12Resource* mask_rt_ = nullptr;
     bool post_in_srv_ = false;
     bool feedback_valid_ = false;
+    // CameraMotionBlur 的上一帧相机（由 render() 传入，build_pc 读取）
+    const CameraState* prev_cam_ = nullptr;
+    // CameraMotionBlur velocity 必须用**实际渲染视图**（含 ShakeScreen/MoveCamera 的 cam_dx/dy），
+    // 不能只用谱面相机状态；上一帧值在 render 末尾落盘。
+    double mb_prev_x_ = 0.0, mb_prev_y_ = 0.0, mb_prev_rot_ = 0.0, mb_prev_size_ = 0.0;
+    bool mb_prev_valid_ = false;
 
     ID3D12CommandAllocator* allocators_[FRAME_COUNT]{};
     ID3D12GraphicsCommandList* cmd_ = nullptr;
 
-    ID3D12RootSignature* root_sig_ = nullptr;
-    ID3D12PipelineState* pso_ = nullptr;
+    ID3D12RootSignature* root_sig_ = nullptr;    ID3D12PipelineState* pso_ = nullptr;
     ID3D12RootSignature* post_root_sig_ = nullptr;
     ID3D12PipelineState* post_pso_ = nullptr;
     ID3D12Resource* post_cb_upload_ = nullptr;
@@ -413,6 +437,11 @@ private:
     };
     GpuTexture builtin_sprites_[BS_COUNT]{};
     GpuTexture noise_tex_;   // Noise_TV_3 的噪点贴图（NOISE_SRV_SLOT）
+    GpuTexture snow_tex_;    // 6.362：Blizzard 的雪花贴图（SNOW_SRV_SLOT，post 的 t6）
+    GpuTexture rain_tex_;    // 6.364：Rain 的雨贴图（RAIN_SRV_SLOT，post 的 t7）
+    GpuTexture static_noise_tex_;   // 6.370：Static(Noise_TV) 的雪花贴图（STATIC_NOISE_SRV_SLOT，post 的 t8）
+    GpuTexture vhs1_tex_;    // 6.372：Real_VHS 的胶片格贴图 1（VHS1_SRV_SLOT，post 的 t9）
+    GpuTexture vhs2_tex_;    // 6.372：Real_VHS 的胶片格贴图 2（VHS2_SRV_SLOT，post 的 t10）
     bool builtin_sprites_loaded_ = false;
     std::vector<BuiltinSpriteDraw> world_sprites_;    std::vector<BuiltinSpriteDraw> overlay_sprites_;   // 行星本体：画在拖尾之上
     // 远景 LOD（块级合并）：每个块/中块/超块的砖均色与砖数，按谱面缓存一次（见 ensure_block_avgs）

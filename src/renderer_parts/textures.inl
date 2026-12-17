@@ -528,4 +528,83 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
             }
         }
     }
+
+    // 6.362：CameraFilterPackLegacy_Blizzard 的雪花贴图。原版 Resources.Load("CameraFilterPack_Blizzard1")，
+    //   1024×1024 DXT5，已从 resources.assets 导出（temp\evidence\tex\CameraFilterPack_Blizzard1_1024x1024.png）。
+    //   IL 已确认绑定名是 `_MainTex2`（见台账 6.361）。
+    {
+        std::wstring cands3[3] = {
+            exe_dir + L"\\..\\assets\\textures\\cfp_blizzard1.png",
+            exe_dir + L"\\assets\\textures\\cfp_blizzard1.png",
+            L"D:\\HyperOrbit\\assets\\textures\\cfp_blizzard1.png"
+        };
+        for (const auto& c : cands3) {
+            if (load_png_to_gpu(c, SNOW_SRV_SLOT, frame_idx, snow_tex_)) {
+                std::printf("[Assets] Blizzard texture loaded (%ux%u)\n", snow_tex_.orig_w, snow_tex_.orig_h);
+                break;
+            }
+        }
+    }
+
+    // 6.364：Rain 的雨贴图。原版 SetTexture("Texture2", Resources.Load("CameraFilterPack_Atmosphere_Rain_FX"))，
+    //   1024×1024（temp\evidence\tex\CameraFilterPack_Atmosphere_Rain_FX_1024x1024.png）。
+    //   asm 只取它的 .x（红通道，雨丝亮度）与 (0,0) 附近的 .y（闪光常数项）。
+    {
+        std::wstring cands4[3] = {
+            exe_dir + L"\\..\\assets\\textures\\cfp_rain.png",
+            exe_dir + L"\\assets\\textures\\cfp_rain.png",
+            L"D:\\HyperOrbit\\assets\\textures\\cfp_rain.png"
+        };
+        for (const auto& c : cands4) {
+            if (load_png_to_gpu(c, RAIN_SRV_SLOT, frame_idx, rain_tex_)) {
+                std::printf("[Assets] Rain texture loaded (%ux%u)\n", rain_tex_.orig_w, rain_tex_.orig_h);
+                break;
+            }
+        }
+    }
+
+    // 6.370：Static(Noise_TV) 的雪花贴图。原版材质的两个 sampler 之间没有声明的贴图属性，
+    //   资源侧查不到它的名字；实测原版 I=100 帧（整屏 = 纯雪花）的统计与
+    //   assets\textures\CameraFilterPack_TV_Noise.png 完全一致：
+    //     均值 127.7 / std 60（我方贴图 127.69 / 60.15）、相邻像素差 66（放大到 7.5 px/texel 后 7.07）、
+    //     频谱上限 ≈128 cyc/1920（= 1920/2/7.5，与「256 贴图按 UV 拉伸满屏」自洽）。
+    //   Noise3（Noise_TV_3 用的那张，mean 143.9 / std 67.6 / 相邻差 37）统计不同，不能混用。
+    {
+        std::wstring cands5[3] = {
+            exe_dir + L"\\..\\assets\\textures\\CameraFilterPack_TV_Noise.png",
+            exe_dir + L"\\assets\\textures\\CameraFilterPack_TV_Noise.png",
+            L"D:\\HyperOrbit\\assets\\textures\\CameraFilterPack_TV_Noise.png"
+        };
+        for (const auto& c : cands5) {
+            if (load_png_to_gpu(c, STATIC_NOISE_SRV_SLOT, frame_idx, static_noise_tex_)) {
+                std::printf("[Assets] Static noise texture loaded (%ux%u)\n",
+                            static_noise_tex_.orig_w, static_noise_tex_.orig_h);
+                break;
+            }
+        }
+    }
+
+    // 6.372：Real_VHS 的两张胶片贴图。原版 Resources.Load("CameraFilterPack_VHS1"/"CameraFilterPack_VHS2")，
+    //   各 2048×2048（temp\evidence\tex\ 与 assets\textures\ 同 hash）。shader 里按 uv/8 采样 ⇒
+    //   屏上一个 texel = 8 屏像素，呈现为 8×8 格阵；两张都是 8 格一组的胶片划痕块。
+    {
+        struct { const wchar_t* name; UINT slot; GpuTexture* tex; } vhs_tx[2] = {
+            { L"CameraFilterPack_VHS1.png", VHS1_SRV_SLOT, &vhs1_tex_ },
+            { L"CameraFilterPack_VHS2.png", VHS2_SRV_SLOT, &vhs2_tex_ },
+        };
+        for (auto& v : vhs_tx) {
+            std::wstring cands[3] = {
+                exe_dir + L"\\..\\assets\\textures\\" + v.name,
+                exe_dir + L"\\assets\\textures\\" + v.name,
+                std::wstring(L"D:\\HyperOrbit\\assets\\textures\\") + v.name
+            };
+            for (const auto& c : cands) {
+                if (load_png_to_gpu(c, v.slot, frame_idx, *v.tex)) {
+                    std::printf("[Assets] VHS texture loaded %ls (%ux%u)\n",
+                                v.name, v.tex->orig_w, v.tex->orig_h);
+                    break;
+                }
+            }
+        }
+    }
 }

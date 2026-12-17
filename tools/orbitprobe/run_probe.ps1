@@ -9,6 +9,8 @@ param(
   [Parameter(Mandatory = $true)][string]$OutDir,
   [double]$Start = 170.5,
   [string]$Shots = '172.00',
+  # 6.3xx：允许指定别的谱（滤镜测试谱等）。默认仍是 SUPERMIX，旧调用一字不改。
+  [string]$Chart = '',
   [string[]]$Extra = @(),
   [int]$Nobloom = 1,
   [int]$DumpAll = 0,
@@ -28,7 +30,7 @@ $root   = 'D:\HyperOrbit'
 $temp   = Join-Path $root 'temp'
 $cfg    = Join-Path $root 'tools\orbitprobe\cfg.txt'
 $log    = Join-Path $root 'tools\orbitprobe\orbitprobe.log'
-$chart  = Join-Path $root 'charts\메인\(SUPERMIX) Camellia - Hello (BPM) SUPERMIX.adofai'
+$chart  = if ($Chart -ne '') { if ([System.IO.Path]::IsPathRooted($Chart)) { $Chart } else { Join-Path $root $Chart } } else { Join-Path $root 'charts\메인\(SUPERMIX) Camellia - Hello (BPM) SUPERMIX.adofai' }
 $chartBytes = 2166951
 $game   = 'D:\Program Files (x86)\Steam\steamapps\common\A Dance of Fire and Ice'
 $out    = if ([System.IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $temp $OutDir }
@@ -36,7 +38,7 @@ $out    = if ([System.IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-P
 # ---------- 1. 谱面预检 ----------
 if (-not (Test-Path -LiteralPath $chart)) { throw "谱面不存在：$chart" }
 $clen = (Get-Item -LiteralPath $chart).Length
-if ($clen -ne $chartBytes) { Write-Host "[warn] 谱面长度 $clen != 期望 $chartBytes（谱子被改过？）" -ForegroundColor Yellow }
+if ($Chart -eq '' -and $clen -ne $chartBytes) { Write-Host "[warn] 谱面长度 $clen != 期望 $chartBytes（谱子被改过？）" -ForegroundColor Yellow }
 
 # ---------- 2. 写 cfg（UTF-8 无 BOM）----------
 $lines = @(

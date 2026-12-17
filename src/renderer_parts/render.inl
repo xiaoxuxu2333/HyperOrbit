@@ -301,6 +301,15 @@ c.cur_root = nullptr;
     auto set_root = [&](ID3D12RootSignature* r) { if (r != cur_root) { cmd_->SetGraphicsRootSignature(r); cur_root = r; } };
     t_reset = prof ? prof_now_ms() : 0.0;
 
+    // 6.333：背景图必须在主 cmd 已经 Reset（处于 recording）之后、任何 draw 之前上传。
+    // upload_rgba_texture 把 CopyTextureRegion + COPY_DEST→PIXEL_SHADER_RESOURCE 屏障都录进同一个
+    // cmd_；如果放在 Reset 之前，那些 Copy 被随后的 Reset 直接丢掉，gt.res 变一张未初始化黑纹理，
+    // 后面 if(gt.res) 早退，背景图整条零像素（BGNODRAW 前后 maxdiff=0 的根因）。
+    if (vfx_.bg_img_id >= 0 && static_cast<size_t>(vfx_.bg_img_id) < deco_textures_.size()) {
+        int bg_budget = 1;
+        ensure_deco_texture(chart, vfx_.bg_img_id, frame_idx, bg_budget);
+    }
+
 c.barrier = D3D12_RESOURCE_BARRIER{};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     barrier.Transition.pResource = backbuffers_[frame_idx];
@@ -606,7 +615,8 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
     }
     if (EngineConfig::get().raw("HYPERORBIT_NOHOM")) vfx_.hall_of_mirrors = false;
     if (EngineConfig::get().raw("HYPERORBIT_NOBLOOM")) vfx_.bloom_intensity = 0.0f;
-    if (EngineConfig::get().raw("HYPERORBIT_NOFISH")) vfx_.filter_val[static_cast<size_t>(FilterType::Fisheye)] = 0.0f;
+    // 6.276：关闭 Fisheye 要回到中性 0.5（不是 0；0 是 t=-0.5 的枕形畸变，见 vfx.cpp init 注释）
+    if (EngineConfig::get().raw("HYPERORBIT_NOFISH")) vfx_.filter_val[static_cast<size_t>(FilterType::Fisheye)] = 0.5f;
     if (EngineConfig::get().raw("HYPERORBIT_NOTILE")) {   // 只关 ScreenTile，其它滤镜保留（定位用）
         vfx_.screen_tile_x = 1.0f;
         vfx_.screen_tile_y = 1.0f;
@@ -649,11 +659,20 @@ c.t_vfx = prof ? prof_now_ms() : 0.0;
                      std::fabs(vfx_.radial_blur) > 0.0001f ||
                      std::fabs(vfx_.radial16_blur) > 0.0001f ||
                      vfx_.gtherma_on || vfx_.gneon_on ||
+                     vfx_.comp_on || vfx_.sharpen_on ||
+                     vfx_.neon_on ||
+                     vfx_.led_on ||
                      vfx_.screen_tile_x != 1.0f || vfx_.screen_tile_y != 1.0f ||
                      vfx_.scroll_x != 0.0f || vfx_.scroll_y != 0.0f;
     if (!need_post) {
         for (size_t fi = 0; fi < static_cast<size_t>(FilterType::Count); ++fi) {
-            if (vfx_.filter_val[fi] != 0.0f) { need_post = true; break; }
+            // 6.276：Fisheye 的恒等值是 0.5（见 vfx.cpp init 注释），不能用 !=0 判"有滤镜"，
+            //   否则无滤镜帧也会走 post 通道，像素结果可能因合成路径不同而与基线不再逐字节相同。
+            // 6.351：Waves 的关闭值是 -1（W=0 仍会形变，见 init 注释）。
+            float neutral = 0.0f;
+            if (fi == static_cast<size_t>(FilterType::Fisheye)) neutral = 0.5f;
+            else if (fi == static_cast<size_t>(FilterType::Waves)) neutral = -1.0f;
+            if (vfx_.filter_val[fi] != neutral) { need_post = true; break; }
         }
     }
     (void)need_post;
@@ -726,6 +745,11 @@ c.scissor = D3D12_RECT{0, 0, width_, height_};
     if (!vfx_.hall_of_mirrors) {
         feedback_valid_ = false;
     }
+
+    // 6.333：背景图已在录制前预载（见本函数开头），这里不再重复 ensure。
+
+    // 6.315：CustomBackground 图像层移到 record_world 的精灵管线绑定之后（见下方 default_bg 处），
+    // 这里不再绘制 —— 此处根参数 2（实例 SRV）尚未绑定，直接 DrawInstanced 会踩设备。
 
     // 全谱概览层：整谱烘焙贴图按世界坐标铺满，盖住全谱（画在背景闪白之前）
     if (overview_on) {
@@ -4662,6 +4686,62 @@ void D3D12Renderer::record_world(FrameCtx& c, const Chart& chart, const CameraSt
 c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     cmd_->SetDescriptorHeaps(1, heaps);
 
+    // 6.315：CustomBackground 图像层（画在默认背景之前，占据背景相机那一层）。
+    //   真值 scrCustomBackgroundSprite.cs:58-85：FitToScreen 时 `displayedSprite.size =
+    //   (2*ortho*aspect, 2*ortho)` —— 拉伸铺满相机视口、不保比例；imageColor 乘 sprite.color；
+    //   lockRot 时随相机转，否则恒 identity。BURN 的 10 条全是 FitToScreen/scaling100/lockRot true。
+    //   Unscaled / Tiled 各自需要 originalSize/PPU 口径，真值未取全前不落猜测实现。
+    if (vfx_.bg_img_id >= 0 && !hom_accum &&
+        !EngineConfig::get().raw("HYPERORBIT_NOBGIMG") &&
+        static_cast<size_t>(vfx_.bg_img_id) < deco_textures_.size()) {
+        const GpuTexture& bgt = deco_textures_[static_cast<size_t>(vfx_.bg_img_id)];
+        if (EngineConfig::get().raw("HYPERORBIT_BGDBG")) {
+            std::fprintf(stderr, "[BgImg] id=%d mode=%d lock=%d scale=%.2f res=%p slot=%u orig=%ux%u half=%.3f,%.3f\n",
+                         static_cast<int>(vfx_.bg_img_id), static_cast<int>(vfx_.bg_img_mode),
+                         static_cast<int>(vfx_.bg_img_lock_rot), static_cast<double>(vfx_.bg_img_scaling),
+                         static_cast<void*>(bgt.res), bgt.srv_slot, bgt.orig_w, bgt.orig_h,
+                         c.units_half_w, c.units_half_h);
+        }
+        if (bgt.res && vfx_.bg_img_mode == 0 && !EngineConfig::get().raw("HYPERORBIT_BGNODRAW")) {
+            const float fw = static_cast<float>(c.units_half_w);
+            const float fh = static_cast<float>(c.units_half_h);
+            if (fw > 1e-6f && fh > 1e-6f) {
+                SpriteConstants sc{};
+                sc.cam_x = 0.0f;
+                sc.cam_y = 0.0f;
+                // lockRot=true 时 sprite 是相机的子物体：世界空间里随相机转，但**屏幕空间里恒正立**。
+                // 我们是把相机旋转烘进 sp 变换的，所以这里必须取 identity，否则转相机时四角出黑边。
+                sc.cam_cos = 1.0f;
+                sc.cam_sin = 0.0f;
+                sc.scale_x = 1.0f / fw;
+                sc.scale_y = 1.0f / fh;
+                sc.sp_x = 0.0f;
+                sc.sp_y = 0.0f;
+                sc.half_w = fw * vfx_.bg_img_scaling;
+                sc.half_h = fh * vfx_.bg_img_scaling;
+                sc.sp_cos = 1.0f;
+                sc.sp_sin = 0.0f;
+                sc.tile_x = 1.0f;
+                sc.tile_y = 1.0f;
+                sc.rel_to = 0.0f;
+                sc.premul = 0.0f;
+                sc.r = vfx_.bg_img_color[0];
+                sc.g = vfx_.bg_img_color[1];
+                sc.b = vfx_.bg_img_color[2];
+                sc.a = vfx_.bg_img_color[3];
+
+                set_pso(sprite_pso_alpha_);
+                set_root(sprite_root_sig_);
+                cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteConstants) / 4, &sc, 0);
+                D3D12_GPU_DESCRIPTOR_HANDLE gh = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+                gh.ptr += static_cast<SIZE_T>(bgt.srv_slot) * srv_inc_;
+                cmd_->SetGraphicsRootDescriptorTable(1, gh);
+                set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                cmd_->DrawInstanced(4, 1, 0, 0);
+            }
+        }
+    }
+
     // 原版默认背景（TutorialBackground1, level4 GO 250）：
     //   1) BGStaticCam (depth=-1.63, orthoSize=5.0 固定不随 zoom 缩放, layer=11): opt_background_tile
     //   2) BGMovingCam (depth=-1.11, scrMatchCameraSize 随 zoom 缩放, layer=10): opt_tutorial_grayscale_a..i
@@ -6040,13 +6120,82 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.posterize    = vfx_.filter_val[static_cast<size_t>(FilterType::Posterize)];
     pc.aberration   = vfx_.filter_val[static_cast<size_t>(FilterType::Aberration)];
     pc.blur         = vfx_.filter_val[static_cast<size_t>(FilterType::Blur)];
-    pc.vhs          = vfx_.filter_val[static_cast<size_t>(FilterType::VHS)];
-    pc.glitch       = vfx_.filter_val[static_cast<size_t>(FilterType::Glitch)];
+    // 6.354：Legacy Blur 家族三支各走各的公式（不再共用一个 8+8 点近似）
+    //   Blur_Blurry      : Amount = 2*fIntensity（ffxSetFilterPlus.cs case Filter.Blur）⇒ 采样步长 px
+    //   Blur_GaussianBlur: Size   = fIntensity（组件字段实测 0.000/0.500/1.000）⇒ 像素步长
+    //   Blur_Focus       : _Size 按 0.2 量化（实测 taps=ceil(5*fI)），位移上限 = 0.1*(taps-1)
+    pc.blur_amt     = 2.0f * pc.blur;
+    pc.blur_gauss   = vfx_.filter_val[static_cast<size_t>(FilterType::BlurGaussian)];
+    {
+        float fz = vfx_.filter_val[static_cast<size_t>(FilterType::BlurFocus)];
+        int taps = static_cast<int>(std::ceil(fz * 5.0f - 1e-4f));
+        if (taps < 1) taps = 1;
+        if (taps > 32) taps = 32;
+        pc.focus_n    = static_cast<float>(taps);
+        pc.focus_tmax = 0.1f * static_cast<float>(taps - 1);
+    }
+    // 6.356：Sharpen / Compression（真值 temp\evidence\shaders\{sharpen_sharpen,tv_compressionfx}_1.asm）
+    //   Sharpen 段 _filters.txt 三点：Value 恒 4.000、Value2 = 0.000/0.500/1.000（= fIntensity）
+    pc.sharpen_on  = vfx_.sharpen_on ? 1.0f : 0.0f;
+    pc.sharpen_amt = 4.0f;
+    pc.sharpen_off = vfx_.sharpen_off;
+    pc.comp_on     = vfx_.comp_on ? 1.0f : 0.0f;
+    pc.comp_par    = vfx_.filter_val[static_cast<size_t>(FilterType::Compression)];
+    pc.comp_time   = vfx_.comp_time;
+    pc.neon_on     = vfx_.neon_on ? 1.0f : 0.0f;
+    pc.led_on      = vfx_.led_on ? 1.0f : 0.0f;
+    pc.led_size    = vfx_.led_size;
+    pc.led_time    = vfx_.led_time;
+    // 6.362：Blizzard —— 不看 fIntensity（原版三个字段恒 1.0），只有开关与 _TimeX
+    pc.bliz_on     = vfx_.bliz_on ? 1.0f : 0.0f;
+    pc.bliz_time   = vfx_.bliz_time;
+    pc.bliz_scale  = vfx_.bliz_scale;
+    // 6.364：Rain —— 只有 K 随强度；其余 7 个字段是原版 .ctor 默认值（台账 6.364.4/6.364.5）
+    pc.rain_on        = vfx_.rain_on ? 1.0f : 0.0f;
+    pc.rain_intensity = vfx_.rain_intensity;
+    pc.rain_a         = vfx_.rain_a;
+    // 6.370：Static(Noise_TV)：out = lerp(src, noise(uv + _TimeX*(10,0.5)), _Value=fI)
+    pc.static_on      = vfx_.static_on ? 1.0f : 0.0f;
+    pc.static_fade    = vfx_.filter_val[static_cast<size_t>(FilterType::Static)];
+    pc.static_time    = vfx_.static_time;
+    // 6.372：Real_VHS（live DXBC temp\rdc\vhs_live.asm）。CB 里 cb0[2].x = amt = 0.212 × (intensity/100)
+    //   只在最后一项 (1-uv.y)·amt·tex(VHS2) 上起作用；位移 / 52 格错位 / YIQ 色差都不看 amt
+    //   ⇒ 「强度 0 不是关」是 shader 内生的，不需要额外开关。
+    pc.vhs          = 0.212f * vfx_.filter_val[static_cast<size_t>(FilterType::VHS)];
+    pc.vh_on        = vfx_.vhs_on ? 1.0f : 0.0f;
+    // 6.378：Colors_RgbClamp —— 8 个上下限（vfx 侧已 /100）+ 开关
+    pc.rgbc_on = vfx_.rgbc_on ? 1.0f : 0.0f;
+    pc.rgbc_r0 = vfx_.rgbc_r0; pc.rgbc_r1 = vfx_.rgbc_r1;
+    pc.rgbc_g0 = vfx_.rgbc_g0; pc.rgbc_g1 = vfx_.rgbc_g1;
+    pc.rgbc_b0 = vfx_.rgbc_b0; pc.rgbc_b1 = vfx_.rgbc_b1;
+    pc.rgbc_s0 = vfx_.rgbc_s0; pc.rgbc_s1 = vfx_.rgbc_s1;
+    // 6.379：EXTRA_Rotation —— er1.asm 读 cb0[2].y/z/w = (-Rotation, PositionX, PositionY)
+    pc.er_on  = vfx_.er_on ? 1.0f : 0.0f;
+    pc.er_deg = vfx_.er_deg;
+    pc.er_px  = vfx_.er_px;
+    pc.er_py  = vfx_.er_py;
+    // 6.380-6.382
+    pc.diss_on = vfx_.diss_on ? 1.0f : 0.0f;
+    pc.diss_val = vfx_.diss_val;
+    pc.fc_on = vfx_.fc_on ? 1.0f : 0.0f;
+    pc.fc_rr = vfx_.fc_rr; pc.fc_rg = vfx_.fc_rg; pc.fc_rb = vfx_.fc_rb;
+    pc.fc_gr = vfx_.fc_gr; pc.fc_gg = vfx_.fc_gg; pc.fc_gb = vfx_.fc_gb;
+    pc.fc_br = vfx_.fc_br; pc.fc_bg = vfx_.fc_bg; pc.fc_bb = vfx_.fc_bb;
+    pc.fc_cr = vfx_.fc_cr; pc.fc_cg = vfx_.fc_cg; pc.fc_cb = vfx_.fc_cb;
+    pc.eg_on = vfx_.eg_on ? 1.0f : 0.0f;
+    pc.eg_switch = vfx_.eg_switch;
+    pc.eg_fade = vfx_.eg_fade;
+    // 6.373：FX_Glitch1 —— glitch 位即 FI（0.25 起，0 不是关；见 vfx.cpp 的 Glitch 分支）
+    pc.glitch       = vfx_.glitch_on ? vfx_.filter_val[static_cast<size_t>(FilterType::Glitch)] : 0.0f;
     pc.fisheye      = vfx_.filter_val[static_cast<size_t>(FilterType::Fisheye)];
     pc.waves        = vfx_.filter_val[static_cast<size_t>(FilterType::Waves)];
     pc.pixelate     = vfx_.filter_val[static_cast<size_t>(FilterType::Pixelate)];
     pc.grain        = vfx_.filter_val[static_cast<size_t>(FilterType::Grain)];
-    pc.ws_flags     = vfx_.filter_val[static_cast<size_t>(FilterType::WideScreenH)] + (vfx_.ws_v_on ? 2.0f : 0.0f) + (use_half ? 4.0f : 0.0f);
+    pc.ws_flags     = vfx_.filter_val[static_cast<size_t>(FilterType::WideScreenH)]
+                    + (vfx_.ws_v_on ? 2.0f : 0.0f) + (use_half ? 4.0f : 0.0f)
+                    + (vfx_.sc_on ? 256.0f : 0.0f)   // 6.375：bit8 = AAA_SuperComputer 开关
+                    + (vfx_.edge_edge_on ? 512.0f : 0.0f)   // 6.376：bit9 = Edge_Edge_filter 开关
+                    + (vfx_.cs_on ? (1024.0f + static_cast<float>(vfx_.cs_mode) * 1048576.0f) : 0.0f);   // 6.376：bit10 = Color_Switching 开关，bits20..23 = 模式
     {
         uint32_t mf = vfx_.mars_on ? static_cast<uint32_t>(std::clamp(vfx_.mars_fade, 0.0f, 10.0f) * 1000.0f + 0.5f) : 0u;
         uint32_t md = static_cast<uint32_t>(std::clamp(vfx_.mars_dist, 0.001f, 10.0f) * 1000.0f + 0.5f);
@@ -6253,7 +6402,45 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.gneon_on = vfx_.gneon_on ? 1.0f : 0.0f;
     pc.gneon_switch = vfx_.gneon_switch;
     pc.gneon_fade = vfx_.gneon_fade;
-    pc.display_dim = kDisplayDim;
+    // 6.374：display_dim 位回收给 FX_EarthQuake 振幅（见 header.inl PostConstants 注释）
+    pc.eq_amt = vfx_.eq_on ? vfx_.eq_amt : 0.0f;
+    // CameraMotionBlur（UnityStandardAssets filterType=Reconstruction）：
+    //   速度 = 上一帧 vs 当前正交相机的屏幕位移，11-tap 模糊由 shader 按 Shader pass4 复刻。
+    //   prev 缺省 = 当前，速度为 0（只影响首帧，不引入假模糊）。
+    float mb_scale = vfx_.filter_val[static_cast<size_t>(FilterType::MotionBlur)];    pc.mb_on = (mb_scale > 0.0001f && !EngineConfig::get().raw("HYPERORBIT_NOBLUR")) ? 1.0f : 0.0f;
+    pc.mb_scale = mb_scale;
+    pc.mb_max = 8.0f;       // CameraMotionBlur.maxVelocity 默认 8.000
+    pc.mb_soft = 0.005f;    // softZDistance 默认 0.005
+    pc.mb_jitter = 0.05f;   // jitter 默认 0.050
+    const CameraState& pmb = prev_cam_ ? *prev_cam_ : cam;
+    const double mb_uhh = c.units_half_h;
+    const double mb_aspect = static_cast<double>(width_) / static_cast<double>(std::max(1, height_));
+    // 6.368：速度 = **上一渲染帧（t−1/60）** 的相机，与 CameraMotionBlur 的 _ToPrevViewProjCombined 同义。
+    //   旧实现取 mb_prev_* 缓存（跨 snap 时刻会被拉到几秒前，速度虚高后被 _MaxVelocity 截断成 8 px），
+    //   现在统一走 render() 传进来的 prev_cam；缺省 = 当前相机 ⇒ 速度 0（首帧不引入假模糊）。
+    const double mb_cx = c.cam_x;
+    const double mb_cy = c.cam_y;
+    const double mb_crot = c.rot_rad * (180.0 / 3.14159265358979323846);
+    const double mb_px = pmb.world_x + vfx_.shake_dx;
+    const double mb_py = pmb.world_y + vfx_.shake_dy;
+    const double mb_prot = pmb.rot_deg;
+    const double mb_psize = ortho_c_base() * (compute_eff_zoom(pmb.zoom, user_zoom) / 100.0);
+    pc.mb_cx = static_cast<float>(mb_cx);
+    pc.mb_cy = static_cast<float>(mb_cy);
+    pc.mb_crot = static_cast<float>(mb_crot);
+    pc.mb_csize = static_cast<float>(mb_uhh);
+    pc.mb_px = static_cast<float>(mb_px);
+    pc.mb_py = static_cast<float>(mb_py);
+    pc.mb_prot = static_cast<float>(mb_prot);
+    pc.mb_psize = static_cast<float>(mb_psize);
+    pc.mb_aspect = static_cast<float>(mb_aspect);
+    if (EngineConfig::get().raw("HYPERORBIT_MBDBG")) {
+        std::fprintf(stderr, "[MB] on=%.1f scale=%.4f blur=%.3f mode=%.0f cam=(%.2f,%.2f,%.2f,%.3f) prev=(%.2f,%.2f,%.2f,%.3f) valid=%d\n",
+                     static_cast<double>(pc.mb_on), static_cast<double>(pc.mb_scale),
+                     static_cast<double>(pc.blur), static_cast<double>(blur_mode),
+                     mb_cx, mb_cy, mb_crot, mb_uhh,
+                     mb_px, mb_py, mb_prot, mb_psize, mb_prev_valid_ ? 1 : 0);
+    }
 
     if (EngineConfig::get().raw("HYPERORBIT_DECOLIST") || (EngineConfig::get().raw("HYPERORBIT_DECODBG") && frame_idx < 2)) {
         std::fprintf(stderr, "[Filt] movie=%.0f radius=%.1f factor=%.1f fast=%.1f step=%.1f gain=%.0f tex=%.5f,%.5f half=%.0f\n",
@@ -6275,7 +6462,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     uint32_t post_cb_slot = 0;
     auto bind_post_cb = [&](const PostConstants& p) {
         if (!post_cb_upload_ || !post_cb_mapped_ || post_cb_slot >= 8) return;
-        const size_t off = (static_cast<size_t>(frame_idx) * 8u + post_cb_slot) * 512u;
+        const size_t off = (static_cast<size_t>(frame_idx) * 8u + post_cb_slot) * POST_CB_BYTES;
         ++post_cb_slot;
         std::memcpy(post_cb_mapped_ + off, &p, sizeof(PostConstants));
         cmd_->SetGraphicsRootConstantBufferView(0, post_cb_upload_->GetGPUVirtualAddress() + off);
@@ -6905,9 +7092,10 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
     }
 }
 
-void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
+void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud, const CameraState* prev_cam) {
     if (!swapchain_ || !cmd_) return;
 
+    prev_cam_ = prev_cam;
     FrameCtx c{};
     build_frame(c, chart, cam, user_zoom, ap, vsync, hud);
     if (c.N > 0) {
@@ -6919,4 +7107,9 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     record_world(c, chart, cam, user_zoom, ap, vsync, hud);
     record_post(c, chart, cam, user_zoom, ap, vsync, hud);
     record_hud_present(c, chart, cam, user_zoom, ap, vsync, hud);
+    mb_prev_x_ = c.cam_x;
+    mb_prev_y_ = c.cam_y;
+    mb_prev_rot_ = c.rot_rad * (180.0 / 3.14159265358979323846);
+    mb_prev_size_ = c.units_half_h;
+    mb_prev_valid_ = true;
 }

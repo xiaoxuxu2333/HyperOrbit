@@ -36,6 +36,7 @@ void CameraController::reset(const Chart& chart) {
     current_.zoom = base_zoom_;
     current_.world_x = (base_rel_ == CamRelativeTo::Player ? follow_x_ : 0.0) + offset_x_;
     current_.world_y = (base_rel_ == CamRelativeTo::Player ? follow_y_ : 0.0) + offset_y_;
+    prev_state_ = current_;
 
     pos_tween_ = {};
     rot_tween_ = {};
@@ -47,6 +48,11 @@ void CameraController::reset(const Chart& chart) {
     follow_timer_ = 0.0;
     follow_tile_ = -1;
     follow_inited_ = false;
+    pulse_mul_ = 1.0;
+    pulse_timer_ = 0.0;
+    pulse_dur_ = 1.0;
+    pulse_mag_ = 0.1;
+    pulse_on_ = false;
     next_ev_idx_ = 0;
     last_t_ns_ = -1;
 }
@@ -121,6 +127,7 @@ void CameraController::free_rotate(double ddeg) {
 }
 
 void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, double player_x, double player_y, double cur_bpm, int cur_tile) {
+    prev_state_ = state();
     if (fit_all_) {   // 整谱俯视：构图完全由 bbox + 窗口宽高比决定，不接受谱面运镜
         apply_fit(chart);
         last_t_ns_ = t_ns;
@@ -185,6 +192,13 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
             follow_timer_ = 0.0;
             follow_tile_ = cur_tile;
             follow_inited_ = true;
+            // SRC: scrCamera.cs:446-464 Pulse()：每次落砖（含第一次）重置 1 s 的 size 回弹。
+            if (chart.settings.cam_pulse_on_floor) {
+                pulse_on_ = true;
+                pulse_timer_ = 0.0;
+                pulse_dur_ = 1.0;
+                pulse_mag_ = chart.settings.cam_pulse_mag;
+            }
         }
         if (dt_sec > 0.0 && dt_sec < 0.25) follow_timer_ += dt_sec;
         const double beat = 60.0 / std::max(1.0, std::abs(cur_bpm));
@@ -258,11 +272,28 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
                 offset_y_ = pos_ty_.to_a;
                 pos_ty_.active = false;
             }
-            auto [ax, ay] = resolve_anchor(rel);
-            rebase_anchor(rel, ax, ay);
+            // SRC: ffxCameraPlus.cs:138-208（关键）：`LastPosition` 的坐标基准是 **camParent.position**。
+            //   - followMode（Player 跟随）时 parent 被归零（`:159-161` 把 parent 减掉行星位置），
+            //     所以 `LastPosition` 的 parent 就是 (0,0)，`finalPos = vector + (0,0)`；
+            //     相机世界位置 = parent + 仍在跟随的 local ⇒ 等价于「Player 跟随 + vector 偏移」，
+            //     **不会**把相机钉死在当时的世界坐标。
+            //   - freeMode（Tile/Global）时 parent 才是「上一次相机世界坐标」，此时才是绝对叠加。
+            //   BURN f125 `LastPosition [0,0]` 在 Player 跟随下位置不变、只转 -90+10；
+            //   旧实现一律按绝对锚点，导致 t55 之后相机被钉在 (52.68,9.14)，t60–65 不跟行星。
+            const bool last_pos_following =
+                (rel == CamRelativeTo::LastPosition) && base_rel_ == CamRelativeTo::Player;
+            double ax = 0.0, ay = 0.0;
+            if (!last_pos_following) {
+                auto a = resolve_anchor(rel);
+                ax = a.first;
+                ay = a.second;
+                rebase_anchor(rel, ax, ay);
+            }
 
             if (ev.has_pos & 1) {
-                double target_x = ev.pos_x;
+                // last_pos_following：parent 是「已有偏移量」，LastPosition 的坐标 = parent + vector
+                //   （`:192-204` vector4 = camParent.position；follow 时 parent 就是偏移，不是世界坐标）
+                double target_x = ev.pos_x + (last_pos_following ? offset_x_ : 0.0);
                 if (end_ns <= ev.t_ns) {
                     offset_x_ = target_x;
                     pos_tween_.active = false;
@@ -279,7 +310,7 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
                 }
             }
             if (ev.has_pos & 2) {
-                double target_y = ev.pos_y;
+                double target_y = ev.pos_y + (last_pos_following ? offset_y_ : 0.0);
                 if (end_ns <= ev.t_ns) {
                     offset_y_ = target_y;
                     pos_ty_.active = false;
@@ -316,8 +347,14 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
                 current_.rot_deg = rot_tween_.to_a;
                 rot_tween_.active = false;
             }
+            // SRC: ffxCameraPlus.cs:190-235 —— `LastPosition` 分支先 `num = vfx.camAngle`，
+            //   再 `DOTween.To(..., targetRot + num, ...)`：rotation 是**相对当前角**加，不是绝对角。
+            //   （LastPositionNoRotation 不取 num，仍按绝对角。）BURN f125 `rot=10 + 当前 -90` 应到 -80，
+            //   而不是绝对 +10 —— 这正是 t60 原版 276.5°、我方 -15.3° 的根因。
+            const double rot_to =
+                (ev.relative_to == CamRelativeTo::LastPosition) ? (current_.rot_deg + ev.rot) : ev.rot;
             if (end_ns <= ev.t_ns) {
-                current_.rot_deg = ev.rot;
+                current_.rot_deg = rot_to;
                 rot_tween_.active = false;
             } else {
                 rot_tween_.active = true;
@@ -325,7 +362,7 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
                 rot_tween_.end_ns = end_ns + kActionLatencyNs;
                 rot_tween_.ease = ease;
                 rot_tween_.from_a = current_.rot_deg;
-                rot_tween_.to_a = ev.rot;
+                rot_tween_.to_a = rot_to;
             }
         }
 
@@ -385,15 +422,26 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
     current_.world_x = ax + offset_x_;
     current_.world_y = ay + offset_y_;
 
+    // SRC: scrCamera.cs:405-421 UpdateSize：num = Lerp(5-mag, 5, pulsetimer/1)；
+    //   orthographicSize = num * userSizeMultiplier * zoomSize。我方在 state() 里乘 pulse_mul_。
+    if (pulse_on_ && dt_sec > 0.0 && dt_sec < 0.25) pulse_timer_ += dt_sec;
+    const double pulse_u = std::clamp(pulse_timer_ / pulse_dur_, 0.0, 1.0);
+    const double pulse_size = (5.0 - pulse_mag_) + pulse_mag_ * pulse_u;
+    // 我方 camera.zoom 是「越大视野越宽」，与原版 ortho size 同向；size 4.9 对应 zoom 98.0。
+    pulse_mul_ = pulse_size / 5.0;
+    if (pulse_u >= 1.0) pulse_on_ = false;
+
     // HYPERORBIT_CAMDBG=1：把「相机 - 行星」拆开打出来，用来判断取景偏移是
     //   follow 平滑滞后，还是 MoveCamera 的 offset 残留/未清零。
     static const bool camdbg = EngineConfig::get().camdbg;
     if (camdbg) {
         std::fprintf(stderr,
                      "[Cam] t=%.3f player=(%.3f,%.3f) follow=(%.3f,%.3f) anchor=(%.3f,%.3f) "
-                     "off=(%.3f,%.3f) cam=(%.3f,%.3f) zoom=%.1f rel=%d locked=%d\n",
+                     "off=(%.3f,%.3f) cam=(%.3f,%.3f) zoom=%.1f rel=%d locked=%d "
+                     "from=(%.3f,%.3f) to=(%.3f,%.3f) timer=%.4f\n",
                      t_ns / 1e9, player_x, player_y, follow_x_, follow_y_, base_anchor_x_, base_anchor_y_,
-                     offset_x_, offset_y_, current_.world_x, current_.world_y, current_.zoom,
-                     static_cast<int>(base_rel_), locked_follow_ ? 1 : 0);
+                     offset_x_, offset_y_, current_.world_x, current_.world_y, current_.zoom * pulse_mul_,
+                     static_cast<int>(base_rel_), locked_follow_ ? 1 : 0,
+                     follow_from_x_, follow_from_y_, follow_to_x_, follow_to_y_, follow_timer_);
     }
 }

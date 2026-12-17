@@ -372,7 +372,7 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
             hud.cur_tile = ap.cur_tile;
             hud.total_tiles = chart.playable();
             hud.show_hud = false;
-            renderer.render(chart, cam.state(), cam.user_zoom(), ap, false, hud);
+            renderer.render(chart, cam.state(), cam.user_zoom(), ap, false, hud, &cam.prev_state());
         }
         AutoPlayState ap = eval_autoplay(chart, target_ns);
         // 调试钩子：出图时切到自由视角并施加平移/旋转，用于验证自由相机
@@ -401,7 +401,7 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
             kv.update(chart, ap.cur_tile, target_ns, 1.0 / 60.0, ap.bpm);
             hud.kv = &kv;
         }
-        if (renderer.render_and_capture(chart, cam.state(), cam.user_zoom(), ap, hud, rgba)) {
+        if (renderer.render_and_capture(chart, cam.state(), cam.user_zoom(), ap, hud, rgba, &cam.prev_state())) {
             std::printf("  snap %zu: t=%.2fs cam=(%.2f,%.2f,zoom=%.1f,rot=%.1f) tile=%zu decos=%zu mdecos=%zu imgs=%zu\n",
                         si, times[si], cam.state().world_x, cam.state().world_y, cam.state().zoom, cam.state().rot_deg, ap.cur_tile,
                         chart.decorations.size(), chart.move_deco_events.size(), chart.image_names.size());
@@ -525,7 +525,7 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
         hudw.cur_tile = apw.cur_tile;
         hudw.total_tiles = chart.playable();
         hudw.show_hud = false;
-        renderer.render(chart, cam.state(), cam.user_zoom(), apw, false, hudw);
+        renderer.render(chart, cam.state(), cam.user_zoom(), apw, false, hudw, &cam.prev_state());
     }
     for (int f = 0; f < total_frames; ++f) {
         int64_t t_ns = start_ns + (static_cast<int64_t>(f) * 1000000000LL) / FPS;
@@ -542,7 +542,7 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
         hud.total_tiles = chart.playable();
         hud.show_hud = render_hud;
         hud.kv = &kv;
-        if (renderer.render_and_capture(chart, cam.state(), cam.user_zoom(), ap, hud, rgba)) {
+        if (renderer.render_and_capture(chart, cam.state(), cam.user_zoom(), ap, hud, rgba, &cam.prev_state())) {
             DWORD written = 0;
             WriteFile(pipe_w, rgba.data(), static_cast<DWORD>(rgba.size()), &written, nullptr);
         }
@@ -922,7 +922,7 @@ int main() {
         hud.seek_epoch = audio.seek_epoch();   // 方向键/R 重播会让它变，渲染端据此不把跳转算判定
         hud.kv = &kv;
 
-        renderer.render(chart, cam.state(), cam.user_zoom(), ap, app.vsync, hud);
+        renderer.render(chart, cam.state(), cam.user_zoom(), ap, app.vsync, hud, &cam.prev_state());
 
         // 验证用：跑满 N 帧后把这一帧截成 PPM（用于"缓存路径 vs 旧路径"逐字节对比，
         // --snap 只出一帧，永远命中不了常驻砖缓存，验不到缓存绘制路径）
@@ -935,7 +935,7 @@ int main() {
                 std::vector<uint8_t> rgba;
                 HudStats hud2 = hud;          // HUD 里有 FPS/帧时，两次跑的字节必然不同
                 hud2.show_hud = hud.show_hud && (EngineConfig::get().raw("HYPERORBIT_SNAPHUD") != nullptr);
-                const bool okc = renderer.render_and_capture(chart, cam.state(), cam.user_zoom(), ap, hud2, rgba);
+                const bool okc = renderer.render_and_capture(chart, cam.state(), cam.user_zoom(), ap, hud2, rgba, &cam.prev_state());
                 const char* d = EngineConfig::get().raw("HYPERORBIT_SNAPDIR");
                 if (okc && d) {
                     char p[512];

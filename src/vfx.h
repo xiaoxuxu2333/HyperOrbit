@@ -71,6 +71,12 @@ struct ParticleItem {
 };
 
 struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    // 6.315：当前 CustomBackground 图像（chart.image_names 下标，-1 = 无）
+    int32_t bg_img_id = -1;
+    float bg_img_color[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    uint8_t bg_img_lock_rot = 1;
+    uint8_t bg_img_mode = 0;     // 0=FitToScreen 1=Unscaled 2=Tiled
+    float bg_img_scaling = 1.0f;
     float bg_flash[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float fg_flash[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     double shake_dx = 0.0;
@@ -123,6 +129,101 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     //   竖版落码：bar_uv = max(0, 0.5964 - 0.009*Size)，两点实测拟合
     //   （Size 50 → 281 px、Size 55.5 → 186 px，均在 1920 宽上量得）。
     bool ws_v_on = false;
+    // 6.356：CameraFilterPackLegacy_Sharpen_Sharpen（sharpen_sharpen_1.asm）
+    //   组件字段 Value 恒 4.000（0/50/100 三点实测），Value2 = fIntensity ⇒ 采样偏移 = Value2/_ScreenResolution.x
+    bool sharpen_on = false;
+    float sharpen_off = 0.0f;   // = _Value2 = fIntensity（0..1）
+    // 6.356：CameraFilterPackLegacy_TV_CompressionFX（tv_compressionfx_1.asm）
+    //   _Parasite = 3*fIntensity（_filters.txt 实测 0/1.500/3.000）
+    //   _TimeX    = 1 + Σ(启用时长)（实测 2.5076 / 5.5042 / 8.4934，段与段之间不清零）
+    bool comp_on = false;
+    float comp_time = 1.0f;
+    // 6.357：CameraFilterPackLegacy_Edge_Neon（edge_neon_1.asm）
+    //   只有开关：_EdgeWeight 恒 7.500（0/50/100 三点实测相同），强度不写入组件
+    bool neon_on = false;
+    // 6.358：CameraFilterPackLegacy_TV_LED（tv_led_1.asm）
+    //   组件字段 {TimeX, Distortion(private), Size}；_Distortion 实测三点恒 1.000 ⇒ 不随强度写。
+    //   _Size = RoundToInt(5·fIntensity)：原版三强度网格周期实测 0(=整屏单格) / 2 px / 5 px。
+    //   _TimeX 与 Compression 同语义：1 + Σ(启用时长)。
+    bool led_on = false;
+    float led_size = 0.0f;
+    float led_time = 1.0f;
+    // 6.362：Blizzard（blizzard_1.asm）：只有开关 + 时间相位；_Size/_Fade 恒 1.0 ⇒ 不看 fIntensity
+    bool bliz_on = false;
+    float bliz_time = 1.0f;      // _TimeX = 1 + Σ(启用时长)，>100 归零
+    float bliz_scale = 1.0f;     // _Size = 1.0000（.ctor 默认值，SetFilter 不写）
+    // 6.364：Rain（atmosphere_rain_1.asm）：只有 Intensity 随强度（K = 0.5·fI），其余字段 .ctor 默认、
+    //   SetFilter 不写 ⇒ Fade=1 DirX=0.12 Speed=0.275 Size=1.5 Dist=0.05 Storm=1。
+    //   _TimeX 已实测不参与可见计算（台账 6.364.2），保留只为与 Compression/LED 同口径。
+    bool rain_on = false;
+    float rain_time = 1.0f;
+    float rain_intensity = 0.0f;   // K = 0.5·fI（原版 _filters.txt I=100 段实测 Intensity=0.500）
+    float rain_fade = 1.0f;
+    float rain_dirx = 0.12f;
+    float rain_size = 1.5f;
+    float rain_dist = 0.05f;
+    float rain_sflash = 1.0f;
+    float rain_a = 1.0f;           // ts = cb0[2].x·cb0[3].x = _TimeX·Speed（6.367 RenderDoc 真值）
+    // 6.370：CameraFilterPackLegacy_Noise_TV（Static）。真值 temp\evidence\shaders\noise_tv_leg_1.asm：
+    //   uv2 = v0 + _TimeX*(10, 0.5)；o = _Value*(tex(uv2) - src) + src
+    //   _Value = fI（_filters.txt Static 段 Fade=1.000 / Value2..4 恒 1.000 且 shader 只用 cb0[2].y）
+    bool static_on = false;
+    float static_time = 1.0f;      // _TimeX = 1 + Σ(启用时长)，>100 归零
+    // 6.372：Real_VHS 启用标志。原版 intensity=0 也有效果（amt 只乘最后一项 VHS2 叠加），
+    //   所以 filter_val 为 0 不能当"关"，需要独立开关位。
+    bool vhs_on = false;
+    // 6.373：FX_Glitch1 启用标志。真值 glitch1_p1_d.asm 里 cb0[2].y(FI) 只缩放位移/色差强度，
+    //   `_Value`(cb0[2].x) 恒 6.000 只进块种子 ⇒ intensity=0 走组件默认强度，不能当"关"。
+    bool glitch_on = false;
+    // 6.374：CameraFilterPack/FX_EarthQuake（eq_p1.asm + eq_il.txt）。
+    //   shader 只读 cb0[2] = (_TimeX, _Value=Speed, _Value2=X, _Value3=Y)：
+    //     s1 = round_z(_TimeX*Speed)；hx/hy = 哈希(s1) / 哈希(s1+23)
+    //     uv = v0 + (X*hx - X*0.5, Y*hy - Y*0.5)  ⇒ 每帧整屏平移 ±(X/2, Y/2)
+    //   intensity 不直连（advanced 走 filter_X/filter_Y/filter_Speed）⇒ 约定
+    //   eq_amt = filter_X/filter_Y 的百分比（100 → 0.008，组件 .ctor 真值），见台账 6.374。
+    bool eq_on = false;
+    float eq_amt = 1.0f;   // 0..1 = X/0.008 = Y/0.008
+    // 6.375：CameraFilterPack/AAA_SuperComputer（sc_ps.asm 188 行）。
+    //   全部常量都来自组件字段真值（_Distortion=0.30 / _SpotSize=2.5 / _BorderSize=1.0 /
+    //   _BorderColor=(0,0.2,1) / _AlphaHexa=1.0 / _Radius=0.77 / center=(0,0)），
+    //   shader 里写死；只留开关位（打包进 ws_flags bit8，CB 512 B 不加槽）。
+    bool sc_on = false;
+    // 6.376：CameraFilterPack/Edge_Edge_filter（edge_p1.asm 47 行 + edge_il.txt）。
+    //   ps：g4 = |up−dn| + |rt−lf|，len = sqrt(dp4(g4*0.5))（含 alpha 通道），o.rgb = c.rgb + len·amp.rgb。
+    //   组件 .ctor 只给 TimeX=1.0 / GreenAmplifier=2.0，Red/Blue 是 C# 字段默认 0.0 ⇒ amp = (0,2,0)，
+    //   intensity 不进计算（组件无该字段）。开关走 ws_flags bit9。
+    bool edge_edge_on = false;
+    // 6.376：CameraFilterPack/Color_Switching（cs_p1.asm）：按模式做 6 路通道重排，
+    //   模式来自 filter_Color（组件把 int Color 塞进 `_Distortion`），其它值输出白。
+    //   开关走 ws_flags bit10，模式放 bits 20..23（2^20 倍数，对所有既有 fmod 判据无扰动）。
+    bool cs_on = false;
+    int cs_mode = 1;   // 0..5；缺省 = 组件 .ctor 的 Color=1
+    // 6.378：CameraFilterPack/Colors_RgbClamp（rgbclamp_p1.asm）。8 个上下限已换算成 0..1：
+    //   逐通道先 [Start,End] 钳制，再整体 [RGB_Start,RGB_End] 钳制；alpha 直通。
+    //   缺省按 .ctor：Start 全 0 / End 全 1（恒等）。
+    bool  rgbc_on = false;
+    float rgbc_r0 = 0.0f, rgbc_r1 = 1.0f;
+    float rgbc_g0 = 0.0f, rgbc_g1 = 1.0f;
+    float rgbc_b0 = 0.0f, rgbc_b1 = 1.0f;
+    float rgbc_s0 = 0.0f, rgbc_s1 = 1.0f;
+    // 6.379：CameraFilterPack/EXTRA_Rotation（er1.asm ps_4_0）。uv 变换不是颜色运算：
+    //   out = R(-rot)·(uv-(px,py)) + 0.5；rot=0 且 px=py=0.5 时逐字节恒等。
+    bool  er_on = false;
+    float er_deg = 0.0f;   // = -filter_Rotation（ps 里乘 π/180，IL 里先 neg）
+    float er_px = 0.5f;    // PositionX/100
+    float er_py = 0.5f;    // PositionY/100
+    // 6.380：Distortion_Dissipation（= cb0[2].y；inten=0 时数学恒等，见 post.hlsl 短路）
+    bool  diss_on = false;
+    float diss_val = 1.0f;
+    // 6.381：Colors_Adjust_FullColors（vfx 侧已 /100）
+    bool  fc_on = false;
+    float fc_rr = 1.0f, fc_rg = 0.0f, fc_rb = 0.0f;
+    float fc_gr = 0.0f, fc_gg = 1.0f, fc_gb = 0.0f;
+    float fc_br = 0.0f, fc_bg = 0.0f, fc_bb = 1.0f;
+    float fc_cr = 0.0f, fc_cg = 0.0f, fc_cb = 0.0f;
+    // 6.382：Gradients_ElectricGradient（不 /100）
+    bool  eg_on = false;
+    float eg_switch = 1.0f, eg_fade = 1.0f;
     bool mars_on = false;
     float mars_fade = 0.0f;
     float mars_dist = 1.0f;

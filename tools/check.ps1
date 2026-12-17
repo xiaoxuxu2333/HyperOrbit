@@ -28,7 +28,7 @@
         本脚本因此固定 -Jobs 1（同一 GPU 并行互相干扰），一帧一进程串行。
 
 .PARAMETER Chart
-    SUPERMIX | CIFORANCE | EX4096 | HOLD | TWIRL | BEAT10S。只跑这一张谱（配合 -Frames）。
+    SUPERMIX | CIFORANCE | EX4096 | HOLD | TWIRL | BEAT10S | BURN。只跑这一张谱（配合 -Frames）。
     不加 -Chart 时按 -Set 预设跑多张谱。
 
 .PARAMETER Set
@@ -68,8 +68,8 @@
 .NOTES
     预设帧集（只用已冻结过的帧，不凭空扩）：
         quick  SUPERMIX 3,88,268 + CIFORANCE 28                        （4 帧 / 4 进程）
-        mid    quick + SUPERMIX 33,198,234 + CIFORANCE 110             （8 帧 / 8 进程）
-        full   SUPERMIX 3,16,33,…,268 全 24 帧 + CIFORANCE 28,110      （26 帧 / 26 进程）
+        mid    quick + SUPERMIX 33,198,234 + CIFORANCE 110 + BURN 9 帧 （17 帧 / 17 进程）
+        full   SUPERMIX 24 帧 + CIFORANCE 28,110 + BURN 24 帧           （50 帧 / 50 进程）
     中间目录 temp\runs\<时间戳>\，结束永久删除并 Test-Path 复核 False；绝不写 frozen。
     运行日志覆盖写 temp\check.log（含每帧 Δ 与耗时，方便跨天对比效率）。
 #>
@@ -107,6 +107,7 @@ $ChartMap = [ordered]@{
     HOLD      = Join-Path $Root 'charts\hold.adofai'
     TWIRL     = Join-Path $Root 'charts\twirl.adofai'
     BEAT10S   = Join-Path $Root 'charts\Test10s\beat10s.adofai'
+    BURN      = Join-Path $Root 'charts\NceS - Burn [Featured ver.]\main.adofai'
 }
 
 $SmFull = @('3', '16', '33', '44', '56', '68', '78', '88', '94', '106', '118', '126',
@@ -116,11 +117,16 @@ $SmMid = @('3', '33', '88', '198', '234', '268')
 $CfQuick = @('28')
 $CfMid = @('28', '110')
 $CfFull = @('28', '110')
+# BURN：只进 mid/full，quick 仍只跑 SUPERMIX + CIFORANCE。
+# mid 取覆盖前后段与最差帧的 9 帧；full 取完整 24 帧（t130 已替代结束屏 t134）。
+$BurnMid = @('3', '14', '26', '38', '52', '74', '110', '122', '130')
+$BurnFull = @('3', '5', '7', '9', '11', '14', '26', '38', '50', '52', '56', '60',
+              '62', '64', '74', '86', '98', '110', '112', '115', '118', '121', '122', '130')
 
 $Presets = [ordered]@{
     quick = [ordered]@{ SUPERMIX = $SmQuick; CIFORANCE = $CfQuick }
-    mid   = [ordered]@{ SUPERMIX = $SmMid;   CIFORANCE = $CfMid }
-    full  = [ordered]@{ SUPERMIX = $SmFull;  CIFORANCE = $CfFull }
+    mid   = [ordered]@{ SUPERMIX = $SmMid;   CIFORANCE = $CfMid;   BURN = $BurnMid }
+    full  = [ordered]@{ SUPERMIX = $SmFull;  CIFORANCE = $CfFull;  BURN = $BurnFull }
 }
 
 # ---------------------------------------------------------------- 环境变量账本

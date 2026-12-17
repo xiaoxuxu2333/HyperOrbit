@@ -45,9 +45,9 @@ bool D3D12Renderer::ensure_bloom_readback() {
         D3D12_RESOURCE_STATE_COPY_DEST, nullptr, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&bloom_readback_)));
 }
 
-bool D3D12Renderer::render_and_capture(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, const HudStats& hud, std::vector<uint8_t>& out_rgba) {
+bool D3D12Renderer::render_and_capture(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, const HudStats& hud, std::vector<uint8_t>& out_rgba, const CameraState* prev_cam) {
     capture_dst_ = &out_rgba;
-    render(chart, cam, user_zoom, ap, false, hud);
+    render(chart, cam, user_zoom, ap, false, hud, prev_cam);
     capture_dst_ = nullptr;
     if (out_rgba.empty()) {
         std::fprintf(stderr, "[Capture] empty: readback=%p device_reason=0x%08lX\n",

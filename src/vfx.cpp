@@ -39,6 +39,12 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
               double red_x, double red_y, double blue_x, double blue_y) {
     unpack_col(chart.settings.bg_color, out.bg_color);
     bool has_bg_img = chart.settings.bg_has_image;
+    // 6.315：settings.bgImage 的图像（scnGame.cs:1905-1912 开局 SetCustomBG）
+    out.bg_img_id = chart.settings.bg_image_id;
+    unpack_col(chart.settings.bg_image_color, out.bg_img_color);
+    out.bg_img_lock_rot = 1;
+    out.bg_img_mode = 0;
+    out.bg_img_scaling = 1.0f;
     if (!chart.bg_color_events.empty()) {
         auto it = std::upper_bound(chart.bg_color_events.begin(), chart.bg_color_events.end(), t_ns,
                                    [](int64_t t, const auto& e) { return t < e.t_ns; });
@@ -46,6 +52,15 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             const auto& ev = *(it - 1);
             unpack_col(ev.color, out.bg_color);
             has_bg_img = (ev.flags & 1u) != 0;
+            // CustomBackground 同一 floor 可连续多条：后一条没给图时沿用上一张（image_id < 0）
+            if (ev.image_id >= 0) {
+                out.bg_img_id = ev.image_id;
+                unpack_col(ev.image_color, out.bg_img_color);
+                out.bg_img_lock_rot = ev.bg_lock_rot;
+                out.bg_img_mode = ev.bg_display_mode;
+                out.bg_img_scaling = ev.bg_scaling;
+            }
+            has_bg_img = out.bg_img_id >= 0;
         }
     }
     const bool any_default_part = chart.settings.bg_default_tile || (chart.settings.bg_default_shape_type != 2);
@@ -159,7 +174,16 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
 
     // SetFilter / SetFilterAdvanced
     for (size_t i = 0; i < static_cast<size_t>(FilterType::Count); ++i) {
-        out.filter_val[i] = 0.0f;
+        // 6.276：Fisheye 的"关掉"值不是 0 —— 着色器以 _Distortion=0.5 为中性点（t=_Distortion-0.5，
+        //   t=0 → 恒等），而 intensity=0 落地 Distortion=0 → t=-0.5 仍有枕形畸变。
+        //   原版实测（charts\filters\all_filters.adofoi）：I=0 meanabs=68.50、I=50 与基准逐字节相同。
+        //   ⇒ 关闭态必须回到 0.5，否则"关滤镜"会变成"上滤镜"。
+        // 6.351：Waves 同理——wave_1.asm 里 W=WaveIntensity 直接进 sin/cos 相位，
+        //   W=0 仍产生 0.005*cos(-10*(0.10tx+v)) 的位移（原版 I=0 段 meanabs=4.93），所以用 -1 表示关闭。
+        float nv = 0.0f;
+        if (i == static_cast<size_t>(FilterType::Fisheye)) nv = 0.5f;
+        else if (i == static_cast<size_t>(FilterType::Waves)) nv = -1.0f;
+        out.filter_val[i] = nv;
     }
     out.blur_movie = 0.0f;
     out.blur_radius = 0.0f;
@@ -186,6 +210,18 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     bool tv_seen = false;
     int64_t hue_t0_ns = 0;
     bool hue_seen = false;
+    // 6.356：Compression 的 _TimeX 是"边开边累加"（原版 OnRenderImage: TimeX += deltaTime），
+    //   与 hue/arcade 那种"从最近一次开启算起"不同 —— _filters.txt 三点实测 2.5076 / 5.5042 / 8.4934
+    //   正好是 1 + 各段启用时长之和（1.5 / 4.5 / 7.5）。这里按区间累加还原。
+    int64_t comp_acc_ns = 0;
+    int64_t comp_on_t = -1;
+    // 6.358：TV_LED 的 _TimeX 与 Compression 同语义（1 + Σ启用时长），另需 _Size = RoundToInt(5fI)
+    int64_t led_acc_ns = 0;
+    int64_t led_on_t = -1;
+    int64_t bliz_acc_ns = 0;   // 6.362：Blizzard 的 _TimeX 区间累加
+    int64_t bliz_on_t = -1;
+    int64_t rain_acc_ns = 0;   // 6.364：Rain 的 _TimeX 区间累加（同口径）
+    int64_t rain_on_t = -1;
     uint8_t filter_from_adv[static_cast<size_t>(FilterType::Count)]{};
     for (const auto& fe : chart.filter_events) {
         if (fe.t_ns > t_ns) break;
@@ -199,7 +235,14 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         }
         if (fe.disable_others) {
             for (size_t i = 0; i < static_cast<size_t>(FilterType::Count); ++i) {
-                if (i != fe.filter_id && filter_from_adv[i] == fe.advanced) out.filter_val[i] *= (1.0f - u);
+                // 6.276：重置方向必须朝"恒等值"而不是 0（Fisheye 的恒等值是 0.5，见上面 init 注释）。
+                // 6.352：Waves 的"关"是 -1（wave_1.asm 里 W=0 仍产生 0.005*sin 位移，见 init 注释），
+                //   重置到 0 会让 Waves 在从未启用过的时段被当成"已启用、强度 0"整屏抖动 ±0.014 UV。
+                float n = (i == static_cast<size_t>(FilterType::Fisheye)) ? 0.5f
+                        : (i == static_cast<size_t>(FilterType::Waves)) ? -1.0f
+                        : 0.0f;
+                if (i != fe.filter_id && filter_from_adv[i] == fe.advanced)
+                    out.filter_val[i] = n + (out.filter_val[i] - n) * (1.0f - u);
             }
             // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 ——
             //   legacy 与 advanced 各自只 Reset 自己模块用过的组件。
@@ -249,6 +292,26 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             // 6.82：WideScreen 被 ResetFilters 关掉后不会自己回来（见 vfx.h ws_h_block 注释）。
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::WideScreenH)) out.ws_h_block = true;
             if (fe.advanced) out.ws_v_on = false;
+            // 6.356：Sharpen / Compression 只注册在 legacy 的 filterToComp（scrVfxPlus.cs:122-149），
+            //   所以只有 legacy 的 disableOthers 会关掉它们。
+            if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Sharpen)) out.sharpen_on = false;
+            if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Compression)) out.comp_on = false;
+            if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Neon)) out.neon_on = false;
+            if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::LED)) out.led_on = false;
+        if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Blizzard)) out.bliz_on = false;
+            if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Rain)) out.rain_on = false;
+            // 6.383：本批 7 支全部由 advanced 模块注册（ffxSetFilterAdvancedPlus.cs:401 ResetFilters 遍历
+            //   usedFilters 把所有用过的滤镜 enabled=false）⇒ disableOthers 必须一并关掉它们。
+            //   运行时证据：原版 SUPERMIX t=268 的 Colors_RgbClamp en=False（谱面最后一条 enable 之后
+            //   有 22 条 disableOthers）。参数值按既有惯例保留（原版 ResetFilters(resetAll:false) 另会
+            //   调 ResetFilterValues 回默认，此处只关开关，差异仅在"关了再开且未给参数"时可见）。
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::EdgeEdge)) out.edge_edge_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ColorSwitching)) out.cs_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ColorsRgbClamp)) out.rgbc_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ExtraRotation)) out.er_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Dissipation)) out.diss_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::FullColors)) out.fc_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ElectricGradient)) out.eg_on = false;
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::OldMovie2)) {
             if (fe.enabled) {
@@ -542,10 +605,316 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             out.filter_val[fe.filter_id] = 0.0f;
             continue;
         }
-        if (fe.filter_id > 0 && fe.filter_id < static_cast<uint8_t>(FilterType::Count)) {
-            float target = 0.0f;
+        // 6.356：Sharpen_Sharpen（EXACT：temp\evidence\shaders\sharpen_sharpen_1.asm）
+        //   组件字段实测（_filters.txt，Sharpen 段 I=0/50/100）：Value 恒 4.000、Value2 = fIntensity。
+        //   shader: off = _Value2/_ScreenResolution.x；5 点（中心+上下左右）；out 再钳回 5 点 min/max。
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::Sharpen)) {
+            out.sharpen_on = (fe.enabled != 0);
+            // Value2 由 SetFilter 写入 fIntensity（intensity/100，不钳位；I=0 时是合法 0 → 偏移 0 = 恒等）
+            out.sharpen_off = fe.intensity / 100.0f;
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        // 6.356：TV_CompressionFX（EXACT：temp\evidence\shaders\tv_compressionfx_1.asm）
+        //   _Parasite = 3*fIntensity（实测 1.500/3.000）；_TimeX = 1 + Σ(启用时长)（见 comp_acc_ns）
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::Compression)) {
             if (fe.enabled) {
-                if (fe.filter_id == static_cast<uint8_t>(FilterType::Aberration)) {
+                if (comp_on_t < 0) comp_on_t = fe.t_ns;
+                out.comp_on = true;
+                out.filter_val[fe.filter_id] = fe.intensity * 0.03f;   // 3*fIntensity
+            } else {
+                if (comp_on_t >= 0) { comp_acc_ns += fe.t_ns - comp_on_t; comp_on_t = -1; }
+                out.comp_on = false;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        // 6.357：Edge_Neon（EXACT：temp\evidence\shaders\edge_neon_1.asm）
+        //   只有开关；_EdgeWeight 恒 7.500（0/50/100 三点实测相同）
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::Neon)) {
+            out.neon_on = (fe.enabled != 0);
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        // 6.358：TV_LED（EXACT：temp\evidence\shaders\tv_led_1.asm）
+        //   _Size = RoundToInt(5·fI)（原版网格周期实测 0/2/5 px）；_Distortion 恒 1.000 不写入；
+        //   _TimeX = 1 + Σ(启用时长)（与 Compression 同语义，见 led_acc_ns）
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::LED)) {
+            if (fe.enabled) {
+                if (led_on_t < 0) led_on_t = fe.t_ns;
+                // Mathf.RoundToInt(5·fI)，fI = intensity/100；Unity 的 RoundToInt 是 round-half-to-even
+                // （I=50 ⇒ 2.5 → 2，与原版网格周期实测 2 px 一致），所以用 nearbyint 而不是 floor(x+0.5)
+                float sz = std::nearbyint(0.05f * fe.intensity);
+                out.led_on = true;
+                out.led_size = sz;
+                out.filter_val[fe.filter_id] = sz;
+            } else {
+                if (led_on_t >= 0) { led_acc_ns += fe.t_ns - led_on_t; led_on_t = -1; }
+                out.led_on = false;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        // 6.362：CameraFilterPackLegacy_Blizzard（Top-20「完全缺失」）。证据：台账 6.360/6.361 +
+        //   temp\evidence\blizzard_il.txt + temp\evidence\shaders\blizzard_1.asm
+        //   IL：SetFloat(_Value←_Speed, _Value2←_Size, _Value3←_Fade)，三者 .ctor 默认 1.0000，
+        //       且 SetFilter 不写这些字段 ⇒ 强度旋钮无效、恒满强度（不是 fIntensity 衰减）。
+        //   asm：5 次 sample t1（= _MainTex2 雪花贴图）累加，o.xyz = src + 0.25*_Fade*acc，alpha=1。
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::Blizzard)) {
+            if (fe.enabled) {
+                if (bliz_on_t < 0) bliz_on_t = fe.t_ns;
+                out.bliz_on = true;
+                out.bliz_scale = 1.0f;                 // _Size = 1.0000
+                out.filter_val[fe.filter_id] = 1.0f;   // _Fade = 1.0000（恒满强度）
+            } else {
+                if (bliz_on_t >= 0) { bliz_acc_ns += fe.t_ns - bliz_on_t; bliz_on_t = -1; }
+                out.bliz_on = false;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        // 6.364：CameraFilterPackLegacy_Atmosphere_Rain（Top-20 最后一支「完全缺失」）。
+        //   证据：台账 6.364（黑盒 setfield 实验 + IL + asm 全文）。只有 Intensity 随强度（K = 0.5·fI），
+        //   其余 7 个字段是 .ctor 默认值且 SetFilter 不写 ⇒ 恒定量，落码直接写死（不做强度插值）。
+        //   K=0 ⇒ 原版输出精确等于 src（已实测逐字节相等），所以 I=0 段等价于无滤镜。
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::Rain)) {
+            if (fe.enabled) {
+                if (rain_on_t < 0) rain_on_t = fe.t_ns;
+                out.rain_on = true;
+                out.rain_intensity = 0.5f * (fe.intensity / 100.0f);   // _Value2 = 0.5·fI
+                out.rain_fade = 1.0f;
+                out.rain_dirx = 0.12f;
+                out.rain_size = 1.5f;
+                out.rain_dist = 0.05f;
+                out.rain_sflash = 1.0f;
+                // rain_a（= _TimeX·Speed）在下方时间块算完 _TimeX 后赋值，见 6.367
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                if (rain_on_t >= 0) { rain_acc_ns += fe.t_ns - rain_on_t; rain_on_t = -1; }
+                out.rain_on = false;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        // 6.370：CameraFilterPackLegacy_Noise_TV（Static）。
+        //   真值 temp\evidence\shaders\noise_tv_leg_1.asm + temp\op_static2 的 mats 段：
+        //     material 属性只有 _MainTex/_TimeX/_ScreenResolution，两个 sampler
+        //     （t0 = 雪花贴图 256×256、t1 = Bliz 传进来的 _MainTex）；
+        //     uv2 = v0 + _TimeX*(10, 0.5)；o = _Value*(t0(uv2) - t1(v0)) + t1(v0)
+        //   _Value = fI：原版 I=0 段与 src **逐字节相同**、I=100 段整屏纯雪花（两种极端都实测过）。
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::Static)) {
+            if (fe.enabled) {
+                out.static_on = true;
+                out.filter_val[fe.filter_id] = fe.intensity / 100.0f;   // _Value = fI
+            } else {
+                out.static_on = false;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::Glitch)) {
+            // 6.373：FX_Glitch1（真值 temp\evidence\shaders\glitch1_p1_d.asm）。
+            //   cb0[2].x = _Value 恒 6.000（只进块种子）；cb0[2].y = FI 只缩放位移与色差强度。
+            //   原版三段实测块位移幅度 32 px(I=0) / 71,75 px(I=50) / 124 px(I=100)，
+            //   I=0 : I=100 = 32 : 124 = 0.258 ⇒ intensity=0 走组件默认强度 0.25（不是关），
+            //   50/100 走 0.5/1.0。故单独记 on 位，数值仍落 filter_val。
+            if (fe.enabled) {
+                out.glitch_on = true;
+                float fi = fe.intensity / 100.0f;
+                out.filter_val[fe.filter_id] = (fi > 0.001f) ? fi : 0.25f;
+            } else {
+                out.glitch_on = false;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::VHS)) {
+            // 6.372：Real_VHS。原版 intensity=0 仍有效果（live DXBC 的 amt 只乘最后一项叠加），
+            //   故单独记 on 位；数值仍走 filter_val = fI（0..1），renderer 侧换算 amt = 0.212·fI。
+            if (fe.enabled) {
+                out.vhs_on = true;
+                out.filter_val[fe.filter_id] = fe.intensity / 100.0f;
+            } else {
+                out.vhs_on = false;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::EarthQuake)) {
+            // 6.374：CameraFilterPack/FX_EarthQuake。真值 temp\evidence\shaders\eq_p1.asm（46 行）+ eq_il.txt：
+            //   shader 引用的只有 cb0[2]=(_TimeX,_Value=Speed,_Value2=X,_Value3=Y) 与 cb0[4]=_MainTex_ST，
+            //   _TimeX 是组件寿命（OnRenderImage 里 += deltaTime，>100 归零），Speed 由组件字段给。
+            //   强度无直连：advanced 事件只写顶层 filter_X/filter_Y/filter_Speed（Decode 遍历 GetData()
+            //   的 "filter_" 前缀键），intensity 字段根本不进计算。故约定
+            //   eq_amt = max(filter_X, filter_Y) / 0.008（0.008 = 组件 .ctor 真值），
+            //   缺省（没写 filter_X/Y）= 1.0 即组件默认。Speed 恒 15（.ctor 真值，谱面里也只见过 15）。
+            if (fe.enabled) {
+                out.eq_on = true;
+                // 真值口径：shader 只读 cb0[2] = (_TimeX, Speed, X, Y)，**intensity 完全不进计算**；
+                //   X/Y 由 advanced 事件的顶层 filter_X/filter_Y 写组件字段，缺省 = 组件 .ctor 的 0.0080。
+                //   所以这里恒为 1（= 0.0080 基准），不随 intensity 变 —— 原版三档 intensity 输出应一致。
+                out.eq_amt = 1.0f;
+                out.filter_val[fe.filter_id] = 1.0f;   // 兼作 need_post 的"有滤镜"判据（中性=0）
+            } else {
+                out.eq_on = false;
+                out.eq_amt = 0.0f;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::SuperComputer)) {
+            // 6.375：AAA_SuperComputer 独立开关（此前并进 Glitch，会把 Glitch 误关）。
+            //   像素效果见 post.hlsl 的 6.375 段；参数全是组件 .ctor 真值，写死。
+            if (fe.enabled) {
+                out.sc_on = true;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.sc_on = false;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::EdgeEdge)) {
+            // 6.376：CameraFilterPack/Edge_Edge_filter。真值 edge_p1.asm（47 行）+ edge_il.txt：
+            //   o.rgb = c.rgb + len·(_RedAmplifier,_GreenAmplifier,_BlueAmplifier)，len = sqrt(dp4(|∇|*0.5))；
+            //   组件 .ctor 只赋 GreenAmplifier=2.0，Red/Blue 是字段默认 0.0 ⇒ amp=(0,2,0) 写死在 shader 里；
+            //   intensity 不进计算（组件无该字段）⇒ 这里只维护开位。
+            if (fe.enabled) {
+                out.edge_edge_on = true;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.edge_edge_on = false;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::ColorSwitching)) {
+            // 6.376：CameraFilterPack/Color_Switching。真值 cs_p1.asm（ps 全式）：
+            //   uv 直接采样，然后按 cb0[2].y（=组件 int 字段 Color，经 `_Distortion` 传入）做 6 路
+            //   `sample t0.<swizzle>`：0→rgb、1→(r,b,g)、2→(g,b,r)、3→(g,r,b)、4→(b,g,r)、5→(b,r,g)，
+            //   其余值 rgb=(1,1,1)（白）。alpha 恒 1。intensity 不进计算（组件没有强度字段）。
+            if (fe.enabled) {
+                out.cs_on = true;
+                out.cs_mode = static_cast<int>(std::lround(fe.cs_mode));
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.cs_on = false;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::ColorsRgbClamp)) {
+            // 6.378：CameraFilterPack/Colors_RgbClamp。真值 rgbclamp_p1.asm（ps 全式）：
+            //   逐通道 max/min 到 [Start, End]（R/G/B 各自），再整体 max 到 RGB_Start、min 到 RGB_End；
+            //   alpha 直通。intensity 不进计算（组件无强度字段），全部自由度都在 filterProperties。
+            //   .ctor 只赋 4 个 End=1.0（Red/Green/Blue/RGB），Start 是字段默认 0.0 ⇒ 缺省恒等。
+            //   谱面值是百分比（0..100），这里统一 /100。
+            if (fe.enabled) {
+                out.rgbc_on = true;
+                out.rgbc_r0 = fe.clamp_r0 * 0.01f;
+                out.rgbc_r1 = fe.clamp_r1 * 0.01f;
+                out.rgbc_g0 = fe.clamp_g0 * 0.01f;
+                out.rgbc_g1 = fe.clamp_g1 * 0.01f;
+                out.rgbc_b0 = fe.clamp_b0 * 0.01f;
+                out.rgbc_b1 = fe.clamp_b1 * 0.01f;
+                out.rgbc_s0 = fe.clamp_s0 * 0.01f;
+                out.rgbc_s1 = fe.clamp_s1 * 0.01f;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.rgbc_on = false;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::ExtraRotation)) {
+            // 6.379：CameraFilterPack/EXTRA_Rotation。真值 er1.asm（ps_4_0 10 条指令）+ extrarot_il.txt：
+            //   ps 只读 cb0[2].y/z/w = (_Value, _Value2, _Value3) = (-Rotation, PositionX, PositionY)；
+            //   Value4 不进 ps（IL 里设了但汇编写死 0.5 加数）。intensity 不进计算（组件无强度字段）。
+            //   Pos 是 0..100 百分比 ⇒ /100；Rotation 是角度（度），原样取负。
+            if (fe.enabled) {
+                out.er_on = true;
+                out.er_deg = -fe.er_deg;
+                out.er_px = fe.er_px * 0.01f;
+                out.er_py = fe.er_py * 0.01f;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.er_on = false;
+                out.er_deg = 0.0f;
+                out.er_px = 0.5f;
+                out.er_py = 0.5f;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::Dissipation)) {
+            // 6.380：CameraFilterPack_Distortion_Dissipation。真值 dissipation_ps.asm：
+            //   inten = max(uv.y + 6·frac(_Value/3) - uv.x - 1, 0)²，唯一自由度就是 _Value=Dissipation；
+            //   _TimeX（cb0[2].x）ps 不读 ⇒ 静态。intensity 不进计算（组件无强度字段）。
+            if (fe.enabled) {
+                out.diss_on = true;
+                out.diss_val = fe.diss_val;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.diss_on = false;
+                out.diss_val = 1.0f;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::FullColors)) {
+            // 6.381：CameraFilterPack_Colors_Adjust_FullColors。真值 colors_adjust_fullcolors_ps.asm：
+            //   o.r = dot(c, Red_*)   + Red_Constant
+            //   o.g = dot(c, Green_*) + Green_Constant
+            //   o.b = dot(c, Blue_*)  + Blue_Constant     （组件 IL 每个 SetFloat 都 /100）
+            //   .ctor 只给 Red_R/Green_G/Blue_B=100 ⇒ 缺省恒等；intensity 不进计算。
+            if (fe.enabled) {
+                out.fc_on = true;
+                out.fc_rr = fe.fc_rr * 0.01f; out.fc_rg = fe.fc_rg * 0.01f; out.fc_rb = fe.fc_rb * 0.01f;
+                out.fc_gr = fe.fc_gr * 0.01f; out.fc_gg = fe.fc_gg * 0.01f; out.fc_gb = fe.fc_gb * 0.01f;
+                out.fc_br = fe.fc_br * 0.01f; out.fc_bg = fe.fc_bg * 0.01f; out.fc_bb = fe.fc_bb * 0.01f;
+                out.fc_cr = fe.fc_cr * 0.01f; out.fc_cg = fe.fc_cg * 0.01f; out.fc_cb = fe.fc_cb * 0.01f;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.fc_on = false;
+                out.fc_rr = 1.0f; out.fc_rg = 0.0f; out.fc_rb = 0.0f;
+                out.fc_gr = 0.0f; out.fc_gg = 1.0f; out.fc_gb = 0.0f;
+                out.fc_br = 0.0f; out.fc_bg = 0.0f; out.fc_bb = 1.0f;
+                out.fc_cr = 0.0f; out.fc_cg = 0.0f; out.fc_cb = 0.0f;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::ElectricGradient)) {
+            // 6.382：CameraFilterPack_Gradients_ElectricGradient。真值 gradients_electricgradient_ps.asm：
+            //   v = lum + Switch·(1-2lum)（lum = dot(c,(0.2126,0.7152,0.0722))）
+            //   tgt = (saturate(8v-6.3), saturate(s²), saturate(1.7v³))，s = x²(3-2x)，x=saturate((v-0.6)·3.3333)
+            //   out = c + Fade·(tgt - c)（Fade>1 允许超范围，照抄）
+            //   组件 IL：SetFloat(_Value=Switch,_Value2=Fade)，**不 /100**；.ctor 各 1.0；intensity 不进计算。
+            if (fe.enabled) {
+                out.eg_on = true;
+                out.eg_switch = fe.eg_switch;
+                out.eg_fade = fe.eg_fade;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.eg_on = false;
+                out.eg_switch = 1.0f;
+                out.eg_fade = 1.0f;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        if (fe.filter_id > 0 && fe.filter_id < static_cast<uint8_t>(FilterType::Count)) {
+            // 6.276：默认目标值是"关闭值"，Fisheye 关闭值是中性 0.5（不是 0），见上面 init 注释。
+            float target = (fe.filter_id == static_cast<uint8_t>(FilterType::Fisheye)) ? 0.5f : 0.0f;
+            if (fe.filter_id == static_cast<uint8_t>(FilterType::Waves)) target = -1.0f;   // 关闭值见 init 注释
+            if (fe.enabled) {
+                if (fe.filter_id == static_cast<uint8_t>(FilterType::Fisheye)) {
+                    // EXACT：ffxSetFilterPlus.cs case Filter.Fisheye:
+                    //   CameraFilterPackLegacy_Distortion_FishEye.Distortion = fIntensity（= intensity/100）
+                    //   shader 里 t = _Distortion - 0.5，t=0 恒等、t=-0.5 枕形、t=+0.5 桶形
+                    //   ⇒ intensity=0 是合法畸变，不能被当成"关"（原版 I=0 帧 meanabs=68.50 实证）
+                    target = fe.intensity / 100.0f;
+                } else if (fe.filter_id == static_cast<uint8_t>(FilterType::Aberration)) {
                     // EXACT：ffxSetFilterPlus.cs:152
                     //   CameraFilterPackLegacy_Color_Chromatic_Aberration.Offset = fIntensity*0.04 - 0.02
                     // 其中 fIntensity = 谱面 intensity/100（0..1）。Offset 直接就是 UV 平移量，
@@ -555,10 +924,14 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     // EXACT：ffxSetFilterPlus.cs  case Filter.Waves:
                     //   CameraFilterPackLegacy_Distortion_Wave_Horizontal.WaveIntensity = 10f * fIntensity
                     //   fIntensity = intensity / 100（此处不能用 0..1，谱面 intensity 可达 2121211）
-                    // wave_1.asm 证明 WaveIntensity 只进 sin/cos 的相位（频率），不缩放振幅：
-                    //   dx = 0.009*cos(W*(0.07*tx+v)) + 0.005*sin((W-10)*(0.10*tx+v))
+                    // wave_1.asm：W 只进 sin/cos 相位，振幅恒 0.009 / 0.005 UV：
+                    //   uv.x += 0.005*sin((W-10)*(0.10*tx+v)) + 0.009*cos(W*(0.07*tx+v))
                     // 所以 2121211 → W=212121 → 每屏上万周期，混叠成细噪（82 s 满屏噪的真身）
-                    target = fe.intensity * 0.1f;
+                    // 6.352：Waves 的写入是瞬时的（原版直接 SetFloat，没有补间）；组件 en=0 时
+                    //   立即不再渲染 ⇒ 关态直接落到 -1（跳过），不做指数逼近，
+                    //   否则残留的正值会让 W≈0 的 cos(0)=1 变成整屏 17 px 平移（SUPERMIX t=3 实测）。
+                    out.filter_val[fe.filter_id] = fe.enabled ? fe.intensity * 0.1f : -1.0f;
+                    continue;
                 } else if (fe.filter_id == static_cast<uint8_t>(FilterType::HueRotate)) {
                     // EXACT：hue_1.asm  r0.x = _TimeX * _Speed
                     //   _Speed 来自 filterProperties 的 filter_Speed（% 原始值，运行时 /100）
@@ -575,6 +948,11 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     //   → 着色器直接 lerp(c, sepia(c), Intensity)，负值是合法输入（反向外推）。
                     // 本谱 floor 9067 的 Sepia intensity = -6（174 s 起），旧代码的 0 下限把它吃成 0。
                     target = std::clamp(fe.intensity / 100.0f, -1.0f, 1.0f);
+                } else if (fe.filter_id == static_cast<uint8_t>(FilterType::MotionBlur)) {
+                    // EXACT：ffxSetFilterPlus.cs:141-145
+                    //   CameraMotionBlur.velocityScale = 0.375f * fIntensity
+                    //   fIntensity = 谱面 intensity / 100 ⇒ 500 时 = 1.875（_filters.txt 实测）
+                    target = 0.375f * (fe.intensity / 100.0f);
                 } else {
                     target = std::clamp(fe.intensity / 100.0f, 0.0f, 3.0f);
                 }
@@ -583,9 +961,26 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             filter_from_adv[fe.filter_id] = fe.advanced;
         }
     }
+    // 诊断开关：临时整体关掉本批 7 支（6.376-6.382），用于定位残差来源。
+    {
+        const char* ab = EngineConfig::get().raw("HYPERORBIT_ABLATE_NEW7");
+        if (ab && *ab) {
+            if (ab[0] == '1') {
+                out.edge_edge_on = false; out.cs_on = false; out.rgbc_on = false; out.er_on = false;
+                out.diss_on = false; out.fc_on = false; out.eg_on = false;
+            }
+        }
+    }
+    // fdbg=1 时打印本帧落地的关键滤镜值（Fisheye 0.5 = 恒等、Waves -1 = 关）
+    if (EngineConfig::get().fdbg) {
+        std::fprintf(stderr, "[filterdbg] t=%.3f waves=%.6f fisheye=%.6f blur=%.6f\n",
+                     static_cast<double>(t_ns) / 1e9,
+                     out.filter_val[static_cast<size_t>(FilterType::Waves)],
+                     out.filter_val[static_cast<size_t>(FilterType::Fisheye)],
+                     out.filter_val[static_cast<size_t>(FilterType::Blur)]);
+    }
     if (out.tvnoise_on && tv_seen) {
-        double tv = static_cast<double>(t_ns - tv_t0_ns) / 1e9;
-        // 原版 OnRenderImage: TimeX += deltaTime; if (TimeX > 100) TimeX = 0
+        double tv = static_cast<double>(t_ns - tv_t0_ns) / 1e9;        // 原版 OnRenderImage: TimeX += deltaTime; if (TimeX > 100) TimeX = 0
         if (tv < 0.0) tv = 0.0;
         if (tv > 100.0) tv = std::fmod(tv, 100.0);
         out.tvnoise_time = static_cast<float>(tv);
@@ -600,6 +995,52 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         double ot = 1.0 + static_cast<double>(std::max<int64_t>(0, t_ns - out.om2_t0_ns)) / 1e9;
         if (ot > 100.0) ot = std::fmod(ot, 100.0);
         out.om2_time = static_cast<float>(ot);
+    }
+    // 6.356：Compression 的 _TimeX = 1 + Σ(启用时长)（区间累加；仍在开启中的那段按 t_ns 结算）
+    {
+        double acc = static_cast<double>(comp_acc_ns) / 1e9;
+        if (comp_on_t >= 0) acc += static_cast<double>(std::max<int64_t>(0, t_ns - comp_on_t)) / 1e9;
+        double ct = 1.0 + acc;
+        if (ct > 100.0) ct = 0.0;   // 原版 OnRenderImage: if (TimeX > 100) TimeX = 0
+        out.comp_time = static_cast<float>(ct);
+    }
+    // 6.358：LED 的 _TimeX 同 Compression 口径（1 + Σ启用时长，>100 归零）
+    {
+        double acc = static_cast<double>(led_acc_ns) / 1e9;
+        if (led_on_t >= 0) acc += static_cast<double>(std::max<int64_t>(0, t_ns - led_on_t)) / 1e9;
+        double lt = 1.0 + acc;
+        if (lt > 100.0) lt = 0.0;
+        out.led_time = static_cast<float>(lt);
+    }
+    // 6.362：Blizzard 的 _TimeX 与 Compression/LED 同口径（1 + Σ启用时长；>100 归零）
+    {
+        double acc = static_cast<double>(bliz_acc_ns) / 1e9;
+        if (bliz_on_t >= 0) acc += static_cast<double>(std::max<int64_t>(0, t_ns - bliz_on_t)) / 1e9;
+        double bt = 1.0 + acc;
+        if (bt > 100.0) bt = 0.0;
+        out.bliz_time = static_cast<float>(bt);
+    }
+    // 6.364 / 6.367：Rain 的 _TimeX —— 原版在 Update 里每帧 TimeX += deltaTime（>100 归零），
+    //   进 shader 的是 cb0[2].x；asm 37-40 行把它与 Speed(0.275) 相乘当纵向相位 ts。
+    //   本字段仍按"滤镜开启区间累加"口径算（与 Blizzard 一致），并由此派生 rain_a = _TimeX·Speed。
+    {
+        double acc = static_cast<double>(rain_acc_ns) / 1e9;
+        if (rain_on_t >= 0) acc += static_cast<double>(std::max<int64_t>(0, t_ns - rain_on_t)) / 1e9;
+        double rt = 1.0 + acc;
+        if (rt > 100.0) rt = 0.0;
+        out.rain_time = static_cast<float>(rt);
+        out.rain_a = out.rain_time * 0.275f;   // ts = cb0[2].x·cb0[3].x
+        if (const char* ea = std::getenv("HYPERORBIT_RAIN_A")) out.rain_a = static_cast<float>(std::atof(ea));
+    }
+    // 6.370：Static(Noise_TV) 的 _TimeX —— 原版组件在 OnRenderImage 里 `TimeX += deltaTime; if (>100) TimeX = 0`，
+    //   从组件被创建（谱加载）起一直走，不看段落开关。实测两次运行同一 song_t=125.5 分别是 4.691 与 2.702
+    //   ⇒ 起点含加载/启动延时，**逐运行不同**，图案相位本来就不可对拍（判据走统计量）。
+    //   我方用「谱时间 + 1」还原这条轴（同一帧内与原版只差一个加载延时）。
+    {
+        double st = 1.0 + static_cast<double>(std::max<int64_t>(0, t_ns)) / 1e9;
+        if (st > 100.0) st = 0.0;   // 原版 if (TimeX > 100) TimeX = 0
+        out.static_time = static_cast<float>(st);
+        if (const char* et = std::getenv("HYPERORBIT_STATIC_T")) out.static_time = static_cast<float>(std::atof(et));
     }
 
     // ScreenTile
@@ -932,11 +1373,15 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             const Decoration& orig = chart.decorations[di];
             VfxState::DecoWork& d = out.work_decos[di];
             if (md.mask & (1u << 0)) d.visible = md.visible;
-            if (md.mask & (1u << 1)) d.pos_x += ((orig.pos_x + md.pos_x) - d.pos_x) * u;
-            if (md.mask & (1u << 2)) d.pos_y += ((orig.pos_y + md.pos_y) - d.pos_y) * u;
-            if (md.mask & (1u << 3)) d.rot_deg += ((orig.rot_deg + md.rot_deg) - d.rot_deg) * u;
-            if (md.mask & (1u << 4)) d.scale_x += (md.scale_x - d.scale_x) * u;
-            if (md.mask & (1u << 5)) d.scale_y += (md.scale_y - d.scale_y) * u;
+            // DOTween 语义（ffxMoveDecorationsPlus.cs:146-188）：每条 MoveDecorations 的补间是
+            //   value(u) = value_at_event_start + (target - value_at_event_start) * u，
+            // 不是"从当前值向目标做指数逼近"。这里逐帧从 base 重放，事件开始值就是应用本事件
+            // 之前的状态，所以必须先取快照再插值，否则中途帧会系统性落后（t5 云差 5px 即此）。
+            if (md.mask & (1u << 1)) { const float x0 = d.pos_x; d.pos_x = x0 + ((orig.pos_x + md.pos_x) - x0) * u; }
+            if (md.mask & (1u << 2)) { const float y0 = d.pos_y; d.pos_y = y0 + ((orig.pos_y + md.pos_y) - y0) * u; }
+            if (md.mask & (1u << 3)) { const float r0 = d.rot_deg; d.rot_deg = r0 + ((orig.rot_deg + md.rot_deg) - r0) * u; }
+            if (md.mask & (1u << 4)) { const float sx0 = d.scale_x; d.scale_x = sx0 + (md.scale_x - sx0) * u; }
+            if (md.mask & (1u << 5)) { const float sy0 = d.scale_y; d.scale_y = sy0 + (md.scale_y - sy0) * u; }
             if (md.mask & (1u << 6)) {
                 float c0[4], c1[4];
                 unpack_col(d.color, c0);
@@ -948,12 +1393,12 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     c0[3] + (c1[3] - c0[3]) * u
                 );
             }
-            if (md.mask & (1u << 7)) d.opacity += (md.opacity - d.opacity) * u;
+            if (md.mask & (1u << 7)) { const float o0 = d.opacity; d.opacity = o0 + (md.opacity - o0) * u; }
             if (md.mask & (1u << 8)) d.depth = md.depth;
-            if (md.mask & (1u << 9)) d.parallax_x += (md.parallax_x - d.parallax_x) * u;
-            if (md.mask & (1u << 10)) d.parallax_y += (md.parallax_y - d.parallax_y) * u;
-            if (md.mask & (1u << 11)) d.parallax_ox += (md.parallax_ox - d.parallax_ox) * u;
-            if (md.mask & (1u << 12)) d.parallax_oy += (md.parallax_oy - d.parallax_oy) * u;
+            if (md.mask & (1u << 9)) { const double p0 = d.parallax_x; d.parallax_x = static_cast<float>(p0 + (md.parallax_x - p0) * u); }
+            if (md.mask & (1u << 10)) { const double p0 = d.parallax_y; d.parallax_y = static_cast<float>(p0 + (md.parallax_y - p0) * u); }
+            if (md.mask & (1u << 11)) { const double p0 = d.parallax_ox; d.parallax_ox = static_cast<float>(p0 + (md.parallax_ox - p0) * u); }
+            if (md.mask & (1u << 12)) { const double p0 = d.parallax_oy; d.parallax_oy = static_cast<float>(p0 + (md.parallax_oy - p0) * u); }
             if ((md.mask & (1u << 13)) && md.image_id >= 0) d.image_id = md.image_id;
             if (md.mask & (1u << 14)) d.masking_type = md.masking_type;
             if (md.mask & (1u << 15)) d.use_mask_depth = md.use_mask_depth;
@@ -1479,15 +1924,31 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                      stat_total, stat_vis, stat_op, stat_scale, out.bg_decos.size(), out.fg_decos.size(),
                      out.text_items.size(), out.particles.size(), kbg_dbg, static_cast<double>(half_h));
     }
-    // 同 depth 内的先后：默认按收集顺序（seq 升序 → 后创建的在上层）。
-    // HYPERORBIT_DECO_EQDEPTH=rev 反过来（后创建的先画），用来验证原版同 sortingOrder 的实际叠放方向。
+    // 同 depth（= 同 sortingLayer + 同 sortingOrder）内的先后。
+    // 实测真值（BURN t=38.000 decos）：180.png(seq 0/3/7, Bg/order0) 盖住同位置 90.png(seq 120,
+    // Bg/order0)，说明 Unity 在同 order 下是"先创建的在上层" ⇒ 该帧需要 seq 降序绘制。
+    // 6.339 转正：Unity 在同 sortingLayer + sortingOrder 下“先创建的在上层”，
+    // 因此同 depth 默认按 seq 降序绘制。要退回旧升序做 A/B，显式设
+    // HYPERORBIT_DECO_EQDEPTH=asc/0；=bg 只反 Bg 层（本轮用于分离 quick 影响）。
     static const bool eqdepth_rev = [] {
         const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_EQDEPTH");
-        return s && *s && (s[0] == 'r' || s[0] == 'R');
+        if (!s || !*s) return true;
+        if (s[0] == 'a' || s[0] == 'A' || s[0] == '0') return false;
+        if (s[0] == 'b' || s[0] == 'B') return false;
+        return true;
+    }();
+    // 6.339：只反 Bg 层（depth>=0）的同排序序。BURN t38 的 180/90 全在 Bg/order0，
+    // 原版是"先创建的在上"；Default 层的同序关系尚未取证，先不改，避免把 quick 的
+    // 非 Bg 叠层也一起翻掉。bg 模式用于这一轮 A/B，转正前必须 quick 零差。
+    static const bool eqdepth_bgrev = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_EQDEPTH");
+        return s && *s && (s[0] == 'b' || s[0] == 'B');
     }();
     auto cmp_depth = [](const DecoRenderItem& a, const DecoRenderItem& b) {
         if (a.depth != b.depth) return a.depth > b.depth;
-        return eqdepth_rev ? (a.seq > b.seq) : (a.seq < b.seq);
+        if (eqdepth_rev) return a.seq > b.seq;
+        if (eqdepth_bgrev && a.depth >= 0) return a.seq > b.seq;
+        return a.seq < b.seq;
     };
     std::stable_sort(out.bg_decos.begin(), out.bg_decos.end(), cmp_depth);
     std::stable_sort(out.fg_decos.begin(), out.fg_decos.end(), cmp_depth);

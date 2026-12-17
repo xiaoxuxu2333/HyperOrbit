@@ -1,6 +1,6 @@
 $root = 'D:\HyperOrbit'
 $exe = "$root\build\HyperOrbit.exe"
-$chart = 'D:\Downloads\ex4096\EX4096.adofai'
+$chart = 'D:\HyperOrbit\charts\ex4096\EX4096.adofai'
 $env:HYPERORBIT_NOPOPUP = '1'
 # 砖块淡入淡出（原版 AnimateTrack/settings 动画）会改变 EX4096 的显隐范围，
 # 逐字节回归先把动画关掉（与旧 verify4 同口径）。
