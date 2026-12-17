@@ -277,6 +277,10 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     bool  ctv_on = false;
     float ctv_fade = 1.0f, ctv_inten = 1.0f, ctv_speed = 1.0f;
     float ctv_time = 0.0f;      // _TimeX：初值 0（IL 无 .ctor 赋值），每帧 += dt*2，>100 归 0
+    // 6.407：CameraFilterPack_TV_Distorted（Distortion 幅度、RGB 三分量间距）
+    bool  tvd_on = false;
+    float tvd_dist = 1.0f, tvd_rgb = 0.002f;
+    float tvd_time = 1.0f;      // _TimeX：初值 1（.ctor），每帧 += dt，>100 归 0，每段重建
     // CameraFilterPack_Noise_TV_3（电视雪花，noise_tv3_p1.asm / il_all.txt L18755）
     // 已 /100：fade=1 等价原画面（无雪），fade=0 全雪花；add 是叠加主画面的系数
     bool tvnoise_on = false;

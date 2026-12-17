@@ -49,6 +49,9 @@ enum class FilterType : uint8_t {
                    //   T = round(TimeX*12)；用 T 的哈希噪声做 RGB 通道横向错位 + 色彩偏移，
     TVChromatical, // 6.406：CameraFilterPack_TV_Chromatical（chroma_01.asm）
                    //   _TimeX += dt*2（初值 0，>100 归 0）；cb0[2] = (_TimeX, Fade, Intensity, Speed)
+    TVDistorted,   // 6.407：CameraFilterPack_TV_Distorted（tvd_01.asm）
+                   //   d = Distortion*(0.004*h1*cos(25*T*y/35) + 0.003*hz*cos(80*T*y/35))
+                   //   横向三分量取样（R 左、G 中、B 右，间距 RGB），再减 0.04*cos(800y)
                    //   amp = 0.05*((sin(12t)*0.5+1)*((1+cos(6t))*0.5))^3；R/G 取右移采样的 R 通道，
                    //   B 取中心图 G 通道（原版通道错位，按 asm 原样复刻）
 

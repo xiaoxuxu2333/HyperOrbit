@@ -6216,6 +6216,16 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.ctv_inten = vfx_.ctv_inten;
     pc.ctv_speed = vfx_.ctv_speed;
     pc.ctv_time  = vfx_.ctv_time;
+    // 6.407：TV_Distorted
+    pc.tvd_on   = vfx_.tvd_on ? 1.0f : 0.0f;
+    pc.tvd_dist = vfx_.tvd_dist;
+    pc.tvd_rgb  = vfx_.tvd_rgb;
+    pc.tvd_time = vfx_.tvd_time;
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Ctvd] t=%.3f on=%.0f d=%.2f rgb=%.3f tx=%.3f\n",
+                     hud.time_sec, static_cast<double>(pc.tvd_on),
+                     static_cast<double>(pc.tvd_dist), static_cast<double>(pc.tvd_rgb),
+                     static_cast<double>(pc.tvd_time));
     if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
         std::fprintf(stderr, "[Cctv] t=%.3f on=%.0f fade=%.2f int=%.2f spd=%.2f tx=%.3f\n",
                      hud.time_sec, static_cast<double>(pc.ctv_on),

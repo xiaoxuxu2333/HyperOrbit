@@ -230,6 +230,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     int64_t tar_on_t = -1;
     int64_t ctv_acc_ns = 0;  // 6.406：TV_Chromatical 的 _TimeX 累加（初值 0，×2）
     int64_t ctv_on_t = -1;
+    int64_t tvd_on_t = -1;       // 6.407：TV_Distorted 的段起（TimeX 每段从 1 起）
     // 6.358：TV_LED 的 _TimeX 与 Compression 同语义（1 + Σ启用时长），另需 _Size = RoundToInt(5fI)
     int64_t led_acc_ns = 0;
     int64_t led_on_t = -1;
@@ -566,6 +567,31 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     bn_on_t = -1;
                 }
                 if (u >= 1.0f) out.bnoise_on = false;
+            }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::TVDistorted)) {
+            // tvd_01.asm（ps_4_0）：cb0[2] = (_TimeX, _Distortion, _RGB)
+            //   a1 = dot((T, 25y), (12.9898,78.233)) ; h1 = frac(cos(a1)*43758.55)
+            //   c1 = cos(80*y*T/35) ; c2 = cos(25*y*T/35)      ; sincos dst2=null ⇒ 两个都是 cos
+            //   a2 = dot((15T, 80y), (12.9898,78.233)) ; hz = frac(cos(a2)*43758.55)
+            //   d  = D*(0.004*h1*c2 + 0.003*hz*c1)
+            //   R = tex(x+d-RGB).r ; G = tex(x+d).g ; B = tex(x+d+RGB).b ; 再减 0.04*cos(800y)
+            if (fe.enabled) {
+                float ds = (fe.cp_fade < -9000.0f) ? 1.0f : (fe.cp_fade / 100.0f);
+                // filter_RGB 单位也是 %（谱面 0.2 ⇔ 组件 .ctor 的 0.002）；按原值用会整屏错位 384 px
+                float rg = (fe.cp_tvfade < -9000.0f) ? 0.002f : (fe.cp_tvfade * 0.01f);
+                if (!out.tvd_on) { out.tvd_dist = ds; out.tvd_rgb = rg; }
+                else {
+                    out.tvd_dist += (ds - out.tvd_dist) * u;
+                    out.tvd_rgb  += (rg - out.tvd_rgb) * u;
+                }
+                out.tvd_on = true;
+                if (tvd_on_t < 0) tvd_on_t = fe.t_ns;
+            } else {
+                // 组件销毁 ⇒ 下一段 TimeX 从 .ctor 的 1 重新开始
+                tvd_on_t = -1;
+                if (u >= 1.0f) out.tvd_on = false;
             }
             continue;
         }
@@ -1335,6 +1361,14 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     // 取证口：强制 _TimeX 以定位原版相位（HYPERORBIT_CTV_TX=8.0）
     if (out.ctv_on) {
         if (const char* et = std::getenv("HYPERORBIT_CTV_TX")) out.ctv_time = static_cast<float>(std::atof(et));
+    }
+    // 6.407：TV_Distorted 的 _TimeX = 1 + 本段秒（每段重建，>100 归 0）
+    if (out.tvd_on) {
+        double acc = 0.0;
+        if (tvd_on_t >= 0) acc = static_cast<double>(std::max<int64_t>(0, t_ns - tvd_on_t)) / 1e9;
+        double wt = 1.0 + acc;
+        if (wt > 100.0) wt = 0.0;
+        out.tvd_time = static_cast<float>(wt);
     }
     // 6.405：TV_Artefact 的 _TimeX 同语义（1.0 + Σ启用时长，>100 归 0）
     if (out.tar_on) {

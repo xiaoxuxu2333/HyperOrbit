@@ -197,6 +197,10 @@ float ctv_fade;
 float ctv_inten;
 float ctv_speed;
 float ctv_time;
+float tvd_on;
+float tvd_dist;
+float tvd_rgb;
+float tvd_time;
 };
 
 Texture2D gScene : register(t0);
@@ -2288,6 +2292,25 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float3 cb3 = float3(csr.r, cm.g, csl.b) - cc4;
         float3 cpre = cb3 * cq - cm;
         col = ctv_fade * cpre + cm;
+    }
+
+    // CameraFilterPack_TV_Distorted (EXACT: tvd_01.asm，ps_4_0)
+    //   d = _Distortion*(0.004*h1*cos(25*T*y/35) + 0.003*hz*cos(80*T*y/35))
+    //   h1 = frac(cos(dot((T,25y),K))*43758.55) ; hz = frac(cos(dot((15T,80y),K))*43758.55)
+    //   out = (tex(x+d-RGB).r, tex(x+d).g, tex(x+d+RGB).b) - 0.04*cos(800y)
+    if (tvd_on > 0.5) {
+        float tT = tvd_time;
+        float ty = i.uv.y;
+        float t1 = frac(cos(dot(float2(tT, ty * 25.0), float2(12.9898, 78.233))) * 43758.546875);
+        float tz = frac(cos(dot(float2(15.0 * tT, ty * 80.0), float2(12.9898, 78.233))) * 43758.546875);
+        float c1 = cos(80.0 * ty * tT * 0.0285714);
+        float c2 = cos(25.0 * ty * tT * 0.0285714);
+        float td = tvd_dist * (0.004 * t1 * c2 + 0.003 * tz * c1);
+        float txx = i.uv.x + td;
+        float3 ca = SceneColAt(clamp(float2(txx + tvd_rgb, ty), 0.0, 1.0));
+        float3 cb = SceneColAt(clamp(float2(txx, ty), 0.0, 1.0));
+        float3 cc = SceneColAt(clamp(float2(txx - tvd_rgb, ty), 0.0, 1.0));
+        col = float3(cc.r, cb.g, ca.b) - 0.04 * cos(ty * 800.0);
     }
 
     // CameraFilterPack_Color_Noise (EXACT: colornoise_01.asm，ps_4_0)

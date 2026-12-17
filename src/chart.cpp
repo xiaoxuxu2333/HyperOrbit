@@ -232,6 +232,8 @@ if (has("Blur")) return FilterType::Blur;
     // 6.393：CameraFilterPack_Light_Water2 从 Waves 里摘出（此前与 Wave/Dream/Flag/Distorted 共用一条
     //   映射 ⇒ 走 Waves 的形变，幅度只有原版 1/3）。shader 名 CameraFilterPack/Light_Water2。
     if (has("LightWater") || has("Light_Water")) return FilterType::LightWater;
+    // 6.407：TV_Distorted 是独立 shader（tvd_01.asm），不是 Legacy Waves
+    if (has("TV_Distorted")) return FilterType::TVDistorted;
     if (has("Wave") || has("Dream") || has("Flag") || has("Distorted")) return FilterType::Waves;
     if (has("Pixel")) return FilterType::Pixelate;
     if (has("Glow_Glow_Color")) return FilterType::GlowColor;
@@ -2354,6 +2356,13 @@ std::vector<HoldEv> holds;
                             //   IL：OnRenderImage 里 TimeX += dt*2、>100 归 0，再 SetFloat("_TimeX"/"Fade"/
                             //   "Intensity"/"Speed")。三个属性不在 m_PropInfo 里但实测生效（Fade=0 帧 ==
                             //   43871 B 无滤镜基线）。槽位复用：cp_fade=Fade、tv_fade=Intensity、tv_add=Speed。
+                            // 6.407：TV_Distorted —— filter_Distortion（%）/ filter_RGB（直接值，.ctor 0.002）
+                            if (f_type == FilterType::TVDistorted) {
+                                double cd = grab("filter_Distortion");
+                                double cr = grab("filter_RGB");
+                                if (cd > -1e8) cp_fade = cd;
+                                if (cr > -1e8) tv_fade = cr;
+                            }
                             if (f_type == FilterType::TVChromatical) {
                                 double cf = grab("filter_Fade");
                                 double ci = grab("filter_Intensity");

@@ -1,7 +1,7 @@
-outdir=D:\HyperOrbit\temp\ctvB_0
-chart=D:\HyperOrbit\charts\filters\one\ctv_B.adofai
+outdir=D:\HyperOrbit\temp\tv_17.5_0
+chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_tv_distorted.adofai
 start=0
-shots=13.5
+shots=17.5
 auto=1
 nohud=1
 nobloom=0
