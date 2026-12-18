@@ -1,0 +1,121 @@
+# -*- coding: utf-8 -*-
+"""单滤镜刺激谱生成器（2026-12-18 重建版）。
+
+背景：原 make_filter_charts.py 在 14:59 被一次错误的原地改写截断成 120 B，且该文件
+未入 git（无历史可回滚）。本版改成「拿已生成的谱当模板」的方式：结构、砖数、装饰、
+事件时间点都不再靠代码合成，避免再次丢结构。
+
+  模板 = charts\\filters\\one\\camerafilterpack_colors_threshold.adofai
+        （17 砖、bpm 60、countdownTicks 4、AddDecoration stimulus.png 92.59%、
+          6 条 SetFilterAdvanced：floor 5/8/9/12/13/16 交替 en=true/false，
+          因此 t=17.5 s 时滤镜处于启用状态、_TimeX≈8.5）
+
+用法：
+  python tools\\make_filter_charts.py --filters "CameraFilterPack_A,CameraFilterPack_B" --out charts\\filters
+  python tools\\make_filter_charts.py --filters all --out charts\\filters      # 全部 207 支
+  props 空串会让原版直接忽略整条事件（2026-12-18 真值），所以表里没有的给无害占位。
+"""
+import argparse, io, json, os, re
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TEMPLATE_NAME = 'camerafilterpack_colors_threshold.adofai'
+DROPDOWN = os.path.join(ROOT, 'temp', 'evidence', 'advanced_dropdown.txt')
+
+# 每个滤镜的 filterProperties 内容（不带外层引号）
+PROPS = {
+    'CameraFilterPack_Colors_Threshold': '"filter_Threshold": 30, "filter__Threshold": 30',
+    'CameraFilterPack_Colors_NewPosterize': '"filter_Gamma": 200, "filter_Colors": 1100, "filter_Green_Mod": 150',
+    'CameraFilterPack_Colors_Adjust_ColorRGB': '"filter_Red": 10, "filter_Green": -5, "filter_Blue": 20, "filter_Brightness": 5',
+    'CameraFilterPack_FlipScreen': '"filter_flipX": true, "filter_flipY": false',
+    'CameraFilterPack_Color_RGB': '"filter_ColorRGB": "4080ff"',
+    'CameraFilterPack_Colors_DarkColor': '"filter_Alpha": 300, "filter_Colors": 400, "filter_Green_Mod": 500, "filter_Value4": 600',
+    'CameraFilterPack_FX_Mirror': '"filter__TimeX": 0',
+    'CameraFilterPack_Color_YUV': '"filter__Y": 50, "filter__U": 20, "filter__V": -20',
+    'CameraFilterPack_Colors_HSV': '"filter__HueShift": 9000, "filter__Saturation": 150, "filter__ValueBrightness": 120',
+    'CameraFilterPack_Distortion_Heat': '"filter_Distortion": 3500',
+    'CameraFilterPack_Film_ColorPerfection': '"filter_Gamma": 55',
+    'CameraFilterPack_Distortion_BigFace': '"filter__Size": 500, "filter_Distortion": 250',
+    'CameraFilterPack_Distortion_Lens': '"filter_CenterX": 0, "filter_CenterY": 0, "filter_Distortion": 300',
+    'CameraFilterPack_FX_Spot': '"filter_Radius": 20',
+    'CameraFilterPack_TV_Videoflip': '"filter__TimeX": 0',
+    'CameraFilterPack_Distortion_Twist': '"filter_CenterX": 0, "filter_CenterY": 0, "filter_Distortion": 300, "filter_Size": 500',
+    'CameraFilterPack_Distortion_Flush': '"filter_Value": 500',
+    'CameraFilterPack_FX_Dot_Circle': '"filter_Value": 5000',
+    'CameraFilterPack_Fly_Vision': '"filter_Distortion": 25, "filter_Fade": 40',
+    'CameraFilterPack_Colors_BleachBypass': '"filter_Value": 100',
+    'CameraFilterPack_Colors_Brightness': '"filter__Brightness": 150',
+    'CameraFilterPack_FX_Scan': '"filter_Size": 2.5, "filter__Size": 2.5, "filter_Speed": 100, "filter__Speed": 100',
+    'CameraFilterPack_FX_Grid': '"filter_Distortion": 100, "filter__Distortion": 100',
+    'CameraFilterPack_Drawing_Comics': '"filter_DotSize": 50, "filter__DotSize": 50',
+    'CameraFilterPack_Drawing_Lines': '"filter_Number": 100, "filter__Number": 100, "filter_Random": 50, "filter__Random": 50',
+    'CameraFilterPack_Drawing_Toon': '"filter_Threshold": 100, "filter__Threshold": 100, "filter_DotSize": 100, "filter__DotSize": 100',
+}
+
+PLACEHOLDER = '"filter_TimeX": 100'
+
+
+def slug(name):
+    s = name.replace('CameraFilterPack_', '').lower()
+    s = re.sub(r'[^a-z0-9]+', '_', s).strip('_')
+    return 'camerafilterpack_' + s
+
+
+def all_names():
+    names = []
+    if os.path.exists(DROPDOWN):
+        for line in io.open(DROPDOWN, encoding='utf-8'):
+            line = line.strip().lstrip('\ufeff')
+            if line:
+                names.append(line)
+    return names
+
+
+def template_path(outdir):
+    """优先用本次输出目录里的模板；没有就回退到 charts\\filters\\one。"""
+    for cand in (os.path.join(outdir, TEMPLATE_NAME),
+                 os.path.join(ROOT, 'charts', 'filters', 'one', TEMPLATE_NAME)):
+        if os.path.exists(cand):
+            return cand
+    raise SystemExit('template not found: ' + TEMPLATE_NAME)
+
+
+def make(name, props, outdir):
+    with io.open(template_path(outdir), encoding='utf-8-sig') as f:
+        data = json.load(f)
+    hit = 0
+    for a in data.get('actions', []):
+        if a.get('eventType') == 'SetFilterAdvanced':
+            a['filter'] = name
+            a['filterProperties'] = props
+            hit += 1
+    os.makedirs(outdir, exist_ok=True)
+    path = os.path.join(outdir, slug(name) + '.adofai')
+    with io.open(path, 'w', encoding='utf-8', newline='') as f:
+        json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
+    return path, hit
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--filters', default='')
+    ap.add_argument('--out', default=os.path.join('charts', 'filters'))
+    ap.add_argument('--split', action='store_true', help='兼容旧参数：每支一谱写进 <out>\\one')
+    args = ap.parse_args()
+
+    if args.filters.strip() == 'all':
+        names = all_names()
+    else:
+        names = [n.strip() for n in args.filters.split(',') if n.strip()]
+    if not names:
+        print('no filter given')
+        return
+
+    outdir = os.path.join(ROOT, args.out, 'one') if args.split else os.path.join(ROOT, args.out)
+    for n in names:
+        p, hit = make(n, PROPS.get(n, PLACEHOLDER), outdir)
+        print('[gen] %-52s %-46s events=%d' % (os.path.basename(p), n.split('#')[0], hit))
+    print('[gen] %d 张 -> %s' % (len(names), outdir))
+
+
+if __name__ == '__main__':
+    main()
