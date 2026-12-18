@@ -453,6 +453,9 @@ float lap_fade;
     float dlines_on;
     float dlines_s;
     float dlines_p;
+    // 6.425: FX_Grid
+    float fxgrid_on;
+    float fxgrid_s;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).

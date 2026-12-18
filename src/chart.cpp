@@ -221,6 +221,8 @@ if (has("Blur")) return FilterType::Blur;
     if (has("Drawing_Comics")) return FilterType::DrawingComics;
     // 6.423：Drawing_Lines（dl_01.asm）
     if (has("Drawing_Lines")) return FilterType::DrawingLines;
+    // 6.425：FX_Grid（fxg_01.asm）
+    if (has("FX_Grid")) return FilterType::FXGrid;
     // 6.410：TV_VHS 必须排在 has("VHS") 之前（"CameraFilterPack_TV_VHS" 含 "VHS" 子串，
     //   否则整支被 Real_VHS 吃掉，现象是 on=0 但画面变亮 126.9）
     if (has("Distortion_Flag") || has("DistortionFlag")) return FilterType::DistortionFlag;
@@ -851,6 +853,7 @@ struct RawFilterEv {
     double cp_comics_dot = -1e9; // 6.422：Drawing_Comics 的 filter_DotSize
     double cp_lines_s = -1e9;    // 6.423：Drawing_Lines 的 filter_Number
     double cp_lines_p = -1e9;    // 6.423：Drawing_Lines 的 filter_Random
+    double cp_fxgrid_s = -1e9;   // 6.425：FX_Grid 的 filter_Distortion
     uint8_t advanced = 0;   // 1 = SetFilterAdvanced（见 chart.h FilterEvent）
     std::string event_tag;
     double cp_movx = 0.5, cp_movy = 0.5;
@@ -2039,6 +2042,7 @@ std::vector<HoldEv> holds;
                     double cp_comics_dot = -1e9;
                     double cp_lines_s = -1e9;
                     double cp_lines_p = -1e9;
+    double cp_fxgrid_s = -1e9;
                     // 6.405：TV_Artefact 的 Colorisation / Parasite / Noise（原始百分比，-9999 = 没出现）
                     double av_c = -9999.0, av_p = -9999.0, av_n = -9999.0;
                     // CameraFilterPack_Glow_Glow_Color / Glow_Glow（原始值，-9999 = 没出现）
@@ -2336,6 +2340,11 @@ std::vector<HoldEv> holds;
                             {
                                 double cv1 = grab_exact("filter_DotSize");
                                 if (cv1 > -1e8) cp_comics_dot = cv1;
+                            }
+                            // 6.425：FX_Grid 的 filter_Distortion
+                            {
+                                double gv1 = grab_exact("filter_Distortion");
+                                if (gv1 > -1e8) cp_fxgrid_s = gv1;
                             }
                             // 6.423：Drawing_Lines 的 filter_Number / filter_Random
                             {
@@ -2814,6 +2823,7 @@ std::vector<HoldEv> holds;
                                                cp_toon_thr, cp_toon_dot,
                                                cp_comics_dot,
                                                cp_lines_s, cp_lines_p,
+                                               cp_fxgrid_s,
                                                static_cast<uint8_t>(et == "SetFilterAdvanced" ? 1 : 0),
                                                ev_tag, cp_movx, cp_movy, static_cast<uint8_t>(fl_plane),
                                                // 6.376：Color_Switching 的模式（缺省 = 组件 .ctor 的 Color=1，即 (R,B,G)）
@@ -3962,6 +3972,7 @@ std::vector<HoldEv> holds;
                                      static_cast<float>(rf.cp_comics_dot == -1e9 ? -9999.0 : rf.cp_comics_dot),
                                      static_cast<float>(rf.cp_lines_s == -1e9 ? -9999.0 : rf.cp_lines_s),
                                      static_cast<float>(rf.cp_lines_p == -1e9 ? -9999.0 : rf.cp_lines_p),
+                                     static_cast<float>(rf.cp_fxgrid_s == -1e9 ? -9999.0 : rf.cp_fxgrid_s),
                                      rf.advanced, rf.plane, 0,
                                      static_cast<float>(rf.cp_movx), static_cast<float>(rf.cp_movy),
                                      static_cast<float>(rf.fp_color > -1e8 ? rf.fp_color : 1.0),

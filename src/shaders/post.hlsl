@@ -249,6 +249,9 @@ float comics_dot;
 float dlines_on;
 float dlines_s;
 float dlines_p;
+// 6.425：FX_Grid
+float fxgrid_on;
+float fxgrid_s;
 };
 
 Texture2D gScene : register(t0);
@@ -2683,6 +2686,28 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float q = (fA < fB) ? rpi : fl;
         float g = q / dlines_s;
         col = float3(g, g, g);
+    }
+
+    // 6.425：CameraFilterPack_FX_Grid（fxg_01.asm，ps_4_0）逐指令直译
+    //   su=u*60, sv=v*35.3；lX=mean(采样(floor(su)/60, v))，lY=mean(采样(u, floor(sv)/35.3))
+    //   dX = frac(su)-0.15S-(1-0.3S)lX；dY = frac(sv)-0.15S-(1-0.3S)lY；thr=0.15S
+    //   hit = |dX|<thr || |dY|<thr；out = (0, hit?avg:0.3avg, 0)
+    if (fxgrid_on > 0.5) {
+        float S = fxgrid_s;
+        float vb = 1.0 - i.uv.y;                  // 原版 uv 底原点
+        float2 sv = float2(i.uv.x * 60.0, vb * 35.3);
+        float2 iu = floor(sv);
+        float2 fr = frac(sv);
+        float lY = dot(SceneColAt(float2(i.uv.x, 1.0 - iu.y * 0.028329)), float3(0.33, 0.33, 0.33));
+        float lX = dot(SceneColAt(float2(iu.x * 0.016667, 1.0 - vb)), float3(0.33, 0.33, 0.33));
+        float k = 1.0 - 0.3 * S;
+        float thr = 0.15 * S;
+        float dY = fr.y - 0.15 * S - k * lY;
+        float dX = fr.x - 0.15 * S - k * lX;
+        float hit = (abs(dY) < thr || abs(dX) < thr) ? 1.0 : 0.0;
+        float avg = 0.5 * (lX + lY);
+        float gy = hit > 0.5 ? avg : 0.3 * avg;
+        col = float3(0.0, gy, 0.0);
     }
 
     // 6.422：CameraFilterPack_Drawing_Comics（dc_01.asm，ps_4_0）逐指令直译

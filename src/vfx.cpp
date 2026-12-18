@@ -1250,6 +1250,19 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             }
             continue;
         }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::FXGrid)) {
+            // 6.425：CameraFilterPack_FX_Grid（fxg_01.asm）
+            //   IL：_TimeX / _Distortion；shader 只读 cb0[2].y（_Distortion），.ctor 1.0
+            if (fe.enabled) {
+                out.fxgrid_on = true;
+                out.fxgrid_s = (fe.cp_fxgrid_s > -9000.0f) ? fe.cp_fxgrid_s : 1.0f;
+                if (out.fxgrid_s > 1.5f) out.fxgrid_s /= 100.0f;   // 百分比量纲
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.fxgrid_on = false;
+            }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::DrawingComics)) {
             // 6.422：CameraFilterPack_Drawing_Comics（dc_01.asm）
             //   IL：只 SetFloat _TimeX / _DotSize；.ctor DotSize=0.5，shader 只读 cb0[4].x

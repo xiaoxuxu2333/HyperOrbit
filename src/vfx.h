@@ -288,6 +288,9 @@ float comics_dot = 0.5f;
 bool  dlines_on = false;
 float dlines_s = 1.0f;
 float dlines_p = 0.5f;
+// 6.425：FX_Grid（fxg_01.asm）—— S = cb0[2].y(_Distortion)，.ctor 1.0
+bool  fxgrid_on = false;
+float fxgrid_s = 1.0f;
     // 6.402：CameraFilterPack_Color_Noise（_Noise，可负；.ctor 缺省 0.235）
     bool  cnoise_on = false;
     float cnoise_val = 0.235f;

@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\lines2
-chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_drawing_lines.adofai
+outdir=D:\HyperOrbit\temp\grid0
+chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_fx_grid.adofai
 start=0
 shots=17.5
 auto=1

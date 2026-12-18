@@ -171,6 +171,9 @@ enum class FilterType : uint8_t {
     // 6.423：CameraFilterPack_Drawing_Lines（dl_01.asm）
     //   亮度取 max(rgb)*S 后按 (P+345.678)*(u+v+500) 的哈希抖动决定 ceil/round，再 /S
     DrawingLines,
+    // 6.425：CameraFilterPack_FX_Grid（fxg_01.asm）
+    //   60x35.3 网格线上按局部亮度画暗绿线；参数 _Distortion（.ctor 1.0）
+    FXGrid,
     Count
 };
 
@@ -430,6 +433,8 @@ struct FilterEvent {
     // 6.423：Drawing_Lines 的 filter_Number（S）/ filter_Random（P），.ctor 都是 1.0/0.5
     float cp_lines_s;
     float cp_lines_p;
+    // 6.425：FX_Grid 的 filter_Distortion（= cb0[2].y，.ctor 1.0）
+    float cp_fxgrid_s;
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的
