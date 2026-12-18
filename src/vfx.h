@@ -257,6 +257,13 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     // 6.399：CameraFilterPack_Colors_BleachBypass（_Value，0..1；关闭时回 0 = 恒等）
     bool  cbleach_on = false;
     float cbleach_val = 1.0f;   // 组件 .ctor 缺省 1.0（= 100% 漂白）
+    // 6.415：Edge 四支（Edge_BlackLine / Golden / Sobel / Sigmoid）
+    //   kind: 1=BlackLine 2=Golden 3=Sobel 4=Sigmoid（0 = 关）
+    //   gain 只对 Sigmoid 有效（_Gain，.ctor 缺省 3.0，谱面 filter_Gain 为百分比 /100）
+    bool  edge_on = false;
+    float edge_fade = 0.0f;   // 0..1（组件销毁后收尾用；原版无渐变量，最终 lerp 权重）
+    int   edge_kind = 0;
+    float edge_gain = 3.0f;
     // 6.402：CameraFilterPack_Color_Noise（_Noise，可负；.ctor 缺省 0.235）
     bool  cnoise_on = false;
     float cnoise_val = 0.235f;

@@ -426,6 +426,12 @@ struct PostConstants {
     float tvh_cali;
     float tvh_white;
     float tvh_time;
+    // 6.415：Edge 四支（ebl/egold/esob/esig_01.asm）
+    //   edge_kind: 1=BlackLine 2=Golden 3=Sobel 4=Sigmoid；edge_fade = 最终 lerp 权重（1 = 全效果）
+    //   edge_gain 只给 Sigmoid 用（分母 10-_Gain）
+    float edge_fade;
+    float edge_kind;
+    float edge_gain;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).

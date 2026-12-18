@@ -223,6 +223,13 @@ if (has("Blur")) return FilterType::Blur;
     // 6.376：CameraFilterPack/Edge_Edge_filter（此前落 None）。与 Edge_Neon 是两支不同 shader：
     //   Edge_Neon 输出 Sobel 幅值替换原图，Edge_Edge_filter 是"中心 + amp·|∇|"的加性绿描边。
     if (has("Edge_Edge_filter")) return FilterType::EdgeEdge;
+    // 6.415：Edge 四支各有独立 shader（ebl/egold/esob/esig_01.asm）。必须在
+    //   `has("Edge_Neon") || has("Neon")` 之前判：Edge_BlackLine 等名字里没有 Neon，
+    //   但顺序放在这里可避免未来 "Edge_*" 宽泛分支抢走。
+    if (has("Edge_BlackLine") || has("EdgeBlackLine") || has("EdgeBlackline")) return FilterType::EdgeBlackLine;
+    if (has("Edge_Golden") || has("EdgeGolden")) return FilterType::EdgeGolden;
+    if (has("Edge_Sobel") || has("EdgeSobel")) return FilterType::EdgeSobel;
+    if (has("Edge_Sigmoid") || has("EdgeSigmoid")) return FilterType::EdgeSigmoid;
     // 6.376：CameraFilterPack/Color_Switching（此前落 None）。6 路通道重排，模式来自 filter_Color。
     //   必须先于任何含 "Color" 的宽泛匹配，且不能与 Color_Adjust_FullColors / Colors_* 混淆。
     if (has("Color_Switching")) return FilterType::ColorSwitching;
@@ -822,6 +829,7 @@ struct RawFilterEv {
     double cp_smooth = -1.0;
     double cp_bright = -1e9;   // 6.398：Colors_Brightness 的 filter__Brightness（%，-1e9 = 字段没出现）
     double cp_bleach = -1e9;   // 6.399：Colors_BleachBypass 的 filter_Value（%）
+    double cp_edge_gain = -1e9; // 6.415：Edge_Sigmoid 的 filter_Gain（%）
     uint8_t advanced = 0;   // 1 = SetFilterAdvanced（见 chart.h FilterEvent）
     std::string event_tag;
     double cp_movx = 0.5, cp_movy = 0.5;
@@ -2001,6 +2009,8 @@ std::vector<HoldEv> holds;
                     double cp_bright = -1e9;
                     // CameraFilterPack_Colors_BleachBypass 的 filter_Value（原始百分比，-1e9 = 没出现）
                     double cp_bleach = -1e9;
+                    // 6.415：Edge_Sigmoid 的 filter_Gain（原始百分比，-1e9 = 没出现）
+                    double cp_edge_gain = -1e9;
                     // 6.405：TV_Artefact 的 Colorisation / Parasite / Noise（原始百分比，-9999 = 没出现）
                     double av_c = -9999.0, av_p = -9999.0, av_n = -9999.0;
                     // CameraFilterPack_Glow_Glow_Color / Glow_Glow（原始值，-9999 = 没出现）
@@ -2271,6 +2281,11 @@ std::vector<HoldEv> holds;
                             {
                                 double bv = grab_exact("filter_Value");
                                 if (bv > -1e8) cp_bleach = bv;
+                            }
+                            // 6.415：Edge_Sigmoid 只有一个 filter_Gain
+                            {
+                                double gv = grab_exact("filter_Gain");
+                                if (gv > -1e8) cp_edge_gain = gv;
                             }
                             {
                                 double mx = grab("filter_MovX");
@@ -2736,6 +2751,7 @@ std::vector<HoldEv> holds;
                                                fp_smooth,
                                                cp_bright,
                                                cp_bleach,
+                                               cp_edge_gain,
                                                static_cast<uint8_t>(et == "SetFilterAdvanced" ? 1 : 0),
                                                ev_tag, cp_movx, cp_movy, static_cast<uint8_t>(fl_plane),
                                                // 6.376：Color_Switching 的模式（缺省 = 组件 .ctor 的 Color=1，即 (R,B,G)）
@@ -3876,6 +3892,7 @@ std::vector<HoldEv> holds;
                                      rf.cp_glow_rgb, rf.cp_glow, static_cast<float>(rf.cp_smooth),
                                      static_cast<float>(rf.cp_bright == -1e9 ? -9999.0 : rf.cp_bright),
                                      static_cast<float>(rf.cp_bleach == -1e9 ? -9999.0 : rf.cp_bleach),
+                                     static_cast<float>(rf.cp_edge_gain == -1e9 ? -9999.0 : rf.cp_edge_gain),
                                      rf.advanced, rf.plane, 0,
                                      static_cast<float>(rf.cp_movx), static_cast<float>(rf.cp_movy),
                                      static_cast<float>(rf.fp_color > -1e8 ? rf.fp_color : 1.0),

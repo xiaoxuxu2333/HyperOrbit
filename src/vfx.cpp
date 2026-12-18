@@ -580,6 +580,39 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             }
             continue;
         }
+        // 6.415：Edge 四支（ebl / egold / esob / esig _01.asm，均 ps_4_0 单 pass，都不读 _TimeX）
+        //   BlackLine：5×5 核（中心 24、其余 -1，偏移步长 0.01 屏），sum 三通道和 < 2.4 → 输出黑
+        //   Golden：四角 ±1.5 px 亮度（dot(c,(1/3,1/3,1/3))）差 → sqrt(max|d|)*(4.5,1.8,-1.5)+(0.1,0.18,0.3)
+        //   Sobel：3×3、单点值取 length(c)（不是亮度），out.rgb = sqrt(gx²+gy²)
+        //   Sigmoid：3×3（中心 8、其余 -1）三通道总和 → t=sum/(10-_Gain)-0.18 → 2*(1-1/(1+exp(-12.984256t)))
+        //   _Gain 只有 Sigmoid 的 OnRenderImage 里 SetFloat（IL temp\il_Edge_Sigmoid.txt:1152D），.ctor 3.0
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::EdgeBlackLine) ||
+            fe.filter_id == static_cast<uint8_t>(FilterType::EdgeGolden) ||
+            fe.filter_id == static_cast<uint8_t>(FilterType::EdgeSobel) ||
+            fe.filter_id == static_cast<uint8_t>(FilterType::EdgeSigmoid)) {
+            if (fe.enabled) {
+                int kind = 1;
+                if (fe.filter_id == static_cast<uint8_t>(FilterType::EdgeGolden)) kind = 2;
+                else if (fe.filter_id == static_cast<uint8_t>(FilterType::EdgeSobel)) kind = 3;
+                else if (fe.filter_id == static_cast<uint8_t>(FilterType::EdgeSigmoid)) kind = 4;
+                float tg = (fe.cp_edge_gain > -9000.0f) ? (fe.cp_edge_gain / 100.0f) : 3.0f;
+                out.edge_kind = kind;
+                if (!out.edge_on) out.edge_gain = tg;
+                else out.edge_gain += (tg - out.edge_gain) * u;
+                out.edge_fade += (1.0f - out.edge_fade) * u;
+                out.edge_on = true;
+                if (EngineConfig::get().fdbg) {
+                    std::fprintf(stderr, "[Edge] t=%.3f kind=%d gain=%.3f (raw=%.1f)\n",
+                                 static_cast<double>(fe.t_ns) / 1e9, kind,
+                                 static_cast<double>(tg), static_cast<double>(fe.cp_edge_gain));
+                }
+            } else {
+                // 关掉 = 组件销毁 ⇒ 立即不渲染（无 to-identity 过渡量，用 fade 收尾）
+                out.edge_fade += (0.0f - out.edge_fade) * u;
+                if (u >= 1.0f) { out.edge_on = false; out.edge_fade = 0.0f; out.edge_kind = 0; out.edge_gain = 3.0f; }
+            }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::BlurNoise)) {
             // bnoise_01.asm（ps_4_0，单 pass）：
             //   f    = frac(_TimeX)                                  ; cb0[2].x

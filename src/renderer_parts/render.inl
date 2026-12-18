@@ -6610,6 +6610,10 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.g2_switch = vfx_.g2_switch;
     pc.g2_fade = vfx_.g2_fade;
     pc.g2_kind = static_cast<float>(vfx_.g2_kind);
+    // 6.415：Edge 四支（kind 1..4；fade 既是开关也是最终 lerp 权重）
+    pc.edge_fade = vfx_.edge_fade;
+    pc.edge_kind = static_cast<float>(vfx_.edge_kind);
+    pc.edge_gain = vfx_.edge_gain;
     // 6.374：display_dim 位回收给 FX_EarthQuake 振幅（见 header.inl PostConstants 注释）
     pc.eq_amt = vfx_.eq_on ? vfx_.eq_amt : 0.0f;
     // CameraMotionBlur（UnityStandardAssets filterType=Reconstruction）：

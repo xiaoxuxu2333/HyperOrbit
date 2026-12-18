@@ -143,6 +143,15 @@ enum class FilterType : uint8_t {
     GradHue,       // ghue_01.asm：t=frac(L+(1,2/3,1/3))；g=sat(|t*6-3|-1)
     GradStripe,    // gstripe_01.asm：q=round(L*32)；g=round(q*0.5)；g=(q-2g)*0.2+0.8（标量）
     GradTech,      // gtech_01.asm：g=exp(log(L+0.01)*(120,10,180))
+    // 6.415：Edge 四支（ebl/egold/esob/esig_01.asm，全部 ps_4_0，无 _TimeX 读）
+    //   BL：5×5 核（中心 24，其余 -1，步长 0.01），sum 三通道和 < 2.4 → 黑
+    //   Golden：四角 ±1.5 px 亮度差 → sqrt(max|d|)*(4.5,1.8,-1.5)+(0.1,0.18,0.3)
+    //   Sobel：3×3 的 length(c) Sobel，out=sqrt(gx²+gy²)
+    //   Sigmoid：3×3（中心 8，其余 -1）三通道和 /(10-Gain)-0.18 → 2*(1-sigmoid(12.984256*x))
+    EdgeBlackLine,
+    EdgeGolden,
+    EdgeSobel,
+    EdgeSigmoid,
     Count
 };
 
@@ -384,6 +393,11 @@ struct FilterEvent {
     //   shader（bleach_ps.asm）只用 cb0[2].y 当 alpha 权重 ⇒ 那是 _Value（_TimeX 不被读）；
     //   .ctor Value = 1 ⇒ 无 props 时是 100% 漂白。
     float cp_bleach;
+    // 6.415：CameraFilterPack_Edge_Sigmoid 的 filter_Gain（原始百分比，<0 = 没出现）
+    //   SRC: IL temp\il_Edge_Sigmoid.txt:1152D OnRenderImage SetFloat("_Gain", Gain)，
+    //   .ctor Gain = 3.0（IL 1159C ldc.r4 3.0000）；shader 用 cb0[4].x ⇒ 分母 (10 - Gain)
+    //   另三支（BlackLine / Golden / Sobel）无参数，props 只需一条空 filterType。
+    float cp_edge_gain;
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的
