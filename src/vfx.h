@@ -281,6 +281,9 @@ float gb_time = 1.0f;
 bool  toon_on = false;
 float toon_thr = 1.0f;
 float toon_dot = 1.0f;
+// 6.422：Drawing_Comics（dc_01.asm）—— 开关 / DotSize（cb0[4].x，.ctor 0.5）
+bool  comics_on = false;
+float comics_dot = 0.5f;
     // 6.402：CameraFilterPack_Color_Noise（_Noise，可负；.ctor 缺省 0.235）
     bool  cnoise_on = false;
     float cnoise_val = 0.235f;

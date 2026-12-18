@@ -245,6 +245,9 @@ float gb_time;
 float toon_on;
 float toon_thr;
 float toon_dot;
+// 6.422：Drawing_Comics
+float comics_on;
+float comics_dot;
 };
 
 Texture2D gScene : register(t0);
@@ -2658,6 +2661,18 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             eout = float3(so, so, so);
         }
         col = lerp(col, eout, saturate(edge_fade));
+    }
+
+    // 6.422：CameraFilterPack_Drawing_Comics（dc_01.asm，ps_4_0）逐指令直译
+    //   v = (c*8.88 - 0.5)*8.39 + 0.5；mask = (v.r>0.9 && v.g<0.4 && v.b<0.4) ⇒ 纯红
+    //   x = saturate((c.r - DotSize)*10)，s = x²(3-2x)，其余输出灰度 s
+    if (comics_on > 0.5) {
+        float3 c = SceneColAt(i.uv);
+        float3 v = (c * 8.88 - 0.5) * 8.39 + 0.5;
+        float m = (v.r > 0.9 && v.g < 0.4 && v.b < 0.4) ? 1.0 : 0.0;
+        float x = saturate((c.r - comics_dot) * 10.0);
+        float st = x * x * (3.0 - 2.0 * x);
+        col = (m > 0.5) ? float3(1.0, 0.0, 0.0) : float3(st, st, st);
     }
 
     // 6.421：CameraFilterPack_Drawing_Toon（dtoon_01.asm，ps_4_0）逐指令直译

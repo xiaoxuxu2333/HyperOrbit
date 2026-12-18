@@ -1234,6 +1234,19 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             }
             continue;
         }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::DrawingComics)) {
+            // 6.422：CameraFilterPack_Drawing_Comics（dc_01.asm）
+            //   IL：只 SetFloat _TimeX / _DotSize；.ctor DotSize=0.5，shader 只读 cb0[4].x
+            if (fe.enabled) {
+                out.comics_on = true;
+                out.comics_dot = (fe.cp_comics_dot > -9000.0f) ? fe.cp_comics_dot : 0.5f;
+                if (out.comics_dot > 1.5f) out.comics_dot /= 100.0f;   // 百分比量纲
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.comics_on = false;
+            }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::DrawingToon)) {
             // 6.421：CameraFilterPack_Drawing_Toon（dtoon_01.asm + temp\il_toon.txt）
             //   IL：_TimeX（shader 不用）、_Distortion = Threshold、_DotSize = DotSize，都进 material

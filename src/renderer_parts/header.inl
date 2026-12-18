@@ -446,6 +446,9 @@ float lap_fade;
     float toon_on;
     float toon_thr;
     float toon_dot;
+    // 6.422: Drawing_Comics
+    float comics_on;
+    float comics_dot;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).

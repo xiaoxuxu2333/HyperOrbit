@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\toon1
-chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_drawing_toon.adofai
+outdir=D:\HyperOrbit\temp\noref
+chart=D:\HyperOrbit\temp\toonref\camerafilterpack_drawing_toon_nofilter.adofai
 start=0
 shots=17.5
 auto=1

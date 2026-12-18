@@ -165,6 +165,9 @@ enum class FilterType : uint8_t {
     // 6.421：CameraFilterPack_Drawing_Toon（dtoon_01.asm）
     //   4 抽头 Laplacian 边缘 + 6 级 posterize + 按亮度分档上色；参数 Threshold / DotSize
     DrawingToon,
+    // 6.422：CameraFilterPack_Drawing_Comics（dc_01.asm）
+    //   灰度 smoothstep + 深绿块改红；参数 _DotSize（.ctor 0.5）
+    DrawingComics,
     Count
 };
 
@@ -419,6 +422,8 @@ struct FilterEvent {
     // 6.421：Drawing_Toon 的 filter_Threshold / filter_DotSize（.ctor 都是 1.0）
     float cp_toon_thr;
     float cp_toon_dot;
+    // 6.422：Drawing_Comics 的 filter_DotSize（.ctor 0.5）
+    float cp_comics_dot;
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的
