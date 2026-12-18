@@ -241,7 +241,7 @@ if (has("Blur")) return FilterType::Blur;
     // 6.407：TV_Distorted 是独立 shader（tvd_01.asm），不是 Legacy Waves
     // 6.409：Distortion_Dream 独立 shader（cd_01.asm）。必须排在 has("Dream") 那行之前，
     //   否则整支被 Waves 吃掉。Dream2 形状不同（多 Speed 字段、两贴图），暂不实现 → None。
-    if (has("Distortion_Dream2") || has("DistortionDream2")) return FilterType::None;
+    if (has("Distortion_Dream2") || has("DistortionDream2")) return FilterType::DistortionDream2;
     if (has("Distortion_Dream") || has("DistortionDream")) return FilterType::DistortionDream;
     if (has("TV_Distorted")) return FilterType::TVDistorted;
     if (has("Wave") || has("Dream") || has("Flag") || has("Distorted")) return FilterType::Waves;
@@ -2310,6 +2310,13 @@ std::vector<HoldEv> holds;
                                 if (v2 > -1e8) cp_aber = v2;       // Parasite
                                 if (v3 > -1e8) cp_zoomfade = v3;   // Calibrage
                                 if (v4 > -1e8) cp_zoomspeed = v4;  // WhiteParasite
+                            }
+                            // 6.412：Distortion_Dream2 的 filter_Distortion（%）与 filter_Speed（原值）
+                            if (f_type == FilterType::DistortionDream2) {
+                                double d2 = grab2("filter_Distortion");
+                                if (d2 > -9000.0) cp_fade = d2;
+                                double s2 = grab2("filter_Speed");
+                                if (s2 > -9000.0) cp_zoomfade = s2;
                             }
                             // 6.409：Distortion_Dream 的 filter_Distortion（%，组件 .ctor 默认 1.0）
                             if (f_type == FilterType::DistortionDream) {

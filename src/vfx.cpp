@@ -232,7 +232,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     int64_t ctv_on_t = -1;
     int64_t dd_on_t = -1;
     int64_t tvh_on_t = -1;
-    int64_t dfg_on_t = -1;        // 6.411：Distortion_Flag 的段起        // 6.410：TV_VHS 的段起（_TimeX = 1 + 本段秒）        // 6.409：Distortion_Dream 的段起（_TimeX = 1 + 本段秒；实测跨段累加更差）
+    int64_t dfg_on_t = -1;
+    int64_t dd2_on_t = -1;        // 6.412：Dream2 的段起        // 6.411：Distortion_Flag 的段起        // 6.410：TV_VHS 的段起（_TimeX = 1 + 本段秒）        // 6.409：Distortion_Dream 的段起（_TimeX = 1 + 本段秒；实测跨段累加更差）
     int64_t gl2_on_t = -1;       // 6.408：FX_Glitch2 的段起
     int64_t tvd_on_t = -1;       // 6.407：TV_Distorted 的段起（TimeX 每段从 1 起）
     // 6.358：TV_LED 的 _TimeX 与 Compression 同语义（1 + Σ启用时长），另需 _Size = RoundToInt(5fI)
@@ -585,6 +586,24 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             } else {
                 gl2_on_t = -1;
                 if (u >= 1.0f) out.gl2_on = false;
+            }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::DistortionDream2)) {
+            // dd2_01.asm：cb0[2] = (_TimeX, _Speed, _Distortion)
+            if (fe.enabled) {
+                float dd = (fe.cp_fade < -0.5f) ? 1.0f : (fe.cp_fade / 100.0f);
+                float sp = (fe.cp_zoomfade < -0.5f) ? 5.0f : fe.cp_zoomfade;
+                if (!out.dd2_on) { out.dd2_dist = dd; out.dd2_speed = sp; }
+                else {
+                    out.dd2_dist += (dd - out.dd2_dist) * u;
+                    out.dd2_speed += (sp - out.dd2_speed) * u;
+                }
+                out.dd2_on = true;
+                if (dd2_on_t < 0) dd2_on_t = fe.t_ns;
+            } else {
+                // 原版 en=false 只是不再渲染，组件 TimeX 不归零 ⇒ 重新启用时接着累加，on_t 不重置
+                out.dd2_on = false;
             }
             continue;
         }
@@ -1446,6 +1465,14 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         double wt = 1.0 + acc;
         if (wt > 100.0) wt = 0.0;
         out.tvd_time = static_cast<float>(wt);
+    }
+    // 6.412：Dream2 的 _TimeX = 1 + 本段秒
+    if (out.dd2_on) {
+        double acc = 0.0;
+        if (dd2_on_t >= 0) acc = static_cast<double>(std::max<int64_t>(0, t_ns - dd2_on_t)) / 1e9;
+        double wt = 1.0 + acc;
+        if (wt > 100.0) wt = 0.0;
+        out.dd2_time = static_cast<float>(wt);
     }
     // 6.411：Distortion_Flag 的 _TimeX = 1 + 本段秒
     if (out.dfg_on) {

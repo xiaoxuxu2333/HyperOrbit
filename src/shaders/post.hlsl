@@ -203,6 +203,10 @@ float gl2_amt;
 float dd_on;
 float dd_dist;
 float dd_time;
+float dd2_on;
+float dd2_dist;
+float dd2_speed;
+float dd2_time;
 float dfg_on;
 float dfg_dist;
 float dfg_time;
@@ -2303,6 +2307,19 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float3 cb3 = float3(csr.r, cm.g, csl.b) - cc4;
         float3 cpre = cb3 * cq - cm;
         col = ctv_fade * cpre + cm;
+    }
+
+    // CameraFilterPack_Distortion_Dream2 (EXACT: dd2_01.asm)
+    if (dd2_on > 0.5) {
+        float T = dd2_time;
+        float su = i.uv.x * dd2_speed + dd2_dist * T;
+        float sv = i.uv.y * dd2_speed + dd2_dist * T;
+        float aa = 1.0 + 0.5 * cos(su);
+        float bb = 1.0 + 0.5 * sin(sv);
+        float rx = aa + cos(bb);
+        float ry = sin(aa) + bb;
+        float2 uv2 = float2(i.uv.x + 0.02 * rx, i.uv.y + 0.02 * ry) * 0.9;
+        col = SceneColAt(uv2);
     }
 
     // CameraFilterPack_Distortion_Flag (EXACT: df_01.asm)
