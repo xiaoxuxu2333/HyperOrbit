@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\tvqo_17_5_r1
-chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_tv_noise.adofai
+outdir=D:\HyperOrbit\temp\toon1
+chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_drawing_toon.adofai
 start=0
 shots=17.5
 auto=1

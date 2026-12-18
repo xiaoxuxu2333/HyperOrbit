@@ -241,6 +241,10 @@ float lap_fade;
 float gb_on;
 float gb_bright;
 float gb_time;
+// 6.421：Drawing_Toon
+float toon_on;
+float toon_thr;
+float toon_dot;
 };
 
 Texture2D gScene : register(t0);
@@ -2654,6 +2658,46 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             eout = float3(so, so, so);
         }
         col = lerp(col, eout, saturate(edge_fade));
+    }
+
+    // 6.421：CameraFilterPack_Drawing_Toon（dtoon_01.asm，ps_4_0）逐指令直译
+    //   抽头（d = DotSize*0.001953）：l0=(u,v) lB=(v+d,u+d)[uv 互换] lC=(u-d,v+d)
+    //                                 lD=(u-d,v-d) lE=(u+d,v-d)
+    //   A  = lB + 2*l0 + lC - 2*lD - lE；Bv = lB + lE - lD - lC
+    //   edge = (0.04 < A² + Bv²) ? 1 : 0
+    //   asm 64 行 `mul r0.yzw, r0.yyyy, r3.xxyz` ⇒ 通道错位：输出 R=G=q(r)、B=q(g)
+    //     q(x) = ( round(5*pow(2.5*x*rsqrt(dot(c,c)), 0.65)) * 0.2 )^(1/0.65)
+    //   若 12.8*(B + edge) < R ⇒ 全黑（纯红块等会走这条路）
+    //   luma = dot(c, (0.2126,0.7152,0.0722))，按 0.25/0.5/0.75/0.95 出 (X,Y,luma)
+    if (toon_on > 0.5) {
+        float d = toon_dot * 0.001953;
+        float3 c0 = SceneColAt(i.uv);
+        float3 cB = SceneColAt(float2(i.uv.y + d, i.uv.x + d));
+        float3 cC = SceneColAt(float2(i.uv.x - d, i.uv.y + d));
+        float3 cD = SceneColAt(float2(i.uv.x - d, i.uv.y - d));
+        float3 cE = SceneColAt(float2(i.uv.x + d, i.uv.y - d));
+        const float4 LW = float4(0.1125, 0.22125, 0.04125, 0.25);
+        float l0 = dot(float4(c0, 1.0), LW);
+        float lB = dot(float4(cB, 1.0), LW);
+        float lC = dot(float4(cC, 1.0), LW);
+        float lD = dot(float4(cD, 1.0), LW);
+        float lE = dot(float4(cE, 1.0), LW);
+        float A2 = lB + 2.0 * l0 + lC - 2.0 * lD - lE;
+        float B2 = lB + lE - lD - lC;
+        float edge = ((A2 * A2 + B2 * B2) > 0.04) ? 1.0 : 0.0;
+        float nrm = rsqrt(max(dot(float4(c0, 1.0), float4(c0, 1.0)), 1e-8));
+        float qr = pow(0.2 * round(5.0 * pow(max(2.5 * c0.r * nrm, 1e-6), 0.65)), 1.538462);
+        float qg = pow(0.2 * round(5.0 * pow(max(2.5 * c0.g * nrm, 1e-6), 0.65)), 1.538462);
+        float3 ct = float3(qr, qr, qg) * toon_thr + edge;
+        if (12.8 * (ct.z + edge) < ct.y) ct = 0.0;
+        float lum = dot(ct, float3(0.2126, 0.7152, 0.0722));
+        float Yv = 0.0, Zv = 0.0;
+        if (lum > 0.25) { Yv = 0.5 * lum;  Zv = 0.75 * lum; }
+        if (lum > 0.50) { Yv = 0.7 * lum;  Zv = 0.90 * lum; }
+        if (lum > 0.75) { Yv = 0.5 * lum;  Zv = lum; }
+        float ox = (lum > 0.95) ? lum : Yv;
+        float oy = (lum > 0.95) ? lum : Zv;
+        col = float3(ox, oy, lum);
     }
 
     // 6.420：CameraFilterPackLegacy_FX_8bits_gb（f8gb_01.asm，ps_4_0）

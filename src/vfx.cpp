@@ -1234,6 +1234,22 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             }
             continue;
         }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::DrawingToon)) {
+            // 6.421：CameraFilterPack_Drawing_Toon（dtoon_01.asm + temp\il_toon.txt）
+            //   IL：_TimeX（shader 不用）、_Distortion = Threshold、_DotSize = DotSize，都进 material
+            //   缺省各 1.0（.ctor 真值）
+            if (fe.enabled) {
+                out.toon_on = true;
+                out.toon_thr = (fe.cp_toon_thr > -9000.0f) ? fe.cp_toon_thr : 1.0f;
+                if (out.toon_thr > 1.5f) out.toon_thr /= 100.0f;   // 参数是百分比单位
+                out.toon_dot = (fe.cp_toon_dot > -9000.0f) ? fe.cp_toon_dot : 1.0f;
+                if (out.toon_dot > 1.5f) out.toon_dot /= 100.0f;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.toon_on = false;
+            }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::FX8bitsGb)) {
             // 6.420：CameraFilterPackLegacy_FX_8bits_gb（f8gb_01.asm + temp\il_8bits.txt）
             //   shader 只读 cb0[2].x = _TimeX（抖动哈希种子）、cb0[2].w = _Distortion（= Brightness，

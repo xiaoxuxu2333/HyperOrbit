@@ -277,6 +277,10 @@ float lap_fade = 0.0f;
 bool  gb_on = false;
 float gb_bright = 0.001f;
 float gb_time = 1.0f;
+// 6.421：Drawing_Toon（dtoon_01.asm）—— 开关 / Threshold（cb0[2].y）/ DotSize（cb0[4].x）
+bool  toon_on = false;
+float toon_thr = 1.0f;
+float toon_dot = 1.0f;
     // 6.402：CameraFilterPack_Color_Noise（_Noise，可负；.ctor 缺省 0.235）
     bool  cnoise_on = false;
     float cnoise_val = 0.235f;
