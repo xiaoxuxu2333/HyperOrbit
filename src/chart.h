@@ -183,6 +183,9 @@ enum class FilterType : uint8_t {
     // 6.430：CameraFilterPack_Colors_NewPosterize（q_Colors_NewPosterize_01.asm）
     //   c^Gamma → floor(c*Colors)/Colors → ^(1/Gamma)；输出再乘 (0.399, Green_Mod, 0.314)
     ColorsNewPosterize,
+    // 6.431：CameraFilterPack_Colors_Adjust_ColorRGB（colrgb.asm 31 行）
+    //   out.rgb = src.rgb + (Red, Green, Blue) + Brightness
+    ColorsAdjustColorRGB,
     Count
 };
 
@@ -453,6 +456,11 @@ struct FilterEvent {
     float cp_np_gamma;
     float cp_np_colors;
     float cp_np_green;
+    // 6.431：Colors_Adjust_ColorRGB 的 filter_Red/Green/Blue/Brightness（原始百分比，<0 = 未出现；.ctor 全 0）
+    float cp_car_r;
+    float cp_car_g;
+    float cp_car_b;
+    float cp_car_br;
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的

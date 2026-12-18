@@ -262,6 +262,8 @@ if (has("Blur")) return FilterType::Blur;
     // 6.380-6.382：三个此前落 None 的 CameraFilterPack 原名直出（名字互不为前缀）
     if (has("Distortion_Dissipation")) return FilterType::Dissipation;
     if (has("Colors_Adjust_FullColors")) return FilterType::FullColors;
+    // 6.431：Colors_Adjust_ColorRGB（colrgb.asm：src + (Red,Green,Blue) + Brightness）
+    if (has("Colors_Adjust_ColorRGB")) return FilterType::ColorsAdjustColorRGB;
     if (has("Gradients_ElectricGradient")) return FilterType::ElectricGradient;
     // 6.394：原版类名是 Distortion_FishEye（大写 E），只认 "Fisheye" 会漏
     if (has("Fisheye") || has("FishEye")) return FilterType::Fisheye;
@@ -878,6 +880,8 @@ struct RawFilterEv {
     double fp_rot = -1e9, fp_posx = -1e9, fp_posy = -1e9;
     // 6.380-6.382：Dissipation 1 参 / FullColors 12 参 / ElectricGradient 2 参
     double fp_diss = -1e9;
+    // 6.431：Colors_Adjust_ColorRGB 四参
+    double fp_car_r = -1e9, fp_car_g = -1e9, fp_car_b = -1e9, fp_car_br = -1e9;
     double fp_rr = -1e9, fp_rg = -1e9, fp_rb = -1e9;
     double fp_gr = -1e9, fp_gg = -1e9, fp_gb = -1e9;
     double fp_br = -1e9, fp_bg = -1e9, fp_bb = -1e9;
@@ -2028,6 +2032,8 @@ std::vector<HoldEv> holds;
                     double fp_rot = -1e9, fp_posx = -1e9, fp_posy = -1e9;
                     // 6.380-6.382 局部副本
                     double fp_diss = -1e9;
+                    // 6.431：Colors_Adjust_ColorRGB 四参
+                    double fp_car_r = -1e9, fp_car_g = -1e9, fp_car_b = -1e9, fp_car_br = -1e9;
                     double fp_rr = -1e9, fp_rg = -1e9, fp_rb = -1e9;
                     double fp_gr = -1e9, fp_gg = -1e9, fp_gb = -1e9;
                     double fp_br = -1e9, fp_bg = -1e9, fp_bb = -1e9;
@@ -2303,6 +2309,11 @@ std::vector<HoldEv> holds;
                             fp_posy = grab_signed("filter_PositionY");
                             // 6.380：Distortion_Dissipation
                             fp_diss = grab_signed("filter_Dissipation");
+                            // 6.431：Colors_Adjust_ColorRGB（四个字段名互不为前缀）
+                            fp_car_r = grab_signed("filter_Red");
+                            fp_car_g = grab_signed("filter_Green");
+                            fp_car_b = grab_signed("filter_Blue");
+                            fp_car_br = grab_signed("filter_Brightness");
                             // 6.381：Colors_Adjust_FullColors（12 个字段，名字互不为前缀）
                             fp_rr = grab_signed("filter_Red_R");
                             fp_rg = grab_signed("filter_Red_G");
@@ -2886,6 +2897,9 @@ std::vector<HoldEv> holds;
                                                 static_cast<float>(fp_posy > -1e8 ? fp_posy : 50.0),
                                                 // 6.380：Dissipation 缺省 1.0（.ctor）
                                                 static_cast<float>(fp_diss > -1e8 ? fp_diss : 1.0),
+                                                // 6.431：ColorRGB 四参（原始百分比，-1e9 = 未出现）
+                                                static_cast<float>(fp_car_r), static_cast<float>(fp_car_g),
+                                                static_cast<float>(fp_car_b), static_cast<float>(fp_car_br),
                                                 // 6.381/6.430：FullColors 组件字段是**百分数**（.ctor 100 = 恒等，OnRenderImage 里 x/100 再进材质）；
                                                 //   而谱面 filterProperties 是「百分比」，ADOFAI 写字段时又 /100（谱 80 ⇒ 字段 0.8 ⇒ 材质 0.008，
                                                 //   实测原版这帧几乎全黑＝真值）。所以这里：有属性 ⇒ /100，无属性 ⇒ 100（.ctor）
@@ -4023,6 +4037,8 @@ std::vector<HoldEv> holds;
                                      static_cast<float>(rf.cp_np_gamma == -1e9 ? -9999.0 : rf.cp_np_gamma),
                                      static_cast<float>(rf.cp_np_colors == -1e9 ? -9999.0 : rf.cp_np_colors),
                                      static_cast<float>(rf.cp_np_green == -1e9 ? -9999.0 : rf.cp_np_green),
+                                      static_cast<float>(rf.fp_car_r), static_cast<float>(rf.fp_car_g),
+                                      static_cast<float>(rf.fp_car_b), static_cast<float>(rf.fp_car_br),
                                      rf.advanced, rf.plane, 0,
                                      static_cast<float>(rf.cp_movx), static_cast<float>(rf.cp_movy),
                                      static_cast<float>(rf.fp_color > -1e8 ? rf.fp_color : 1.0),

@@ -462,6 +462,12 @@ float lap_fade;
     float fxscan_speed;
     float fxscan_time;
     // 6.427: Colors_Threshold
+    // 6.431: Colors_Adjust_ColorRGB
+    float cargb_on;
+    float cargb_r;
+    float cargb_g;
+    float cargb_b;
+    float cargb_br;
     float thr_on;
     float thr_val;
     // 6.430: Colors_NewPosterize
@@ -472,7 +478,8 @@ float lap_fade;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).
-static constexpr UINT POST_CB_BYTES = 1024;
+// 6.431: Colors_Adjust_ColorRGB 的 5 个 float 越过 1024 B ⇒ 步长放宽到 1280 B
+static constexpr UINT POST_CB_BYTES = 1280;
 
 const char* POST_SHADER_SRC =
 #include "../shaders/gen/post_src.h"

@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\np0
-chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_colors_newposterize.adofai
+outdir=D:\HyperOrbit\temp\colrgb
+chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_colors_adjust_colorrgb.adofai
 start=0
 shots=17.5
 auto=1

@@ -1267,6 +1267,22 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             }
             continue;
         }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::ColorsAdjustColorRGB)) {
+            // 6.431：CameraFilterPack_Colors_Adjust_ColorRGB
+            //   真值（temp\colrgb）：谱 10/-5/20/5 ⇒ 组件字段 0.10/-0.05/0.20/0.05
+            //   ⇒ 材质 _Value.._Value4 原样。所以谱值只需 /100 一次（signed）。
+            if (fe.enabled) {
+                out.cargb_on = true;
+                out.cargb_r  = (fe.cp_car_r  > -9000.0f) ? fe.cp_car_r  / 100.0f : 0.0f;
+                out.cargb_g  = (fe.cp_car_g  > -9000.0f) ? fe.cp_car_g  / 100.0f : 0.0f;
+                out.cargb_b  = (fe.cp_car_b  > -9000.0f) ? fe.cp_car_b  / 100.0f : 0.0f;
+                out.cargb_br = (fe.cp_car_br > -9000.0f) ? fe.cp_car_br / 100.0f : 0.0f;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.cargb_on = false;
+            }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::ColorsThreshold)) {
             // 6.427：CameraFilterPack_Colors_Threshold（q_Colors_Threshold_01.asm）
             if (fe.enabled) {

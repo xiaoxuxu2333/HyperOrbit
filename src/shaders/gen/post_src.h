@@ -261,6 +261,12 @@ float fxscan_size;
 float fxscan_speed;
 float fxscan_time;
 // 6.427：Colors_Threshold
+// 6.431：Colors_Adjust_ColorRGB
+float cargb_on;
+float cargb_r;
+float cargb_g;
+float cargb_b;
+float cargb_br;
 float thr_on;
 float thr_val;
 // 6.430：Colors_NewPosterize
@@ -2713,6 +2719,14 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         c = floor(c * nn) / nn;
         c = pow(max(c, 0.0), 1.0 / max(g1, 1e-6));
         col = float3(c.r * 0.399, c.g * np_green, c.b * 0.314);
+    }
+
+    // 6.431：CameraFilterPack_Colors_Adjust_ColorRGB（colrgb.asm，ps_4_0，31 行）
+    //   mad  → 只做 uv 变换（无 _MainTex_ST 偏移）
+    //   add r0.xyz, r0.xyzx, cb0[2].yzwy   ⇒ 逐通道 + (Red, Green, Blue)
+    //   add o0.xyz, r0.xyzx, cb0[3].xxxx   ⇒ 全通道 + Brightness
+    if (cargb_on > 0.5) {
+        col.rgb = col.rgb + float3(cargb_r, cargb_g, cargb_b) + cargb_br;
     }
 
     // 6.427：CameraFilterPack_Colors_Threshold（q_Colors_Threshold_01.asm，ps_4_0）
