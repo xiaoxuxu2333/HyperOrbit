@@ -1251,6 +1251,22 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             }
             continue;
         }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::ColorsNewPosterize)) {
+            // 6.430：CameraFilterPack_Colors_NewPosterize
+            if (fe.enabled) {
+                out.np_on = true;
+                out.np_gamma = (fe.cp_np_gamma > -9000.0f) ? fe.cp_np_gamma : 1.0f;
+                if (out.np_gamma > 1.5f) out.np_gamma /= 100.0f;
+                out.np_colors = (fe.cp_np_colors > -9000.0f) ? fe.cp_np_colors : 11.0f;
+                if (out.np_colors > 1.5f) out.np_colors /= 100.0f;
+                out.np_green = (fe.cp_np_green > -9000.0f) ? fe.cp_np_green : 1.0f;
+                if (out.np_green > 1.5f) out.np_green /= 100.0f;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.np_on = false;
+            }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::ColorsThreshold)) {
             // 6.427：CameraFilterPack_Colors_Threshold（q_Colors_Threshold_01.asm）
             if (fe.enabled) {

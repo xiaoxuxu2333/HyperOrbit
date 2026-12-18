@@ -164,6 +164,8 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     // 6.399：Colors_BleachBypass 也是独立 shader（bleach_ps.asm），先于下面把 BleachBypass 并进 Contrast 的那行。
     if (has("Colors_BleachBypass") || has("ColorsBleachBypass")) return FilterType::BleachBypass;
     if (has("Contrast") || has("Brightness") || has("BleachBypass")) return FilterType::Contrast;
+    // 6.430：Colors_NewPosterize 必须先于下面宽泛的 Posterize 匹配（子串 Posterize 会抢）
+    if (has("Colors_NewPosterize")) return FilterType::ColorsNewPosterize;
     if (has("Posterize")) return FilterType::Posterize;
     // 6.406：TV_Chromatical 与 TV_Chromatical2 是两个不同 shader，先分流
     if (has("Chromatical2")) return FilterType::Aberration;
@@ -861,6 +863,9 @@ struct RawFilterEv {
     double cp_scan_size = -1e9;  // 6.426：FX_Scan 的 filter_Size
     double cp_scan_speed = -1e9; // 6.426：FX_Scan 的 filter_Speed
     double cp_cthr = -1e9;       // 6.427：Colors_Threshold 的 filter_Threshold
+    double cp_np_gamma = -1e9;   // 6.430：Colors_NewPosterize 的 filter_Gamma（.ctor 1）
+    double cp_np_colors = -1e9;  // 6.430：filter_Colors（.ctor 11）
+    double cp_np_green = -1e9;   // 6.430：filter_Green_Mod（.ctor 1）
     uint8_t advanced = 0;   // 1 = SetFilterAdvanced（见 chart.h FilterEvent）
     std::string event_tag;
     double cp_movx = 0.5, cp_movy = 0.5;
@@ -2053,6 +2058,9 @@ std::vector<HoldEv> holds;
     double cp_scan_size = -1e9;
     double cp_scan_speed = -1e9;
     double cp_cthr = -1e9;
+    double cp_np_gamma = -1e9;
+    double cp_np_colors = -1e9;
+    double cp_np_green = -1e9;
                     // 6.405：TV_Artefact 的 Colorisation / Parasite / Noise（原始百分比，-9999 = 没出现）
                     double av_c = -9999.0, av_p = -9999.0, av_n = -9999.0;
                     // CameraFilterPack_Glow_Glow_Color / Glow_Glow（原始值，-9999 = 没出现）
@@ -2362,6 +2370,15 @@ std::vector<HoldEv> holds;
                             {
                                 double tv1 = grab_exact("filter_Threshold");
                                 if (tv1 > -1e8) cp_cthr = tv1;
+                            }
+                            // 6.430：Colors_NewPosterize 的 filter_Gamma / filter_Colors / filter_Green_Mod
+                            {
+                                double nv1 = grab_exact("filter_Gamma");
+                                if (nv1 > -1e8) cp_np_gamma = nv1;
+                                double nv2 = grab_exact("filter_Colors");
+                                if (nv2 > -1e8) cp_np_colors = nv2;
+                                double nv3 = grab_exact("filter_Green_Mod");
+                                if (nv3 > -1e8) cp_np_green = nv3;
                             }
                             // 6.425：FX_Grid 的 filter_Distortion
                             {
@@ -2848,6 +2865,7 @@ std::vector<HoldEv> holds;
                                                cp_fxgrid_s,
                                                cp_scan_size, cp_scan_speed,
                                                cp_cthr,
+                                               cp_np_gamma, cp_np_colors, cp_np_green,
                                                static_cast<uint8_t>(et == "SetFilterAdvanced" ? 1 : 0),
                                                ev_tag, cp_movx, cp_movy, static_cast<uint8_t>(fl_plane),
                                                // 6.376：Color_Switching 的模式（缺省 = 组件 .ctor 的 Color=1，即 (R,B,G)）
@@ -4002,6 +4020,9 @@ std::vector<HoldEv> holds;
                                      static_cast<float>(rf.cp_scan_size == -1e9 ? -9999.0 : rf.cp_scan_size),
                                      static_cast<float>(rf.cp_scan_speed == -1e9 ? -9999.0 : rf.cp_scan_speed),
                                      static_cast<float>(rf.cp_cthr == -1e9 ? -9999.0 : rf.cp_cthr),
+                                     static_cast<float>(rf.cp_np_gamma == -1e9 ? -9999.0 : rf.cp_np_gamma),
+                                     static_cast<float>(rf.cp_np_colors == -1e9 ? -9999.0 : rf.cp_np_colors),
+                                     static_cast<float>(rf.cp_np_green == -1e9 ? -9999.0 : rf.cp_np_green),
                                      rf.advanced, rf.plane, 0,
                                      static_cast<float>(rf.cp_movx), static_cast<float>(rf.cp_movy),
                                      static_cast<float>(rf.fp_color > -1e8 ? rf.fp_color : 1.0),

@@ -180,6 +180,9 @@ enum class FilterType : uint8_t {
     // 6.427：CameraFilterPack_Colors_Threshold（q_Colors_Threshold_01.asm）
     //   lum = dot(c, 0.33)；x = saturate((lum - Threshold)*999.999939)；out = x*x*(3-2x)
     ColorsThreshold,
+    // 6.430：CameraFilterPack_Colors_NewPosterize（q_Colors_NewPosterize_01.asm）
+    //   c^Gamma → floor(c*Colors)/Colors → ^(1/Gamma)；输出再乘 (0.399, Green_Mod, 0.314)
+    ColorsNewPosterize,
     Count
 };
 
@@ -446,6 +449,10 @@ struct FilterEvent {
     float cp_scan_speed;
     // 6.427：Colors_Threshold 的 filter_Threshold（= _Distortion，.ctor 0.3）
     float cp_cthr;
+    // 6.430：Colors_NewPosterize 的 filter_Gamma / filter_Colors / filter_Green_Mod
+    float cp_np_gamma;
+    float cp_np_colors;
+    float cp_np_green;
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的

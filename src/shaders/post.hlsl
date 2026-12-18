@@ -260,6 +260,11 @@ float fxscan_time;
 // 6.427：Colors_Threshold
 float thr_on;
 float thr_val;
+// 6.430：Colors_NewPosterize
+float np_on;
+float np_gamma;
+float np_colors;
+float np_green;
 };
 
 Texture2D gScene : register(t0);
@@ -2694,6 +2699,17 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float q = (fA < fB) ? rpi : fl;
         float g = q / dlines_s;
         col = float3(g, g, g);
+    }
+
+    // 6.430：CameraFilterPack_Colors_NewPosterize（q_Colors_NewPosterize_01.asm，ps_4_0）
+    //   c^Gamma → floor(c*Colors)/Colors → ^(1/Gamma)；o = (r*0.399, g*Green_Mod, b*0.314)
+    if (np_on > 0.5) {
+        float g1 = np_gamma, nn = max(np_colors, 1e-6);
+        float3 c = max(col, 0.0);
+        c = pow(c, g1);
+        c = floor(c * nn) / nn;
+        c = pow(max(c, 0.0), 1.0 / max(g1, 1e-6));
+        col = float3(c.r * 0.399, c.g * np_green, c.b * 0.314);
     }
 
     // 6.427：CameraFilterPack_Colors_Threshold（q_Colors_Threshold_01.asm，ps_4_0）

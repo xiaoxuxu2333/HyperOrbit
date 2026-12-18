@@ -299,6 +299,11 @@ float fxscan_time = 0.0f;
 // 6.427：Colors_Threshold（q_Colors_Threshold_01.asm）—— _Distortion = Threshold（.ctor 0.3）
 bool  thr_on = false;
 float thr_val = 0.3f;
+// 6.430：Colors_NewPosterize（_Value=Gamma 1.0 / _Value2=Colors 11 / _Value3=Green_Mod 1）
+bool  np_on = false;
+float np_gamma = 1.0f;
+float np_colors = 11.0f;
+float np_green = 1.0f;
     // 6.402：CameraFilterPack_Color_Noise（_Noise，可负；.ctor 缺省 0.235）
     bool  cnoise_on = false;
     float cnoise_val = 0.235f;

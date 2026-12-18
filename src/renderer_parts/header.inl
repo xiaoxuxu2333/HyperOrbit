@@ -464,6 +464,11 @@ float lap_fade;
     // 6.427: Colors_Threshold
     float thr_on;
     float thr_val;
+    // 6.430: Colors_NewPosterize
+    float np_on;
+    float np_gamma;
+    float np_colors;
+    float np_green;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).
