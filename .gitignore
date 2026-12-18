@@ -16,6 +16,7 @@ assets/
 # 构建产物（*.dll/exe）、ADOF AI-T5 与 wav2adofai 的源码工程按旧例整目录忽略。
 tools/*
 !tools/*.ps1
+!tools/*.py
 !tools/analysis/
 !tools/orbitprobe/
 tools/orbitprobe/*.dll
