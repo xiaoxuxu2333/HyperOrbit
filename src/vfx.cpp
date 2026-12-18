@@ -1080,6 +1080,18 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         }
         // 6.356：TV_CompressionFX（EXACT：temp\evidence\shaders\tv_compressionfx_1.asm）
         //   _Parasite = 3*fIntensity（实测 1.500/3.000）；_TimeX = 1 + Σ(启用时长)（见 comp_acc_ns）
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::FlyVision)) {
+            // 6.447：Fly_Vision（fly_vision_01.asm，13 条指令）
+            if (fe.enabled) {
+                out.fly_on = true;
+                out.fly_dist = fe.cp_fly_dist;
+                out.fly_fade = fe.cp_fly_fade;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.fly_on = false;
+            }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::FXDotCircle)) {
             // 6.446：FX_Dot_Circle（fx_dot_circle_01.asm，20 条指令）
             //   n = round_z(Value) ; g = floor(t/n)（实测是 floor，不是 asm 的 round_ni）

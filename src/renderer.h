@@ -219,6 +219,7 @@ private:
     //   live DXBC（temp\rdc\vhs_live.asm）里是 t1 / t2，这里跟 t9 / t10 对应；与既有 range 一样单槽。
     static constexpr UINT VHS1_SRV_SLOT = STATIC_NOISE_SRV_SLOT + 1;
     static constexpr UINT VHS2_SRV_SLOT = VHS1_SRV_SLOT + 1;
+    static constexpr UINT FLY_SRV_SLOT = VHS2_SRV_SLOT + 1;   // 6.447：Fly_Vision 的偏移图（t11）
     // 判定弹字独立实例缓冲（不跟砖块抢）：起步 262144 个实例，弹字更多时按需扩容
     static constexpr size_t POPUP_MAX = 262144;
     static constexpr size_t POPUP_MAX_HARD = 4194304;   // 最后一道显存保险（4M 实例 = 128MB/帧）
@@ -442,6 +443,7 @@ private:
     GpuTexture static_noise_tex_;   // 6.370：Static(Noise_TV) 的雪花贴图（STATIC_NOISE_SRV_SLOT，post 的 t8）
     GpuTexture vhs1_tex_;    // 6.372：Real_VHS 的胶片格贴图 1（VHS1_SRV_SLOT，post 的 t9）
     GpuTexture vhs2_tex_;    // 6.372：Real_VHS 的胶片格贴图 2（VHS2_SRV_SLOT，post 的 t10）
+    GpuTexture fly_tex_;     // 6.447：Fly_Vision 的 CameraFilterPack_Fly_VisionFX（FLY_SRV_SLOT，post 的 t11）
     bool builtin_sprites_loaded_ = false;
     std::vector<BuiltinSpriteDraw> world_sprites_;    std::vector<BuiltinSpriteDraw> overlay_sprites_;   // 行星本体：画在拖尾之上
     // 远景 LOD（块级合并）：每个块/中块/超块的砖均色与砖数，按谱面缓存一次（见 ensure_block_avgs）

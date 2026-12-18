@@ -282,6 +282,7 @@ if (has("Blur")) return FilterType::Blur;
     if (has("TV_Videoflip")) return FilterType::TVVideoflip;
     if (has("Distortion_Flush")) return FilterType::DistortionFlush;
     if (has("FX_Dot_Circle")) return FilterType::FXDotCircle;
+    if (has("Fly_Vision")) return FilterType::FlyVision;
     if (has("Gradients_ElectricGradient")) return FilterType::ElectricGradient;
     // 6.394：原版类名是 Distortion_FishEye（大写 E），只认 "Fisheye" 会漏
     if (has("Fisheye") || has("FishEye")) return FilterType::Fisheye;
@@ -913,6 +914,7 @@ struct RawFilterEv {
     double fp_lens_cx = -1e9, fp_lens_cy = -1e9, fp_lens_dis = -1e9, fp_spot_r = -1e9;   // 6.441-6.442
     double fp_flush_value = -1e9;   // 6.444
     double fp_dotc_n = -1e9;   // 6.446
+    double fp_fly_dist = -1e9, fp_fly_fade = -1e9;   // 6.447
 };
 
 struct RawScreenTileEv {
@@ -2073,6 +2075,7 @@ std::vector<HoldEv> holds;
                     double fp_lens_cx = -1e9, fp_lens_cy = -1e9, fp_lens_dis = -1e9, fp_spot_r = -1e9;   // 6.441-6.442
     double fp_flush_value = -1e9;   // 6.444
     double fp_dotc_n = -1e9;   // 6.446
+    double fp_fly_dist = -1e9, fp_fly_fade = -1e9;   // 6.447
                     int32_t fp_fast = 1;
                     uint8_t f_movie = 0;
                     // TV_Chromatical2 的四个字段（原始百分比，-1 = 该字段没出现）
@@ -2369,6 +2372,10 @@ std::vector<HoldEv> holds;
                             if (f_type == FilterType::FXSpot) fp_spot_r = grab_signed("filter_Radius");
                             if (f_type == FilterType::DistortionFlush) fp_flush_value = grab_signed("filter_Value");
                             if (f_type == FilterType::FXDotCircle) fp_dotc_n = grab_signed("filter_Value");
+                            if (f_type == FilterType::FlyVision) {
+                                fp_fly_dist = grab_signed("filter_Distortion");
+                                fp_fly_fade = grab_signed("filter_Fade");
+                            }
                             if (f_type == FilterType::ColorsHSV) {
                                 fp_hsv_h = grab_signed("filter__HueShift");
                                 fp_hsv_s = grab_signed("filter__Saturation");
@@ -2998,7 +3005,7 @@ std::vector<HoldEv> holds;
                                                 fp_yuv_y, fp_yuv_u, fp_yuv_v,
                                                 fp_hsv_h, fp_hsv_s, fp_hsv_v,
                                                 fp_heat_dis, fp_bf_size, fp_bf_dis, fp_cp_gamma,
-                                                fp_lens_cx, fp_lens_cy, fp_lens_dis, fp_spot_r, fp_flush_value, fp_dotc_n});
+                                                fp_lens_cx, fp_lens_cy, fp_lens_dis, fp_spot_r, fp_flush_value, fp_dotc_n, fp_fly_dist, fp_fly_fade});
                     } else if (et == "ScreenTile") {
                         raw_screen_tiles.push_back({floor, dur_val, ao_val, st_x, st_y, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
                     } else if (et == "HallOfMirrors") {
@@ -4139,6 +4146,8 @@ std::vector<HoldEv> holds;
                                       static_cast<float>(rf.fp_spot_r == -1e9 ? 0.0 : rf.fp_spot_r / 100.0),
                                       static_cast<float>(rf.fp_flush_value == -1e9 ? 0.0 : rf.fp_flush_value / 100.0),
                                       static_cast<float>(rf.fp_dotc_n == -1e9 ? 0.0 : rf.fp_dotc_n / 100.0),
+                                      static_cast<float>(rf.fp_fly_dist == -1e9 ? 0.0 : rf.fp_fly_dist / 100.0),
+                                      static_cast<float>(rf.fp_fly_fade == -1e9 ? 0.0 : rf.fp_fly_fade / 100.0),
                                      rf.advanced, rf.plane, 0,
                                      static_cast<float>(rf.cp_movx), static_cast<float>(rf.cp_movy),
                                      static_cast<float>(rf.fp_color > -1e8 ? rf.fp_color : 1.0),

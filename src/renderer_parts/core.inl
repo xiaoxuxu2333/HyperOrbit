@@ -388,7 +388,7 @@ bool D3D12Renderer::init(HWND hwnd, int width, int height) {
     rtv_inc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
     D3D12_DESCRIPTOR_HEAP_DESC srv_hd{};
-    srv_hd.NumDescriptors = VHS2_SRV_SLOT + 1;   // 6.372：堆尾扩到 t10（VHS1/VHS2）
+    srv_hd.NumDescriptors = FLY_SRV_SLOT + 1;   // 6.447：堆尾扩到 t11（Fly_Vision）
     srv_hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     srv_hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(device_->CreateDescriptorHeap(&srv_hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&srv_heap_)))) {
@@ -763,7 +763,7 @@ bool D3D12Renderer::create_pipeline() {
 bool D3D12Renderer::create_post_pipeline() {
     // 四个 SRV：t0 = scene，t1 = Blur_Movie 低分辨率靶，t2 = Noise_TV_3 的噪点贴图，
     // t3 = VideoBloom 亮部靶（352×198）
-    D3D12_DESCRIPTOR_RANGE ranges[11]{};
+    D3D12_DESCRIPTOR_RANGE ranges[12]{};
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[0].NumDescriptors = 1;
     ranges[0].BaseShaderRegister = 0;      // t0 = scene
@@ -829,6 +829,13 @@ bool D3D12Renderer::create_post_pipeline() {
     ranges[10].RegisterSpace = 0;
     ranges[10].OffsetInDescriptorsFromTableStart = VHS2_SRV_SLOT;
 
+    // 6.447：t11 = Fly_Vision 的偏移图（512×512，原版 Resources.Load("CameraFilterPack_Fly_VisionFX")）
+    ranges[11].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[11].NumDescriptors = 1;
+    ranges[11].BaseShaderRegister = 11;
+    ranges[11].RegisterSpace = 0;
+    ranges[11].OffsetInDescriptorsFromTableStart = FLY_SRV_SLOT;
+
     D3D12_ROOT_PARAMETER params[2]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[0].Descriptor.ShaderRegister = 0;
@@ -836,11 +843,11 @@ bool D3D12Renderer::create_post_pipeline() {
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[1].DescriptorTable.NumDescriptorRanges = 11;
+    params[1].DescriptorTable.NumDescriptorRanges = 12;
     params[1].DescriptorTable.pDescriptorRanges = ranges;
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
-    D3D12_STATIC_SAMPLER_DESC samp[2]{};
+    D3D12_STATIC_SAMPLER_DESC samp[3]{};
     samp[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     samp[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samp[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -855,11 +862,14 @@ bool D3D12Renderer::create_post_pipeline() {
     samp[1].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samp[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samp[1].ShaderRegister = 1;
+    // 6.447：Fly_Vision 的偏移图是 Repeat 采样（Unity 贴图 wrapMode 默认 Repeat）
+    samp[2] = samp[1];
+    samp[2].ShaderRegister = 2;
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
     rsd.NumParameters = 2;
     rsd.pParameters = params;
-    rsd.NumStaticSamplers = 2;
+    rsd.NumStaticSamplers = 3;
     rsd.pStaticSamplers = samp;
     rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
 
@@ -948,7 +958,7 @@ bool D3D12Renderer::create_sprite_pipeline() {
     params[1].DescriptorTable.pDescriptorRanges = &range;
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
-    D3D12_STATIC_SAMPLER_DESC samp[2]{};
+    D3D12_STATIC_SAMPLER_DESC samp[3]{};
     const bool use_mip = is_deco_mip_on();
     samp[0].Filter = use_mip ? D3D12_FILTER_ANISOTROPIC : D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     samp[0].MaxAnisotropy = use_mip ? 4 : 1;
@@ -964,6 +974,9 @@ bool D3D12Renderer::create_sprite_pipeline() {
     samp[1].Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
     samp[1].MaxAnisotropy = 1;
     samp[1].ShaderRegister = 1;
+    // 6.447：Fly_Vision 的偏移图是 Repeat 采样（Unity 贴图 wrapMode 默认 Repeat）
+    samp[2] = samp[1];
+    samp[2].ShaderRegister = 2;
 
     const D3D_SHADER_MACRO spr_macros[] = {
         { "USE_HW_MIP", use_mip ? "1" : "0" },
@@ -973,7 +986,7 @@ bool D3D12Renderer::create_sprite_pipeline() {
     D3D12_ROOT_SIGNATURE_DESC rsd{};
     rsd.NumParameters = 2;
     rsd.pParameters = params;
-    rsd.NumStaticSamplers = 2;
+    rsd.NumStaticSamplers = 3;
     rsd.pStaticSamplers = samp;
     rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
 

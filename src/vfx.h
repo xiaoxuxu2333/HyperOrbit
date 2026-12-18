@@ -338,6 +338,11 @@ float flush_time = 1.0f;
 // 6.446：FX_Dot_Circle（Value = 网格边长 px）
 bool  dotc_on = false;
 float dotc_n = 0.0f;
+// 6.447：Fly_Vision（Distortion/Fade 谱面可给；Value4 是 private，取 .ctor 的 0.4）
+bool  fly_on = false;
+float fly_dist = 0.25f;
+float fly_fade = 0.4f;
+float fly_value4 = 1.0f;
 // 6.430：Colors_NewPosterize（_Value=Gamma 1.0 / _Value2=Colors 11 / _Value3=Green_Mod 1）
 bool  np_on = false;
 float np_gamma = 1.0f;

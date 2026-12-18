@@ -212,6 +212,8 @@ enum class FilterType : uint8_t {
     DistortionFlush,
     // 6.446：FX_Dot_Circle（796 B）：按 Value 分格取格角颜色画点阵
     FXDotCircle,
+    // 6.447：Fly_Vision（772 B）：用偏移图把屏幕按方向推开
+    FlyVision,
     Count
 };
 
@@ -506,6 +508,8 @@ struct FilterEvent {
     float cp_spot_r;
     float cp_flush_value;
     float cp_dotc_n;
+    float cp_fly_dist;
+    float cp_fly_fade;
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的

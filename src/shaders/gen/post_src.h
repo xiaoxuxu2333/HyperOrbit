@@ -310,6 +310,11 @@ float flush_time;
 // 6.446
 float dotc_on;
 float dotc_n;
+// 6.447
+float fly_on;
+float fly_dist;
+float fly_fade;
+float fly_value4;
 float thr_on;
 float thr_val;
 // 6.430：Colors_NewPosterize
@@ -337,8 +342,10 @@ Texture2D gStaticNoise : register(t8);
 // 6.372：Real_VHS 的两张胶片格贴图（各 2048×2048，按 uv/8 采样 ⇒ 屏上 8×8 格阵）
 Texture2D gVhs1 : register(t9);
 Texture2D gVhs2 : register(t10);
+Texture2D gFly  : register(t11);   // 6.447：Fly_Vision 的偏移图
 SamplerState gSamp : register(s0);
 SamplerState gNoiseSamp : register(s1);
+SamplerState gFlySamp : register(s2);   // 6.447
 
 // 6.372：Real_VHS 的哈希（live DXBC L2-9 的 sgn*frac 手法）：
 //   mul 0.318471(≈1/3.14) → ge/frc/abs/movc(=sign×frac) → ×3.14 → sin → ×43758.547 → frac
@@ -1104,6 +1111,21 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 col = SceneColAt(float2(g.x * nn / rw, 1.0 - g.y * nn / rh));
             }
         }
+    }
+
+    // 6.447：CameraFilterPack_Fly_Vision（fly_vision_01.asm，13 条指令）
+    //   q = (uv-0.5)/_Value2 ; o1 = tex2D(t0,q) ; o2 = tex2D(t0,uv)
+    //   k = _Value4*(1-o2.z) + o2.z ; off = (1-o1.y, o1.x)*k - uv
+    //   uv' = _Value3*off + uv ; 最后取屏幕 t1
+    if (fly_on > 0.5) {
+        float2 uvU = float2(i.uv.x, 1.0 - i.uv.y);
+        float2 q = (uvU - 0.5) / fly_dist;
+        float4 o1 = gFly.Sample(gFlySamp, q);
+        float4 o2 = gFly.Sample(gFlySamp, uvU);
+        float k = fly_value4 * (1.0 - o2.z) + o2.z;
+        float2 off = float2(1.0 - o1.y, o1.x) * k - uvU;
+        float2 uv2 = fly_fade * off + uvU;
+        col = SceneColAt(float2(uv2.x, 1.0 - uv2.y));
     }
 
     // 6.436：CameraFilterPack_Color_YUV（color_yuv_01.asm，44 行）

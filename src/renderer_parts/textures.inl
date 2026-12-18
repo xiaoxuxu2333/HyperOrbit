@@ -584,6 +584,21 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
         }
     }
 
+    // 6.447：Fly_Vision 的偏移图（原版 Resources.Load("CameraFilterPack_Fly_VisionFX")，512×512）
+    {
+        std::wstring cands6[3] = {
+            exe_dir + L"\\..\\assets\\textures\\CameraFilterPack_Fly_VisionFX.png",
+            exe_dir + L"\\assets\\textures\\CameraFilterPack_Fly_VisionFX.png",
+            L"D:\\HyperOrbit\\assets\\textures\\CameraFilterPack_Fly_VisionFX.png"
+        };
+        for (const auto& c : cands6) {
+            if (load_png_to_gpu(c, FLY_SRV_SLOT, frame_idx, fly_tex_)) {
+                std::printf("[Assets] Fly texture loaded (%ux%u)\n", fly_tex_.orig_w, fly_tex_.orig_h);
+                break;
+            }
+        }
+    }
+
     // 6.372：Real_VHS 的两张胶片贴图。原版 Resources.Load("CameraFilterPack_VHS1"/"CameraFilterPack_VHS2")，
     //   各 2048×2048（temp\evidence\tex\ 与 assets\textures\ 同 hash）。shader 里按 uv/8 采样 ⇒
     //   屏上一个 texel = 8 屏像素，呈现为 8×8 格阵；两张都是 8 格一组的胶片划痕块。

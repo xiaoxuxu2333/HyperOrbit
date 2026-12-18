@@ -6677,6 +6677,10 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         pc.flush_time = vfx_.flush_time;
         pc.dotc_on = vfx_.dotc_on ? 1.0f : 0.0f;
         pc.dotc_n = vfx_.dotc_n;
+        pc.fly_on = vfx_.fly_on ? 1.0f : 0.0f;
+        pc.fly_dist = vfx_.fly_dist;
+        pc.fly_fade = vfx_.fly_fade;
+        pc.fly_value4 = vfx_.fly_value4;
         pc.thr_on = vfx_.thr_on ? 1.0f : 0.0f;
         pc.thr_val = vfx_.thr_val;
         pc.np_on = vfx_.np_on ? 1.0f : 0.0f;

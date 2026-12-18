@@ -511,6 +511,11 @@ float lap_fade;
     // 6.446
     float dotc_on;
     float dotc_n;
+    // 6.447
+    float fly_on;
+    float fly_dist;
+    float fly_fade;
+    float fly_value4;
     float thr_on;
     float thr_val;
     // 6.430: Colors_NewPosterize
