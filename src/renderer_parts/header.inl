@@ -468,6 +468,11 @@ float lap_fade;
     float cargb_g;
     float cargb_b;
     float cargb_br;
+    // 6.433: Color_RGB
+    float rgbmul_on;
+    float rgbmul_r;
+    float rgbmul_g;
+    float rgbmul_b;
     float thr_on;
     float thr_val;
     // 6.430: Colors_NewPosterize

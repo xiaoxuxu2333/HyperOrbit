@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\flip5
-chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_flipscreen.adofai
+outdir=D:\HyperOrbit\temp\crgb
+chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_color_rgb.adofai
 start=0
 shots=17.5
 auto=1

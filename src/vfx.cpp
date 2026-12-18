@@ -1267,6 +1267,21 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             }
             continue;
         }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::ColorRGBMul)) {
+            // 6.433：CameraFilterPack_Color_RGB —— 材质 _ColorRGB 与整帧逐通道相乘
+            //   真值（temp\crgb）：props "4080ff" ⇒ 输出 RGB 均值比 = 0.250/0.501/1.000
+            if (fe.enabled) {
+                uint32_t c = (fe.cp_rgbcol != 0u) ? fe.cp_rgbcol : 0xFFFFFFu;
+                out.rgbmul_on = true;
+                out.rgbmul_r = static_cast<float>((c >> 16) & 0xFF) / 255.0f;
+                out.rgbmul_g = static_cast<float>((c >> 8) & 0xFF) / 255.0f;
+                out.rgbmul_b = static_cast<float>(c & 0xFF) / 255.0f;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.rgbmul_on = false;
+            }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::ColorsAdjustColorRGB)) {
             // 6.431：CameraFilterPack_Colors_Adjust_ColorRGB
             //   真值（temp\colrgb）：谱 10/-5/20/5 ⇒ 组件字段 0.10/-0.05/0.20/0.05

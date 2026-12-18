@@ -264,6 +264,11 @@ float cargb_r;
 float cargb_g;
 float cargb_b;
 float cargb_br;
+// 6.433: Color_RGB
+float rgbmul_on;
+float rgbmul_r;
+float rgbmul_g;
+float rgbmul_b;
 float thr_on;
 float thr_val;
 // 6.430：Colors_NewPosterize
@@ -2716,6 +2721,12 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         c = floor(c * nn) / nn;
         c = pow(max(c, 0.0), 1.0 / max(g1, 1e-6));
         col = float3(c.r * 0.399, c.g * np_green, c.b * 0.314);
+    }
+
+    // 6.433：CameraFilterPack_Color_RGB（color_rgb.asm，31 行）：mul o0.xyzw, r0.xyzw, cb0[4]
+    //   ⇒ 整帧乘 _ColorRGB（.ctor (1,1,1,1) = 恒等；谱面 hex "4080ff" ⇒ .25/.502/1.0）
+    if (rgbmul_on > 0.5) {
+        col.rgb = col.rgb * float3(rgbmul_r, rgbmul_g, rgbmul_b);
     }
 
     // 6.431：CameraFilterPack_Colors_Adjust_ColorRGB（colrgb.asm，ps_4_0，31 行）

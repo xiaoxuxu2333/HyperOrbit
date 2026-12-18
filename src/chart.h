@@ -186,6 +186,8 @@ enum class FilterType : uint8_t {
     // 6.431：CameraFilterPack_Colors_Adjust_ColorRGB（colrgb.asm 31 行）
     //   out.rgb = src.rgb + (Red, Green, Blue) + Brightness
     ColorsAdjustColorRGB,
+    // 6.433：CameraFilterPack_Color_RGB（color_rgb.asm 31 行）：out = src * _ColorRGB
+    ColorRGBMul,
     Count
 };
 
@@ -461,6 +463,8 @@ struct FilterEvent {
     float cp_car_g;
     float cp_car_b;
     float cp_car_br;
+    // 6.433：Color_RGB 的 filter_ColorRGB（hex 字符串 ⇒ 0xRRGGBB；.ctor (1,1,1,1) = 恒等）
+    uint32_t cp_rgbcol;
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的

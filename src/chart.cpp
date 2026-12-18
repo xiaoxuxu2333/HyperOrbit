@@ -264,6 +264,8 @@ if (has("Blur")) return FilterType::Blur;
     if (has("Colors_Adjust_FullColors")) return FilterType::FullColors;
     // 6.431：Colors_Adjust_ColorRGB（colrgb.asm：src + (Red,Green,Blue) + Brightness）
     if (has("Colors_Adjust_ColorRGB")) return FilterType::ColorsAdjustColorRGB;
+    // 6.433：Color_RGB —— 组件 Color.ColorRGB 乘到整帧上
+    if (has("Color_RGB")) return FilterType::ColorRGBMul;
     if (has("Gradients_ElectricGradient")) return FilterType::ElectricGradient;
     // 6.394：原版类名是 Distortion_FishEye（大写 E），只认 "Fisheye" 会漏
     if (has("Fisheye") || has("FishEye")) return FilterType::Fisheye;
@@ -887,6 +889,7 @@ struct RawFilterEv {
     double fp_br = -1e9, fp_bg = -1e9, fp_bb = -1e9;
     double fp_cr = -1e9, fp_cg = -1e9, fp_cb = -1e9;
     double fp_sw = -1e9, fp_fd = -1e9;
+    uint32_t fp_rgbcol = 0xFFFFFFu;   // 6.433：Color_RGB 的 filter_ColorRGB（hex）
 };
 
 struct RawScreenTileEv {
@@ -2039,6 +2042,7 @@ std::vector<HoldEv> holds;
                     double fp_br = -1e9, fp_bg = -1e9, fp_bb = -1e9;
                     double fp_cr = -1e9, fp_cg = -1e9, fp_cb = -1e9;
                     double fp_sw = -1e9, fp_fd = -1e9;
+                    uint32_t fp_rgbcol = 0xFFFFFFu;   // 6.433：Color_RGB 的 filter_ColorRGB
                     int32_t fp_fast = 1;
                     uint8_t f_movie = 0;
                     // TV_Chromatical2 的四个字段（原始百分比，-1 = 该字段没出现）
@@ -2314,6 +2318,21 @@ std::vector<HoldEv> holds;
                             fp_car_g = grab_signed("filter_Green");
                             fp_car_b = grab_signed("filter_Blue");
                             fp_car_br = grab_signed("filter_Brightness");
+                            // 6.433：Color_RGB 的 filter_ColorRGB 是 "RRGGBB" 十六进制串
+                            if (f_type == FilterType::ColorRGBMul) {
+                                size_t pc = val_str.find("filter_ColorRGB");
+                                if (pc != std::string::npos) {
+                                    size_t q = val_str.find('"', val_str.find(':', pc));
+                                    if (q != std::string::npos) {
+                                        size_t q2 = val_str.find('"', q + 1);
+                                        if (q2 != std::string::npos && q2 > q + 1) {
+                                            std::string hexs = val_str.substr(q + 1, q2 - q - 1);
+                                            if (hexs.size() >= 6)
+                                                fp_rgbcol = static_cast<uint32_t>(std::strtoul(hexs.substr(0, 6).c_str(), nullptr, 16));
+                                        }
+                                    }
+                                }
+                            }
                             // 6.381：Colors_Adjust_FullColors（12 个字段，名字互不为前缀）
                             fp_rr = grab_signed("filter_Red_R");
                             fp_rg = grab_signed("filter_Red_G");
@@ -2917,7 +2936,8 @@ std::vector<HoldEv> holds;
                                                 static_cast<float>(fp_cb > -1e8 ? fp_cb / 100.0 : 0.0),
                                                 // 6.382：ElectricGradient 缺省 Switch=1 / Fade=1（.ctor）
                                                 static_cast<float>(fp_sw > -1e8 ? fp_sw : 1.0),
-                                                static_cast<float>(fp_fd > -1e8 ? fp_fd : 1.0)});
+                                                static_cast<float>(fp_fd > -1e8 ? fp_fd : 1.0),
+                                                fp_rgbcol});
                     } else if (et == "ScreenTile") {
                         raw_screen_tiles.push_back({floor, dur_val, ao_val, st_x, st_y, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
                     } else if (et == "HallOfMirrors") {
@@ -4039,6 +4059,7 @@ std::vector<HoldEv> holds;
                                      static_cast<float>(rf.cp_np_green == -1e9 ? -9999.0 : rf.cp_np_green),
                                       static_cast<float>(rf.fp_car_r), static_cast<float>(rf.fp_car_g),
                                       static_cast<float>(rf.fp_car_b), static_cast<float>(rf.fp_car_br),
+                                      rf.fp_rgbcol,   // 6.433: Color_RGB
                                      rf.advanced, rf.plane, 0,
                                      static_cast<float>(rf.cp_movx), static_cast<float>(rf.cp_movy),
                                      static_cast<float>(rf.fp_color > -1e8 ? rf.fp_color : 1.0),
