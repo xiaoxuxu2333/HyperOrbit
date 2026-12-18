@@ -6646,6 +6646,9 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         pc.rgbmul_r = vfx_.rgbmul_r;
         pc.rgbmul_g = vfx_.rgbmul_g;
         pc.rgbmul_b = vfx_.rgbmul_b;
+        pc.mirror_on = vfx_.mirror_on ? 1.0f : 0.0f;
+        pc.dc_on = vfx_.dc_on ? 1.0f : 0.0f;
+        pc.dc_col = vfx_.dc_col;
         pc.thr_on = vfx_.thr_on ? 1.0f : 0.0f;
         pc.thr_val = vfx_.thr_val;
         pc.np_on = vfx_.np_on ? 1.0f : 0.0f;

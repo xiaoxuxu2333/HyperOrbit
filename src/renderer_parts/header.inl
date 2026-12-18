@@ -473,6 +473,10 @@ float lap_fade;
     float rgbmul_r;
     float rgbmul_g;
     float rgbmul_b;
+    // 6.434/6.435
+    float mirror_on;
+    float dc_on;
+    float dc_col;
     float thr_on;
     float thr_val;
     // 6.430: Colors_NewPosterize

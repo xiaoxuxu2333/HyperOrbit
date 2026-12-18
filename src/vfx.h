@@ -305,6 +305,11 @@ float cargb_r = 0.0f, cargb_g = 0.0f, cargb_b = 0.0f, cargb_br = 0.0f;
 // 6.433：Color_RGB —— 乘性颜色（0..1 三分量）；rgbmul_on = 这一帧生效
 bool  rgbmul_on = false;
 float rgbmul_r = 1.0f, rgbmul_g = 1.0f, rgbmul_b = 1.0f;
+// 6.434：FX_Mirror（无参数）
+bool  mirror_on = false;
+// 6.435：Colors_DarkColor —— _Value2（缺省 11）
+bool  dc_on = false;
+float dc_col = 11.0f;
 // 6.430：Colors_NewPosterize（_Value=Gamma 1.0 / _Value2=Colors 11 / _Value3=Green_Mod 1）
 bool  np_on = false;
 float np_gamma = 1.0f;

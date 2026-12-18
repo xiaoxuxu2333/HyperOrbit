@@ -269,6 +269,10 @@ float rgbmul_on;
 float rgbmul_r;
 float rgbmul_g;
 float rgbmul_b;
+// 6.434/6.435
+float mirror_on;
+float dc_on;
+float dc_col;
 float thr_on;
 float thr_val;
 // 6.430：Colors_NewPosterize
@@ -967,6 +971,26 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                                    : ((abs(aberration) > 1e-6 && !(chroma_on > 0.5 && chroma_a >= 0.0))
                                       ? SceneColAber(uv)
                                       : (sc4.rgb + gSceneBg.Sample(gSamp, uvR).rgb * (1.0 - sc4.a)));
+    // 6.434：CameraFilterPack_FX_Mirror（fx_mirror.asm，无参数，35 行）
+    //   mad uv → lt 0.5<uv → movc uv = 1-uv : uv ⇒ 逐轴四象限镜像。
+    //   原版它是滤镜链里的一环；我方只在它单独出现时对齐（谱面里与其它滤镜同帧叠加的
+    //   顺序仍需另证，但本支本身无参数、无状态）。
+    if (mirror_on > 0.5) {
+        //   ⚠ y 轴：Unity 的 uv.y 自下而上，我方 i.uv.y 自上而下 ⇒ 翻转条件相反
+        //   （真值 temp\\mir 反查：输出左上象限 = 原图左下象限上下翻 ⇒ 源在 v<0.5 侧）
+        float2 muv = i.uv;
+        muv.x = (muv.x > 0.5) ? (1.0 - muv.x) : muv.x;
+        muv.y = (muv.y < 0.5) ? (1.0 - muv.y) : muv.y;
+        col = SceneColAt(muv);
+    }
+
+    // 6.435：CameraFilterPack_Colors_DarkColor（colors_darkcolor_01.asm，35 行）
+    //   s = r+g+b ; out = lerp(src, src·s, cb0[2].y)   —— cb0[2].y = _Value2 = 组件字段 Colors
+    if (dc_on > 0.5) {
+        float sdc = col.r + col.g + col.b;
+        col = lerp(col, col * sdc, dc_col);
+    }
+
     // 调试哨兵 0.33：合成后立刻输出
     if (show_bloom > 0.32 && show_bloom < 0.34 && copy_mode < 6.5) return float4(saturate(col), 1.0);
 

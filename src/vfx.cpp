@@ -1267,6 +1267,24 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             }
             continue;
         }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::FXMirrorFlag)) {
+            // 6.434：CameraFilterPack_FX_Mirror —— 无参数，组件 enabled 恒真
+            out.mirror_on = fe.enabled;
+            if (fe.enabled) out.filter_val[fe.filter_id] = 1.0f;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::ColorsDarkColor)) {
+            // 6.435：CameraFilterPack_Colors_DarkColor —— out = lerp(src, src·(r+g+b), Alpha)
+            //   _Value2 = 组件字段 Colors（.ctor 缺省 11）；cb0[2].y（darkcolor asm 第 32 行）
+            if (fe.enabled) {
+                out.dc_on = true;
+                out.dc_col = fe.cp_dc_col;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.dc_on = false;
+            }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::ColorRGBMul)) {
             // 6.433：CameraFilterPack_Color_RGB —— 材质 _ColorRGB 与整帧逐通道相乘
             //   真值（temp\crgb）：props "4080ff" ⇒ 输出 RGB 均值比 = 0.250/0.501/1.000
