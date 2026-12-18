@@ -159,6 +159,9 @@ enum class FilterType : uint8_t {
     // 6.417：CameraFilterPack/Drawing_Laplacian（dlap_01.asm）
     //   out = 16*center - Σ(16 个邻域点)；r+g+b < 2.4 → 黑
     DrawingLaplacian,
+    // 6.420：CameraFilterPackLegacy_FX_8bits_gb（f8gb_01.asm）
+    //   IL：Blit 到 160×144 临时靶（Point）再放大 ⇒ 格 12×7.5 px；GameBoy 四色 + 抖动
+    FX8bitsGb,
     Count
 };
 
@@ -408,6 +411,8 @@ struct FilterEvent {
     // 6.416：CameraFilterPack_TV_Rgb 的 filter_Distortion（百分比，<0 = 没出现）
     //   shader 里 `cell = 6*_Distortion` 像素；.ctor Distortion = 1.0（IL 1A6C3）
     float cp_tvrgb_dist;
+    // 6.420：FX_8bits_gb 的 filter_Brightness（= _Distortion，加在采样色上；0 → IL 强制 0.001）
+    float cp_gb_bright;
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的

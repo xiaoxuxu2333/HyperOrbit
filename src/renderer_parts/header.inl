@@ -438,6 +438,10 @@ struct PostConstants {
     float tvrgb_on;
     float tvrgb_dist;
 float lap_fade;
+    // 6.420: FX_8bits_gb
+    float gb_on;
+    float gb_bright;
+    float gb_time;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).

@@ -213,6 +213,8 @@ if (has("Blur")) return FilterType::Blur;
     if (has("TV_Rgb") || has("TVRgb")) return FilterType::TVRgb;
     // 6.417：Drawing_Laplacian（dlap_01.asm）
     if (has("Drawing_Laplacian")) return FilterType::DrawingLaplacian;
+    // 6.420：FX_8bits_gb（f8gb_01.asm）
+    if (has("FX_8bits_gb")) return FilterType::FX8bitsGb;
     // 6.410：TV_VHS 必须排在 has("VHS") 之前（"CameraFilterPack_TV_VHS" 含 "VHS" 子串，
     //   否则整支被 Real_VHS 吃掉，现象是 on=0 但画面变亮 126.9）
     if (has("Distortion_Flag") || has("DistortionFlag")) return FilterType::DistortionFlag;
@@ -837,6 +839,7 @@ struct RawFilterEv {
     double cp_bleach = -1e9;   // 6.399：Colors_BleachBypass 的 filter_Value（%）
     double cp_edge_gain = -1e9; // 6.415：Edge_Sigmoid 的 filter_Gain（%）
     double cp_tvrgb_dist = -1e9; // 6.416：TV_Rgb 的 filter_Distortion（%）
+    double cp_gb_bright = -1e9;  // 6.420：FX_8bits_gb 的 filter_Brightness
     uint8_t advanced = 0;   // 1 = SetFilterAdvanced（见 chart.h FilterEvent）
     std::string event_tag;
     double cp_movx = 0.5, cp_movy = 0.5;
@@ -2019,6 +2022,7 @@ std::vector<HoldEv> holds;
                     // 6.415：Edge_Sigmoid 的 filter_Gain（原始百分比，-1e9 = 没出现）
                     double cp_edge_gain = -1e9;
                     double cp_tvrgb_dist = -1e9;
+                    double cp_gb_bright = -1e9;   // 6.420：FX_8bits_gb 的 filter_Brightness
                     // 6.405：TV_Artefact 的 Colorisation / Parasite / Noise（原始百分比，-9999 = 没出现）
                     double av_c = -9999.0, av_p = -9999.0, av_n = -9999.0;
                     // CameraFilterPack_Glow_Glow_Color / Glow_Glow（原始值，-9999 = 没出现）
@@ -2299,6 +2303,11 @@ std::vector<HoldEv> holds;
                             {
                                 double dv = grab_exact("filter_Distortion");
                                 if (dv > -1e8) cp_tvrgb_dist = dv;
+                            }
+                            // 6.420：FX_8bits_gb 只有一个 filter_Brightness（IL：0 → 0.001）
+                            {
+                                double bv2 = grab_exact("filter_Brightness");
+                                if (bv2 > -1e8) cp_gb_bright = bv2;
                             }
                             {
                                 double mx = grab("filter_MovX");
@@ -2766,6 +2775,7 @@ std::vector<HoldEv> holds;
                                                cp_bleach,
                                                cp_edge_gain,
                                                cp_tvrgb_dist,
+                                               cp_gb_bright,
                                                static_cast<uint8_t>(et == "SetFilterAdvanced" ? 1 : 0),
                                                ev_tag, cp_movx, cp_movy, static_cast<uint8_t>(fl_plane),
                                                // 6.376：Color_Switching 的模式（缺省 = 组件 .ctor 的 Color=1，即 (R,B,G)）
@@ -3908,6 +3918,7 @@ std::vector<HoldEv> holds;
                                      static_cast<float>(rf.cp_bleach == -1e9 ? -9999.0 : rf.cp_bleach),
                                      static_cast<float>(rf.cp_edge_gain == -1e9 ? -9999.0 : rf.cp_edge_gain),
                                      static_cast<float>(rf.cp_tvrgb_dist == -1e9 ? -9999.0 : rf.cp_tvrgb_dist),
+                                     static_cast<float>(rf.cp_gb_bright == -1e9 ? -9999.0 : rf.cp_gb_bright),
                                      rf.advanced, rf.plane, 0,
                                      static_cast<float>(rf.cp_movx), static_cast<float>(rf.cp_movy),
                                      static_cast<float>(rf.fp_color > -1e8 ? rf.fp_color : 1.0),

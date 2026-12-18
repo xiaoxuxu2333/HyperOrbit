@@ -273,6 +273,10 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 // 6.417：Drawing_Laplacian（dlap_01.asm）—— 无参数，只维护开关与淡入淡出
 bool  lap_on = false;
 float lap_fade = 0.0f;
+// 6.420：FX_8bits_gb（f8gb_01.asm）—— 开关 / Brightness（_Distortion）/ _TimeX
+bool  gb_on = false;
+float gb_bright = 0.001f;
+float gb_time = 1.0f;
     // 6.402：CameraFilterPack_Color_Noise（_Noise，可负；.ctor 缺省 0.235）
     bool  cnoise_on = false;
     float cnoise_val = 0.235f;

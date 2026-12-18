@@ -226,7 +226,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     int64_t lw_on_t = -1;
     int64_t bn_acc_ns = 0;   // 6.404：Blur_Noise 的 _TimeX 累加
     int64_t bn_on_t = -1;
-    int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自此刻起的连续时长，禁用不清零）
+    int64_t gb_on_t = -1;    // 6.420：FX_8bits_gb 首次被添加时刻（_TimeX = 1 + 自此刻起的时长）
+int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自此刻起的连续时长，禁用不清零）
     int64_t tar_acc_ns = 0;  // 6.405：TV_Artefact 的 _TimeX 累加
     int64_t tar_on_t = -1;
     int64_t ctv_acc_ns = 0;  // 6.406：TV_Chromatical 的 _TimeX 累加（初值 0，×2）
@@ -1233,6 +1234,23 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             }
             continue;
         }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::FX8bitsGb)) {
+            // 6.420：CameraFilterPackLegacy_FX_8bits_gb（f8gb_01.asm + temp\il_8bits.txt）
+            //   shader 只读 cb0[2].x = _TimeX（抖动哈希种子）、cb0[2].w = _Distortion（= Brightness，
+            //   加在采样色上；IL 214D-2160：Brightness==0 → 0.001）、cb0[3] = _MainTex_ST。
+            //   IL：GetTemporary(160,144) → Blit(src→tmp) → tmp.filterMode=Point → Blit(tmp→dst)
+            if (fe.enabled) {
+                out.gb_on = true;
+                if (gb_on_t < 0) gb_on_t = fe.t_ns;
+                float bv = (fe.cp_gb_bright > -9000.0f) ? fe.cp_gb_bright : 0.0f;
+                if (bv == 0.0f) bv = 0.001f;   // IL：Brightness==0 → 0.001
+                out.gb_bright = bv;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.gb_on = false;
+            }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::EarthQuake)) {
             // 6.374：CameraFilterPack/FX_EarthQuake。真值 temp\evidence\shaders\eq_p1.asm（46 行）+ eq_il.txt：
             //   shader 引用的只有 cb0[2]=(_TimeX,_Value=Speed,_Value2=X,_Value3=Y) 与 cb0[4]=_MainTex_ST，
@@ -1552,6 +1570,12 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         } else {
             out.lw_inten = 0.0f;
         }
+    }
+    // 6.420：FX_8bits_gb 的 _TimeX（TimeX += deltaTime，初值 1.0，>100 归 0）
+    if (gb_on_t >= 0) {
+        double wt = 1.0 + static_cast<double>(std::max<int64_t>(0, t_ns - gb_on_t)) / 1e9;
+        if (wt > 100.0) wt = 0.0;
+        out.gb_time = static_cast<float>(wt);
     }
     // 6.416：TV_Old 的 T 每帧按「首次启用时刻」连续结算（禁用不清零）；TV_Rgb 无时间项
     {
