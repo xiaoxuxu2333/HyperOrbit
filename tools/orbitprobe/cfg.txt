@@ -1,11 +1,12 @@
-outdir=D:\HyperOrbit\temp\flycap
-chart=D:\HyperOrbit\charts\filters\one\fly_hold.adofai
+outdir=D:\HyperOrbit\temp\uvm_off
+chart=D:\HyperOrbit\charts\filters\one\uv_fly_off.adofai
 start=0
 shots=17.5
 auto=1
 nohud=1
 nobloom=0
-dumpall=1
+dumpall=0
+dumpdeco=0
 format=png
 encode=none
 exit=1
