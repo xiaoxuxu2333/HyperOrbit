@@ -432,6 +432,11 @@ struct PostConstants {
     float edge_fade;
     float edge_kind;
     float edge_gain;
+    // 6.416：TV_Old（_TimeX = 1 + Σ启用时长）与 TV_Rgb（cell = 6*_Distortion 像素）
+    float tvold_on;
+    float tvold_time;
+    float tvrgb_on;
+    float tvrgb_dist;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).

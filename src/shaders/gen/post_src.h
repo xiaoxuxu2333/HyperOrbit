@@ -231,6 +231,11 @@ float tvh_time;
 float edge_fade;
 float edge_kind;
 float edge_gain;
+// 6.416：TV_Old / TV_Rgb
+float tvold_on;
+float tvold_time;
+float tvrgb_on;
+float tvrgb_dist;
 };
 
 Texture2D gScene : register(t0);
@@ -2644,6 +2649,54 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             eout = float3(so, so, so);
         }
         col = lerp(col, eout, saturate(edge_fade));
+    }
+
+    // 6.416：CameraFilterPack_TV_Old（tvo_01.asm，ps_4_0）
+    //   T = _TimeX（1 + Σ启用时长）
+    //   a = u/v ; r1x = round(a*u*200) ; r1y = round(200v)
+    //   sz = min(sin(6v + 5.6T) + 1.25, 1)
+    //   h  = min(frac(sin((r1x*T*0.001)*12.9898 + (r1y*T*0.001)*78.233) * 43758.5469) + 0.5, 1)
+    //   g  = sz*0.75 + (h - 0.75)
+    //   V  = 1 - 2.8*exp(log(|uv-0.5|) * 2.1)
+    //   out = V * (g*src.r, g*src.g, g*src.r + 0.052)
+    if (tvold_on > 0.5) {
+        float T = tvold_time;
+        float u2 = i.uv.x, v2 = i.uv.y;
+        float r1x = round((u2 / v2) * u2 * 200.0);
+        float r1y = round(v2 * 200.0);
+        float sz = min(sin(T * 5.6 + v2 * 6.0) + 1.25, 1.0);
+        float hh = min(frac(sin((r1x * T * 0.001) * 12.9898 + (r1y * T * 0.001) * 78.233) * 43758.546875) + 0.5, 1.0);
+        float gg = sz * 0.75 + (hh - 0.75);
+        float3 s = SceneColAt(i.uv);
+        float2 q2 = i.uv - 0.5;
+        float dd = sqrt(dot(q2, q2));
+        float vg = 1.0 - 2.8 * exp(log(dd) * 2.1);
+        col = vg * float3(gg * s.r, gg * s.g, gg * s.r + 0.052);
+    }
+
+    // 6.416：CameraFilterPack_TV_Rgb（tvrgb_01.asm，ps_4_0）
+    //   cell = 6*_Distortion（像素）；a = v*H/cell、b = u*W/cell（H/W 是分辨率）
+    //   ra = sign(a)*frac(|a|)*cell（行余数）、rb 同理（列余数）
+    //   采样点 = (round(b)*cell/W, round(a)*cell/H)
+    //   输出：ra<5 才显示；rb<2 只留 R、2..4 留 G、>=4 留 B；其余为 0
+    if (tvrgb_on > 0.5) {
+        float cell = 6.0 * tvrgb_dist;
+        float W = 1.0 / inv_w, H = 1.0 / inv_h;
+        // 行相位校准：实测原版坏行落在 y ≡ 0 (mod 6)，我方 i.uv*H = y+0.5 会落到 y ≡ 5，
+        //   常量偏 1 px（x 方向无需偏移，列相位本来就对齐）。见台账 6.416。
+        float py = i.uv.y * H - 1.0;
+        float px = i.uv.x * W;
+        float ra = sign(py / cell) * frac(abs(py / cell)) * cell;
+        float bb = px / cell;
+        float rb = sign(bb) * frac(abs(bb)) * cell;
+        // 采样点 = (round(b)*cell/W, round(a)*cell/H)，照 asm 直译（半像素混合细节见台账 6.416）
+        float2 suv = float2(round(bb) * cell * inv_w, round(py / cell) * cell * inv_h);
+        float3 s = SceneColAt(suv);
+        float wR = (rb < 2.0) ? 1.0 : 0.0;
+        float wG = (!(rb < 2.0) && (rb < 4.0)) ? 1.0 : 0.0;
+        float wB = (rb >= 4.0) ? 1.0 : 0.0;
+        float rowOn = (ra < 5.0) ? 1.0 : 0.0;
+        col = float3(s.r * wR, s.g * wG, s.b * wB) * rowOn;
     }
 
     // 6.179：HallOfMirrors 下整屏 Flash 平面**不能**画进 camRT——它会把累积画面按 (1-a) 擦掉，

@@ -264,6 +264,12 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     float edge_fade = 0.0f;   // 0..1（组件销毁后收尾用；原版无渐变量，最终 lerp 权重）
     int   edge_kind = 0;
     float edge_gain = 3.0f;
+    // 6.416：TV_Old（tvo_01.asm）—— _TimeX = 1 + Σ启用时长；无其它参数
+    bool  tvold_on = false;
+    float tvold_time = 1.0f;
+    // 6.416：TV_Rgb（tvrgb_01.asm）—— 唯一参数 Distortion（cell = 6*Distortion 像素）
+    bool  tvrgb_on = false;
+    float tvrgb_dist = 1.0f;
     // 6.402：CameraFilterPack_Color_Noise（_Noise，可负；.ctor 缺省 0.235）
     bool  cnoise_on = false;
     float cnoise_val = 0.235f;

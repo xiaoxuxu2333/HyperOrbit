@@ -226,6 +226,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     int64_t lw_on_t = -1;
     int64_t bn_acc_ns = 0;   // 6.404：Blur_Noise 的 _TimeX 累加
     int64_t bn_on_t = -1;
+    int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自此刻起的连续时长，禁用不清零）
     int64_t tar_acc_ns = 0;  // 6.405：TV_Artefact 的 _TimeX 累加
     int64_t tar_on_t = -1;
     int64_t ctv_acc_ns = 0;  // 6.406：TV_Chromatical 的 _TimeX 累加（初值 0，×2）
@@ -1194,6 +1195,33 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
         }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::TVOld)) {
+            // 6.416：CameraFilterPack/TV_Old。T = _TimeX = 1 + 自「首次被添加」起的连续时长。
+            //   实测（temp\otv_old3 逐 T 扫）：05s 开、08s 关、09s 再开，17.5s 帧最匹配
+            //   T=13.5 = 1 + (17.5-5)，即禁用期间照样计时（不是 1+3+8.5=12.5）。
+            //   组件默认 Distortion 不进计算，intensity 也不进 ⇒ 只维护开位与时间。
+            if (fe.enabled) {
+                out.tvold_on = true;
+                if (tvo_on_t < 0) tvo_on_t = fe.t_ns;   // 只记首次，禁用不清零
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.tvold_on = false;                   // 视觉关闭，但计时继续
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::TVRgb)) {
+            // 6.416：CameraFilterPack/TV_Rgb。唯一参数 Distortion（props 百分比 /100，缺省 1.0）。
+            if (fe.enabled) {
+                out.tvrgb_on = true;
+                out.tvrgb_dist = (fe.cp_tvrgb_dist > -9000.0f) ? (fe.cp_tvrgb_dist / 100.0f) : 1.0f;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.tvrgb_on = false;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::EarthQuake)) {
             // 6.374：CameraFilterPack/FX_EarthQuake。真值 temp\evidence\shaders\eq_p1.asm（46 行）+ eq_il.txt：
             //   shader 引用的只有 cb0[2]=(_TimeX,_Value=Speed,_Value2=X,_Value3=Y) 与 cb0[4]=_MainTex_ST，
@@ -1464,6 +1492,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 lw_acc_ns += std::max<int64_t>(0, fe.t_ns - lw_on_t);
                 lw_on_t = -1;
             }
+            // 6.416：TV_Old 的时间与 TV_Rgb 的参数在事件循环里直接结算（见上方 TVOld/TVRgb 分支）
             out.filter_val[fe.filter_id] += (target - out.filter_val[fe.filter_id]) * u;
             filter_from_adv[fe.filter_id] = fe.advanced;
         }
@@ -1511,6 +1540,14 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 out.lwater_time = static_cast<float>(std::atof(lwo));
         } else {
             out.lw_inten = 0.0f;
+        }
+    }
+    // 6.416：TV_Old 的 T 每帧按「首次启用时刻」连续结算（禁用不清零）；TV_Rgb 无时间项
+    {
+        if (tvo_on_t >= 0) {
+            double wt = 1.0 + static_cast<double>(std::max<int64_t>(0, t_ns - tvo_on_t)) / 1e9;
+            if (wt > 100.0) wt = 0.0;
+            out.tvold_time = static_cast<float>(wt);
         }
     }
     // 6.404：Blur_Noise 的 _TimeX = 1.0 + Σ启用时长（>100 归 0）

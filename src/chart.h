@@ -152,6 +152,10 @@ enum class FilterType : uint8_t {
     EdgeGolden,
     EdgeSobel,
     EdgeSigmoid,
+    // 6.416：CameraFilterPack/TV_Old（tvo_01.asm）—— 暗角 + 行抖动 + 红色渗透
+    //   CameraFilterPack/TV_Rgb（tvrgb_01.asm）—— 6*Distortion 像素为一格的 CRT 子像素栅格
+    TVOld,
+    TVRgb,
     Count
 };
 
@@ -398,6 +402,9 @@ struct FilterEvent {
     //   .ctor Gain = 3.0（IL 1159C ldc.r4 3.0000）；shader 用 cb0[4].x ⇒ 分母 (10 - Gain)
     //   另三支（BlackLine / Golden / Sobel）无参数，props 只需一条空 filterType。
     float cp_edge_gain;
+    // 6.416：CameraFilterPack_TV_Rgb 的 filter_Distortion（百分比，<0 = 没出现）
+    //   shader 里 `cell = 6*_Distortion` 像素；.ctor Distortion = 1.0（IL 1A6C3）
+    float cp_tvrgb_dist;
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的
