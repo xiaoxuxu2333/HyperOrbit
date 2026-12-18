@@ -1267,6 +1267,24 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             }
             continue;
         }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::DistortionHeat)) {
+            // 6.438：Distortion_Heat —— uv += tex(uv).rg / _Distortion
+            if (fe.enabled) { out.heat_on = true; out.heat_dis = fe.cp_heat_dis; out.filter_val[fe.filter_id] = 1.0f; }
+            else { out.heat_on = false; }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::FilmColorPerfection)) {
+            // 6.439：Film_ColorPerfection
+            if (fe.enabled) { out.fcp_on = true; out.fcp_gamma = fe.cp_cp_gamma; out.filter_val[fe.filter_id] = 1.0f; }
+            else { out.fcp_on = false; }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::DistortionBigFace)) {
+            // 6.440：Distortion_BigFace
+            if (fe.enabled) { out.bf_on = true; out.bf_size = fe.cp_bf_size; out.bf_dis = fe.cp_bf_dis; out.filter_val[fe.filter_id] = 1.0f; }
+            else { out.bf_on = false; }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::ColorYUV)) {
             // 6.436：CameraFilterPack_Color_YUV —— RGB→YUV 后加偏移再转回 RGB
             if (fe.enabled) {

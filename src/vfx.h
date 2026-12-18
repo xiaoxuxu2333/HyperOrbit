@@ -316,6 +316,13 @@ float yuv_y = 0.0f, yuv_u = 0.0f, yuv_v = 0.0f;
 // 6.437：Colors_HSV（_HueShift=180, _Saturation=1, _ValueBrightness=1）
 bool  hsv_on = false;
 float hsv_h = 180.0f, hsv_s = 1.0f, hsv_v = 1.0f;
+// 6.438-6.440
+bool  heat_on = false;
+float heat_dis = 1.0f;
+bool  fcp_on = false;
+float fcp_gamma = 1.0f;
+bool  bf_on = false;
+float bf_size = 1.0f, bf_dis = 1.0f;
 // 6.430：Colors_NewPosterize（_Value=Gamma 1.0 / _Value2=Colors 11 / _Value3=Green_Mod 1）
 bool  np_on = false;
 float np_gamma = 1.0f;

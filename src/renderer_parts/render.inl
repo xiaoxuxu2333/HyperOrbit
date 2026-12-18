@@ -6657,6 +6657,13 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         pc.hsv_h = vfx_.hsv_h;
         pc.hsv_s = vfx_.hsv_s;
         pc.hsv_v = vfx_.hsv_v;
+        pc.heat_on = vfx_.heat_on ? 1.0f : 0.0f;
+        pc.heat_dis = vfx_.heat_dis;
+        pc.fcp_on = vfx_.fcp_on ? 1.0f : 0.0f;
+        pc.fcp_gamma = vfx_.fcp_gamma;
+        pc.bf_on = vfx_.bf_on ? 1.0f : 0.0f;
+        pc.bf_size = vfx_.bf_size;
+        pc.bf_dis = vfx_.bf_dis;
         pc.thr_on = vfx_.thr_on ? 1.0f : 0.0f;
         pc.thr_val = vfx_.thr_val;
         pc.np_on = vfx_.np_on ? 1.0f : 0.0f;

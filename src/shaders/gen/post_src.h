@@ -285,6 +285,14 @@ float hsv_on;
 float hsv_h;
 float hsv_s;
 float hsv_v;
+// 6.438-6.440
+float heat_on;
+float heat_dis;
+float fcp_on;
+float fcp_gamma;
+float bf_on;
+float bf_size;
+float bf_dis;
 float thr_on;
 float thr_val;
 // 6.430：Colors_NewPosterize
@@ -983,6 +991,36 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                                    : ((abs(aberration) > 1e-6 && !(chroma_on > 0.5 && chroma_a >= 0.0))
                                       ? SceneColAber(uv)
                                       : (sc4.rgb + gSceneBg.Sample(gSamp, uvR).rgb * (1.0 - sc4.a)));
+    // 6.438：CameraFilterPack_Distortion_Heat（distortion_heat_01.asm，8 条指令）
+    //   c = tex(uv) ; uv2 = uv + c.rg / _Distortion ; out = tex(uv2)
+    if (heat_on > 0.5) {
+        float2 uvh = i.uv;
+        float3 ch = SceneColAt(uvh);
+        // Unity 的 v 自下而上，我方 i.uv.y 自上而下 ⇒ g 分量要取反（同 FX_Mirror 的坑）
+        col = SceneColAt(uvh + float2(ch.r, -ch.g) / max(heat_dis, 1e-6));
+    }
+
+    // 6.439：CameraFilterPack_Film_ColorPerfection（film_colorperfection_01.asm，13 条指令）
+    //   r = c-0.5 ; r *= -20.197731 ; r = exp(r) ; r += 1 ; r = 1/r ; r = log(r)*_Value ; out = exp(r)
+    if (fcp_on > 0.5) {
+        float3 q = exp((col - 0.5) * -20.197731);
+        q = 1.0 / (q + 1.0);
+        q = exp(log(max(q, 1e-9)) * fcp_gamma);
+        col = q;
+    }
+
+    // 6.440：CameraFilterPack_Distortion_BigFace（distortion_bigface_01.asm，14 条指令）
+    //   p = uv-0.5 ; p *= (_Size/_Distortion) ; d = |p| ; p /= (1-d)*_Size ; out = tex(p+0.5)
+    //   ⚠ 槽位实证：cb0[2].y=_Size(5)、cb0[2].z=_Distortion(2.5)，与 IL 里 SetFloat 的书写顺序相反
+    //     （原版帧网格拟合 ratio=z/y=0.5、D=y=5，err 3.8；按 IL 顺序写成 z/y=2 整帧只剩中心一块黑）
+    if (bf_on > 0.5 && bf_size > 1e-6) {
+        float2 p = (i.uv - 0.5) * (bf_size / max(bf_dis, 1e-6));
+        float d = length(p);
+        float f = (1.0 - d) * bf_size;
+        p = (abs(f) > 1e-6) ? (p / f) : float2(1e6, 1e6);
+        col = SceneColAt(p + 0.5);
+    }
+
     // 6.436：CameraFilterPack_Color_YUV（color_yuv_01.asm，44 行）
     //   U = -0.147R -0.289G +0.436B + _U ; Y = dot(rgb,0.299/0.587/0.114) + _Y ; V = 0.615R -0.515G -0.100B + _V
     //   out.z = U*2.032 + Y ; out.y = -(U*0.395 - Y)*... 见下（逐条照抄 asm）

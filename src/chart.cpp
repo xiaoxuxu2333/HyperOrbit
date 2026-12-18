@@ -273,6 +273,10 @@ if (has("Blur")) return FilterType::Blur;
     // 6.436/6.437
     if (has("Color_YUV")) return FilterType::ColorYUV;
     if (has("Colors_HSV")) return FilterType::ColorsHSV;
+    // 6.438/6.439/6.440
+    if (has("Distortion_Heat")) return FilterType::DistortionHeat;
+    if (has("Film_ColorPerfection")) return FilterType::FilmColorPerfection;
+    if (has("Distortion_BigFace")) return FilterType::DistortionBigFace;
     if (has("Gradients_ElectricGradient")) return FilterType::ElectricGradient;
     // 6.394：原版类名是 Distortion_FishEye（大写 E），只认 "Fisheye" 会漏
     if (has("Fisheye") || has("FishEye")) return FilterType::Fisheye;
@@ -900,6 +904,7 @@ struct RawFilterEv {
     double fp_dc_col = -1e9;          // 6.435：Colors_DarkColor 的 filter_Alpha（百分比，乘到 lerp 因子上）
     double fp_yuv_y = -1e9, fp_yuv_u = -1e9, fp_yuv_v = -1e9;   // 6.436
     double fp_hsv_h = -1e9, fp_hsv_s = -1e9, fp_hsv_v = -1e9;   // 6.437
+    double fp_heat_dis = -1e9, fp_bf_size = -1e9, fp_bf_dis = -1e9, fp_cp_gamma = -1e9;   // 6.438-6.440
 };
 
 struct RawScreenTileEv {
@@ -2056,6 +2061,7 @@ std::vector<HoldEv> holds;
                     double fp_dc_col = -1e9;          // 6.435：Colors_DarkColor 的 filter_Colors
                     double fp_yuv_y = -1e9, fp_yuv_u = -1e9, fp_yuv_v = -1e9;   // 6.436
                     double fp_hsv_h = -1e9, fp_hsv_s = -1e9, fp_hsv_v = -1e9;   // 6.437
+                    double fp_heat_dis = -1e9, fp_bf_size = -1e9, fp_bf_dis = -1e9, fp_cp_gamma = -1e9;   // 6.438-6.440
                     int32_t fp_fast = 1;
                     uint8_t f_movie = 0;
                     // TV_Chromatical2 的四个字段（原始百分比，-1 = 该字段没出现）
@@ -2338,6 +2344,12 @@ std::vector<HoldEv> holds;
                                 fp_yuv_u = grab_signed("filter__U");
                                 fp_yuv_v = grab_signed("filter__V");
                             }
+                            if (f_type == FilterType::DistortionHeat) fp_heat_dis = grab_signed("filter_Distortion");
+                            if (f_type == FilterType::DistortionBigFace) {
+                                fp_bf_size = grab_signed("filter__Size");
+                                fp_bf_dis = grab_signed("filter_Distortion");
+                            }
+                            if (f_type == FilterType::FilmColorPerfection) fp_cp_gamma = grab_signed("filter_Gamma");
                             if (f_type == FilterType::ColorsHSV) {
                                 fp_hsv_h = grab_signed("filter__HueShift");
                                 fp_hsv_s = grab_signed("filter__Saturation");
@@ -2965,7 +2977,8 @@ std::vector<HoldEv> holds;
                                                 fp_rgbcol,
                                                 fp_dc_col,
                                                 fp_yuv_y, fp_yuv_u, fp_yuv_v,
-                                                fp_hsv_h, fp_hsv_s, fp_hsv_v});
+                                                fp_hsv_h, fp_hsv_s, fp_hsv_v,
+                                                fp_heat_dis, fp_bf_size, fp_bf_dis, fp_cp_gamma});
                     } else if (et == "ScreenTile") {
                         raw_screen_tiles.push_back({floor, dur_val, ao_val, st_x, st_y, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
                     } else if (et == "HallOfMirrors") {
@@ -4095,6 +4108,11 @@ std::vector<HoldEv> holds;
                                       static_cast<float>(rf.fp_hsv_h == -1e9 ? 180.0 : rf.fp_hsv_h / 100.0),
                                       static_cast<float>(rf.fp_hsv_s == -1e9 ? 1.0 : rf.fp_hsv_s / 100.0),
                                       static_cast<float>(rf.fp_hsv_v == -1e9 ? 1.0 : rf.fp_hsv_v / 100.0),
+                                      // 6.438-6.440：public 字段缺席时 ADOFAI 会写 0（见 6.435 的 Alpha 现象），故缺省 0
+                                      static_cast<float>(rf.fp_heat_dis == -1e9 ? 0.0 : rf.fp_heat_dis / 100.0),
+                                      static_cast<float>(rf.fp_bf_size == -1e9 ? 0.0 : rf.fp_bf_size / 100.0),
+                                      static_cast<float>(rf.fp_bf_dis == -1e9 ? 0.0 : rf.fp_bf_dis / 100.0),
+                                      static_cast<float>(rf.fp_cp_gamma == -1e9 ? 0.0 : rf.fp_cp_gamma / 100.0),
                                      rf.advanced, rf.plane, 0,
                                      static_cast<float>(rf.cp_movx), static_cast<float>(rf.cp_movy),
                                      static_cast<float>(rf.fp_color > -1e8 ? rf.fp_color : 1.0),

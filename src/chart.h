@@ -196,6 +196,12 @@ enum class FilterType : uint8_t {
     ColorYUV,
     // 6.437：CameraFilterPack_Colors_HSV（colors_hsv_01.asm 59 行）：色相旋转矩阵
     ColorsHSV,
+    // 6.438：Distortion_Heat（484 B，8 条指令）：uv += tex.rg / _Distortion
+    DistortionHeat,
+    // 6.439：Film_ColorPerfection（660 B）：sigmoid 反差 + gamma
+    FilmColorPerfection,
+    // 6.440：Distortion_BigFace（672 B）：径向放大
+    DistortionBigFace,
     Count
 };
 
@@ -480,6 +486,10 @@ struct FilterEvent {
     float cp_yuv_y, cp_yuv_u, cp_yuv_v;
     // 6.437：Colors_HSV 的 _HueShift/_Saturation/_ValueBrightness（.ctor 180/1/1）
     float cp_hsv_h, cp_hsv_s, cp_hsv_v;
+    // 6.438：Distortion_Heat 的 Distortion（.ctor 35）/ 6.440：Distortion_BigFace 的 _Size(5)、Distortion(2.5)
+    float cp_heat_dis, cp_bf_size, cp_bf_dis;
+    // 6.439：Film_ColorPerfection 的 Gamma（缺省 0.55）
+    float cp_cp_gamma;
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的

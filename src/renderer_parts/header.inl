@@ -486,6 +486,14 @@ float lap_fade;
     float hsv_h;
     float hsv_s;
     float hsv_v;
+    // 6.438-6.440
+    float heat_on;
+    float heat_dis;
+    float fcp_on;
+    float fcp_gamma;
+    float bf_on;
+    float bf_size;
+    float bf_dis;
     float thr_on;
     float thr_val;
     // 6.430: Colors_NewPosterize

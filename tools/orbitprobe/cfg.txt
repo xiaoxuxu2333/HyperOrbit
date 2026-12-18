@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\hsv
-chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_colors_hsv.adofai
+outdir=D:\HyperOrbit\temp\bf
+chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_distortion_bigface.adofai
 start=0
 shots=17.5
 auto=1
