@@ -6235,6 +6235,10 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.tvh_cali  = vfx_.tvh_cali;
     pc.tvh_white = vfx_.tvh_white;
     pc.tvh_time  = vfx_.tvh_time;
+    // 6.413：TV_Noise
+    pc.tvq_on   = vfx_.tvq_on ? 1.0f : 0.0f;
+    pc.tvq_fade = vfx_.tvq_fade;
+    pc.tvq_time = vfx_.tvq_time;
     // 6.412：Dream2
     pc.dd2_on    = vfx_.dd2_on ? 1.0f : 0.0f;
     pc.dd2_dist  = vfx_.dd2_dist;
@@ -6244,6 +6248,10 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.dfg_on   = vfx_.dfg_on ? 1.0f : 0.0f;
     pc.dfg_dist = vfx_.dfg_dist;
     pc.dfg_time = vfx_.dfg_time;
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Ctvq] t=%.3f on=%.0f fade=%.4f time=%.2f\n",
+                     hud.time_sec, static_cast<double>(pc.tvq_on), static_cast<double>(pc.tvq_fade),
+                     static_cast<double>(pc.tvq_time));
     if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
         std::fprintf(stderr, "[Cdd2] t=%.3f on=%.0f dist=%.3f speed=%.3f time=%.2f\n",
                      hud.time_sec, static_cast<double>(pc.dd2_on), static_cast<double>(pc.dd2_dist),

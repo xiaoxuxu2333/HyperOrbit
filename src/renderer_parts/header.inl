@@ -405,6 +405,9 @@ struct PostConstants {
     float dd_on;
     float dd_dist;
     float dd_time;
+    float tvq_on;
+    float tvq_fade;
+    float tvq_time;
     float dd2_on;
     float dd2_dist;
     float dd2_speed;

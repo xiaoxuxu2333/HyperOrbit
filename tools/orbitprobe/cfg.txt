@@ -1,7 +1,7 @@
-outdir=D:\HyperOrbit\temp\dd2o_13_5_r4
-chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_distortion_dream2.adofai
+outdir=D:\HyperOrbit\temp\tvqo_17_5_r1
+chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_tv_noise.adofai
 start=0
-shots=13.5
+shots=17.5
 auto=1
 nohud=1
 nobloom=0

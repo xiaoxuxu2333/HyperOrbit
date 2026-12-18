@@ -281,6 +281,10 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     bool  tvd_on = false;
     float tvd_dist = 1.0f, tvd_rgb = 0.002f;
     float tvd_time = 1.0f;      // _TimeX：初值 1（.ctor），每帧 += dt，>100 归 0，每段重建
+    // 6.413：CameraFilterPack_TV_Noise（Fade % → /100）；前缀 tvq_ 避开 Noise_TV_3 的 tvn_
+    bool  tvq_on = false;
+    float tvq_fade = 0.01f;
+    float tvq_time = 1.0f;
     // 6.412：CameraFilterPack_Distortion_Dream2（Distortion % → /100；Speed 原值）
     bool  dd2_on = false;
     float dd2_dist = 1.0f;

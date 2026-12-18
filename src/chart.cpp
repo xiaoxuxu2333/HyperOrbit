@@ -151,7 +151,8 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     //   必须排在 Static / Grain 两行之前（那两行的 has("Noise") 会把它们吃掉）。
     //   ⚠ Color_Noise 故意不在此列：SUPERMIX floor=3 起它一直 enabled，摘掉会让 t=268 掉出 quick 基线
     //   （实测 MAE 0.0402 / max 4 / 233356 字节）。待 Color_Noise 的 shader 真值到手后单独实现再摘。
-    if (has("Noise_TV") || has("TV_Noise") || has("Distortion_Noise")) return FilterType::None;
+    if (has("TV_Noise") && !has("Noise_TV")) return FilterType::TVNoise;
+    if (has("Noise_TV") || has("Distortion_Noise")) return FilterType::None;
     // 6.394：原版类名是 Color_GrayScale（大写 S），只认 "Grayscale" 会漏
     if (has("Grayscale") || has("GrayScale")) return FilterType::Grayscale;
     if (has("Sepia")) return FilterType::Sepia;
@@ -2310,6 +2311,11 @@ std::vector<HoldEv> holds;
                                 if (v2 > -1e8) cp_aber = v2;       // Parasite
                                 if (v3 > -1e8) cp_zoomfade = v3;   // Calibrage
                                 if (v4 > -1e8) cp_zoomspeed = v4;  // WhiteParasite
+                            }
+                            // 6.413：TV_Noise 的 filter_Fade（%）
+                            if (f_type == FilterType::TVNoise) {
+                                double f1 = grab2("filter_Fade");
+                                if (f1 > -9000.0) cp_fade = f1;
                             }
                             // 6.412：Distortion_Dream2 的 filter_Distortion（%）与 filter_Speed（原值）
                             if (f_type == FilterType::DistortionDream2) {

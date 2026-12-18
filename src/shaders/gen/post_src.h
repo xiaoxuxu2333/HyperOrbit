@@ -206,6 +206,9 @@ float gl2_amt;
 float dd_on;
 float dd_dist;
 float dd_time;
+float tvq_on;
+float tvq_fade;
+float tvq_time;
 float dd2_on;
 float dd2_dist;
 float dd2_speed;
@@ -2310,6 +2313,16 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float3 cb3 = float3(csr.r, cm.g, csl.b) - cc4;
         float3 cpre = cb3 * cq - cm;
         col = ctv_fade * cpre + cm;
+    }
+
+    // CameraFilterPack_TV_Noise (EXACT: tvn_01.asm)
+    if (tvq_on > 0.5) {
+        float q = round(tvq_time * 20.0);
+        float px = round(i.uv.x * 1280.0) / 1280.0;
+        float py = round(i.uv.y * 720.0) / 720.0;
+        float hh = frac(cos(dot(float2(q * px, q * py), float2(12.9898, 78.233))) * 43758.546875);
+        // asm 里还有 alpha 分支（o.a = a + (1-a)*k），但本引擎合成不读 alpha，只做 rgb
+        col *= (1.0 - hh * tvq_fade);
     }
 
     // CameraFilterPack_Distortion_Dream2 (EXACT: dd2_01.asm)

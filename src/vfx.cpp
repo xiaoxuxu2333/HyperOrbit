@@ -233,7 +233,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     int64_t dd_on_t = -1;
     int64_t tvh_on_t = -1;
     int64_t dfg_on_t = -1;
-    int64_t dd2_on_t = -1;        // 6.412：Dream2 的段起        // 6.411：Distortion_Flag 的段起        // 6.410：TV_VHS 的段起（_TimeX = 1 + 本段秒）        // 6.409：Distortion_Dream 的段起（_TimeX = 1 + 本段秒；实测跨段累加更差）
+    int64_t dd2_on_t = -1;
+    int64_t tvq_on_t = -1;        // 6.413：TV_Noise 的段起        // 6.412：Dream2 的段起        // 6.411：Distortion_Flag 的段起        // 6.410：TV_VHS 的段起（_TimeX = 1 + 本段秒）        // 6.409：Distortion_Dream 的段起（_TimeX = 1 + 本段秒；实测跨段累加更差）
     int64_t gl2_on_t = -1;       // 6.408：FX_Glitch2 的段起
     int64_t tvd_on_t = -1;       // 6.407：TV_Distorted 的段起（TimeX 每段从 1 起）
     // 6.358：TV_LED 的 _TimeX 与 Compression 同语义（1 + Σ启用时长），另需 _Size = RoundToInt(5fI)
@@ -586,6 +587,19 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             } else {
                 gl2_on_t = -1;
                 if (u >= 1.0f) out.gl2_on = false;
+            }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::TVNoise)) {
+            // tvq_01.asm：cb0[2] = (_TimeX, _Fade)
+            if (fe.enabled) {
+                float ff = (fe.cp_fade < -0.5f) ? 0.01f : (fe.cp_fade / 100.0f);
+                if (!out.tvq_on) out.tvq_fade = ff;
+                else out.tvq_fade += (ff - out.tvq_fade) * u;
+                out.tvq_on = true;
+                if (tvq_on_t < 0) tvq_on_t = fe.t_ns;
+            } else {
+                out.tvq_on = false;
             }
             continue;
         }
@@ -1465,6 +1479,16 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         double wt = 1.0 + acc;
         if (wt > 100.0) wt = 0.0;
         out.tvd_time = static_cast<float>(wt);
+    }
+    // 6.413：TV_Noise 的 _TimeX = 1 + 本段秒
+    if (out.tvq_on) {
+        double acc = 0.0;
+        if (tvq_on_t >= 0) acc = static_cast<double>(std::max<int64_t>(0, t_ns - tvq_on_t)) / 1e9;
+        double wt = 1.0 + acc;
+        if (wt > 100.0) wt = 0.0;
+        out.tvq_time = static_cast<float>(wt);
+        const char* ov = std::getenv("HYPERORBIT_TVQ_T");
+        if (ov) out.tvq_time = static_cast<float>(std::atof(ov));
     }
     // 6.412：Dream2 的 _TimeX = 1 + 本段秒
     if (out.dd2_on) {

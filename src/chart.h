@@ -51,6 +51,9 @@ enum class FilterType : uint8_t {
                    //   _TimeX += dt*2（初值 0，>100 归 0）；cb0[2] = (_TimeX, Fade, Intensity, Speed)
     TVDistorted,   // 6.407：CameraFilterPack_TV_Distorted（tvd_01.asm）
                    //   d = Distortion*(0.004*h1*cos(25*T*y/35) + 0.003*hz*cos(80*T*y/35))
+    TVNoise,      // 6.413：CameraFilterPack_TV_Noise（tvn_01.asm）
+                  //   q = round(T*20)；h = frac(cos(dot((q, qRoundY/1280... ))) * 43758.546875)
+                  //   out.rgb = tex*(1 - h*Fade), out.a = lerp(a, 1, h*Fade)
     DistortionDream2, // 6.412：CameraFilterPack_Distortion_Dream2（dd2_01.asm）
                       //   su = u*Speed + D*T, sv = v*Speed + D*T
                       //   a = 1+0.5cos(su), b = 1+0.5sin(sv)
