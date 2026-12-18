@@ -206,6 +206,7 @@ float dd_time;
 float tvq_on;
 float tvq_fade;
 float tvq_time;
+
 float dd2_on;
 float dd2_dist;
 float dd2_speed;
@@ -2312,14 +2313,26 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         col = ctv_fade * cpre + cm;
     }
 
-    // CameraFilterPack_TV_Noise (EXACT: tvn_01.asm)
+    // CameraFilterPack_TV_Noise (EXACT: tvn_01.asm，ps_4_0 全 16 条 + RenderDoc CB 真值)
+    //   q  = round(_TimeX * 20)                     // CB res2.x，实测 7.117165 ⇒ 142
+    //   qx = round(u * 1280), qy = round(v * 720)   // 网格 1280×720 ⇒ 屏上块宽 1.5 px
+    //   px = qx * 0.000781,  py = qy * 0.001389     // **字面量**，不是 1/1280、1/720（差 3e-4 相对量）
+    //   x  = q*px*12.9898 + q*py*78.233             // asm 顺序：先 q*px，再 dp2；不可换成 (q*qx)*const
+    //   h  = frac(sin(x) * 43758.546875) * _Fade
+    //   out.rgb = in.rgb * (1 - h)                  // asm: mad(o, h, (0,0,0,1)-sample, sample)
+    //   sin 而非 cos：asm 是 `sincos r0.x, null, r0.x` ⇒ dst0 = sin（fxc 实测语义）
+    //   ⚠ x ≈ 5.6e3，sincos 的 range-reduction 由驱动实现：本机实测
+    //     原版(D3D11/SM4 由游戏驱动) / 我方 SM4 探针(temp\d11_sincos.cpp) / 我方 D3D12 SM5.1
+    //     三者两两 corr≈0、mae≈0.33（独立均匀分布），即图案相位不可跨路径复现。
+    //     ⇒ 保留真值公式与强度/块宽，不追求逐像素；这也是本支无法"再逼近"的物理原因。
     if (tvq_on > 0.5) {
         float q = round(tvq_time * 20.0);
-        float px = round(i.uv.x * 1280.0) / 1280.0;
-        float py = round(i.uv.y * 720.0) / 720.0;
-        float hh = frac(cos(dot(float2(q * px, q * py), float2(12.9898, 78.233))) * 43758.546875);
-        // asm 里还有 alpha 分支（o.a = a + (1-a)*k），但本引擎合成不读 alpha，只做 rgb
-        col *= (1.0 - hh * tvq_fade);
+        precise float px = round(i.uv.x * 1280.0) * 0.000781;
+        precise float py = round(i.uv.y * 720.0) * 0.001389;
+        precise float ax = q * px;
+        precise float ay = q * py;
+        float hn = frac(sin(dot(float2(ax, ay), float2(12.9898, 78.233))) * 43758.546875);
+        col *= (1.0 - hn * tvq_fade);
     }
 
     // CameraFilterPack_Distortion_Dream2 (EXACT: dd2_01.asm)

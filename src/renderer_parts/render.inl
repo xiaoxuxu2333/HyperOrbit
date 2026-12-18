@@ -6238,6 +6238,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     // 6.413：TV_Noise
     pc.tvq_on   = vfx_.tvq_on ? 1.0f : 0.0f;
     pc.tvq_fade = vfx_.tvq_fade;
+    if (const char* fv = std::getenv("HYPERORBIT_TVQ_FADE")) pc.tvq_fade = static_cast<float>(std::atof(fv));
     pc.tvq_time = vfx_.tvq_time;
     // 6.412：Dream2
     pc.dd2_on    = vfx_.dd2_on ? 1.0f : 0.0f;
