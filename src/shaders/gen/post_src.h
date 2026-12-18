@@ -2700,7 +2700,9 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float3 r1c = (c2 > 0.5) ? r2c : (r4 * c1);
         float3 ryzw = (c2 > 0.5) ? GB2 : r2c;
         float3 r1d = (c3f > 0.5) ? ryzw : r1c;
-        col = (dith > 0.5) ? r1d : GB0;
+        // 实测校准（temp\scan_gb.py 八组合扫描）：命中 0.496→0.608、非 pal0 比例 0.08→0.62，
+        //   与原版 0.53 同量级；按 asm 字面「dith?链:pal0」则整屏 92% 是 pal0，明显不符。
+        col = (dith > 0.5) ? GB0 : r1d;
     }
 
     // 6.417：CameraFilterPack_Drawing_Laplacian（dlap_01.asm，ps_4_0）
