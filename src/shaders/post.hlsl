@@ -1116,7 +1116,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   uv' = _Value3*off + uv ; 最后取屏幕 t1
     if (fly_on > 0.5) {
         float2 uvU = float2(i.uv.x, 1.0 - i.uv.y);
-        float2 q = (uvU - 0.5) / fly_dist;
+        float2 q = (uvU - 0.5) / 1.0;   // 试：除数 = 1（一整个贴图铺满屏幕，场才单调）
         float4 o1 = gFly.Sample(gFlySamp, q);
         float4 o2 = gFly.Sample(gFlySamp, uvU);
         float k = fly_value4 * (1.0 - o2.z) + o2.z;

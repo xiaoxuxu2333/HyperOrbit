@@ -1114,21 +1114,18 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     }
 
     // 6.447：CameraFilterPack_Fly_Vision（fly_vision_01.asm，13 条指令）
-    //   采样角色（2026-12-18 改正）：t0=_MainTex=画面，t1=Texture2=Fly 贴图（最终输出）
-    //   q = (uv-0.5)/_Value2 ; o1 = 画面(q) ; o2 = 画面(uv)
+    //   q = (uv-0.5)/_Value2 ; o1 = tex2D(t0,q) ; o2 = tex2D(t0,uv)
     //   k = _Value4*(1-o2.z) + o2.z ; off = (1-o1.y, o1.x)*k - uv
-    //   uv' = _Value3*off + uv ; 输出 = Fly 贴图(uv')
+    //   uv' = _Value3*off + uv ; 最后取屏幕 t1
     if (fly_on > 0.5) {
         float2 uvU = float2(i.uv.x, 1.0 - i.uv.y);
-        float2 q = (uvU - 0.5) / max(fly_dist, 1e-6);
-        // q 超出 [0,1] 时按 Repeat 取样（Unity RT 采样器的实际行为需真值确认，先用 wrap）
-        float2 qw = frac(q);
-        float3 o1 = SceneColAt(float2(qw.x, 1.0 - qw.y));
-        float3 o2 = SceneColAt(i.uv);
-        float k = fly_value4 * (1.0 - o2.b) + o2.b;
-        float2 off = float2(1.0 - o1.g, o1.r) * k - uvU;
+        float2 q = (uvU - 0.5) / 1.0;   // 试：除数 = 1（一整个贴图铺满屏幕，场才单调）
+        float4 o1 = gFly.Sample(gFlySamp, q);
+        float4 o2 = gFly.Sample(gFlySamp, uvU);
+        float k = fly_value4 * (1.0 - o2.z) + o2.z;
+        float2 off = float2(1.0 - o1.y, o1.x) * k - uvU;
         float2 uv2 = fly_fade * off + uvU;
-        col = gFly.Sample(gFlySamp, float2(uv2.x, 1.0 - uv2.y)).rgb;
+        col = SceneColAt(float2(uv2.x, 1.0 - uv2.y));
     }
 
     // 6.436：CameraFilterPack_Color_YUV（color_yuv_01.asm，44 行）
