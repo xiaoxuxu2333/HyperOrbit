@@ -260,6 +260,13 @@ if (has("Grain") || has("Noise") || has("Static")) return FilterType::Grain;
     if (has("HUE_Rotate")) return FilterType::HueRotate;
     if (has("Gradients_Therma")) return FilterType::GradTherma;
     if (has("Gradients_NeonGradient")) return FilterType::GradNeon;
+    // 6.414：Gradients 族其余 6 支（各自独立 shader，见 chart.h 注释）
+    if (has("Gradients_Ansi")) return FilterType::GradAnsi;
+    if (has("Gradients_Desert")) return FilterType::GradDesert;
+    if (has("Gradients_FireGradient") || has("Gradients_Fire")) return FilterType::GradFire;
+    if (has("Gradients_Hue")) return FilterType::GradHue;
+    if (has("Gradients_Stripe")) return FilterType::GradStripe;
+    if (has("Gradients_Tech")) return FilterType::GradTech;
     // 6.357：Edge_Neon 必须在 Gradients_NeonGradient 之后判，否则渐变霓虹会被吃掉。
     //   edge_neon_1.asm 输出就是 Sobel 幅值（整屏只剩彩色边缘），组件 _EdgeWeight 实测恒 7.500
     //   （0/50/100 三点相同 ⇒ SetFilter 不写这个字段，只有开关生效）。
@@ -2384,7 +2391,10 @@ std::vector<HoldEv> holds;
                                 cp_zoomfade = (sc >= 0.0) ? sc : 100.0;
                                 cp_fade   = (fd < -9000.0) ? -9999.0 : fd;   // 无 props 时原版零效果（43871 B 帧 == 无滤镜基线）
                             }
-                            if (f_type == FilterType::GradTherma || f_type == FilterType::GradNeon) {
+                            if (f_type == FilterType::GradTherma || f_type == FilterType::GradNeon
+                                || f_type == FilterType::GradAnsi || f_type == FilterType::GradDesert
+                                || f_type == FilterType::GradFire || f_type == FilterType::GradHue
+                                || f_type == FilterType::GradStripe || f_type == FilterType::GradTech) {
                                 double sw = grab("filter_Switch");
                                 double fd = grab2("filter_Fade");
                                 cp_aber = (sw >= 0.0) ? sw : 100.0;

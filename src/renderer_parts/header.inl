@@ -276,6 +276,11 @@ struct PostConstants {
     float gneon_on;
     float gneon_switch;
     float gneon_fade;
+    // 6.414：Gradients 族其余 6 支（g2_kind: 1=Ansi 2=Desert 3=Fire 4=Hue 5=Stripe 6=Tech）
+    float g2_on;
+    float g2_switch;
+    float g2_fade;
+    float g2_kind;
     // 6.374：原 display_dim（HYPERORBIT_DISPLAY_DIM 调试压暗，§38 已证为伪影、默认恒 1.0）
     //   的 CB 位回收给 FX_EarthQuake 的振幅：eq_amt = filter_X/0.008（0 = 关）。
     //   CB 512 B 已满（core.inl:908 static_assert），不再新增槽位。

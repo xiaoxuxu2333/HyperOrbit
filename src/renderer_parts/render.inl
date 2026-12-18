@@ -6606,6 +6606,10 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.gneon_on = vfx_.gneon_on ? 1.0f : 0.0f;
     pc.gneon_switch = vfx_.gneon_switch;
     pc.gneon_fade = vfx_.gneon_fade;
+    pc.g2_on = vfx_.g2_on ? 1.0f : 0.0f;
+    pc.g2_switch = vfx_.g2_switch;
+    pc.g2_fade = vfx_.g2_fade;
+    pc.g2_kind = static_cast<float>(vfx_.g2_kind);
     // 6.374：display_dim 位回收给 FX_EarthQuake 振幅（见 header.inl PostConstants 注释）
     pc.eq_amt = vfx_.eq_on ? vfx_.eq_amt : 0.0f;
     // CameraMotionBlur（UnityStandardAssets filterType=Reconstruction）：

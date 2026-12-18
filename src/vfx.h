@@ -371,6 +371,11 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     bool gneon_on = false;
     float gneon_switch = 1.0f;
     float gneon_fade = 0.0f;
+    // 6.414：Gradients 族其余 6 支，共用一组字段 + g2_kind 区分（1=Ansi 2=Desert 3=Fire 4=Hue 5=Stripe 6=Tech）
+    bool g2_on = false;
+    float g2_switch = 1.0f;
+    float g2_fade = 0.0f;
+    int g2_kind = 0;
 
     struct OneShot {
         uint8_t kind = 0;

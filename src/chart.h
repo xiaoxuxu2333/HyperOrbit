@@ -133,6 +133,16 @@ enum class FilterType : uint8_t {
     // 6.399：CameraFilterPack_Colors_BleachBypass（bleach_ps.asm，path_id 2914）
     //   漂白旁路：L=0.25R+0.65G+0.10B，k=sat((L-0.45)*10)，out=c*(1-V)+V*lerp(2cL, screen, k)
     BleachBypass,
+    // 6.414：Gradients 族 6 支（每支独立 shader，共用骨架）
+    //   骨架：c=tex(uv)；lum=dot(c,(.2126,.7152,.0722))；L=lum+Switch*(1-2lum)；
+    //         grad=<各支>；out=c+Fade*(grad-c)
+    //   cb0[2] = (_TimeX, _Value=Switch, _Value2=Fade, _)，Switch/Fade 是百分数（/100）
+    GradAnsi,      // gansi_01.asm：q1=round(L*8|L*4|L*2)；q2=round(q1*0.5)；g=q1-2*q2（每通道 ±1/0）
+    GradDesert,    // gdes_01.asm：分段渐变（x>0.4 走 sqrt+smoothstep 分支，否则多项式）
+    GradFire,      // gfire_01.asm：g=max(a^5*0.06, exp(log(min(L*1.02,1))*(1.7,25,100)))，a=max(1-|L-0.35|,0)
+    GradHue,       // ghue_01.asm：t=frac(L+(1,2/3,1/3))；g=sat(|t*6-3|-1)
+    GradStripe,    // gstripe_01.asm：q=round(L*32)；g=round(q*0.5)；g=(q-2g)*0.2+0.8（标量）
+    GradTech,      // gtech_01.asm：g=exp(log(L+0.01)*(120,10,180))
     Count
 };
 

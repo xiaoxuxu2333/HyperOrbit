@@ -460,6 +460,40 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             }
             continue;
         }
+        // 6.414：Gradients 族其余 6 支（Ansi / Desert / Fire / Hue / Stripe / Tech）
+        {
+            int gk = 0;
+            switch (static_cast<FilterType>(fe.filter_id)) {
+                case FilterType::GradAnsi:   gk = 1; break;
+                case FilterType::GradDesert: gk = 2; break;
+                case FilterType::GradFire:   gk = 3; break;
+                case FilterType::GradHue:    gk = 4; break;
+                case FilterType::GradStripe: gk = 5; break;
+                case FilterType::GradTech:   gk = 6; break;
+                default: break;
+            }
+            if (gk != 0) {
+                if (fe.plane == 0) continue;
+                if (fe.enabled) {
+                    // 真值（RenderDoc CB）：Ansi pass cb0[2] = (x, Switch, Fade, x)，
+                    //   props 100 ⇒ Switch=1.0 / Fade=1.0 ⇒ 组件值 = props/100（组件单位是 0..1）。
+                    //   实测 Fade=1.0 时 out = g（纯 -1/0/1），正是原版 8 色二值画面；Fade=0.5 是渐变中途。
+                    float tsw = (fe.cp_aber >= 0.0f) ? (fe.cp_aber / 100.0f) : 1.0f;
+                    float tfd = (fe.cp_fade >= 0.0f) ? (fe.cp_fade / 100.0f) : 0.0f;
+                    if (!out.g2_on) { out.g2_switch = tsw; out.g2_fade = tfd; }
+                    else {
+                        out.g2_switch += (tsw - out.g2_switch) * u;
+                        out.g2_fade += (tfd - out.g2_fade) * u;
+                    }
+                    out.g2_kind = gk;
+                    out.g2_on = true;
+                } else {
+                    out.g2_fade += (0.0f - out.g2_fade) * u;
+                    if (u >= 1.0f || out.g2_fade < 1e-4f) { out.g2_on = false; out.g2_fade = 0.0f; }
+                }
+                continue;
+            }
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::BrightContrastSat)) {
             if (fe.enabled) {
                 // 2026-12-17：原版无 props 的 BrightContrastSaturation 帧是整屏 0.5 灰（所有探测点均为 127）⇒
