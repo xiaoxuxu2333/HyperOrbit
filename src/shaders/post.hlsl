@@ -2666,20 +2666,21 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
 
     // 6.423：CameraFilterPack_Drawing_Lines（dl_01.asm，ps_4_0）逐指令直译
     //   m = max(r,g,b)；fA = frac((P+345.678)*(u+v+500))；fB = frac(m*S)
-    //   q = (fA < fB) ? ceil(m*S) : round(m*S)；out = q / S（灰阶三通道同值）
+    //   q = (fA < fB) ? ceil(m*S) : floor(m*S)；out = q / S（灰阶三通道同值）
+    //   ⚠ DXBC 的 round_ni = floor（负无穷）、round_pi = ceil（正无穷），不是「就近取整」。
+    //     整条 shader 是**有序抖动**：按 fA 的相位决定这一像素朝上还是朝下取整。
     if (dlines_on > 0.5) {
-        float2 st = float2(1.0, 1.0);
-        float2 uvp = i.uv;
+        float2 uvp = i.uv;            // 取色用 i.uv（顶原点，采样位置正确）
         float m = max(max(SceneColAt(uvp).r, SceneColAt(uvp).g), SceneColAt(uvp).b);
-        float fA = frac((dlines_p + 345.678009) * (uvp.x + uvp.y + 500.0));
+        // fA 的相位用原版 Unity 的 uv（底原点）：v_flip = 1 - uv.y。
+        // (u+v+500)*345.678 对 v 的 1.0 偏移极敏感（相位只差 0.678），不翻会整片错相。
+        float vf = 1.0 - uvp.y;
+        float fA = frac((dlines_p + 345.678009) * (uvp.x + vf + 500.0));
         float ms = m * dlines_s;
         float fB = frac(ms);
-        // round_ni = round-half-to-even（HLSL round 是 half-away-from-zero，0.5 处会差一档）
-        float fl = floor(ms);
-        float fr = ms - fl;
-        float rni = fl + ((fr > 0.5) ? 1.0 : ((fr < 0.5) ? 0.0 : (frac(fl * 0.5) < 0.25 ? 0.0 : 1.0)));
-        float rpi = ceil(ms);
-        float q = (fA < fB) ? rpi : rni;
+        float fl = floor(ms);   // round_ni
+        float rpi = ceil(ms);   // round_pi
+        float q = (fA < fB) ? rpi : fl;
         float g = q / dlines_s;
         col = float3(g, g, g);
     }
@@ -2706,26 +2707,32 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   若 12.8*(B + edge) < R ⇒ 全黑（纯红块等会走这条路）
     //   luma = dot(c, (0.2126,0.7152,0.0722))，按 0.25/0.5/0.75/0.95 出 (X,Y,luma)
     if (toon_on > 0.5) {
+        // ⚠ 两条回改（2026-12-18，orbitprobe 取到 Threshold/DotSize 真值后重解 asm）：
+        //   1) DXBC round_ni = floor（不是就近取整）；round_pi = ceil。
+        //   2) 原版 uv 是底原点，我们 i.uv 是顶原点 ⇒ 所有 dv 取反。
+        //   q(x) = ( floor(5*pow(2.5*x*rsqrt(dot(c,c)+1), 0.65)) * 0.2 )^(1/0.65)，三个通道各自算
         float d = toon_dot * 0.001953;
         float3 c0 = SceneColAt(i.uv);
-        float3 cB = SceneColAt(float2(i.uv.y + d, i.uv.x + d));
-        float3 cC = SceneColAt(float2(i.uv.x - d, i.uv.y + d));
-        float3 cD = SceneColAt(float2(i.uv.x - d, i.uv.y - d));
-        float3 cE = SceneColAt(float2(i.uv.x + d, i.uv.y - d));
+        float3 c2 = SceneColAt(float2(i.uv.x, i.uv.y - d));          // (u, v+d)
+        float3 c3 = SceneColAt(float2(i.uv.x + d, i.uv.y - d));      // (u+d, v+d)
+        float3 c4 = SceneColAt(float2(i.uv.x - d, i.uv.y - d));      // (u-d, v+d)
+        float3 c5 = SceneColAt(float2(i.uv.x - d, i.uv.y + d));      // (u-d, v-d)
+        float3 c6 = SceneColAt(float2(i.uv.x + d, i.uv.y + d));      // (u+d, v-d)
         const float4 LW = float4(0.1125, 0.22125, 0.04125, 0.25);
-        float l0 = dot(float4(c0, 1.0), LW);
-        float lB = dot(float4(cB, 1.0), LW);
-        float lC = dot(float4(cC, 1.0), LW);
-        float lD = dot(float4(cD, 1.0), LW);
-        float lE = dot(float4(cE, 1.0), LW);
-        float A2 = lB + 2.0 * l0 + lC - 2.0 * lD - lE;
-        float B2 = lB + lE - lD - lC;
-        float edge = ((A2 * A2 + B2 * B2) > 0.04) ? 1.0 : 0.0;
-        float nrm = rsqrt(max(dot(float4(c0, 1.0), float4(c0, 1.0)), 1e-8));
-        float qr = pow(0.2 * round(5.0 * pow(max(2.5 * c0.r * nrm, 1e-6), 0.65)), 1.538462);
-        float qg = pow(0.2 * round(5.0 * pow(max(2.5 * c0.g * nrm, 1e-6), 0.65)), 1.538462);
-        float3 ct = float3(qr, qr, qg) * toon_thr + edge;
-        if (12.8 * (ct.z + edge) < ct.y) ct = 0.0;
+        float l2 = dot(float4(c2, 1.0), LW);
+        float l3 = dot(float4(c3, 1.0), LW);
+        float l4 = dot(float4(c4, 1.0), LW);
+        float l5 = dot(float4(c5, 1.0), LW);
+        float l6 = dot(float4(c6, 1.0), LW);
+        float A2 = l3 + 2.0 * l2 + l4 - 3.0 * l5 - l6;
+        float B2 = l3 + l6 - l5 - l4;
+        float edge = ((A2 * A2 + B2 * B2) > 0.04) ? -1.0 : 0.0;   // asm: and r0.x,lt,0xbf800000 ⇒ -1
+        float nrm = rsqrt(max(dot(float4(c0, 1.0), float4(c0, 1.0)), 1e-8));  // dp4 c,c 含 alpha=1
+        float qr = pow(0.2 * floor(5.0 * pow(max(2.5 * c0.r * nrm, 1e-6), 0.65)), 1.538462);
+        float qg = pow(0.2 * floor(5.0 * pow(max(2.5 * c0.g * nrm, 1e-6), 0.65)), 1.538462);
+        float qb = pow(0.2 * floor(5.0 * pow(max(2.5 * c0.b * nrm, 1e-6), 0.65)), 1.538462);
+        float3 ct = float3(qr, qg, qb) * toon_thr + edge;
+        if (12.8 * (ct.z + ct.x) < ct.y) ct = 0.0;
         float lum = dot(ct, float3(0.2126, 0.7152, 0.0722));
         float Yv = 0.0, Zv = 0.0;
         if (lum > 0.25) { Yv = 0.5 * lum;  Zv = 0.75 * lum; }

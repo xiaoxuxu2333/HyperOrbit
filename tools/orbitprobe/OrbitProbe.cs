@@ -2507,6 +2507,66 @@ public class Probe : MonoBehaviour
                 MonoBehaviour mb0 = cp0 as MonoBehaviour;
                 sb.Append("  ").Append(cp0.GetType().Name).Append(" en=").Append(mb0 != null ? mb0.enabled.ToString() : "?")
                   .Append(" go=").Append(cp0.gameObject.name).Append('\n');
+                // 6.424：CameraFilterPack_*（Advanced，不在 v.filterToComp 里）也要打字段与材质浮点
+                if (cp0.GetType().Name.StartsWith("CameraFilterPack_", StringComparison.Ordinal))
+                {
+                    Type tA = cp0.GetType();
+                    FieldInfo[] fa = tA.GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                    sb.Append("    f:");
+                    int nfa = 0;
+                    for (int k = 0; k < fa.Length && nfa < 16; k++)
+                    {
+                        if (fa[k].FieldType != typeof(float)) continue;
+                        float va;
+                        try { va = (float)fa[k].GetValue(cp0); } catch { continue; }
+                        sb.Append(' ').Append(fa[k].Name).Append('=').Append(va.ToString("F4", CultureInfo.InvariantCulture));
+                        nfa++;
+                    }
+                    sb.Append('\n');
+                    Material matA = null;
+                    try
+                    {
+                        FieldInfo mfa = tA.GetField("SCMaterial", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        if (mfa != null) matA = mfa.GetValue(cp0) as Material;
+                    }
+                    catch { matA = null; }
+                    if (matA != null && matA.shader != null)
+                    {
+                        sb.Append("    m:").Append(matA.shader.name);
+                        int pA = 0;
+                        try { pA = matA.shader.GetPropertyCount(); } catch { pA = 0; }
+                        for (int k = 0; k < pA; k++)
+                        {
+                            UnityEngine.Rendering.ShaderPropertyType ptA;
+                            try { ptA = matA.shader.GetPropertyType(k); } catch { continue; }
+                            string pnA;
+                            try { pnA = matA.shader.GetPropertyName(k); } catch { continue; }
+                            if (ptA == UnityEngine.Rendering.ShaderPropertyType.Float)
+                            {
+                                float fA2;
+                                try { fA2 = matA.GetFloat(pnA); } catch { continue; }
+                                sb.Append(' ').Append(pnA).Append('=').Append(fA2.ToString("F4", CultureInfo.InvariantCulture));
+                            }
+                            else if (ptA == UnityEngine.Rendering.ShaderPropertyType.Vector)
+                            {
+                                Vector4 vA;
+                                try { vA = matA.GetVector(pnA); } catch { continue; }
+                                sb.Append(' ').Append(pnA).Append("=(").Append(vA.x.ToString("F4", CultureInfo.InvariantCulture))
+                                  .Append(',').Append(vA.y.ToString("F4", CultureInfo.InvariantCulture))
+                                  .Append(',').Append(vA.z.ToString("F4", CultureInfo.InvariantCulture))
+                                  .Append(',').Append(vA.w.ToString("F4", CultureInfo.InvariantCulture)).Append(')');
+                            }
+                        }
+                        string[] candA = new string[] { "_TimeX", "_Value", "_Value2", "_Value3", "_Value4", "_Distortion", "_DotSize", "_ScreenResolution", "_Fade", "_Intensity", "_Speed" };
+                        for (int k = 0; k < candA.Length; k++)
+                        {
+                            float cA;
+                            try { cA = matA.GetFloat(candA[k]); } catch { continue; }
+                            if (Math.Abs(cA) > 1e-9f) sb.Append("  u.").Append(candA[k]).Append('=').Append(cA.ToString("F4", CultureInfo.InvariantCulture));
+                        }
+                        sb.Append('\n');
+                    }
+                }
             }
             RenderTexture rt0 = cm0.targetTexture;
             sb.Append("  targetTex=").Append(rt0 == null ? "-" : rt0.format + " " + rt0.width + "x" + rt0.height).Append('\n');
@@ -2653,7 +2713,9 @@ public class Probe : MonoBehaviour
                 && sname.IndexOf("Rain", StringComparison.OrdinalIgnoreCase) < 0
                 && sname.IndexOf("Blizzard", StringComparison.OrdinalIgnoreCase) < 0
                 && sname.IndexOf("Light_Water", StringComparison.OrdinalIgnoreCase) < 0
-                && sname.IndexOf("Noise_TV", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                && sname.IndexOf("Noise_TV", StringComparison.OrdinalIgnoreCase) < 0
+                // 6.424：Drawing_* 组的材质浮点（Toon 的 _Distortion/_DotSize、Lines 的 _Value/_Value2 等）
+                && sname.IndexOf("Drawing_", StringComparison.OrdinalIgnoreCase) < 0) continue;
             sb.Append("mat ").Append(mm.name).Append(" shader=").Append(sname);
             int pc2 = 0;
             try { pc2 = mm.shader.GetPropertyCount(); } catch { pc2 = 0; }
@@ -2763,7 +2825,7 @@ public class Probe : MonoBehaviour
             string[] cand = new string[] { "_TimeX", "_Value", "_Value2", "Value", "Value2", "_Intensity", "_Intensity2",
                 "_GrainIntensity", "GrainIntensity", "_Speed", "_Amount", "_Offset", "_RedFade", "_MainTex_TexelSize", "_Value1", "_Value3", "_Value4", "_Value5", "_ScreenResolution", "FastFilter",
                 // 6.355：7 支 legacy 组件的真实 uniform（属性名不在 Properties 里，只能这样探）
-                "_Parasite", "_Size", "_Distortion", "_EdgeWeight", "_Circle", "_Eyes", "_CenterX", "_CenterY",
+                "_Parasite", "_Size", "_Distortion", "_DotSize", "_DotSize2", "_EdgeWeight", "_Circle", "_Eyes", "_CenterX", "_CenterY",
                 "_BlurDirection", "_Fade", "_StormFlashOnOff", "_Bias", "_Fade_With_Original", "_Threshold", "_Value6", "_Value7" };
             for (int ci2 = 0; ci2 < cand.Length; ci2++)
             {

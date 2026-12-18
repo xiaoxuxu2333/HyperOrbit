@@ -1,4 +1,4 @@
-outdir=D:\HyperOrbit\temp\lines0
+outdir=D:\HyperOrbit\temp\lines2
 chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_drawing_lines.adofai
 start=0
 shots=17.5
