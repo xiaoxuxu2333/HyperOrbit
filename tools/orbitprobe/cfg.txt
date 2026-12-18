@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\thr0
-chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_colors_threshold.adofai
+outdir=D:\HyperOrbit\temp\fc3
+chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_colors_adjust_fullcolors.adofai
 start=0
 shots=17.5
 auto=1

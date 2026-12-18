@@ -2868,19 +2868,21 @@ std::vector<HoldEv> holds;
                                                 static_cast<float>(fp_posy > -1e8 ? fp_posy : 50.0),
                                                 // 6.380：Dissipation 缺省 1.0（.ctor）
                                                 static_cast<float>(fp_diss > -1e8 ? fp_diss : 1.0),
-                                                // 6.381：FullColors 缺省 Red_R=Green_G=Blue_B=100，其余 0（.ctor）
-                                                static_cast<float>(fp_rr > -1e8 ? fp_rr : 100.0),
-                                                static_cast<float>(fp_rg > -1e8 ? fp_rg : 0.0),
-                                                static_cast<float>(fp_rb > -1e8 ? fp_rb : 0.0),
-                                                static_cast<float>(fp_gr > -1e8 ? fp_gr : 0.0),
-                                                static_cast<float>(fp_gg > -1e8 ? fp_gg : 100.0),
-                                                static_cast<float>(fp_gb > -1e8 ? fp_gb : 0.0),
-                                                static_cast<float>(fp_br > -1e8 ? fp_br : 0.0),
-                                                static_cast<float>(fp_bg > -1e8 ? fp_bg : 0.0),
-                                                static_cast<float>(fp_bb > -1e8 ? fp_bb : 100.0),
-                                                static_cast<float>(fp_cr > -1e8 ? fp_cr : 0.0),
-                                                static_cast<float>(fp_cg > -1e8 ? fp_cg : 0.0),
-                                                static_cast<float>(fp_cb > -1e8 ? fp_cb : 0.0),
+                                                // 6.381/6.430：FullColors 组件字段是**百分数**（.ctor 100 = 恒等，OnRenderImage 里 x/100 再进材质）；
+                                                //   而谱面 filterProperties 是「百分比」，ADOFAI 写字段时又 /100（谱 80 ⇒ 字段 0.8 ⇒ 材质 0.008，
+                                                //   实测原版这帧几乎全黑＝真值）。所以这里：有属性 ⇒ /100，无属性 ⇒ 100（.ctor）
+                                                static_cast<float>(fp_rr > -1e8 ? fp_rr / 100.0 : 100.0),
+                                                static_cast<float>(fp_rg > -1e8 ? fp_rg / 100.0 : 0.0),
+                                                static_cast<float>(fp_rb > -1e8 ? fp_rb / 100.0 : 0.0),
+                                                static_cast<float>(fp_gr > -1e8 ? fp_gr / 100.0 : 0.0),
+                                                static_cast<float>(fp_gg > -1e8 ? fp_gg / 100.0 : 100.0),
+                                                static_cast<float>(fp_gb > -1e8 ? fp_gb / 100.0 : 0.0),
+                                                static_cast<float>(fp_br > -1e8 ? fp_br / 100.0 : 0.0),
+                                                static_cast<float>(fp_bg > -1e8 ? fp_bg / 100.0 : 0.0),
+                                                static_cast<float>(fp_bb > -1e8 ? fp_bb / 100.0 : 100.0),
+                                                static_cast<float>(fp_cr > -1e8 ? fp_cr / 100.0 : 0.0),
+                                                static_cast<float>(fp_cg > -1e8 ? fp_cg / 100.0 : 0.0),
+                                                static_cast<float>(fp_cb > -1e8 ? fp_cb / 100.0 : 0.0),
                                                 // 6.382：ElectricGradient 缺省 Switch=1 / Fade=1（.ctor）
                                                 static_cast<float>(fp_sw > -1e8 ? fp_sw : 1.0),
                                                 static_cast<float>(fp_fd > -1e8 ? fp_fd : 1.0)});
