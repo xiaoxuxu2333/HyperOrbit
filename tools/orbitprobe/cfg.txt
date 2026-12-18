@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\uvm_off
-chart=D:\HyperOrbit\charts\filters\one\uv_fly_off.adofai
+outdir=D:\HyperOrbit\temp\uvm_chk_on
+chart=D:\HyperOrbit\charts\filters\one\uv_fly_on.adofai
 start=0
 shots=17.5
 auto=1
