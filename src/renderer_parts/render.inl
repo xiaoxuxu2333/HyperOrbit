@@ -6649,6 +6649,14 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         pc.mirror_on = vfx_.mirror_on ? 1.0f : 0.0f;
         pc.dc_on = vfx_.dc_on ? 1.0f : 0.0f;
         pc.dc_col = vfx_.dc_col;
+        pc.yuv_on = vfx_.yuv_on ? 1.0f : 0.0f;
+        pc.yuv_y = vfx_.yuv_y;
+        pc.yuv_u = vfx_.yuv_u;
+        pc.yuv_v = vfx_.yuv_v;
+        pc.hsv_on = vfx_.hsv_on ? 1.0f : 0.0f;
+        pc.hsv_h = vfx_.hsv_h;
+        pc.hsv_s = vfx_.hsv_s;
+        pc.hsv_v = vfx_.hsv_v;
         pc.thr_on = vfx_.thr_on ? 1.0f : 0.0f;
         pc.thr_val = vfx_.thr_val;
         pc.np_on = vfx_.np_on ? 1.0f : 0.0f;

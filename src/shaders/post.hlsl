@@ -273,6 +273,15 @@ float rgbmul_b;
 float mirror_on;
 float dc_on;
 float dc_col;
+// 6.436/6.437
+float yuv_on;
+float yuv_y;
+float yuv_u;
+float yuv_v;
+float hsv_on;
+float hsv_h;
+float hsv_s;
+float hsv_v;
 float thr_on;
 float thr_val;
 // 6.430：Colors_NewPosterize
@@ -971,6 +980,50 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                                    : ((abs(aberration) > 1e-6 && !(chroma_on > 0.5 && chroma_a >= 0.0))
                                       ? SceneColAber(uv)
                                       : (sc4.rgb + gSceneBg.Sample(gSamp, uvR).rgb * (1.0 - sc4.a)));
+    // 6.436：CameraFilterPack_Color_YUV（color_yuv_01.asm，44 行）
+    //   U = -0.147R -0.289G +0.436B + _U ; Y = dot(rgb,0.299/0.587/0.114) + _Y ; V = 0.615R -0.515G -0.100B + _V
+    //   out.z = U*2.032 + Y ; out.y = -(U*0.395 - Y)*... 见下（逐条照抄 asm）
+    if (yuv_on > 0.5) {
+        float3 s = col;
+        float uu = -0.147 * s.r - 0.289 * s.g + 0.436 * s.b + yuv_u;
+        float yy = dot(s, float3(0.299, 0.587, 0.114)) + yuv_y;
+        float vv = 0.615 * s.r - 0.515 * s.g - 0.100 * s.b + yuv_v;
+        float g1 = -uu * 0.395 + yy;      // r1.z（中间量）
+        col = float3(vv * 1.140 + yy, -vv * 0.581 + g1, uu * 2.032 + yy);
+    }
+
+    // 6.437：CameraFilterPack_Colors_HSV（colors_hsv_01.asm，59 行）—— 逐条照抄 asm
+    //   cb0[2].x=_HueShift(度)  .y=_Saturation  .z=_ValueBrightness
+    if (hsv_on > 0.5) {
+        float sn, cs;
+        sincos(hsv_h * 0.01745329, sn, cs);
+        float sv = hsv_s * hsv_v;
+        float sz = sn * sv;      // r0.z
+        float sc = cs * sv;      // r0.x
+        float4 A = sz * float4(0.413, 0.300, 0.588, 0.886);   // r1
+        float4 B = sz * float4(0.701, 0.587, 0.114, 0.299);   // r2
+        float2 ayz = hsv_v * float2(0.299, 0.587) - A.yz;
+        float2 axw = hsv_v * float2(0.587, 0.114) + float2(A.x, A.w);
+        ayz.x = sc * 1.250 + ayz.x;
+        ayz.y = -sc * 1.050 + ayz.y;
+        ayz.x = ayz.x * col.r + ayz.y * col.g;
+        float z1 = -sc * 0.203 + axw.y;
+        float w1 =  sc * 0.035 + axw.x;
+        float oZ = z1 * col.b + ayz.x;
+        float by = hsv_v * 0.299 + B.x;
+        float3 b1 = hsv_v * float3(0.587, 0.114, 0.299) - B.yzw;
+        by = sc * 0.168 + by;
+        float bz = sc * 0.330 + b1.x;
+        by = by * col.r + bz * col.g;
+        float bx13 = -sc * 0.497 + b1.y;    // r1.x
+        float bz13 = -sc * 0.328 + b1.z;    // r1.z
+        float bx = sc * 0.292 + b1.y;
+        float oX = bx13 * col.b + by;
+        float oY = w1 * col.g + col.r * bz13;
+        oY = bx * col.b + oY;
+        col = float3(oX, oY, oZ);
+    }
+
     // 6.434：CameraFilterPack_FX_Mirror（fx_mirror.asm，无参数，35 行）
     //   mad uv → lt 0.5<uv → movc uv = 1-uv : uv ⇒ 逐轴四象限镜像。
     //   原版它是滤镜链里的一环；我方只在它单独出现时对齐（谱面里与其它滤镜同帧叠加的

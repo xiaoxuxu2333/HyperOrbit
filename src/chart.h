@@ -192,6 +192,10 @@ enum class FilterType : uint8_t {
     FXMirrorFlag,
     // 6.435：CameraFilterPack_Colors_DarkColor（darkcolor asm 35 行）：out = lerp(src, src·(r+g+b), Colors)
     ColorsDarkColor,
+    // 6.436：CameraFilterPack_Color_YUV（color_yuv_01.asm 44 行）：RGB→YUV→RGB，Y/U/V 三个偏移
+    ColorYUV,
+    // 6.437：CameraFilterPack_Colors_HSV（colors_hsv_01.asm 59 行）：色相旋转矩阵
+    ColorsHSV,
     Count
 };
 
@@ -472,6 +476,10 @@ struct FilterEvent {
     // 6.434：FX_Mirror（无参数，恒生效）
     // 6.435：Colors_DarkColor 的 filter_Colors（缺省 11，shader 里 cb0[2].y 即 _Value2）
     float cp_dc_col;
+    // 6.436：Color_YUV 的 _Y/_U/_V（组件字段 public，/100 后进字段再 SetFloat）
+    float cp_yuv_y, cp_yuv_u, cp_yuv_v;
+    // 6.437：Colors_HSV 的 _HueShift/_Saturation/_ValueBrightness（.ctor 180/1/1）
+    float cp_hsv_h, cp_hsv_s, cp_hsv_v;
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的

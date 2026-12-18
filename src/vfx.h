@@ -310,6 +310,12 @@ bool  mirror_on = false;
 // 6.435：Colors_DarkColor —— _Value2（缺省 11）
 bool  dc_on = false;
 float dc_col = 11.0f;
+// 6.436：Color_YUV（_Y/_U/_V，缺省 0）
+bool  yuv_on = false;
+float yuv_y = 0.0f, yuv_u = 0.0f, yuv_v = 0.0f;
+// 6.437：Colors_HSV（_HueShift=180, _Saturation=1, _ValueBrightness=1）
+bool  hsv_on = false;
+float hsv_h = 180.0f, hsv_s = 1.0f, hsv_v = 1.0f;
 // 6.430：Colors_NewPosterize（_Value=Gamma 1.0 / _Value2=Colors 11 / _Value3=Green_Mod 1）
 bool  np_on = false;
 float np_gamma = 1.0f;

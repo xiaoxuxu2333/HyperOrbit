@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\dc2
-chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_colors_darkcolor.adofai
+outdir=D:\HyperOrbit\temp\hsv
+chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_colors_hsv.adofai
 start=0
 shots=17.5
 auto=1

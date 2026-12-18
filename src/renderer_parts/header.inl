@@ -477,6 +477,15 @@ float lap_fade;
     float mirror_on;
     float dc_on;
     float dc_col;
+    // 6.436/6.437
+    float yuv_on;
+    float yuv_y;
+    float yuv_u;
+    float yuv_v;
+    float hsv_on;
+    float hsv_h;
+    float hsv_s;
+    float hsv_v;
     float thr_on;
     float thr_val;
     // 6.430: Colors_NewPosterize

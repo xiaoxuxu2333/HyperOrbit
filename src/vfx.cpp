@@ -1267,6 +1267,30 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             }
             continue;
         }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::ColorYUV)) {
+            // 6.436：CameraFilterPack_Color_YUV —— RGB→YUV 后加偏移再转回 RGB
+            if (fe.enabled) {
+                out.yuv_on = true;
+                out.yuv_y = fe.cp_yuv_y;
+                out.yuv_u = fe.cp_yuv_u;
+                out.yuv_v = fe.cp_yuv_v;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.yuv_on = false;
+            }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::ColorsHSV)) {
+            // 6.437：CameraFilterPack_Colors_HSV —— **原版恒等，永不生效**
+            //   IL：该类的 Start() 只有 `ret`，从不执行 Shader.Find ⇒ SCShader 恒为 null
+            //   ⇒ OnRenderImage 走 `Graphics.Blit(src, dest)` 分支，材质一次都不用。
+            //   真值：props 写入成功（f: _HueShift=90 _Saturation=1.5 _ValueBrightness=1.2），
+            //   但 temp\hsv 帧与 noref 逐像素完全一致（|d| = 0.000）⇒ 确认是原版自身的空实现。
+            //   这里保留解析但永不开启（shader 里的 HSV 段因此不会被触发）。
+            (void)fe;
+            out.hsv_on = false;
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::FXMirrorFlag)) {
             // 6.434：CameraFilterPack_FX_Mirror —— 无参数，组件 enabled 恒真
             out.mirror_on = fe.enabled;
