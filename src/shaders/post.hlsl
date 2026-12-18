@@ -203,6 +203,9 @@ float gl2_amt;
 float dd_on;
 float dd_dist;
 float dd_time;
+float dfg_on;
+float dfg_dist;
+float dfg_time;
 float tvh_on;
 float tvh_cryp;
 float tvh_para;
@@ -2300,6 +2303,23 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float3 cb3 = float3(csr.r, cm.g, csl.b) - cc4;
         float3 cpre = cb3 * cq - cm;
         col = ctv_fade * cpre + cm;
+    }
+
+    // CameraFilterPack_Distortion_Flag (EXACT: df_01.asm)
+    //   dx = 0.0266*cos(4(v+T)) + 0.003*cos(8(v+T)) + 0.0025*cos(40(v+T))
+    //   dy = 0.01*cos(10(u+T)) + 0.05*cos(5(v+T)) + 0.004*cos(30(u+T))
+    //   out = ((D*dx + u+T + 0.11)*0.79, (D*dy + v+T + 0.11)*0.79)
+    if (dfg_on > 0.5) {
+        float T = dfg_time;
+        float uu = i.uv.x, vv = i.uv.y;
+        float c4 = cos((vv + T) * 4.0), c8 = cos((vv + T) * 8.0), c40 = cos((vv + T) * 40.0);
+        float c5 = cos((vv + T) * 5.0);
+        float cu10 = cos((uu + T) * 10.0), cu30 = cos((uu + T) * 30.0);
+        float dy = cu10 * 0.01 + c5 * 0.05 + cu30 * 0.004;
+        float yy = dfg_dist * dy + vv;
+        float dx = c4 * 0.0266 + c8 * 0.003 + c40 * 0.0025;
+        float xx = dfg_dist * dx + uu;
+        col = SceneColAt(float2((xx + 0.11) * 0.79, (yy + 0.11) * 0.79));
     }
 
     // CameraFilterPack_TV_VHS (EXACT: tvh_01.asm，ps_4_0)

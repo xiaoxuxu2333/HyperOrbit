@@ -1,7 +1,7 @@
-outdir=D:\HyperOrbit\temp\vh2_17_5_0
-chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_tv_vhs.adofai
+outdir=D:\HyperOrbit\temp\_tmp_dfg_none_r1
+chart=D:\HyperOrbit\charts\filters\one\_tmp_dfg_none.adofai
 start=0
-shots=17.5
+shots=13.5
 auto=1
 nohud=1
 nobloom=0

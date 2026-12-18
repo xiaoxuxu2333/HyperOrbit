@@ -208,6 +208,7 @@ if (has("Blur")) return FilterType::Blur;
     if (has("Old_Movie")) return FilterType::OldMovie2;
     // 6.410：TV_VHS 必须排在 has("VHS") 之前（"CameraFilterPack_TV_VHS" 含 "VHS" 子串，
     //   否则整支被 Real_VHS 吃掉，现象是 on=0 但画面变亮 126.9）
+    if (has("Distortion_Flag") || has("DistortionFlag")) return FilterType::DistortionFlag;
     if (has("TV_VHS") && !has("Rewind")) return FilterType::TVVhs;
     if (has("VHS") || has("Vintage")) return FilterType::VHS;
     // 6.405：TV_Artefact 是独立 shader（arto_01.asm），必须在通用 Artefact→Glitch 之前。
@@ -2294,6 +2295,11 @@ std::vector<HoldEv> holds;
                             tv_fade = grab2("filter_Fade");
                             tv_add = grab2("filter_Fade_Additive");
                             tv_dist = grab2("filter_Fade_Distortion");
+                            // 6.411：Distortion_Flag 的 filter_Distortion（%）
+                            if (f_type == FilterType::DistortionFlag) {
+                                double d0 = grab2("filter_Distortion");
+                                if (d0 > -9000.0) cp_fade = d0;
+                            }
                             // 6.410：TV_VHS 的四个 % 字段（Cryptage/Parasite/Calibrage/WhiteParasite）
                             if (f_type == FilterType::TVVhs) {
                                 double v1 = grab2("filter_Cryptage");

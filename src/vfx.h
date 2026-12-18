@@ -281,6 +281,10 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     bool  tvd_on = false;
     float tvd_dist = 1.0f, tvd_rgb = 0.002f;
     float tvd_time = 1.0f;      // _TimeX：初值 1（.ctor），每帧 += dt，>100 归 0，每段重建
+    // 6.411：CameraFilterPack_Distortion_Flag（Distortion % → /100；TimeX 同 1+本段秒）
+    bool  dfg_on = false;
+    float dfg_dist = 1.0f;
+    float dfg_time = 1.0f;
     // 6.410：CameraFilterPack_TV_VHS（Cryptage 64 / Parasite 32 / Calibrage 0 / WhiteParasite 1；全部 % → /100）
     //   注意：Real_VHS（6.372）已占用 vhs_* 前缀，这里统一用 tvh_*
     bool  tvh_on = false;

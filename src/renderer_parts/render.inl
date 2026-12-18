@@ -6235,6 +6235,14 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.tvh_cali  = vfx_.tvh_cali;
     pc.tvh_white = vfx_.tvh_white;
     pc.tvh_time  = vfx_.tvh_time;
+    // 6.411：Distortion_Flag
+    pc.dfg_on   = vfx_.dfg_on ? 1.0f : 0.0f;
+    pc.dfg_dist = vfx_.dfg_dist;
+    pc.dfg_time = vfx_.dfg_time;
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Cdfg] t=%.3f on=%.0f dist=%.3f time=%.3f\n",
+                     hud.time_sec, static_cast<double>(pc.dfg_on),
+                     static_cast<double>(pc.dfg_dist), static_cast<double>(pc.dfg_time));
     if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
         std::fprintf(stderr, "[Ctvh] t=%.3f on=%.0f cryp=%.2f para=%.2f cali=%.2f white=%.2f time=%.2f\n",
                      hud.time_sec, static_cast<double>(pc.tvh_on), static_cast<double>(pc.tvh_cryp),

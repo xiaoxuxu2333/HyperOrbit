@@ -231,7 +231,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     int64_t ctv_acc_ns = 0;  // 6.406：TV_Chromatical 的 _TimeX 累加（初值 0，×2）
     int64_t ctv_on_t = -1;
     int64_t dd_on_t = -1;
-    int64_t tvh_on_t = -1;        // 6.410：TV_VHS 的段起（_TimeX = 1 + 本段秒）        // 6.409：Distortion_Dream 的段起（_TimeX = 1 + 本段秒；实测跨段累加更差）
+    int64_t tvh_on_t = -1;
+    int64_t dfg_on_t = -1;        // 6.411：Distortion_Flag 的段起        // 6.410：TV_VHS 的段起（_TimeX = 1 + 本段秒）        // 6.409：Distortion_Dream 的段起（_TimeX = 1 + 本段秒；实测跨段累加更差）
     int64_t gl2_on_t = -1;       // 6.408：FX_Glitch2 的段起
     int64_t tvd_on_t = -1;       // 6.407：TV_Distorted 的段起（TimeX 每段从 1 起）
     // 6.358：TV_LED 的 _TimeX 与 Compression 同语义（1 + Σ启用时长），另需 _Size = RoundToInt(5fI)
@@ -584,6 +585,20 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             } else {
                 gl2_on_t = -1;
                 if (u >= 1.0f) out.gl2_on = false;
+            }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::DistortionFlag)) {
+            // df_01.asm：cb0[2] = (_TimeX, _Distortion)
+            if (fe.enabled) {
+                float dd = (fe.cp_fade < -0.5f) ? 1.0f : (fe.cp_fade / 100.0f);
+                if (!out.dfg_on) out.dfg_dist = dd;
+                else out.dfg_dist += (dd - out.dfg_dist) * u;
+                out.dfg_on = true;
+                if (dfg_on_t < 0) dfg_on_t = fe.t_ns;
+            } else {
+                dfg_on_t = -1;
+                out.dfg_on = false;
             }
             continue;
         }
@@ -1431,6 +1446,14 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         double wt = 1.0 + acc;
         if (wt > 100.0) wt = 0.0;
         out.tvd_time = static_cast<float>(wt);
+    }
+    // 6.411：Distortion_Flag 的 _TimeX = 1 + 本段秒
+    if (out.dfg_on) {
+        double acc = 0.0;
+        if (dfg_on_t >= 0) acc = static_cast<double>(std::max<int64_t>(0, t_ns - dfg_on_t)) / 1e9;
+        double wt = 1.0 + acc;
+        if (wt > 100.0) wt = 0.0;
+        out.dfg_time = static_cast<float>(wt);
     }
     // 6.410：TV_VHS 的 _TimeX = 1 + 本段秒（.ctor 初值 1，每帧 += dt，>100 归 0）
     if (out.tvh_on) {

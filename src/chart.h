@@ -51,6 +51,10 @@ enum class FilterType : uint8_t {
                    //   _TimeX += dt*2（初值 0，>100 归 0）；cb0[2] = (_TimeX, Fade, Intensity, Speed)
     TVDistorted,   // 6.407：CameraFilterPack_TV_Distorted（tvd_01.asm）
                    //   d = Distortion*(0.004*h1*cos(25*T*y/35) + 0.003*hz*cos(80*T*y/35))
+    DistortionFlag, // 6.411：CameraFilterPack_Distortion_Flag（df_01.asm）
+                    //   out = ((D*dx + u+T + 0.11)*0.79, (D*dy + v+T + 0.11)*0.79)，T=_TimeX
+                    //   dx = 0.0266c4 + 0.003c8 + 0.0025c40（c 均为 cos((v+T)*k)）
+                    //   dy = 0.01*cos((u+T)*10) + 0.05*cos((v+T)*5) + 0.004*cos((u+T)*30)
     TVVhs,        // 6.410：CameraFilterPack_TV_VHS（vhs_01.asm）
                    //   T=_TimeX；水平抖动 (h2-0.5)/Cryptage；竖直 = 1-(frac(T*Calibrage+1-v)+(h3-0.5)/Parasite)
                    //   采样后再按行哈希判定，落在条带内加 ±0.5*0.1 噪声，否则整体 +WhiteParasite
