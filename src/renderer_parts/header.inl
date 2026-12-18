@@ -494,6 +494,13 @@ float lap_fade;
     float bf_on;
     float bf_size;
     float bf_dis;
+    // 6.441-6.442
+    float lens_on;
+    float lens_cx;
+    float lens_cy;
+    float lens_dis;
+    float spot_on;
+    float spot_r;
     float thr_on;
     float thr_val;
     // 6.430: Colors_NewPosterize

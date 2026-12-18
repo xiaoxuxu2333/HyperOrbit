@@ -202,6 +202,10 @@ enum class FilterType : uint8_t {
     FilmColorPerfection,
     // 6.440：Distortion_BigFace（672 B）：径向放大
     DistortionBigFace,
+    // 6.441：Distortion_Lens（684 B）：p=uv-中心, 归一化后按 _Distortion·0.1 反向偏移
+    DistortionLens,
+    // 6.442：FX_Spot（688 B）：以 (0.5,0.5) 为心、半径外的暗角
+    FXSpot,
     Count
 };
 
@@ -490,6 +494,10 @@ struct FilterEvent {
     float cp_heat_dis, cp_bf_size, cp_bf_dis;
     // 6.439：Film_ColorPerfection 的 Gamma（缺省 0.55）
     float cp_cp_gamma;
+    // 6.441：Distortion_Lens 的 CenterX/CenterY/Distortion（.ctor 只置 Distortion=1、Center 0）
+    float cp_lens_cx, cp_lens_cy, cp_lens_dis;
+    // 6.442：FX_Spot 的 Radius（public；center 是 Vector2，谱面写不进去，恒 (0.5,0.5)）
+    float cp_spot_r;
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的

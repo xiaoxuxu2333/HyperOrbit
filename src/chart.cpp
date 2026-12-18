@@ -277,6 +277,8 @@ if (has("Blur")) return FilterType::Blur;
     if (has("Distortion_Heat")) return FilterType::DistortionHeat;
     if (has("Film_ColorPerfection")) return FilterType::FilmColorPerfection;
     if (has("Distortion_BigFace")) return FilterType::DistortionBigFace;
+    if (has("Distortion_Lens")) return FilterType::DistortionLens;
+    if (has("FX_Spot")) return FilterType::FXSpot;
     if (has("Gradients_ElectricGradient")) return FilterType::ElectricGradient;
     // 6.394：原版类名是 Distortion_FishEye（大写 E），只认 "Fisheye" 会漏
     if (has("Fisheye") || has("FishEye")) return FilterType::Fisheye;
@@ -905,6 +907,7 @@ struct RawFilterEv {
     double fp_yuv_y = -1e9, fp_yuv_u = -1e9, fp_yuv_v = -1e9;   // 6.436
     double fp_hsv_h = -1e9, fp_hsv_s = -1e9, fp_hsv_v = -1e9;   // 6.437
     double fp_heat_dis = -1e9, fp_bf_size = -1e9, fp_bf_dis = -1e9, fp_cp_gamma = -1e9;   // 6.438-6.440
+    double fp_lens_cx = -1e9, fp_lens_cy = -1e9, fp_lens_dis = -1e9, fp_spot_r = -1e9;   // 6.441-6.442
 };
 
 struct RawScreenTileEv {
@@ -2062,6 +2065,7 @@ std::vector<HoldEv> holds;
                     double fp_yuv_y = -1e9, fp_yuv_u = -1e9, fp_yuv_v = -1e9;   // 6.436
                     double fp_hsv_h = -1e9, fp_hsv_s = -1e9, fp_hsv_v = -1e9;   // 6.437
                     double fp_heat_dis = -1e9, fp_bf_size = -1e9, fp_bf_dis = -1e9, fp_cp_gamma = -1e9;   // 6.438-6.440
+                    double fp_lens_cx = -1e9, fp_lens_cy = -1e9, fp_lens_dis = -1e9, fp_spot_r = -1e9;   // 6.441-6.442
                     int32_t fp_fast = 1;
                     uint8_t f_movie = 0;
                     // TV_Chromatical2 的四个字段（原始百分比，-1 = 该字段没出现）
@@ -2350,6 +2354,12 @@ std::vector<HoldEv> holds;
                                 fp_bf_dis = grab_signed("filter_Distortion");
                             }
                             if (f_type == FilterType::FilmColorPerfection) fp_cp_gamma = grab_signed("filter_Gamma");
+                            if (f_type == FilterType::DistortionLens) {
+                                fp_lens_cx = grab_signed("filter_CenterX");
+                                fp_lens_cy = grab_signed("filter_CenterY");
+                                fp_lens_dis = grab_signed("filter_Distortion");
+                            }
+                            if (f_type == FilterType::FXSpot) fp_spot_r = grab_signed("filter_Radius");
                             if (f_type == FilterType::ColorsHSV) {
                                 fp_hsv_h = grab_signed("filter__HueShift");
                                 fp_hsv_s = grab_signed("filter__Saturation");
@@ -2978,7 +2988,8 @@ std::vector<HoldEv> holds;
                                                 fp_dc_col,
                                                 fp_yuv_y, fp_yuv_u, fp_yuv_v,
                                                 fp_hsv_h, fp_hsv_s, fp_hsv_v,
-                                                fp_heat_dis, fp_bf_size, fp_bf_dis, fp_cp_gamma});
+                                                fp_heat_dis, fp_bf_size, fp_bf_dis, fp_cp_gamma,
+                                                fp_lens_cx, fp_lens_cy, fp_lens_dis, fp_spot_r});
                     } else if (et == "ScreenTile") {
                         raw_screen_tiles.push_back({floor, dur_val, ao_val, st_x, st_y, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
                     } else if (et == "HallOfMirrors") {
@@ -4113,6 +4124,10 @@ std::vector<HoldEv> holds;
                                       static_cast<float>(rf.fp_bf_size == -1e9 ? 0.0 : rf.fp_bf_size / 100.0),
                                       static_cast<float>(rf.fp_bf_dis == -1e9 ? 0.0 : rf.fp_bf_dis / 100.0),
                                       static_cast<float>(rf.fp_cp_gamma == -1e9 ? 0.0 : rf.fp_cp_gamma / 100.0),
+                                      static_cast<float>(rf.fp_lens_cx == -1e9 ? 0.0 : rf.fp_lens_cx / 100.0),
+                                      static_cast<float>(rf.fp_lens_cy == -1e9 ? 0.0 : rf.fp_lens_cy / 100.0),
+                                      static_cast<float>(rf.fp_lens_dis == -1e9 ? 0.0 : rf.fp_lens_dis / 100.0),
+                                      static_cast<float>(rf.fp_spot_r == -1e9 ? 0.0 : rf.fp_spot_r / 100.0),
                                      rf.advanced, rf.plane, 0,
                                      static_cast<float>(rf.cp_movx), static_cast<float>(rf.cp_movy),
                                      static_cast<float>(rf.fp_color > -1e8 ? rf.fp_color : 1.0),

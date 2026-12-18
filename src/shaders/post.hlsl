@@ -290,6 +290,13 @@ float fcp_gamma;
 float bf_on;
 float bf_size;
 float bf_dis;
+// 6.441-6.442
+float lens_on;
+float lens_cx;
+float lens_cy;
+float lens_dis;
+float spot_on;
+float spot_r;
 float thr_on;
 float thr_val;
 // 6.430：Colors_NewPosterize
@@ -1016,6 +1023,28 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float f = (1.0 - d) * bf_size;
         p = (abs(f) > 1e-6) ? (p / f) : float2(1e6, 1e6);
         col = SceneColAt(p + 0.5);
+    }
+
+    // 6.441：CameraFilterPack_Distortion_Lens（distortion_lens_01.asm，16 条指令）
+    //   C = (0.5·CenterX+0.5, 0.5-0.5·CenterY) ; p = uv - C ; out = uv - normalize(p)·_Distortion·0.1
+    //   径向奇对称 ⇒ 我方 y 向下时把 C.y 取镜像 (0.5+0.5·Cy) 结果等价
+    if (lens_on > 0.5) {
+        float2 c = float2(0.5 + 0.5 * lens_cx, 0.5 + 0.5 * lens_cy);
+        float2 p = i.uv - c;
+        float len = length(p);
+        p = (len > 1e-6) ? (p / len) : float2(0.0, 0.0);
+        col = SceneColAt(i.uv - p * lens_dis * 0.1);
+    }
+
+    // 6.442：CameraFilterPack_FX_Spot（fx_spot_01.asm，13 条指令）
+    //   d = |(PositionX,PositionY) - uv| ; x = saturate((d-_Radius)·6.666667) ; out.rgb = tex.rgb·(1 - x²(3-2x))
+    if (spot_on > 0.5) {
+        // ⚠ center 是 Vector2 字段：谱面写不进去，ADOFAI 的 notFound 分支把它写成 (0,0)，
+        //   不是 .ctor 的 (0.5,0.5)。Unity (0,0) = 左下角 ⇒ 我方（y 向下）为 (0,1)。
+        float2 d = float2(0.0, 1.0) - i.uv;
+        float dist = length(d);
+        float x = saturate((dist - spot_r) * 6.666667);
+        col *= (1.0 - x * x * (3.0 - 2.0 * x));
     }
 
     // 6.436：CameraFilterPack_Color_YUV（color_yuv_01.asm，44 行）

@@ -1285,6 +1285,19 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             else { out.bf_on = false; }
             continue;
         }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::DistortionLens)) {
+            // 6.441：Distortion_Lens
+            if (fe.enabled) { out.lens_on = true; out.lens_cx = fe.cp_lens_cx; out.lens_cy = fe.cp_lens_cy;
+                              out.lens_dis = fe.cp_lens_dis; out.filter_val[fe.filter_id] = 1.0f; }
+            else { out.lens_on = false; }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::FXSpot)) {
+            // 6.442：FX_Spot
+            if (fe.enabled) { out.spot_on = true; out.spot_r = fe.cp_spot_r; out.filter_val[fe.filter_id] = 1.0f; }
+            else { out.spot_on = false; }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::ColorYUV)) {
             // 6.436：CameraFilterPack_Color_YUV —— RGB→YUV 后加偏移再转回 RGB
             if (fe.enabled) {
