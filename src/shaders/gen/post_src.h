@@ -307,6 +307,9 @@ float tvflip_time;
 float flush_on;
 float flush_value;
 float flush_time;
+// 6.446
+float dotc_on;
+float dotc_n;
 float thr_on;
 float thr_val;
 // 6.430：Colors_NewPosterize
@@ -1080,6 +1083,27 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float ph2 = (f * 10.0 + flush_value) * w * 3.0;
         float val = cos(ph2) * (p.x + p.y) * 0.0625;
         col = SceneColAt(float2(i.uv.x + val, i.uv.y - val));
+    }
+
+    // 6.446：CameraFilterPack_FX_Dot_Circle（fx_dot_circle_01.asm，20 条指令）
+    //   n = round_z(Value)；t = uv*res；g = floor(t/n)（实测 floor，asm 写的是 round_ni）；
+    //   c = g*n + n/2；|t-c| > n*0.375 输出黑，否则取格角 g*n 处的颜色。Value<1 时除零退化：原版整幅灰 0.5。
+    if (dotc_on > 0.5) {
+        float rw = 1.0 / inv_w;
+        float rh = 1.0 / inv_h;
+        float nn = floor(dotc_n + 0.5);
+        if (nn < 1.0) {
+            col = float3(0.5, 0.5, 0.5);
+        } else {
+            float2 t = float2(i.uv.x * rw, (1.0 - i.uv.y) * rh);
+            float2 g = floor(t / nn);
+            float2 c = g * nn + nn * 0.5;
+            if (nn * 0.375 < length(t - c)) {
+                col = float3(0.0, 0.0, 0.0);
+            } else {
+                col = SceneColAt(float2(g.x * nn / rw, 1.0 - g.y * nn / rh));
+            }
+        }
     }
 
     // 6.436：CameraFilterPack_Color_YUV（color_yuv_01.asm，44 行）

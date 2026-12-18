@@ -1080,6 +1080,18 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         }
         // 6.356：TV_CompressionFX（EXACT：temp\evidence\shaders\tv_compressionfx_1.asm）
         //   _Parasite = 3*fIntensity（实测 1.500/3.000）；_TimeX = 1 + Σ(启用时长)（见 comp_acc_ns）
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::FXDotCircle)) {
+            // 6.446：FX_Dot_Circle（fx_dot_circle_01.asm，20 条指令）
+            //   n = round_z(Value) ; g = floor(t/n)（实测是 floor，不是 asm 的 round_ni）
+            if (fe.enabled) {
+                out.dotc_on = true;
+                out.dotc_n = fe.cp_dotc_n;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.dotc_on = false;
+            }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::DistortionFlush)) {
             // 6.444：Distortion_Flush（distortion_flush_01.asm，21 条指令）
             //   phase = (frac_signed(0.1*_TimeX)*10 + Value) * 3 * sqrt(sqrt(2)*(0.5-d))

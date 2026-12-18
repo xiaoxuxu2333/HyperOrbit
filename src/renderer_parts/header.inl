@@ -508,6 +508,9 @@ float lap_fade;
     float flush_on;
     float flush_value;
     float flush_time;
+    // 6.446
+    float dotc_on;
+    float dotc_n;
     float thr_on;
     float thr_val;
     // 6.430: Colors_NewPosterize
