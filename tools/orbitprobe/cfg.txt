@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\fly_dist100
-chart=D:\HyperOrbit\charts\filters\one\fly_dist100.adofai
+outdir=D:\HyperOrbit\temp\fly_fade0
+chart=D:\HyperOrbit\charts\filters\one\fly_fade0.adofai
 start=0
 shots=17.5
 auto=1
