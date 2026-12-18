@@ -248,6 +248,10 @@ float toon_dot;
 // 6.422：Drawing_Comics
 float comics_on;
 float comics_dot;
+// 6.423：Drawing_Lines
+float dlines_on;
+float dlines_s;
+float dlines_p;
 };
 
 Texture2D gScene : register(t0);
@@ -2661,6 +2665,26 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             eout = float3(so, so, so);
         }
         col = lerp(col, eout, saturate(edge_fade));
+    }
+
+    // 6.423：CameraFilterPack_Drawing_Lines（dl_01.asm，ps_4_0）逐指令直译
+    //   m = max(r,g,b)；fA = frac((P+345.678)*(u+v+500))；fB = frac(m*S)
+    //   q = (fA < fB) ? ceil(m*S) : round(m*S)；out = q / S（灰阶三通道同值）
+    if (dlines_on > 0.5) {
+        float2 st = float2(1.0, 1.0);
+        float2 uvp = i.uv;
+        float m = max(max(SceneColAt(uvp).r, SceneColAt(uvp).g), SceneColAt(uvp).b);
+        float fA = frac((dlines_p + 345.678009) * (uvp.x + uvp.y + 500.0));
+        float ms = m * dlines_s;
+        float fB = frac(ms);
+        // round_ni = round-half-to-even（HLSL round 是 half-away-from-zero，0.5 处会差一档）
+        float fl = floor(ms);
+        float fr = ms - fl;
+        float rni = fl + ((fr > 0.5) ? 1.0 : ((fr < 0.5) ? 0.0 : (frac(fl * 0.5) < 0.25 ? 0.0 : 1.0)));
+        float rpi = ceil(ms);
+        float q = (fA < fB) ? rpi : rni;
+        float g = q / dlines_s;
+        col = float3(g, g, g);
     }
 
     // 6.422：CameraFilterPack_Drawing_Comics（dc_01.asm，ps_4_0）逐指令直译

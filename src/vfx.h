@@ -284,6 +284,10 @@ float toon_dot = 1.0f;
 // 6.422：Drawing_Comics（dc_01.asm）—— 开关 / DotSize（cb0[4].x，.ctor 0.5）
 bool  comics_on = false;
 float comics_dot = 0.5f;
+// 6.423：Drawing_Lines（dl_01.asm）—— S=cb0[2].y(_Value=Number) / P=cb0[2].z(_Value2=Random)
+bool  dlines_on = false;
+float dlines_s = 1.0f;
+float dlines_p = 0.5f;
     // 6.402：CameraFilterPack_Color_Noise（_Noise，可负；.ctor 缺省 0.235）
     bool  cnoise_on = false;
     float cnoise_val = 0.235f;

@@ -168,6 +168,9 @@ enum class FilterType : uint8_t {
     // 6.422：CameraFilterPack_Drawing_Comics（dc_01.asm）
     //   灰度 smoothstep + 深绿块改红；参数 _DotSize（.ctor 0.5）
     DrawingComics,
+    // 6.423：CameraFilterPack_Drawing_Lines（dl_01.asm）
+    //   亮度取 max(rgb)*S 后按 (P+345.678)*(u+v+500) 的哈希抖动决定 ceil/round，再 /S
+    DrawingLines,
     Count
 };
 
@@ -424,6 +427,9 @@ struct FilterEvent {
     float cp_toon_dot;
     // 6.422：Drawing_Comics 的 filter_DotSize（.ctor 0.5）
     float cp_comics_dot;
+    // 6.423：Drawing_Lines 的 filter_Number（S）/ filter_Random（P），.ctor 都是 1.0/0.5
+    float cp_lines_s;
+    float cp_lines_p;
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的
