@@ -260,6 +260,9 @@ float fxscan_on;
 float fxscan_size;
 float fxscan_speed;
 float fxscan_time;
+// 6.427：Colors_Threshold
+float thr_on;
+float thr_val;
 };
 
 Texture2D gScene : register(t0);
@@ -2694,6 +2697,14 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float q = (fA < fB) ? rpi : fl;
         float g = q / dlines_s;
         col = float3(g, g, g);
+    }
+
+    // 6.427：CameraFilterPack_Colors_Threshold（q_Colors_Threshold_01.asm，ps_4_0）
+    //   lum = dot(c, 0.33)；x = saturate((lum - _Distortion)*999.999939)；out = x*x*(3-2x)
+    if (thr_on > 0.5) {
+        float lum_t = dot(col, float3(0.33, 0.33, 0.33));
+        float xt = saturate((lum_t - thr_val) * 999.999939);
+        col = xt * xt * (3.0 - 2.0 * xt);
     }
 
     // 6.426：CameraFilterPack_FX_Scan（fxs_01.asm，ps_4_0）逐指令直译

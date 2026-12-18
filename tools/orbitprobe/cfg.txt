@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\gb0
-chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_fx_8bits_gb.adofai
+outdir=D:\HyperOrbit\temp\thr0
+chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_colors_threshold.adofai
 start=0
 shots=17.5
 auto=1

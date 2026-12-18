@@ -461,6 +461,9 @@ float lap_fade;
     float fxscan_size;
     float fxscan_speed;
     float fxscan_time;
+    // 6.427: Colors_Threshold
+    float thr_on;
+    float thr_val;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).

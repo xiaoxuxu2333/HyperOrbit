@@ -296,6 +296,9 @@ bool  fxscan_on = false;
 float fxscan_size = 0.025f;
 float fxscan_speed = 1.0f;
 float fxscan_time = 0.0f;
+// 6.427：Colors_Threshold（q_Colors_Threshold_01.asm）—— _Distortion = Threshold（.ctor 0.3）
+bool  thr_on = false;
+float thr_val = 0.3f;
     // 6.402：CameraFilterPack_Color_Noise（_Noise，可负；.ctor 缺省 0.235）
     bool  cnoise_on = false;
     float cnoise_val = 0.235f;
