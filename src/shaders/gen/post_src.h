@@ -255,6 +255,11 @@ float dlines_p;
 // 6.425：FX_Grid
 float fxgrid_on;
 float fxgrid_s;
+// 6.426：FX_Scan
+float fxscan_on;
+float fxscan_size;
+float fxscan_speed;
+float fxscan_time;
 };
 
 Texture2D gScene : register(t0);
@@ -2689,6 +2694,27 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float q = (fA < fB) ? rpi : fl;
         float g = q / dlines_s;
         col = float3(g, g, g);
+    }
+
+    // 6.426：CameraFilterPack_FX_Scan（fxs_01.asm，ps_4_0）逐指令直译
+    //   cb0[2] = (_TimeX, _Value=Size, _Value2=Speed, _Value3)：asm 里 `.z*.x` 就是 Speed*TimeX，
+    //   `.x*5` 就是 TimeX*5（探针实测 Size=0.025、Speed=1、TimeX≈8.5 ⇒ 带宽只有 ±0.025，几乎是空操作，
+    //   原版帧与无滤镜帧 99.94% 像素相同的实测结果与此吻合）。
+    //   x = u - 0.4 - frac(sin(ph)*2/3)，ph = Speed*TimeX；lo = 4x - Size，hi = 4x + Size
+    //   R < lo ⇒ 原样；R < hi ⇒ 取 (u+sin(9*ph), v + 5*TimeX) 再加 (1,-1,-1)；否则原样
+    if (fxscan_on > 0.5) {
+        float T = fxscan_time, Sz = fxscan_size, Sp = fxscan_speed;
+        float3 c0 = SceneColAt(i.uv);
+        float ph = Sp * T;
+        float x = (i.uv.x - 0.4) - frac(sin(ph) * 0.666667);
+        float lo = x * 4.0 - Sz;
+        float hi = x * 4.0 + Sz;
+        if (c0.r >= lo) {
+            if (c0.r < hi) {
+                float2 uv2 = float2(i.uv.x + sin(ph * 9.0), i.uv.y - 5.0 * T);
+                col = SceneColAt(uv2) + float3(1.0, -1.0, -1.0);
+            }
+        }
     }
 
     // 6.425：CameraFilterPack_FX_Grid（fxg_01.asm，ps_4_0）逐指令直译

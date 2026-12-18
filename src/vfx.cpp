@@ -227,6 +227,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     int64_t bn_acc_ns = 0;   // 6.404：Blur_Noise 的 _TimeX 累加
     int64_t bn_on_t = -1;
     int64_t gb_on_t = -1;    // 6.420：FX_8bits_gb 首次被添加时刻（_TimeX = 1 + 自此刻起的时长）
+    int64_t fxscan_on_t = -1; // 6.426：FX_Scan 首次被添加时刻（同一套 _TimeX 模型）
 int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自此刻起的连续时长，禁用不清零）
     int64_t tar_acc_ns = 0;  // 6.405：TV_Artefact 的 _TimeX 累加
     int64_t tar_on_t = -1;
@@ -1250,6 +1251,22 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             }
             continue;
         }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::FXScan)) {
+            // 6.426：CameraFilterPack_FX_Scan（fxs_01.asm）
+            //   IL：_Value=Size(.025) / _Value2=Speed(1) / _Value3 / _Value4；shader 读 cb0[2].x/.y/.z
+            if (fe.enabled) {
+                out.fxscan_on = true;
+                if (fxscan_on_t < 0) fxscan_on_t = fe.t_ns;
+                out.fxscan_size = (fe.cp_scan_size > -9000.0f) ? fe.cp_scan_size : 0.025f;
+                if (out.fxscan_size > 1.5f) out.fxscan_size /= 100.0f;   // 百分比量纲
+                out.fxscan_speed = (fe.cp_scan_speed > -9000.0f) ? fe.cp_scan_speed : 1.0f;
+                if (out.fxscan_speed > 1.5f) out.fxscan_speed /= 100.0f;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                out.fxscan_on = false;
+            }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::FXGrid)) {
             // 6.425：CameraFilterPack_FX_Grid（fxg_01.asm）
             //   IL：_TimeX / _Distortion；shader 只读 cb0[2].y（_Distortion），.ctor 1.0
@@ -1628,6 +1645,12 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         } else {
             out.lw_inten = 0.0f;
         }
+    }
+    // 6.426：FX_Scan 的 _TimeX（同一套累加模型：启用起算 + 初值 1.0，>100 归 0）
+    if (fxscan_on_t >= 0) {
+        double st = static_cast<double>(std::max<int64_t>(0, t_ns - fxscan_on_t)) / 1e9;
+        if (st > 100.0) st = 0.0;
+        out.fxscan_time = static_cast<float>(st);
     }
     // 6.420：FX_8bits_gb 的 _TimeX（TimeX += deltaTime，初值 1.0，>100 归 0）
     if (gb_on_t >= 0) {

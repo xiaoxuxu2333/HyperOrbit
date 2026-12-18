@@ -174,6 +174,9 @@ enum class FilterType : uint8_t {
     // 6.425：CameraFilterPack_FX_Grid（fxg_01.asm）
     //   60x35.3 网格线上按局部亮度画暗绿线；参数 _Distortion（.ctor 1.0）
     FXGrid,
+    // 6.426：CameraFilterPack_FX_Scan（fxs_01.asm）
+    //   按 u 的 4 倍斜率做竖带：R 低于 4x-S 直通，4x±S 内取偏移采样并 +1/-1/-1
+    FXScan,
     Count
 };
 
@@ -435,6 +438,9 @@ struct FilterEvent {
     float cp_lines_p;
     // 6.425：FX_Grid 的 filter_Distortion（= cb0[2].y，.ctor 1.0）
     float cp_fxgrid_s;
+    // 6.426：FX_Scan 的 filter_Size（.ctor 0.025）/ filter_Speed（.ctor 1.0）
+    float cp_scan_size;
+    float cp_scan_speed;
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的

@@ -456,6 +456,11 @@ float lap_fade;
     // 6.425: FX_Grid
     float fxgrid_on;
     float fxgrid_s;
+    // 6.426: FX_Scan
+    float fxscan_on;
+    float fxscan_size;
+    float fxscan_speed;
+    float fxscan_time;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).

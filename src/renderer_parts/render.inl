@@ -6633,6 +6633,10 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         pc.dlines_p = vfx_.dlines_p;
         pc.fxgrid_on = vfx_.fxgrid_on ? 1.0f : 0.0f;
         pc.fxgrid_s = vfx_.fxgrid_s;
+        pc.fxscan_on = vfx_.fxscan_on ? 1.0f : 0.0f;
+        pc.fxscan_size = vfx_.fxscan_size;
+        pc.fxscan_speed = vfx_.fxscan_speed;
+        pc.fxscan_time = vfx_.fxscan_time;
     // 6.374：display_dim 位回收给 FX_EarthQuake 振幅（见 header.inl PostConstants 注释）
     pc.eq_amt = vfx_.eq_on ? vfx_.eq_amt : 0.0f;
     // CameraMotionBlur（UnityStandardAssets filterType=Reconstruction）：
