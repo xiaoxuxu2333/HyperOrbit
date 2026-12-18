@@ -279,6 +279,7 @@ if (has("Blur")) return FilterType::Blur;
     if (has("Distortion_BigFace")) return FilterType::DistortionBigFace;
     if (has("Distortion_Lens")) return FilterType::DistortionLens;
     if (has("FX_Spot")) return FilterType::FXSpot;
+    if (has("TV_Videoflip")) return FilterType::TVVideoflip;
     if (has("Gradients_ElectricGradient")) return FilterType::ElectricGradient;
     // 6.394：原版类名是 Distortion_FishEye（大写 E），只认 "Fisheye" 会漏
     if (has("Fisheye") || has("FishEye")) return FilterType::Fisheye;

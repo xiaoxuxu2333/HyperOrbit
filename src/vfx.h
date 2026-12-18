@@ -328,6 +328,9 @@ bool  lens_on = false;
 float lens_cx = 0.0f, lens_cy = 0.0f, lens_dis = 1.0f;
 bool  spot_on = false;
 float spot_r = 0.2f;
+// 6.443：TV_Videoflip 的 _TimeX = 1 + Σ(启用时长)
+bool  tvflip_on = false;
+float tvflip_time = 1.0f;
 // 6.430：Colors_NewPosterize（_Value=Gamma 1.0 / _Value2=Colors 11 / _Value3=Green_Mod 1）
 bool  np_on = false;
 float np_gamma = 1.0f;

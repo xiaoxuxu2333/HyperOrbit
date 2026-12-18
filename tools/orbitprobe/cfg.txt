@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\spot
-chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_fx_spot.adofai
+outdir=D:\HyperOrbit\temp\tvflip
+chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_tv_videoflip.adofai
 start=0
 shots=17.5
 auto=1

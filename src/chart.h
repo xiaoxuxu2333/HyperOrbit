@@ -206,6 +206,8 @@ enum class FilterType : uint8_t {
     DistortionLens,
     // 6.442：FX_Spot（688 B）：以 (0.5,0.5) 为心、半径外的暗角
     FXSpot,
+    // 6.443：TV_Videoflip（472 B）：uv.y += _TimeX 后取小数，做竖向错位
+    TVVideoflip,
     Count
 };
 

@@ -6670,6 +6670,8 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         pc.lens_dis = vfx_.lens_dis;
         pc.spot_on = vfx_.spot_on ? 1.0f : 0.0f;
         pc.spot_r = vfx_.spot_r;
+        pc.tvflip_on = vfx_.tvflip_on ? 1.0f : 0.0f;
+        pc.tvflip_time = vfx_.tvflip_time;
         pc.thr_on = vfx_.thr_on ? 1.0f : 0.0f;
         pc.thr_val = vfx_.thr_val;
         pc.np_on = vfx_.np_on ? 1.0f : 0.0f;

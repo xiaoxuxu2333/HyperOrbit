@@ -501,6 +501,9 @@ float lap_fade;
     float lens_dis;
     float spot_on;
     float spot_r;
+    // 6.443
+    float tvflip_on;
+    float tvflip_time;
     float thr_on;
     float thr_val;
     // 6.430: Colors_NewPosterize

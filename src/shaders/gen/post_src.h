@@ -300,6 +300,9 @@ float lens_cy;
 float lens_dis;
 float spot_on;
 float spot_r;
+// 6.443
+float tvflip_on;
+float tvflip_time;
 float thr_on;
 float thr_val;
 // 6.430：Colors_NewPosterize
@@ -1048,6 +1051,17 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float dist = length(d);
         float x = saturate((dist - spot_r) * 6.666667);
         col *= (1.0 - x * x * (3.0 - 2.0 * x));
+    }
+
+    // 6.443：CameraFilterPack_TV_Videoflip（tv_videoflip_01.asm，7 条指令）
+    //   y2 = v + _TimeX ; uv' = (u, y2 - round(y2)) —— frac 以 round 为基准 ⇒ 值域 [-0.5,0.5)
+    //   Unity v 向上 / 我方 y 向下 ⇒ 折算到 i.uv.y 上等价于「向下平移 frac(_TimeX) 后再整体回绕」。
+    //   ⚠ 采样是**回绕**而不是 clamp（原版实测 = base 竖向 roll 562px，T=8.48），故这里用 frac 显式回绕。
+    if (tvflip_on > 0.5) {
+        float ph = tvflip_time - floor(tvflip_time);
+        float ysrc = i.uv.y + 1.0 - ph;
+        ysrc = ysrc - floor(ysrc);
+        col = SceneColAt(float2(i.uv.x, ysrc));
     }
 
     // 6.436：CameraFilterPack_Color_YUV（color_yuv_01.asm，44 行）
