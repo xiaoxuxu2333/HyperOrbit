@@ -211,6 +211,8 @@ if (has("Blur")) return FilterType::Blur;
     //   必须排在 Old_Movie / 通用 Rgb 分支之前：TV_Old 是 Old_Movie 的前缀子串。
     if (has("TV_Old") && !has("Old_Movie")) return FilterType::TVOld;
     if (has("TV_Rgb") || has("TVRgb")) return FilterType::TVRgb;
+    // 6.417：Drawing_Laplacian（dlap_01.asm）
+    if (has("Drawing_Laplacian")) return FilterType::DrawingLaplacian;
     // 6.410：TV_VHS 必须排在 has("VHS") 之前（"CameraFilterPack_TV_VHS" 含 "VHS" 子串，
     //   否则整支被 Real_VHS 吃掉，现象是 on=0 但画面变亮 126.9）
     if (has("Distortion_Flag") || has("DistortionFlag")) return FilterType::DistortionFlag;

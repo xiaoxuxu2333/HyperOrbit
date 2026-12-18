@@ -270,6 +270,9 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     // 6.416：TV_Rgb（tvrgb_01.asm）—— 唯一参数 Distortion（cell = 6*Distortion 像素）
     bool  tvrgb_on = false;
     float tvrgb_dist = 1.0f;
+// 6.417：Drawing_Laplacian（dlap_01.asm）—— 无参数，只维护开关与淡入淡出
+bool  lap_on = false;
+float lap_fade = 0.0f;
     // 6.402：CameraFilterPack_Color_Noise（_Noise，可负；.ctor 缺省 0.235）
     bool  cnoise_on = false;
     float cnoise_val = 0.235f;

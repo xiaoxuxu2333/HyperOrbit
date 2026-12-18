@@ -236,6 +236,7 @@ float tvold_on;
 float tvold_time;
 float tvrgb_on;
 float tvrgb_dist;
+float lap_fade;
 };
 
 Texture2D gScene : register(t0);
@@ -2649,6 +2650,24 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             eout = float3(so, so, so);
         }
         col = lerp(col, eout, saturate(edge_fade));
+    }
+
+    // 6.417：CameraFilterPack_Drawing_Laplacian（dlap_01.asm，ps_4_0）
+    //   out = 16*center - Σ(16 邻域点)（邻域解码自 asm，实测对拍 mean|d| 0.95）
+    //   r+g+b < 2.4 → 输出黑；无参数、不读 _TimeX
+    if (lap_fade > 0.0001) {
+        float3 lacc = SceneColAt(i.uv) * 16.0;
+        const float2 loff[16] = {
+            float2(-2.0,  0.0), float2(-2.0,  1.0), float2( 0.0,  1.0), float2(-2.0,  2.0),
+            float2(-1.0, -2.0), float2(-1.0, -1.0), float2( 0.0, -1.0), float2( 1.0, -2.0),
+            float2(-1.0,  0.0), float2( 0.0, -2.0), float2( 0.0,  2.0), float2( 2.0,  0.0),
+            float2( 1.0, -1.0), float2( 1.0,  0.0), float2( 2.0, -1.0), float2( 2.0, -2.0)
+        };
+        [unroll] for (int li = 0; li < 16; li++)
+            lacc -= SceneColAt(i.uv + loff[li] * float2(inv_w, inv_h));
+        float3 lout = saturate(lacc);
+        if (lacc.r + lacc.g + lacc.b < 2.4) lout = 0.0;
+        col = lerp(col, lout, saturate(lap_fade));
     }
 
     // 6.416：CameraFilterPack_TV_Old（tvo_01.asm，ps_4_0）

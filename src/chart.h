@@ -156,6 +156,9 @@ enum class FilterType : uint8_t {
     //   CameraFilterPack/TV_Rgb（tvrgb_01.asm）—— 6*Distortion 像素为一格的 CRT 子像素栅格
     TVOld,
     TVRgb,
+    // 6.417：CameraFilterPack/Drawing_Laplacian（dlap_01.asm）
+    //   out = 16*center - Σ(16 个邻域点)；r+g+b < 2.4 → 黑
+    DrawingLaplacian,
     Count
 };
 

@@ -1222,6 +1222,17 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
         }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::DrawingLaplacian)) {
+            // 6.417：Drawing_Laplacian（dlap_01.asm）—— 无参数、无 _TimeX，只维护开关
+            if (fe.enabled) {
+                out.lap_on = true;
+                out.lap_fade += (1.0f - out.lap_fade) * u;
+            } else {
+                out.lap_fade += (0.0f - out.lap_fade) * u;
+                if (u >= 1.0f) { out.lap_on = false; out.lap_fade = 0.0f; }
+            }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::EarthQuake)) {
             // 6.374：CameraFilterPack/FX_EarthQuake。真值 temp\evidence\shaders\eq_p1.asm（46 行）+ eq_il.txt：
             //   shader 引用的只有 cb0[2]=(_TimeX,_Value=Speed,_Value2=X,_Value3=Y) 与 cb0[4]=_MainTex_ST，
