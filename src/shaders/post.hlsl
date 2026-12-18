@@ -1121,7 +1121,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float4 o2 = gFly.Sample(gFlySamp, uvU);
         float k = fly_value4 * (1.0 - o2.z) + o2.z;
         float2 off = float2(1.0 - o1.y, o1.x) * k - uvU;
-        float2 uv2 = fly_fade * off + uvU;
+        float2 uv2 = fly_dist * off + uvU;   // 参数扫描：权重是 Distortion 不是 Fade
         col = SceneColAt(float2(uv2.x, 1.0 - uv2.y));
     }
 
