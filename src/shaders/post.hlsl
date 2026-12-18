@@ -1116,7 +1116,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   uv' = _Value3*off + uv ; 最后取屏幕 t1
     if (fly_on > 0.5) {
         float2 uvU = float2(i.uv.x, 1.0 - i.uv.y);
-        float2 q = (uvU - 0.5) / 1.0;   // 实测最优（0.25→766px, 1.0→226px, 3.3→288px）
+        float2 q = (uvU - 0.5) / 1.0;   // 实测最优（0.25→766, 1.0→226, 3.3→288, 3.3+去v翻转→523）
         float4 o1 = gFly.Sample(gFlySamp, q);
         float4 o2 = gFly.Sample(gFlySamp, uvU);
         float k = fly_value4 * (1.0 - o2.z) + o2.z;
