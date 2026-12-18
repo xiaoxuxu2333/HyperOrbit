@@ -230,7 +230,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     int64_t tar_on_t = -1;
     int64_t ctv_acc_ns = 0;  // 6.406：TV_Chromatical 的 _TimeX 累加（初值 0，×2）
     int64_t ctv_on_t = -1;
-    int64_t dd_on_t = -1;        // 6.409：Distortion_Dream 的段起（_TimeX = 1 + 本段秒；实测跨段累加更差）
+    int64_t dd_on_t = -1;
+    int64_t tvh_on_t = -1;        // 6.410：TV_VHS 的段起（_TimeX = 1 + 本段秒）        // 6.409：Distortion_Dream 的段起（_TimeX = 1 + 本段秒；实测跨段累加更差）
     int64_t gl2_on_t = -1;       // 6.408：FX_Glitch2 的段起
     int64_t tvd_on_t = -1;       // 6.407：TV_Distorted 的段起（TimeX 每段从 1 起）
     // 6.358：TV_LED 的 _TimeX 与 Compression 同语义（1 + Σ启用时长），另需 _Size = RoundToInt(5fI)
@@ -583,6 +584,28 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             } else {
                 gl2_on_t = -1;
                 if (u >= 1.0f) out.gl2_on = false;
+            }
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::TVVhs)) {
+            // tvh_01.asm：cb0[2] = (_TimeX, _Value, _Value2, _Value3)，cb0[3].x = _Value4
+            if (fe.enabled) {
+                float cr = (fe.cp_fade < -0.5f) ? 64.0f : (fe.cp_fade / 100.0f);
+                float pa = (fe.cp_aber < -0.5f) ? 32.0f : (fe.cp_aber / 100.0f);
+                float ca = (fe.cp_zoomfade < -0.5f) ? 0.0f : (fe.cp_zoomfade / 100.0f);
+                float wh = (fe.cp_zoomspeed < -0.5f) ? 1.0f : (fe.cp_zoomspeed / 100.0f);
+                if (!out.tvh_on) { out.tvh_cryp = cr; out.tvh_para = pa; out.tvh_cali = ca; out.tvh_white = wh; }
+                else {
+                    out.tvh_cryp += (cr - out.tvh_cryp) * u;
+                    out.tvh_para += (pa - out.tvh_para) * u;
+                    out.tvh_cali += (ca - out.tvh_cali) * u;
+                    out.tvh_white += (wh - out.tvh_white) * u;
+                }
+                out.tvh_on = true;
+                if (tvh_on_t < 0) tvh_on_t = fe.t_ns;
+            } else {
+                tvh_on_t = -1;
+                out.tvh_on = false;
             }
             continue;
         }
@@ -1408,6 +1431,14 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         double wt = 1.0 + acc;
         if (wt > 100.0) wt = 0.0;
         out.tvd_time = static_cast<float>(wt);
+    }
+    // 6.410：TV_VHS 的 _TimeX = 1 + 本段秒（.ctor 初值 1，每帧 += dt，>100 归 0）
+    if (out.tvh_on) {
+        double acc = 0.0;
+        if (tvh_on_t >= 0) acc = static_cast<double>(std::max<int64_t>(0, t_ns - tvh_on_t)) / 1e9;
+        double wt = 1.0 + acc;
+        if (wt > 100.0) wt = 0.0;
+        out.tvh_time = static_cast<float>(wt);
     }
     // 6.409：Distortion_Dream 的 _TimeX = 1 + 本段秒（.ctor 初值 1，每帧 += dt，>100 归 0）
     if (out.dd_on) {

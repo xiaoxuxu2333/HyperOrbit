@@ -206,6 +206,9 @@ if (has("Blur")) return FilterType::Blur;
     if (has("PlanetMars")) return FilterType::PlanetMars;
     // CameraFilterPack_TV_Old_Movie_2（CameraFilterPack_TV_Old_Movie_2_1.asm）
     if (has("Old_Movie")) return FilterType::OldMovie2;
+    // 6.410：TV_VHS 必须排在 has("VHS") 之前（"CameraFilterPack_TV_VHS" 含 "VHS" 子串，
+    //   否则整支被 Real_VHS 吃掉，现象是 on=0 但画面变亮 126.9）
+    if (has("TV_VHS") && !has("Rewind")) return FilterType::TVVhs;
     if (has("VHS") || has("Vintage")) return FilterType::VHS;
     // 6.405：TV_Artefact 是独立 shader（arto_01.asm），必须在通用 Artefact→Glitch 之前。
     if (has("TV_Artefact") || has("TVArtefact")) return FilterType::TVArtefact;
@@ -2291,6 +2294,17 @@ std::vector<HoldEv> holds;
                             tv_fade = grab2("filter_Fade");
                             tv_add = grab2("filter_Fade_Additive");
                             tv_dist = grab2("filter_Fade_Distortion");
+                            // 6.410：TV_VHS 的四个 % 字段（Cryptage/Parasite/Calibrage/WhiteParasite）
+                            if (f_type == FilterType::TVVhs) {
+                                double v1 = grab2("filter_Cryptage");
+                                double v2 = grab2("filter_Parasite");
+                                double v3 = grab2("filter_Calibrage");
+                                double v4 = grab2("filter_WhiteParasite");
+                                if (v1 > -1e8) cp_fade = v1;       // Cryptage
+                                if (v2 > -1e8) cp_aber = v2;       // Parasite
+                                if (v3 > -1e8) cp_zoomfade = v3;   // Calibrage
+                                if (v4 > -1e8) cp_zoomspeed = v4;  // WhiteParasite
+                            }
                             // 6.409：Distortion_Dream 的 filter_Distortion（%，组件 .ctor 默认 1.0）
                             if (f_type == FilterType::DistortionDream) {
                                 double d = grab2("filter_Distortion");

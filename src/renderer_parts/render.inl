@@ -6228,6 +6228,18 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.dd_on   = vfx_.dd_on ? 1.0f : 0.0f;
     pc.dd_dist = vfx_.dd_dist;
     pc.dd_time = vfx_.dd_time;
+    // 6.410：TV_VHS（字段前缀 tvh_，与 Real_VHS 的 vhs_ 区分）
+    pc.tvh_on    = vfx_.tvh_on ? 1.0f : 0.0f;
+    pc.tvh_cryp  = vfx_.tvh_cryp;
+    pc.tvh_para  = vfx_.tvh_para;
+    pc.tvh_cali  = vfx_.tvh_cali;
+    pc.tvh_white = vfx_.tvh_white;
+    pc.tvh_time  = vfx_.tvh_time;
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Ctvh] t=%.3f on=%.0f cryp=%.2f para=%.2f cali=%.2f white=%.2f time=%.2f\n",
+                     hud.time_sec, static_cast<double>(pc.tvh_on), static_cast<double>(pc.tvh_cryp),
+                     static_cast<double>(pc.tvh_para), static_cast<double>(pc.tvh_cali),
+                     static_cast<double>(pc.tvh_white), static_cast<double>(pc.tvh_time));
     if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
         std::fprintf(stderr, "[Cgl2] t=%.3f on=%.0f amt=%.2f\n",
                      hud.time_sec, static_cast<double>(pc.gl2_on), static_cast<double>(pc.gl2_amt));

@@ -405,6 +405,12 @@ struct PostConstants {
     float dd_on;
     float dd_dist;
     float dd_time;
+    float tvh_on;
+    float tvh_cryp;
+    float tvh_para;
+    float tvh_cali;
+    float tvh_white;
+    float tvh_time;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).

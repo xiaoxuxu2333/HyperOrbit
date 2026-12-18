@@ -203,6 +203,12 @@ float gl2_amt;
 float dd_on;
 float dd_dist;
 float dd_time;
+float tvh_on;
+float tvh_cryp;
+float tvh_para;
+float tvh_cali;
+float tvh_white;
+float tvh_time;
 };
 
 Texture2D gScene : register(t0);
@@ -2294,6 +2300,40 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float3 cb3 = float3(csr.r, cm.g, csl.b) - cc4;
         float3 cpre = cb3 * cq - cm;
         col = ctv_fade * cpre + cm;
+    }
+
+    // CameraFilterPack_TV_VHS (EXACT: tvh_01.asm，ps_4_0)
+    //   T = _TimeX
+    //   h_z = frac(cos(v*11.9898 + (T+2)*75.133)*43528.148)   ← 同理 h_y (T+1)、h_x (v*11.9898+T*75.133)
+    //   h_x2= frac(cos(T*11.9898 + v*75.133)*43528.148)
+    //   uv1.x = u + (h_x2-0.5)/Cryptage
+    //   b = frac(T*Calibrage + (1-v)) + (frac(cos(T*87.1228)*43528.148)-0.5)/Parasite ; uv1.y = 1-b
+    //   c = tex(uv1) + 0.1*(h-0.5)（三通道各自 h）
+    //   H = frac(cos((floor(b*80)+T)*11.9898 + floor(uv1.x*50)*75.133)*43528.148)
+    //   cond = (11.5-30*uv1.y < H) || (H < 1.5-5*uv1.y)   ⇒ cond ? c : c+WhiteParasite
+    if (tvh_on > 0.5) {
+        const float2 K2 = float2(11.9898, 75.133);
+        float T = tvh_time;
+        float v = i.uv.y, u2 = i.uv.x;
+        float rz = frac(cos(dot(float2(v, T + 2.0), K2)) * 43528.148438);
+        float ry = frac(cos(dot(float2(v, T + 1.0), K2)) * 43528.148438);
+        float rx = frac(cos(dot(float2(v, T), K2)) * 43528.148438);
+        float h2 = frac(cos(dot(float2(T, v), K2)) * 43528.148438);
+        float jx = (h2 - 0.5) / tvh_cryp;
+        float b = frac(T * tvh_cali + (1.0 - v)) + (frac(cos(T * 87.1228) * 43528.148438) - 0.5) / tvh_para;
+        float2 uv1 = float2(u2 + jx, 1.0 - b);
+        float3 c0 = SceneColAt(uv1);
+        float3 nz = float3(rx, ry, rz) - 0.5;
+        float3 cbase = c0 + nz * 0.1;
+        float3 cwhite = cbase + tvh_white;
+        float hb = frac(cos(dot(float2(floor(b * 80.0) + T, floor(uv1.x * 50.0)), K2)) * 43528.148438);
+        float z1 = 11.5 - 30.0 * uv1.y;
+        float z2 = 1.5 - 5.0 * uv1.y;
+        // asm 字面：lt r1.y,r1.z,r1.x → z<H ; lt r1.x,r1.x,r1.w → H<w ; or
+        // 实测：两种写法下 cond 都近恒真，白色叠加带复现不出来（原版下半部有大片白）。
+        // 待用 RenderDoc 读 cb0[2]/cb0[3] 实值定案，这里按字面保留。
+        bool cond = (z1 < hb) || (hb < z2);
+        col = cond ? cbase : cwhite;
     }
 
     // CameraFilterPack_Distortion_Dream (EXACT: cd_01.asm，ps_4_0)

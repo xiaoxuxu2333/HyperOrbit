@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\dd_17_5_0
-chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_distortion_dream.adofai
+outdir=D:\HyperOrbit\temp\vh2_17_5_0
+chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_tv_vhs.adofai
 start=0
 shots=17.5
 auto=1
