@@ -504,6 +504,10 @@ float lap_fade;
     // 6.443
     float tvflip_on;
     float tvflip_time;
+    // 6.444
+    float flush_on;
+    float flush_value;
+    float flush_time;
     float thr_on;
     float thr_val;
     // 6.430: Colors_NewPosterize

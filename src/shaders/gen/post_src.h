@@ -303,6 +303,10 @@ float spot_r;
 // 6.443
 float tvflip_on;
 float tvflip_time;
+// 6.444
+float flush_on;
+float flush_value;
+float flush_time;
 float thr_on;
 float thr_val;
 // 6.430：Colors_NewPosterize
@@ -1062,6 +1066,20 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float ysrc = i.uv.y + 1.0 - ph;
         ysrc = ysrc - floor(ysrc);
         col = SceneColAt(float2(i.uv.x, ysrc));
+    }
+
+    // 6.444：CameraFilterPack_Distortion_Flush（distortion_flush_01.asm，21 条指令）
+    //   逐条照抄：f = signedFrac(0.1*_TimeX) ; phase = (f*10 + Value)*3*sqrt(sqrt(2)*(0.5-d))
+    //   out = uv + 0.0625*cos(phase)*(p.x - p.y)（两分量同加）。Unity v 向上 ⇒ (px-py) 在我方为 (px+py)，y 分量取反
+    if (flush_on > 0.5) {
+        float f = flush_time * 0.1;
+        f = f - trunc(f);
+        float2 p = i.uv - 0.5;
+        float d = length(p);
+        float w = sqrt(1.414214 * (0.5 - d));
+        float ph2 = (f * 10.0 + flush_value) * w * 3.0;
+        float val = cos(ph2) * (p.x + p.y) * 0.0625;
+        col = SceneColAt(float2(i.uv.x + val, i.uv.y - val));
     }
 
     // 6.436：CameraFilterPack_Color_YUV（color_yuv_01.asm，44 行）

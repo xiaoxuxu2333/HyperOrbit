@@ -208,6 +208,8 @@ enum class FilterType : uint8_t {
     FXSpot,
     // 6.443：TV_Videoflip（472 B）：uv.y += _TimeX 后取小数，做竖向错位
     TVVideoflip,
+    // 6.444：Distortion_Flush（960 B）：uv 沿 (1,1) 方向整体推移 cos(phase)*(px-py)
+    DistortionFlush,
     Count
 };
 
@@ -500,6 +502,7 @@ struct FilterEvent {
     float cp_lens_cx, cp_lens_cy, cp_lens_dis;
     // 6.442：FX_Spot 的 Radius（public；center 是 Vector2，谱面写不进去，恒 (0.5,0.5)）
     float cp_spot_r;
+    float cp_flush_value;
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的

@@ -218,6 +218,9 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     // 6.443：TV_Videoflip 的 _TimeX 同 Compression 口径（1 + Σ启用时长，>100 归零）
     int64_t tflip_acc_ns = 0;
     int64_t tflip_on_t = -1;
+    // 6.444：Distortion_Flush 的 _TimeX 同口径
+    int64_t flush_acc_ns = 0;
+    int64_t flush_on_t = -1;
     // 6.386：Waves 的 _TimeX —— _filters.txt 实测 t=13 ⇒ 5.006、t=17 ⇒ 8.003，
     //   等于「首个 Waves 启用时刻（谱里 t=8 = floor 5）起算的启用时长」，**不含 +1**。
     //   这里按区间累加还原（与 Compression 同机制，只是不带 1.0 基线）。
@@ -1077,6 +1080,20 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         }
         // 6.356：TV_CompressionFX（EXACT：temp\evidence\shaders\tv_compressionfx_1.asm）
         //   _Parasite = 3*fIntensity（实测 1.500/3.000）；_TimeX = 1 + Σ(启用时长)（见 comp_acc_ns）
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::DistortionFlush)) {
+            // 6.444：Distortion_Flush（distortion_flush_01.asm，21 条指令）
+            //   phase = (frac_signed(0.1*_TimeX)*10 + Value) * 3 * sqrt(sqrt(2)*(0.5-d))
+            if (fe.enabled) {
+                if (flush_on_t < 0) flush_on_t = fe.t_ns;
+                out.flush_on = true;
+                out.flush_value = fe.cp_flush_value;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                if (flush_on_t >= 0) { flush_acc_ns += fe.t_ns - flush_on_t; flush_on_t = -1; }
+                out.flush_on = false;
+            }
+            continue;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::TVVideoflip)) {
             // 6.443：TV_Videoflip（tv_videoflip_01.asm，7 条指令）
             //   y2 = v + _TimeX ; uv' = (u, y2 - round(y2)) ；无谱面参数
@@ -1923,6 +1940,14 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         double ct = 1.0 + acc;
         if (ct > 100.0) ct = 0.0;   // 原版 OnRenderImage: if (TimeX > 100) TimeX = 0
         out.comp_time = static_cast<float>(ct);
+    }
+    // 6.444：Distortion_Flush 的 _TimeX（同口径）
+    {
+        double acc = static_cast<double>(flush_acc_ns) / 1e9;
+        if (flush_on_t >= 0) acc += static_cast<double>(std::max<int64_t>(0, t_ns - flush_on_t)) / 1e9;
+        double tt = 1.0 + acc;
+        if (tt > 100.0) tt = 0.0;
+        out.flush_time = static_cast<float>(tt);
     }
     // 6.443：TV_Videoflip 的 _TimeX（同口径）
     {
