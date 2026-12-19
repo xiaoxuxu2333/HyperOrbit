@@ -142,6 +142,10 @@ public class Probe : MonoBehaviour
     static bool killFlash = false;
     static bool killQuad = false;
     static bool dumpFloor = false;
+    static bool dumpMesh = false;   // 折角真值：逐砖 dump FloorMesh 字段 + 网格顶点
+    static bool dumpUv = false;     // 6.470：随 meshdump 一起把每顶点 uv/uv2 打出来
+    static bool dumpUvOff = false;  // 6.483：dump 每块砖的 _UV2Offset（原版逐砖随机 uv 相位）
+    static bool dumpMat = false;    // 6.471：材质真值（_UV2Offset/_Inset/_FlashColor/队列）
     static float killBig = -1f;
     static bool killBigDumpOnly = false;
     static readonly HashSet<string> killBigLogged = new HashSet<string>();
@@ -299,6 +303,7 @@ public class Probe : MonoBehaviour
     }
 
     static string F(double v) { return v.ToString("F3", CultureInfo.InvariantCulture); }
+    static string C(Color c) { return c.r.ToString("F3", CultureInfo.InvariantCulture) + "," + c.g.ToString("F3", CultureInfo.InvariantCulture) + "," + c.b.ToString("F3", CultureInfo.InvariantCulture) + "," + c.a.ToString("F3", CultureInfo.InvariantCulture); }
 
     // 把材质颜色打出来之前，先把 sprite 纹理中心的**真实像素**读回来：
     // 用 Blit 到临时 RT 再 ReadPixels，绕过贴图未勾 readable 的限制。
@@ -361,7 +366,9 @@ public class Probe : MonoBehaviour
                 if (mb == null) continue;
                 System.Type ty = mb.GetType();
                 string n = ty.Name;
-                bool hit = n.IndexOf("Wide", System.StringComparison.OrdinalIgnoreCase) >= 0
+                bool hit = n.IndexOf("CameraFilterPack", System.StringComparison.OrdinalIgnoreCase) >= 0
+                    || n.IndexOf("Blur", System.StringComparison.OrdinalIgnoreCase) >= 0
+                    || n.IndexOf("Wide", System.StringComparison.OrdinalIgnoreCase) >= 0
                     || n.IndexOf("Arcade", System.StringComparison.OrdinalIgnoreCase) >= 0
                     || n.IndexOf("Chromatical", System.StringComparison.OrdinalIgnoreCase) >= 0
                     || n.IndexOf("FishEye", System.StringComparison.OrdinalIgnoreCase) >= 0
@@ -512,6 +519,10 @@ public class Probe : MonoBehaviour
             else if (k == "offcomp") { foreach (string s0 in v.Split(',')) if (s0.Trim().Length > 0) offComp.Add(s0.Trim()); }
             else if (k == "dumpbig") { float db2; if (float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out db2)) { killBig = db2; killBigDumpOnly = true; } }
             else if (k == "dumpfloor") dumpFloor = (v == "1" || v.ToLowerInvariant() == "true");
+            else if (k == "meshdump") dumpMesh = (v == "1" || v.ToLowerInvariant() == "true");
+            else if (k == "uvdump") dumpUv = (v == "1" || v.ToLowerInvariant() == "true");
+        else if (k == "uvoffdump") dumpUvOff = (v == "1" || v.ToLowerInvariant() == "true");
+            else if (k == "matdump") dumpMat = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "dumpall") dumpall = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "refwhite") { float rw; if (float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out rw)) refWhite = rw; }
             else if (k == "dumpcamrt") dumpCamRT = (v == "1" || v.ToLowerInvariant() == "true");
@@ -2345,6 +2356,8 @@ public class Probe : MonoBehaviour
 
         if (dumpdeco) { try { DumpDecos(basePath + "_decos.txt", t); } catch (Exception e) { Log("dump fail: " + e.Message); } }
         if (dumpFloor) { try { DumpFloor(basePath + "_floor.txt"); } catch (Exception e) { Log("dumpfloor fail: " + e.Message); } }
+        if (dumpMesh) { try { DumpMeshFloors(basePath + "_mesh.txt"); } catch (Exception e) { Log("meshdump fail: " + e.Message); } }
+        if (dumpUvOff) { try { DumpUvOffsets(basePath + "_uvoff.txt"); } catch (Exception e) { Log("uvoffdump fail: " + e.Message); } }
         if (dumpbg) { try { DumpBg(basePath + "_bg.txt"); } catch (Exception e) { Log("dumpbg fail: " + e.Message); } }
         if (dumpall) { try { DumpAll(basePath + "_all.txt"); } catch (Exception e) { Log("dumpall fail: " + e.Message); } }
         if (dumpCamRT) { try { DumpCamRT(basePath + "_camrt.txt"); } catch (Exception e) { Log("dumpcamrt fail: " + e.Message); } }
@@ -2479,6 +2492,298 @@ public class Probe : MonoBehaviour
         }
         if (best == null) best = Camera.main;
         return best;
+    }
+
+    // 折角真值：逐砖 dump FloorMesh 的输入/中间量 + 生成后的网格顶点（局部坐标）
+    // 6.483：dump _UV2Offset。SRC scrFloor.cs:27 static List<Vector4> randomOffsets，
+    //   :673-680 每块砖 SetVector("_UV2Offset", randomOffsets[seqID])；RandomVector() = ADOBase.cs:185
+    //   randomFloat×4 = UnityEngine.Random.value(0..1)；着色器只取 .z/.w 当二维偏移（floormesh_ps L47）。
+    // 6.484: 把材质贴图原样导出（消除「我们的素材是否与原版一致」这一未知）
+    void DumpTexture(Texture src, string path)
+    {
+        if (src == null) return;
+        int w = src.width, h = src.height;
+        RenderTexture rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+        RenderTexture prev = RenderTexture.active;
+        Graphics.Blit(src, rt);
+        RenderTexture.active = rt;
+        Texture2D t2 = new Texture2D(w, h, TextureFormat.RGBA32, false, true);
+        t2.ReadPixels(new Rect(0f, 0f, (float)w, (float)h), 0, 0);
+        t2.Apply();
+        RenderTexture.active = prev;
+        RenderTexture.ReleaseTemporary(rt);
+        File.WriteAllBytes(path, t2.EncodeToPNG());
+        UnityEngine.Object.Destroy(t2);
+        Log("texdump -> " + path + "  " + w + "x" + h);
+    }
+
+    void DumpUvOffsets(string path)
+    {
+        StringBuilder sb = new StringBuilder();
+        sb.Append("# _UV2Offset dump (scrFloor.cs:673-680)\n");
+        try
+        {
+            var list = scrFloor.randomOffsets;
+            sb.Append("count=").Append(list == null ? 0 : list.Count).Append('\n');
+            if (list != null)
+                for (int i = 0; i < list.Count; i++)
+                {
+                    Vector4 v = list[i];
+                    sb.Append("O ").Append(i)
+                      .Append(' ').Append(F(v.x)).Append(' ').Append(F(v.y))
+                      .Append(' ').Append(F(v.z)).Append(' ').Append(F(v.w)).Append('\n');
+                }
+        }
+        catch (Exception e) { sb.Append("# randomOffsets fail ").Append(e.Message).Append('\n'); }
+        try
+        {
+            if (ADOBase.lm != null && ADOBase.lm.listFloors != null)
+            {
+                var floors = ADOBase.lm.listFloors;
+                sb.Append("floors=").Append(floors.Count).Append('\n');
+                for (int i = 0; i < floors.Count; i++)
+                {
+                    scrFloor f = floors[i];
+                    if (f == null) { sb.Append("F ").Append(i).Append(" null\n"); continue; }
+                    Vector4 m = Vector4.zero; int has = 0;
+                    try
+                    {
+                        Renderer r = (f.floorRenderer != null) ? f.floorRenderer.renderer : null;
+                        Material mt = (r != null) ? r.material : null;
+                        if (mt != null && mt.HasProperty("_UV2Offset")) { m = mt.GetVector("_UV2Offset"); has = 1; }
+                    }
+                    catch { }
+                    sb.Append("F ").Append(i).Append(" seq=").Append(f.seqID).Append(" off=")
+                      .Append(F(m.x)).Append(',').Append(F(m.y)).Append(',')
+                      .Append(F(m.z)).Append(',').Append(F(m.w))
+                      .Append(" has=").Append(has).Append('\n');
+                    if (i == 0)
+                    {
+                        try
+                        {
+                            Renderer r = (f.floorRenderer != null) ? f.floorRenderer.renderer : null;
+                            Material mt = (r != null) ? r.material : null;
+                            if (mt != null)
+                            {
+                                foreach (string tn in new string[] { "_MainTex", "_TileTex", "_PerlinTex" })
+                                {
+                                    if (!mt.HasProperty(tn)) continue;
+                                    Texture tx = mt.GetTexture(tn);
+                                    if (tx == null) { sb.Append("M tex ").Append(tn).Append(" null\n"); continue; }
+                                    sb.Append("M tex ").Append(tn).Append(' ').Append(tx.name)
+                                      .Append(' ').Append(tx.width).Append('x').Append(tx.height).Append('\n');
+                                    if (tn == "_TileTex") { try { DumpTexture(tx, path + "_tiletex.png"); } catch (Exception ee) { Log("tiletex dump fail " + ee.Message); } }
+                                    if (tn == "_PerlinTex") { try { DumpTexture(tx, path + "_perlintex.png"); } catch (Exception ee) { Log("perlintex dump fail " + ee.Message); } }
+                                }
+                                foreach (string fn in new string[] { "_TileScale", "_PerlinScale", "_PerlinStrength", "_ShadowTune", "_TextureRatio", "_Inset", "_Alpha", "_IconAngle" })
+                                {
+                                    if (!mt.HasProperty(fn)) continue;
+                                    sb.Append("M f ").Append(fn).Append('=').Append(F(mt.GetFloat(fn))).Append('\n');
+                                }
+                                Color tc = mt.HasProperty("_Tint") ? mt.GetColor("_Tint") : Color.white;
+                                Color cc = mt.HasProperty("_Color") ? mt.GetColor("_Color") : Color.white;
+                                sb.Append("M c _Tint=").Append(F(tc.r)).Append(',').Append(F(tc.g)).Append(',').Append(F(tc.b)).Append(',').Append(F(tc.a)).Append('\n');
+                                sb.Append("M c _Color=").Append(F(cc.r)).Append(',').Append(F(cc.g)).Append(',').Append(F(cc.b)).Append(',').Append(F(cc.a)).Append('\n');
+                                sb.Append("M shader=").Append(mt.shader != null ? mt.shader.name : "?").Append('\n');
+                                // 6.485: 全属性表（名字/类型取自 floormesh_meta.json 的 Properties 表）
+                                try
+                                {
+                                    string[,] props = new string[,] {
+                                        {"_Active","f"},{"_IconFlipped","f"},{"_AbsoluteInset","f"},{"_Sprite","f"},
+                                        {"_TileScale","f"},{"_PerlinScale","f"},{"_PerlinStrength","f"},{"_ShadowTune","f"},
+                                        {"_Tint","c"},{"_Color","c"},{"_CommentColor","c"},
+                                        {"_IconAngle","f"},{"_IconScale","f"},{"_IconColor","c"},
+                                        {"_UV2Offset","v"},{"_Flash","f"},{"_FlashColor","f"},{"_TextureRatio","f"},
+                                        {"_Alpha","f"},{"_ShadowColor","c"},{"_Inset","f"},{"PixelSnap","f"} };
+                                    for (int pi = 0; pi < props.GetLength(0); pi++)
+                                    {
+                                        string pn = props[pi, 0];
+                                        if (!mt.HasProperty(pn)) { sb.Append("P ").Append(pn).Append(" absent\n"); continue; }
+                                        string kd = props[pi, 1];
+                                        if (kd == "f") sb.Append("P ").Append(pn).Append(" f=").Append(F(mt.GetFloat(pn))).Append('\n');
+                                        else if (kd == "v")
+                                        {
+                                            Vector4 v4 = mt.GetVector(pn);
+                                            sb.Append("P ").Append(pn).Append(" v=").Append(F(v4.x)).Append(',').Append(F(v4.y)).Append(',').Append(F(v4.z)).Append(',').Append(F(v4.w)).Append('\n');
+                                        }
+                                        else
+                                        {
+                                            Color c4 = mt.GetColor(pn);
+                                            sb.Append("P ").Append(pn).Append(" c=").Append(F(c4.r)).Append(',').Append(F(c4.g)).Append(',').Append(F(c4.b)).Append(',').Append(F(c4.a)).Append('\n');
+                                        }
+                                    }
+                                }
+                                catch (Exception e5) { sb.Append("# P fail ").Append(e5.Message).Append('\n'); }
+                            }
+                            Mesh me = (f.floorRenderer != null && f.floorRenderer.renderer != null) ? f.floorRenderer.renderer.GetComponent<MeshFilter>() != null ? f.floorRenderer.renderer.GetComponent<MeshFilter>().sharedMesh : null : null;
+                            if (me != null)
+                            {
+                                sb.Append("M mesh=").Append(me.name).Append(' ').Append(me.vertexCount).Append(" verts\n");
+                                Vector2[] uv0 = me.uv, uv1 = me.uv2;
+                                if (uv0 != null && uv0.Length > 0)
+                                {
+                                    float x0 = float.MaxValue, x1 = float.MinValue, y0 = float.MaxValue, y1 = float.MinValue;
+                                    for (int k = 0; k < uv0.Length; k++) { x0 = Mathf.Min(x0, uv0[k].x); x1 = Mathf.Max(x1, uv0[k].x); y0 = Mathf.Min(y0, uv0[k].y); y1 = Mathf.Max(y1, uv0[k].y); }
+                                    sb.Append("M uv0 range ").Append(F(x0)).Append("..").Append(F(x1)).Append(" , ").Append(F(y0)).Append("..").Append(F(y1)).Append('\n');
+                                }
+                                if (uv1 != null && uv1.Length > 0)
+                                {
+                                    float x0 = float.MaxValue, x1 = float.MinValue, y0 = float.MaxValue, y1 = float.MinValue;
+                                    for (int k = 0; k < uv1.Length; k++) { x0 = Mathf.Min(x0, uv1[k].x); x1 = Mathf.Max(x1, uv1[k].x); y0 = Mathf.Min(y0, uv1[k].y); y1 = Mathf.Max(y1, uv1[k].y); }
+                                    sb.Append("M uv1 range ").Append(F(x0)).Append("..").Append(F(x1)).Append(" , ").Append(F(y0)).Append("..").Append(F(y1)).Append('\n');
+                                }
+                            }
+                        }
+                        catch (Exception e2) { sb.Append("# M fail ").Append(e2.Message).Append('\n'); }
+                    }
+                }
+            }
+        }
+        catch (Exception e) { sb.Append("# floors fail ").Append(e.Message).Append('\n'); }
+        File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+        Log("uvoffdump -> " + path);
+    }
+
+    void DumpMeshFloors(string path)
+    {
+        StringBuilder sb = new StringBuilder();
+        sb.Append("# FloorMesh dump\n");
+        if (ADOBase.lm == null) { sb.Append("# no lm\n"); File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false)); return; }
+        var floors = ADOBase.lm.listFloors;
+        sb.Append("floors=").Append(floors == null ? 0 : floors.Count).Append('\n');
+        if (floors == null) { File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false)); return; }
+        for (int i = 0; i < floors.Count; i++)
+        {
+            scrFloor f = floors[i];
+            if (f == null) continue;
+            sb.Append("F ").Append(i)
+              .Append(" entry=").Append(F((float)f.entryangle))
+              .Append(" exit=").Append(F((float)f.exitangle))
+              .Append(" midspin=").Append(f.midSpin ? 1 : 0).Append('\n');
+            FloorRenderer fr = f.floorRenderer;
+            FloorMeshRenderer fmr = fr as FloorMeshRenderer;
+            if (fmr == null || fmr.floorMesh == null) { sb.Append("  mesh=-none-\n"); continue; }
+            FloorMesh fm = fmr.floorMesh;
+            Type tF = typeof(FloorMesh);
+            const BindingFlags BF = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            string[] flds = { "angle0", "angle1", "width", "length", "shortAngle", "cornerCenterRadius",
+                              "cornerCenterApothem", "curvatureSliceAngle", "angleDifference",
+                              "insetDistance0", "insetDistance1", "insetDistance2", "cornerPointIndex",
+                              "pathOverlaps", "cornerRaysIntersectBeforeSpikes" };
+            sb.Append("  f:");
+            for (int k = 0; k < flds.Length; k++)
+            {
+                FieldInfo fi = tF.GetField(flds[k], BF);
+                if (fi == null) continue;
+                object v2 = null;
+                try { v2 = fi.GetValue(fm); } catch { }
+                if (v2 == null) continue;
+                sb.Append(' ').Append(flds[k]).Append('=');
+                if (v2 is float) sb.Append(((float)v2).ToString("F5", CultureInfo.InvariantCulture));
+                else if (v2 is bool) sb.Append(((bool)v2) ? 1 : 0);
+                else sb.Append(v2.ToString());
+            }
+            sb.Append('\n');
+            MeshFilter mf = fm.GetComponent<MeshFilter>();
+            Mesh mesh = (mf != null) ? mf.sharedMesh : null;
+            if (mesh == null) { sb.Append("  verts=-none-\n"); continue; }
+            Vector3[] vs = mesh.vertices;
+            sb.Append("  nv=").Append(vs.Length).Append(" nt=").Append(mesh.triangles.Length / 3).Append(" verts=");
+            int lim = Math.Min(vs.Length, 40);
+            for (int k = 0; k < lim; k++)
+            {
+                if (k > 0) sb.Append(';');
+                sb.Append(vs[k].x.ToString("F4", CultureInfo.InvariantCulture)).Append(',')
+                  .Append(vs[k].y.ToString("F4", CultureInfo.InvariantCulture));
+            }
+            sb.Append('\n');
+            // uvmap：每顶点 (x,y,uv.x,uv.y,uv2.x,uv2.y) —— 用来还原原版砖面/边缘环
+            // 到底采的是哪套纹理坐标（6.470：缝带噪点必须靠真值 UV 才能复刻）
+            if (dumpUv)
+            {
+                Vector2[] uvs = mesh.uv;
+                Vector2[] uv2 = mesh.uv2;
+                int limU = Math.Min(vs.Length, 200);
+                sb.Append("  uvmap n=").Append(limU).Append('\n');
+                for (int k = 0; k < limU; k++)
+                {
+                    sb.Append("    u").Append(k).Append('=')
+                      .Append(vs[k].x.ToString("F4", CultureInfo.InvariantCulture)).Append(',')
+                      .Append(vs[k].y.ToString("F4", CultureInfo.InvariantCulture));
+                    if (uvs != null && k < uvs.Length)
+                        sb.Append(' ').Append(uvs[k].x.ToString("F4", CultureInfo.InvariantCulture)).Append(',')
+                          .Append(uvs[k].y.ToString("F4", CultureInfo.InvariantCulture));
+                    else sb.Append(" -,-");
+                    if (uv2 != null && k < uv2.Length)
+                        sb.Append(' ').Append(uv2[k].x.ToString("F4", CultureInfo.InvariantCulture)).Append(',')
+                          .Append(uv2[k].y.ToString("F4", CultureInfo.InvariantCulture));
+                    else sb.Append(" -,-");
+                    sb.Append('\n');
+                }
+            }
+            // matdump：材质真值 —— 6.471 要判定「砖缝暗线/噪点」到底由谁画：
+            //   PS 里 base=min(_ShadowTune*rim + perlin³,1)、_Inset 决定 rim 是否采样，
+            //   _UV2Offset 是每块砖的贴图随机偏移/旋转，_FlashColor.a>0 才会画出阴影裙边。
+            if (dumpMat)
+            {
+                Renderer rner = fm.GetComponent<Renderer>();
+                Material mat = (rner != null) ? rner.sharedMaterial : null;
+                int sid = -1; try { sid = f.seqID; } catch { }
+                sb.Append("  mat: seqID=").Append(sid);
+                if (rner != null) sb.Append(" sortOrder=").Append(rner.sortingOrder)
+                                     .Append(" layer=").Append(rner.sortingLayerName);
+                if (mat == null) { sb.Append(" -none-\n"); }
+                else
+                {
+                    sb.Append(" queue=").Append(mat.renderQueue)
+                      .Append(" name=").Append(mat.name)
+                      .Append(" shader=").Append(mat.shader != null ? mat.shader.name : "-");
+                    sb.Append('\n');
+                    string[] fl = { "_TileScale", "_TextureRatio", "_PerlinScale", "_PerlinStrength", "_ShadowTune",
+                                    "_Inset", "_AbsoluteInset", "_Alpha", "_Active", "_Flash", "_IconScale", "_IconAngle" };
+                    sb.Append("    f:");
+                    for (int k = 0; k < fl.Length; k++)
+                    {
+                        if (!mat.HasProperty(fl[k])) continue;
+                        sb.Append(' ').Append(fl[k]).Append('=').Append(mat.GetFloat(fl[k]).ToString("F4", CultureInfo.InvariantCulture));
+                    }
+                    sb.Append('\n');
+                    string[] cl = { "_ShadowColor", "_Tint", "_Color", "_FlashColor", "_CommentColor", "_IconColor" };
+                    sb.Append("    c:");
+                    for (int k = 0; k < cl.Length; k++)
+                    {
+                        if (!mat.HasProperty(cl[k])) continue;
+                        Color cc = mat.GetColor(cl[k]);
+                        sb.Append(' ').Append(cl[k]).Append('=').Append(C(cc));
+                    }
+                    sb.Append('\n');
+                    string[] vl = { "_UV2Offset", "_TileTex_ST", "_MainTex_ST" };
+                    sb.Append("    v:");
+                    for (int k = 0; k < vl.Length; k++)
+                    {
+                        if (!mat.HasProperty(vl[k])) continue;
+                        Vector4 vv = mat.GetVector(vl[k]);
+                        sb.Append(' ').Append(vl[k]).Append('=')
+                          .Append(vv.x.ToString("F4", CultureInfo.InvariantCulture)).Append(',')
+                          .Append(vv.y.ToString("F4", CultureInfo.InvariantCulture)).Append(',')
+                          .Append(vv.z.ToString("F4", CultureInfo.InvariantCulture)).Append(',')
+                          .Append(vv.w.ToString("F4", CultureInfo.InvariantCulture));
+                    }
+                    sb.Append('\n');
+                    string[] tl = { "_MainTex", "_TileTex", "_PerlinTex", "_IconTex" };
+                    sb.Append("    t:");
+                    for (int k = 0; k < tl.Length; k++)
+                    {
+                        if (!mat.HasProperty(tl[k])) continue;
+                        Texture tx = mat.GetTexture(tl[k]);
+                        sb.Append(' ').Append(tl[k]).Append('=').Append(tx != null ? (tx.name + "(" + tx.width + "x" + tx.height + ")") : "-");
+                    }
+                    sb.Append('\n');
+                }
+            }
+        }
+        File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+        Log("meshdump -> " + path);
     }
 
     void DumpFilters(string path, double t)
