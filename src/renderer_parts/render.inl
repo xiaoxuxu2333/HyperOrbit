@@ -5377,32 +5377,33 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             }
             double sp_x = d.x;
             double sp_y = d.y;
+            float lock_mul = 1.0f;
+            float ortho_our = 1.0f / dfc.scale_y;   // 我方相机半高（我方单位，1 单位 = 1 砖）
+            if (d.lock_scale != 0) {
+                // 6.462（2026-12-19，源码 rectification of 6.461）：`camScaleMultiplier`
+                //   = orthographicSize * 0.2 / (levelData.camZoom / 100)   [scrDecoration.cs:178]
+                //   其中 **camZoom 就是谱面 `settings.zoom`**（本谱 500），不是运行时 20*ortho。
+                //   6.461 把它当成 20*ortho=315.88 ⇒ 算出乘子恒 1 ⇒ 结论「无乘子」是错的，作废。
+                //   原版 ortho（世界单位）= 我方半高 * 1.5（原版 1 砖 = 1.5 单位）。
+                //   校验（t=68.176，ortho_orig=15.794，camZoom=500）：M = 15.794*0.2/5 = 0.6318，
+                //   探针实测 lockScale 装饰 lsc = scale/*100 × 0.6318（631.769 / 63.177 / 0.979 三个都中），
+                //   而非 lock 的 rainbow lsc = 2222/100 = 22.22 × 1.0。⇒ 乘子确实存在，且只作用于 lockScale。
+                const float ortho_orig = ortho_our * 1.5f;
+                const float cam_zoom = static_cast<float>(chart.settings.cam_zoom);
+                lock_mul = ortho_orig * 0.2f / ((cam_zoom > 1.0f) ? cam_zoom / 100.0f : 1.0f);
+                hw *= lock_mul;
+                hh *= lock_mul;
+            }
             if (EngineConfig::get().raw("HYPERORBIT_DECOLIST") || (EngineConfig::get().raw("HYPERORBIT_DECODBG") && frame_idx < 2)) {
                 const char* nm = (static_cast<size_t>(d.image_id) < chart.image_names.size())
                                      ? chart.image_names[static_cast<size_t>(d.image_id)].c_str() : "?";
-                std::fprintf(stderr, "[Draw] f=%d lay=%s i=%d tag=['%.*s'] '%s' tid=%d ow=%u oh=%u sc=%.3f,%.3f hw=%.2f hh=%.2f at=%.1f,%.1f rel=%d lock=%d a=%.2f tuv=%.2f,%.2f piv=%.2f,%.2f bl=%d rgb=%.3f/%.3f/%.3f dep=%d\n",
+                // 注意：hw/hh 打印在 lock 乘子之后，即**屏上真实半尺寸**（6.461 曾在乘子前打印，读数全废）。
+                std::fprintf(stderr, "[Draw] f=%d lay=%s i=%d tag=['%.*s'] '%s' tid=%d ow=%u oh=%u sc=%.3f,%.3f hw=%.2f hh=%.2f at=%.1f,%.1f rel=%d lock=%d lm=%.4f ho=%.3f a=%.2f tuv=%.2f,%.2f piv=%.2f,%.2f bl=%d rgb=%.3f/%.3f/%.3f dep=%d\n",
                              frame_idx, stat_tag, d.seq, static_cast<int>(d.tag.size()), d.tag.data(), nm, tid, gt.orig_w, gt.orig_h, d.scale_x, d.scale_y, hw, hh, sp_x, sp_y,
-                             static_cast<int>(d.rel_to), static_cast<int>(d.lock_scale), d.a,
+                             static_cast<int>(d.rel_to), static_cast<int>(d.lock_scale), static_cast<double>(lock_mul), static_cast<double>(ortho_our), d.a,
                              static_cast<double>(d.tile_x), static_cast<double>(d.tile_y),
                              static_cast<double>(d.pivot_x), static_cast<double>(d.pivot_y),
                              static_cast<int>(d.blend_mode), static_cast<double>(d.r), static_cast<double>(d.g), static_cast<double>(d.b), d.depth);
-            }
-            if (d.lock_scale != 0) {
-                // 6.396：relativeTo=Camera 的锁缩放走原版 scrDecoration.camScaleMultiplier：
-                //   orthographicSize * 0.2 / (camZoom/100)（scrDecoration.cs:178）。原版 ortho=5.4 世界单位
-                //   （1080 px / 100 px·单位⁻¹ / 2），camZoom=100 ⇒ ×1.08；实测原版 clean 帧的刺激图正好铺满
-                //   1920×1080（内容起点 x=96 与 stimulus 内灰阶条起点一致），即 92.59 × 1.08 = 100.0%。
-                //   不能用 eff_zoom/base_zoom —— base_zoom=4 时会把尺寸放大 20 多倍。
-                float lock_mul = 1.0f;
-                if (d.rel_to == 1) {
-                    const float src_ortho = 5.4f;
-                    const float cam_zoom = static_cast<float>(chart.settings.cam_zoom);
-                    lock_mul = src_ortho * 0.2f / ((cam_zoom > 1.0f) ? cam_zoom / 100.0f : 1.0f);
-                } else {
-                    lock_mul = static_cast<float>(eff_zoom / base_zoom);
-                }
-                hw *= lock_mul;
-                hh *= lock_mul;
             }
             if (kDecoStat) {
                 ++stat_drawn;
