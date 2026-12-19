@@ -1,12 +1,12 @@
-outdir=D:\HyperOrbit\temp\mk_o1
-chart=D:\HyperOrbit\temp\orb\deco_mark.adofai
+outdir=D:\HyperOrbit\temp\or_o1
+chart=D:\HyperOrbit\temp\orb\deco_orient.adofai
 start=4.4
 shots=4.50
 auto=1
 nohud=1
 nobloom=1
 dumpall=0
-dumpdeco=0
+dumpdeco=1
 format=raw
 encode=none
 exit=1
