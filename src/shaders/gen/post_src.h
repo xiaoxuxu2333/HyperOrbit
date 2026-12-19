@@ -797,6 +797,15 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             float a = gScene.Sample(gSamp, i.uv).a; return float4(a, a, a, 1.0);
         }
         if (show_bloom > 0.10 && show_bloom < 0.12) return float4(gSceneBg.Sample(gSamp, i.uv).rgb, 1.0);
+        //  CB 往返哨兵（0.42）：输出 R=copy_mode/10、G=grayscale、B=tile_x
+        //  用来判断 GPU 侧到底读没读到 bind_post_cb 写进去的那份 CB
+        if (show_bloom > 0.41 && show_bloom < 0.43) return float4(copy_mode * 0.1, grayscale, tile_x, 1.0);
+        //  0.46：末段到底把 t5(gPost) 采到了什么
+        if (show_bloom > 0.45 && show_bloom < 0.47 && copy_mode > 6.5)
+            return float4(gPost.SampleLevel(gSamp, i.uv, 0.0).rgb, 1.0);
+        //  0.62：只影响末段——若回读图变成品红，说明末段输出确实写进了回读靶
+        if (show_bloom > 0.61 && show_bloom < 0.63 && copy_mode > 6.5)
+            return float4(1.0, 0.0, 1.0, 1.0);
     }
     // ⚠ 顺序敏感：bright-pass 用的是 copy_mode = 2.0，必须排在 0.5 分支**之前**，
     //   否则会被下面那条单点降采样拷贝吞掉（6.62 首版就是这么空跑了一轮）。
@@ -1620,6 +1629,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         }
         col = AddBloom(col, uv, float2(inv_w, inv_h));
     }
+    //  0.48：cm7 段收尾处的 col（判断是不是这一段把 gPost 换掉了）
+    if (show_bloom > 0.47 && show_bloom < 0.49) return float4(saturate(col), 1.0);
     if (copy_mode < 6.1 || copy_mode > 8.5) {
 
     // Blur（原版 CameraFilterPack_Blur_Movie / GaussianBlur / Blur_Radial 的合并近似）
@@ -3396,6 +3407,9 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         }
         // 6.374：原 6.307 的 0.70 显示压暗已按 §38 判定为 UMM 黑罩伪影，位已回收给 EQ Speed/X/Y
     }
+
+    //  0.64：末尾品红哨兵——若回读图全品红，证明"最后这一段"的输出确实落进了回读靶
+    if (show_bloom > 0.37 && show_bloom < 0.39 && copy_mode > 6.5) return float4(1.0, 0.0, 1.0, 1.0);
 
     return float4(saturate(col), 1.0);
 }

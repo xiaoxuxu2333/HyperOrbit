@@ -367,6 +367,12 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
             renderer.render(chart, cam.state(), cam.user_zoom(), ap, false, hud, &cam.prev_state());
         }
         AutoPlayState ap = eval_autoplay(chart, target_ns);
+        // HORB0077 调试钩子：出图时刻的行星角（SetPlanetRotation 的缓动就要在这里体现，
+        //   HYPERORBIT_PDBG=1 打开）。同谱有/无事件两份对比即可读出缓动位移量。
+        if (EngineConfig::get().raw("HYPERORBIT_PDBG")) {
+            std::fprintf(stderr, "[Pdbg] t=%.3f tile=%d orbit_deg=%.4f pivot=(%.4f,%.4f)\n",
+                         target_ns / 1e9, ap.cur_tile, ap.orbit_deg, ap.pivot_x, ap.pivot_y);
+        }
         // 调试钩子：出图时切到自由视角并施加平移/旋转，用于验证自由相机
         if (EngineConfig::get().raw("HYPERORBIT_FREECAM")) {
             cam.toggle_free_cam();

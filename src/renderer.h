@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <vector>
 #include <atomic>
+#include "draw_order.h"
 #include <functional>
 #include <thread>
 #include <mutex>
@@ -79,6 +80,7 @@ struct InstanceData {
     float in_rot_rad;
     float r, g, b, a;
     float br, bg, bb, ba;
+    float uo_x, uo_y;   // 6.483: 逐砖 _UV2Offset（原版随机 uv 相位；无 sidecar 时用位置哈希）
 };
 
 class D3D12Renderer {
@@ -455,6 +457,16 @@ private:
     GpuTexture fly_tex_;     // 6.447：Fly_Vision 的 CameraFilterPack_Fly_VisionFX（FLY_SRV_SLOT，post 的 t11）
     bool builtin_sprites_loaded_ = false;
     std::vector<BuiltinSpriteDraw> world_sprites_;    std::vector<BuiltinSpriteDraw> overlay_sprites_;   // 行星本体：画在拖尾之上
+    // ---- 绘制顺序管理器（draw_order.h）----
+    // 砖实例流按原版 sortingOrder 单调递增发射；需要"插进砖流"的 sprite 不再 push 进
+    // world_sprites_（那样永远压在所有砖之上），而是带 order 进 layer_sprites_，绘制时
+    // 按 order 二分找插入点，与实例流交替下发。
+    struct KeyedSprite { int order; BuiltinSpriteDraw d; };
+    std::vector<KeyedSprite> layer_sprites_;
+    // 与 instances_ 下标对齐：每条砖实例的原版 sortingOrder（仅顺序发射路径维护）
+    std::vector<int> inst_order_;
+    // 本帧砖实例流是否带 sortingOrder；false 时飘层退回 world_sprites_（旧行为）
+    bool order_stream_ok_ = false;
     // 远景 LOD（块级合并）：每个块/中块/超块的砖均色与砖数，按谱面缓存一次（见 ensure_block_avgs）
     //   块 = 256 砖、中块 = 16 块 = 4096 砖、超块 = 4096 块 = 1,048,576 砖
     std::vector<uint32_t> blk_avg_, blk2_avg_, blk16_avg_;

@@ -443,7 +443,9 @@ float np_green = 1.0f;
     // ---- 2.9 新事件状态（HORB0023）----
     float scroll_x = 0.0f;      // 屏幕空间 UV 滚动偏移（1.0 = 一屏）
     float scroll_y = 0.0f;
-    float planet_rot_deg = 0.0f;   // SetPlanetRotation
+    // HORB0077：SetPlanetRotation 的旧"角度覆盖"通道已删除（语义本就是位移缓动，
+    // 现由 Tile::planet_ease* 在 eval_autoplay 内消费）。保留字段仅供调试输出。
+    float planet_rot_deg = 0.0f;
     float cam_dx = 0.0f, cam_dy = 0.0f;   // tag 触发的 MoveCamera 位移（世界单位）
     float extra_flash[4] = {0.0f, 0.0f, 0.0f, 0.0f};   // Checkpoint 闪白
     bool hide_judgment = false;

@@ -930,6 +930,13 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         // Blur_Movie：原版 CameraFilterPack_Blur_Movie 的字段是 Radius(float,%) / Factor(float,%)
         // / FastFilter(int)；这里只记录状态，具体 shader 数学在 renderer 的 post pass 里复刻
         if (fe.filter_id == static_cast<uint8_t>(FilterType::Blur)) {
+            if (EngineConfig::get().fdbg) {
+                std::fprintf(stderr, "[FxBlur] t=%.3f en=%d movie=%d r=%.1f f=%.1f fast=%d u=%.3f\n",
+                             static_cast<double>(fe.t_ns) / 1e9, static_cast<int>(fe.enabled),
+                             static_cast<int>(fe.cp_movie), static_cast<double>(fe.cp_radius),
+                             static_cast<double>(fe.cp_factor), static_cast<int>(fe.cp_fast),
+                             static_cast<double>(u));
+            }
             if (!fe.cp_movie) {
                 out.blur_movie = 0.0f;   // 更近的一条是别的模糊滤镜，回到近似路径
             } else {
@@ -2146,13 +2153,11 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         }
     }
 
-    // ---- 2.9：SetPlanetRotation（相对累加 / 绝对覆盖） ----
+    // ---- HORB0077：SetPlanetRotation 不再走这里 ----
+    // 旧实现把事件当成"行星朝向角覆盖/累加"（读 rotation / relativeToPrev），但原版该事件
+    // 只有 ease / easeParts / easePartBehavior，语义是"行星沿砖行进的位移比例缓动"
+    // （scrPlanet.cs:460 scrMisc.EasedAngle），已改由 Tile::planet_ease* 在 eval_autoplay 里消费。
     out.planet_rot_deg = 0.0f;
-    for (const auto& pr : chart.planet_rot_events) {
-        if (pr.t_ns > t_ns) break;
-        if (pr.relative) out.planet_rot_deg += pr.rot_deg;
-        else out.planet_rot_deg = pr.rot_deg;
-    }
 
     // ---- 2.9：Checkpoint 闪白（原版 scrCheckpoint 0.3 白闪，0.4s 衰减） ----
     out.extra_flash[0] = out.extra_flash[1] = out.extra_flash[2] = out.extra_flash[3] = 0.0f;
@@ -2497,7 +2502,9 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         const char* s = EngineConfig::get().raw("HYPERORBIT_NODECO");
         return s && s[0] == '1';
     }();
-    for (const auto& d : out.work_decos) {
+    for (size_t dci = 0; dci < out.work_decos.size(); ++dci) {
+        const auto& d = out.work_decos[dci];
+        const Decoration& dc = chart.decorations[dci];   // 只读真值源（SetParticle 补间/EmitParticle 爆发）
         if (kNoDeco) break;
         const int32_t cur_seq = deco_seq++;
         ++stat_total;
@@ -2581,69 +2588,173 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             }
             float col[4];
             unpack_col(d.color, col);
-            const double life = d.p_life;
             const double t0 = static_cast<double>(d.p_start);
             const double t1 = static_cast<double>(d.p_stop);
             if (now_sec < t0) continue;   // 还没被 SetParticle 点火的发射器不发粒子
-            if (now_sec >= t1) continue;  // 已被 Stop/Clear 停掉的发射器不再发（已有粒子自然存活到寿命结束）
+            // ---- HORB0078：SetParticle 的参数补间 + 三态开关 + EmitParticle 爆发 ----
+            // SRC: ffxSetParticlePlus.cs:128-241 —— 每个参数各自一条 DOTween，起点=事件时刻的当前值。
+            //   求值方式：从 AddParticle 的初值出发，按时间顺序把 ≤ t 的段落走一遍（上一段末值即下一段起点）。
+            auto tw_at = [&](uint8_t field, double base, double t) -> double {
+                double v = base;
+                for (const auto& tw : dc.p_twens) {
+                    if (tw.field != field) continue;
+                    if (t <= tw.t0) break;
+                    const double dur = (tw.dur > 1e-6) ? tw.dur : 1e-6;
+                    if (t >= tw.t0 + dur) v = tw.to;
+                    else v = v + (tw.to - v) * static_cast<double>(eval_ease(tw.ease, std::clamp((t - tw.t0) / dur, 0.0, 1.0)));
+                }
+                return v;
+            };
+            // targetMode 三态时间线（Start 播放 / Stop 停发 / Clear 停发并清屏）
+            bool on = d.p_auto != 0;
+            double since = (d.p_auto != 0) ? 0.0 : 1.0e18;
+            double off_at = 1.0e18;
+            double clear_at = -1.0e18;
+            for (const auto& m : dc.p_modes) {
+                if (m.t > now_sec) break;
+                if (m.mode == 0) {
+                    if (!on) { on = true; since = m.t; off_at = 1.0e18; }
+                } else if (m.mode == 1) {
+                    if (on) { on = false; off_at = m.t; }
+                } else {
+                    on = false; off_at = m.t; clear_at = m.t;
+                }
+            }
+            if (now_sec < t0) continue;
+            (void)t1;
             // 6.415 诊断：列出此刻真正在发射的粒子发射器（本轮 68s 粒子贡献 +43 mean 的来源定位）
             if (EngineConfig::get().raw("HYPERORBIT_PARTDBG")) {
-                std::fprintf(stderr, "[Part] '%.*s' fl=%d vis=%d op=%.1f t0=%.2f t1=%.2f rate=%.1f life=%.3f sz=%.1f->%.1f spread=%.1f a=%.3f rel=%d\n",
+                std::fprintf(stderr, "[Part] '%.*s' fl=%d vis=%d op=%.1f t0=%.2f on=%d since=%.2f rate=%.1f life=%.3f sz=%.1f sol=%.2f spread=%.1f a=%.3f max=%.0f sim=%.2f\n",
                              static_cast<int>(d.tag.size()), d.tag.data(), static_cast<int>(d.floor), static_cast<int>(d.visible), d.opacity,
-                             t0, t1, static_cast<double>(d.p_rate), life, static_cast<double>(d.p_size),
-                             static_cast<double>(d.p_size_end), static_cast<double>(d.p_spread), static_cast<double>(col[3]),
-                             static_cast<int>(d.rel_to));
+                             t0, on ? 1 : 0, since, tw_at(PF_RATE, d.p_rate, now_sec), tw_at(PF_LIFE, d.p_life, now_sec),
+                             tw_at(PF_SIZE_LO, dc.p_size_lo, now_sec), tw_at(PF_SOL1, dc.p_sol1, now_sec), tw_at(PF_SPREAD, d.p_spread, now_sec),
+                             col[3], tw_at(PF_MAX, dc.p_max, now_sec), tw_at(PF_SIM, dc.p_sim, now_sec));
+                std::fprintf(stderr, "[PartCol] '%.*s' rgb=%.2f/%.2f/%.2f\n",
+                             static_cast<int>(d.tag.size()), d.tag.data(),
+                             static_cast<double>(col[0]), static_cast<double>(col[1]), static_cast<double>(col[2]));
             }
             const float sz_big = std::max(d.p_size, d.p_size_end);
-            if (sz_big <= 2.0f) continue;   // 尺寸几乎为 0 的粒子在原版里是不可见的
-            const int max_alive = static_cast<int>(std::min(600.0, d.p_rate * life));
-            if (max_alive <= 0) continue;
-            // 最近一帧内出生的粒子：索引 i 出生时间 = now - (i/rate)，只保留 age < life
-            const int emit_cap = max_alive;
-            for (int i = 0; i < emit_cap; ++i) {
-                double birth = now_sec - static_cast<double>(i) / d.p_rate;
-                if (birth < t0) break;   // 点火之前不存在
-                double age = now_sec - birth;
-                if (age < 0.0) continue;
-                if (age > life) break;
-                if (static_cast<int>(out.particles.size()) > 3000) break;
-                // 每颗粒子用自己的哈希决定方向/偏移（确定性，快照可复现）
-                uint32_t h = static_cast<uint32_t>(d.floor) * 2654435761u ^
-                             (static_cast<uint32_t>(i) * 2246822519u);
+            if (sz_big <= 0.002f) continue;   // 直径 <0.2% 砖距 = 亚像素，原版也看不见
+            const int kill_limit = 3000;
+            // 单颗粒子的生成：birth 已知，其余参数取 birth 时刻的值
+            int seq = 0;
+            auto spawn = [&](double birth, uint32_t seed) {
+                if (static_cast<int>(out.particles.size()) > kill_limit) return;
+                const double sim = std::max(0.0, tw_at(PF_SIM, dc.p_sim, birth));
+                const double life = tw_at(PF_LIFE, d.p_life, birth);
+                if (life <= 1e-6) return;
+                const double age_real = now_sec - birth;
+                if (age_real < 0.0) return;
+                const double age = age_real * sim;      // 仿真时间（simulationSpeed 缩放）
+                if (age > life) return;
+                uint32_t h = seed * 2654435761u ^ (static_cast<uint32_t>(seq) * 2246822519u);
                 auto rnd = [&](int k) {
                     uint32_t v = h + static_cast<uint32_t>(k) * 374761393u;
                     v = (v ^ (v >> 13)) * 1274126177u;
                     return static_cast<double>((v ^ (v >> 16)) & 0xFFFF) / 65535.0;
                 };
-                double sx = (rnd(1) * 2.0 - 1.0) * d.p_spread;
-                double sy = (rnd(2) * 2.0 - 1.0) * d.p_spread;
-                double vx = d.p_vx + (rnd(3) * 2.0 - 1.0) * d.p_vx2;
-                double vy = d.p_vy + (rnd(4) * 2.0 - 1.0) * d.p_vy2;
+                const double spread = tw_at(PF_SPREAD, d.p_spread, birth);
+                const float tsz = chart.settings.tile_size;
+                double sx = 0.0, sy = 0.0;
+                if (d.p_shape == 1) {
+                    // Rectangle：shape.scale = scale/100*tileSize，Unity 里这是矩形**全宽**，
+                    // 所以半宽 = scale/100*tileSize/2（SRC: scrParticleDecoration.cs:169）
+                    const double hx = std::fabs(static_cast<double>(d.scale_x)) / 100.0 * tsz * 0.5;
+                    const double hy = std::fabs(static_cast<double>(d.scale_y)) / 100.0 * tsz * 0.5;
+                    sx = (rnd(1) * 2.0 - 1.0) * hx;
+                    sy = (rnd(2) * 2.0 - 1.0) * hy;
+                } else {
+                    const double ang = rnd(1) * 6.283185307179586;
+                    const double rad = std::sqrt(rnd(5)) * spread;
+                    sx = std::cos(ang) * rad;
+                    sy = std::sin(ang) * rad;
+                }
+                const double vxm = tw_at(PF_VX_MEAN, d.p_vx, birth), vxh = tw_at(PF_VX_HALF, d.p_vx2, birth);
+                const double vym = tw_at(PF_VY_MEAN, d.p_vy, birth), vyh = tw_at(PF_VY_HALF, d.p_vy2, birth);
+                const double vx = vxm + (rnd(3) * 2.0 - 1.0) * vxh;
+                const double vy = vym + (rnd(4) * 2.0 - 1.0) * vyh;
                 ParticleItem pi{};
                 pi.x = static_cast<float>(rx + sx + vx * age);
                 pi.y = static_cast<float>(ry + sy + vy * age + 0.5 * d.p_gravity * age * age);
-                float u = static_cast<float>(age / life);
-                float size_end = (d.p_size_end > 0.0f) ? d.p_size_end : d.p_size;
-                // px → 砖单位。原版 BG 相机 108 px/世界单位。理论值应随装饰层换成 108*1.5=162，
-                // 但 2026-12-11 实测 84 s 改 162 后帧均值逐字节不变（0.00 变化），说明该帧没有走这条
-                // 粒子路径；为避免无证据地改动已冻结段，默认仍用 108，仅留 HYPERORBIT_PART_PPT 做 A/B。
-                static const float kPartPxPerTile = [] {
-                    const char* s = EngineConfig::get().raw("HYPERORBIT_PART_PPT");
-                    return (s && *s) ? static_cast<float>(std::atof(s)) : 300.0f;
-                }();
-                float sz_tiles = (d.p_size + (size_end - d.p_size) * u) / kPartPxPerTile;
-                if (sz_tiles > 24.0f) sz_tiles = 24.0f;
-                if (sz_tiles < 0.02f) continue;
-                pi.size = sz_tiles;
-                pi.r = col[0]; pi.g = col[1]; pi.b = col[2];
-                pi.a = col[3] * std::clamp(d.opacity / 100.0f, 0.0f, 1.0f) * (1.0f - u);
+                const float u = static_cast<float>(age / life);
+                // SRC: scrParticleDecoration.cs:160 + 186 —— startSize 是**世界单位直径**，
+                //   sizeOverLifetime 曲线按 u 线性插值，实际直径 = startSize * curve(u)。
+                const double size0 = tw_at(PF_SIZE_LO, dc.p_size_lo, birth)
+                                   + (tw_at(PF_SIZE_HI, dc.p_size_hi, birth) - tw_at(PF_SIZE_LO, dc.p_size_lo, birth)) * rnd(7);
+                const double sol0 = tw_at(PF_SOL0, dc.p_sol0, birth);
+                const double sol1 = tw_at(PF_SOL1, dc.p_sol1, birth);
+                const double curve = sol0 + (sol1 - sol0) * static_cast<double>(u);
+                const double size_world = size0 * curve;
+                if (size_world <= 0.0) return;
+                float half_tiles = static_cast<float>(size_world * 0.5);
+                if (half_tiles > 24.0f) half_tiles = 24.0f;
+                if (half_tiles < 0.001f) return;
+                pi.size = half_tiles;
+                pi.r = static_cast<float>(tw_at(PF_C_R, col[0], birth));
+                pi.g = static_cast<float>(tw_at(PF_C_G, col[1], birth));
+                pi.b = static_cast<float>(tw_at(PF_C_B, col[2], birth));
+                // colorOverLifetime 的 alpha 曲线（缺省 = 不衰减）
+                float a_over = 1.0f;
+                if (!dc.p_alpha.empty()) {
+                    a_over = dc.p_alpha.back().a;
+                    if (u <= dc.p_alpha.front().t) a_over = dc.p_alpha.front().a;
+                    else {
+                        for (size_t i = 1; i < dc.p_alpha.size(); ++i) {
+                            const auto& k0 = dc.p_alpha[i - 1];
+                            const auto& k1 = dc.p_alpha[i];
+                            if (u <= k1.t) {
+                                const float span = std::max(1e-6f, k1.t - k0.t);
+                                a_over = k0.a + (k1.a - k0.a) * ((u - k0.t) / span);
+                                break;
+                            }
+                        }
+                    }
+                }
+                pi.a = static_cast<float>(tw_at(PF_C_A, col[3], birth)) * std::clamp(d.opacity / 100.0f, 0.0f, 1.0f) * a_over;
+                if (pi.a <= 0.001f) return;
                 pi.image_id = d.image_id;
-                // 调试：HYPERORBIT_SKIPIMG 同样作用于粒子（之前只作用于装饰，粒子排除实验做不了）
                 if (const char* skip = EngineConfig::get().raw("HYPERORBIT_SKIPIMG")) {
                     if (*skip && static_cast<size_t>(d.image_id) < chart.image_names.size() &&
-                        chart.image_names[static_cast<size_t>(d.image_id)].find(skip) != std::string::npos) continue;
+                        chart.image_names[static_cast<size_t>(d.image_id)].find(skip) != std::string::npos) return;
                 }
                 out.particles.push_back(pi);
+            };
+            // ---- 连续发射（rate），只在「开」的时间窗内出生 ----
+            if (on) {
+                const double win_a = std::max(since, clear_at);
+                double win_b = std::min(now_sec, off_at);
+                // SRC: scrParticleDecoration.cs:151+153 —— main.duration = playDuration、main.loop = loop；
+                //   loop=false 的系统只发 playDuration 这么久。
+                if (!dc.p_loop) win_b = std::min(win_b, since + static_cast<double>(dc.p_play_dur));
+                if (win_b >= win_a) {
+                    double birth = win_b;
+                    int guard = 0;
+                    while (birth >= win_a && guard < 4000) {
+                        if (static_cast<int>(out.particles.size()) > kill_limit) break;
+                        const double rate = tw_at(PF_RATE, d.p_rate, birth);
+                        if (rate <= 1e-6) break;
+                        seq = guard;
+                        spawn(birth, static_cast<uint32_t>(d.floor) * 7u + 1u);
+                        birth -= 1.0 / rate;
+                        ++guard;
+                    }
+                }
+            }
+            // ---- EmitParticle 爆发（SRC: ffxEmitParticlePlus.cs:19 particleSystem.Emit(count)）----
+            seq = 100000;
+            for (const auto& b : dc.p_bursts) {
+                if (b.t > now_sec) break;
+                if (b.t <= clear_at) continue;   // 已被 Clear 清掉
+                const size_t before = out.particles.size();
+                for (int32_t k = 0; k < b.count; ++k) {
+                    spawn(b.t, 0x9E37u + static_cast<uint32_t>(k));
+                    ++seq;
+                }
+                if (EngineConfig::get().raw("HYPERORBIT_PARTDBG")) {
+                    std::fprintf(stderr, "[BurstRun] tag='%.*s' t=%.3f now=%.3f want=%d added=%zu\n",
+                                 static_cast<int>(d.tag.size()), d.tag.data(), b.t, now_sec,
+                                 static_cast<int>(b.count), out.particles.size() - before);
+                }
             }
             continue;
         }

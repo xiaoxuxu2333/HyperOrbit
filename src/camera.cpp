@@ -440,7 +440,11 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
     const double pulse_u = std::clamp(pulse_timer_ / pulse_dur_, 0.0, 1.0);
     const double pulse_size = (5.0 - pulse_mag_) + pulse_mag_ * pulse_u;
     // 我方 camera.zoom 是「越大视野越宽」，与原版 ortho size 同向；size 4.9 对应 zoom 98.0。
-    pulse_mul_ = pulse_size / 5.0;
+    // 6.468：pulse 未开启（pulseOnFloor=false，如 corners 谱）时必须留 1.0。
+    //   原版是不调用 Pulse()，ortho size 直接 5×zoomSize（corners 实测 4.000 = 5×0.8）；
+    //   旧代码不管开没开都按 timer=0 算成 (5-mag)/5 = 0.98 ⇒ 整帧多放大 2%，
+    //   对拍时表现为「我方砖比原版厚 2%（ppu 206.63 vs 202.5）」。
+    pulse_mul_ = pulse_on_ ? (pulse_size / 5.0) : 1.0;
     if (pulse_u >= 1.0) pulse_on_ = false;
 
     // HYPERORBIT_CAMDBG=1：把「相机 - 行星」拆开打出来，用来判断取景偏移是

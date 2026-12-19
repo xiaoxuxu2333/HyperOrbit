@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <sys/stat.h>
 #include <unordered_map>
 
@@ -783,10 +784,36 @@ struct RawScaleRadiusEv {
 };
 
 // SetParticle：按 tag 启动/停止某个粒子发射器（原版语义：autoPlay=false 的发射器只有在 Start 之后才发）
+// SRC: ffxSetParticlePlus.cs:113-127（targetMode 三态）+ :128-241（各参数各自一条 DOTween）
+// SRC: ADOFAI\LevelEvent.cs:315 `disabled[key] = !dict.ContainsKey(key)` —— 谱面没写的键
+//      ⇒ disabled=true ⇒ Decode 里 useXxx=false ⇒ **该参数完全不动**（不是写成 0）。
 struct RawSetParticleEv {
     int32_t floor = 0;
     std::string tag;
-    uint8_t mode = 0;   // 0=Start 1=Stop/Clear（原版 targetMode 是 Start/Stop/Clear）
+    uint8_t mode = 0;               // 0=Start 1=Stop 2=Clear（原版 targetMode 是三态）
+    double duration_beats = 0.0;
+    double angle_offset = 0.0;
+    EaseType ease = EaseType::Linear;
+    uint8_t has_color = 0, has_life = 0, has_size = 0, has_sol = 0, has_vel = 0;
+    uint8_t has_radius = 0, has_rate = 0, has_max = 0, has_sim = 0, has_arc = 0;
+    uint8_t has_shape = 0, has_lockrot = 0, has_lockscale = 0, has_rotot = 0;
+    uint32_t color = 0xFFFFFFFFu;
+    double life = 1.0, size = 10.0, sol0 = 100.0, sol1 = 100.0;
+    double size_lo = 10.0, size_hi = 10.0;   // particleSize 随机区间（原版 MinMaxCurve）
+    double vx0 = 0.0, vx1 = 0.0, vy0 = 0.0, vy1 = 0.0;
+    double radius = 1.0, rate = 10.0, maxp = 1000.0, sim = 1.0, arc = 360.0;
+    uint8_t shape = 0;
+    uint8_t lock_rot = 0, lock_scale = 0;
+    double rot_over_time = 0.0;
+    uint8_t active = 1;             // 谱面 active:false ⇒ 原版跳过（scnGame.cs:1015）
+};
+
+// EmitParticle：立刻喷 count 颗（SRC: ffxEmitParticlePlus.cs:19）
+struct RawEmitParticleEv {
+    int32_t floor = 0;
+    std::string tag;
+    int32_t count = 0;
+    double angle_offset = 0.0;
 };
 
 struct RawMoveTrackEv {
@@ -992,12 +1019,21 @@ struct RawScrollEv {
     double sx = 0.0, sy = 0.0;
     std::string event_tag;
 };
-struct RawPlanetRotEv {
+// HORB0077：SetPlanetRotation（"设置星球轨道"）—— 不再是"角度覆盖"，而是行星位移缓动状态。
+// SRC: LevelEditorProperties SetPlanetRotation = { ease: Enum:Ease, easeParts: Int 1..128,
+//      easePartBehavior: Enum:EasePartBehavior(Mirror/Repeat) }；scnGame.cs:385-387 写状态，
+//      :635-637 逐砖落库，消费端 scrPlanet.cs:460 scrMisc.EasedAngle。
+struct RawPlanetEaseEv {
     int32_t floor = 0;
-    double angle_offset = 0.0;
-    double rot = 0.0;
-    uint8_t relative = 1;
-    std::string event_tag;
+    EaseType ease = EaseType::Linear;
+    int32_t parts = 1;
+    uint8_t behavior = 0;   // 0 = Mirror, 1 = Repeat
+};
+// HORB0077：ScaleMargin（"定时窗口大小"）—— 逐砖判定窗缩放百分比。
+// SRC: LevelEditorProperties ScaleMargin = { scale: Float 25..200, 默认 100, 单位 % }
+struct RawScaleMarginEv {
+    int32_t floor = 0;
+    float scale_pct = 100.0f;
 };
 struct RawCondEv {
     int32_t floor = 0;
@@ -1188,6 +1224,38 @@ static void dump_tile_times(const Chart& c) {
     std::fprintf(stderr, "[TD] 已导出 %zu 砖 -> %s\n", c.tiles.size(), p);
 }
 
+// 6.483：把原版每块砖的 _UV2Offset 贴回来（探针 uvoffdump=1 的 `*_uvoff.txt`）。
+//   约定：谱面同目录下的 `<chart>.uvoff`；格式 `F <i> seq=<s> off=x,y,z,w has=1`。
+//   着色器取 .z/.w 当二维偏移（floormesh_ps L47 `movc r0.xy, ..., cb0[2].zwzz`）。
+static void load_uv2off_sidecar(const std::string& chart_path, Chart& out) {
+    const std::string p = chart_path + ".uvoff";
+    std::FILE* f = std::fopen(p.c_str(), "rb");
+    if (!f) return;
+    out.uv2off.assign(out.tiles.size() * 2u, 0.0f);
+    char line[512];
+    int n = 0;
+    while (std::fgets(line, sizeof line, f)) {
+        int i = -1; float x = 0, y = 0, z = 0, w = 0;
+        if (std::sscanf(line, "F %d seq=%*d off=%f,%f,%f,%f", &i, &x, &y, &z, &w) == 5
+            || std::sscanf(line, "F %d off=%f,%f,%f,%f", &i, &x, &y, &z, &w) == 5) {
+            if (i >= 0 && static_cast<size_t>(i) < out.tiles.size()) {
+                const char* comp = std::getenv("HYPERORBIT_UVCOMP");
+                const std::string c = comp ? comp : "zw";
+                float a = z, b = w;
+                if (c == "xy") { a = x; b = y; }
+                else if (c == "zwf") { a = z; b = -w; }
+                else if (c == "xyf") { a = x; b = -y; }
+                else if (c == "xz") { a = x; b = z; }
+                out.uv2off[static_cast<size_t>(i) * 2u] = a;
+                out.uv2off[static_cast<size_t>(i) * 2u + 1u] = b;
+                ++n;
+            }
+        }
+    }
+    std::fclose(f);
+    load_log("uv2off sidecar: %d 砖相位取自 %s", n, p.c_str());
+}
+
 bool load_or_build_chart(const std::string& adofai_path, Chart& out) {
     auto t_start = std::chrono::high_resolution_clock::now();
     uint64_t src_size = 0, src_mtime = 0;
@@ -1233,6 +1301,7 @@ std::vector<HoldEv> holds;
     std::vector<RawShakeEv> raw_shakes;
     std::vector<RawBgEv> raw_bgs;
     std::vector<RawSetParticleEv> raw_setparticles;
+    std::vector<RawEmitParticleEv> raw_emitparticles;
     std::vector<RawBloomEv> raw_blooms;
     std::vector<RawFpsEv> raw_fps;   // HORB0033：SetFrameRate
     std::vector<RawScalePlanetEv> raw_scale_planets;
@@ -1248,7 +1317,8 @@ std::vector<HoldEv> holds;
     std::vector<RawColorEv> raw_colors;
     // 2.9 新事件
     std::vector<RawScrollEv> raw_scrolls;
-    std::vector<RawPlanetRotEv> raw_planrots;
+    std::vector<RawPlanetEaseEv> raw_planet_eases;
+    std::vector<RawScaleMarginEv> raw_scale_margins;
     std::vector<RawCondEv> raw_conds;
     std::vector<RawInputEv> raw_inputs;
     std::vector<RawSoundEv> raw_sounds;
@@ -1315,6 +1385,10 @@ std::vector<HoldEv> holds;
                     else if (key == "offset") out.settings.offset_ms = sc.read_number();
                     else if (key == "countdownTicks") out.settings.countdown_ticks = static_cast<int>(sc.read_int());
                     else if (key == "relativeTo") { sc.read_string(val_str); out.settings.cam_relative_to = parse_rel_to(val_str); }
+                    // HORB0077：MiscSettings 的行星位移缓动初值（LevelData.cs:331-335 → scnGame.cs:304-306）
+                    else if (key == "planetEase") { sc.read_string(val_str); out.settings.planet_ease = parse_ease(val_str); }
+                    else if (key == "planetEaseParts") out.settings.planet_ease_parts = static_cast<int32_t>(std::llround(sc.read_number()));
+                    else if (key == "planetEasePartBehavior") { sc.read_string(val_str); out.settings.planet_ease_behavior = (val_str == "Repeat") ? 1 : 0; }
                     else if (key == "position") {
                         if (sc.next() == '[') {
                             sc.skip_ws(); out.settings.cam_pos_x = sc.read_number();
@@ -1333,6 +1407,27 @@ std::vector<HoldEv> holds;
                     else if (key == "trackColor") { sc.read_string(val_str); out.settings.track_color = parse_hex_color(val_str.data(), val_str.size(), out.settings.track_color); }
                     else if (key == "secondaryTrackColor") { sc.read_string(val_str); out.settings.sec_track_color = parse_hex_color(val_str.data(), val_str.size(), out.settings.sec_track_color); }
                     else if (key == "trackStyle") { sc.read_string(val_str); out.settings.track_style = parse_track_style(val_str); }
+                    // SRC: scrController.cs:379 `tileSize => baseFloorDimensions.x * 2f`；scrFloor.cs:19/21
+                    //   LongDimensions.x=0.75（默认 Long）⇒ tileSize=1.5；ShortDimensions.x=0.5 ⇒ 1.0；
+                    //   Custom 用 customFloorDimensions.x*2。粒子的 startSize/shape.radius/velocity 都乘 tileSize。
+                    else if (key == "tileShape") {
+                        sc.read_string(val_str);
+                        if (val_str == "Short") { out.settings.tile_size = 1.0f; out.settings.tile_shape = 0; }
+                        else if (val_str == "Custom") { out.settings.tile_size = out.settings.custom_floor_w * 2.0f; out.settings.tile_shape = 2; }
+                        else { out.settings.tile_size = 1.5f; out.settings.tile_shape = 1; }
+                    }
+                    else if (key == "customFloorDimensions") {
+                        double cw = 0.75, chh = 0.4125;
+                        if (sc.peek() == '[') {
+                            sc.next(); sc.skip_ws();
+                            cw = sc.read_number(); sc.skip_ws();
+                            if (sc.peek() == ',') sc.next();
+                            sc.skip_ws(); chh = sc.read_number(); sc.skip_ws();
+                            if (sc.peek() == ']') sc.next();
+                        }
+                        out.settings.custom_floor_w = static_cast<float>(cw);
+                        if (out.settings.tile_shape == 2) out.settings.tile_size = static_cast<float>(cw) * 2.0f;
+                    }
                     else if (key == "trackColorType") { sc.read_string(val_str); out.settings.track_color_type = parse_track_color_type(val_str); }
                     else if (key == "trackColorPulse") { sc.read_string(val_str); out.settings.track_pulse_type = (val_str == "Forward") ? 1 : (val_str == "Backward" ? 2 : 0); }
                     else if (key == "trackPulseLength") out.settings.track_pulse_len = sc.read_number();
@@ -1392,6 +1487,7 @@ std::vector<HoldEv> holds;
 
                     int32_t floor = 0;
                     std::string et;
+                    uint8_t ev_active = 1;   // SRC: ADOFAI\LevelEvent.cs:35+292 / scnGame.cs:1015 —— active:false 的事件原版直接跳过
                     uint8_t is_mult = 1;
                     double bpm_val = 100.0, mult_val = 1.0, dur_val = 0.0, ao_val = 0.0;
                     double dm_val = 0.0;
@@ -1535,7 +1631,8 @@ std::vector<HoldEv> holds;
                     // 2.9 新事件（HORB0023）
                     double sc_x = 0.0, sc_y = 0.0;
                     uint8_t sc_has_x = 0, sc_has_y = 0;
-                    double pr_rot = 0.0; uint8_t pr_rel = 1;
+                    // HORB0077：SetPlanetRotation 的缓动三元组（原版 LevelEditorProperties 字段名）
+                    int32_t pr_parts = 1; uint8_t pr_behavior = 0;   // behavior: 0 = Mirror, 1 = Repeat
                     std::string cond_p, cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl, cond_miss, cond_loss, cond_oncp;
                     std::string in_tag; uint8_t in_target = 0, in_state = 0;
                     std::string snd_hitsound, hold_start, hold_loop, hold_end, hold_mid;
@@ -1550,6 +1647,137 @@ std::vector<HoldEv> holds;
                     std::string hud_title, dec_text_val; uint32_t hud_col = 0xFFFFFFFF;
                     uint8_t hud_has_title = 0, hud_has_col = 0;
                     double dim_has_len = 0.0, dim_has_wid = 0.0;
+                    // HORB0078：SetParticle 参数（原版 ffxSetParticlePlus.Decode）与 EmitParticle.count
+                    uint8_t spc_col = 0, spc_life = 0, spc_size = 0, spc_sol = 0, spc_vel = 0;
+                    uint8_t spc_rad = 0, spc_rate = 0, spc_max = 0, spc_sim = 0, spc_arc = 0;
+                    uint8_t spc_shape = 0, spc_lrot = 0, spc_lscale = 0, spc_rotot = 0;
+                    uint32_t spc_color = 0xFFFFFFFFu;
+                    double spc_life_v = 1.0, spc_size_v = 10.0, spc_sol0 = 100.0, spc_sol1 = 100.0;
+                    double spc_size_lo = 10.0, spc_size_hi = 10.0;
+                    double spc_vx0 = 0.0, spc_vx1 = 0.0, spc_vy0 = 0.0, spc_vy1 = 0.0;
+                    double spc_rad_v = 1.0, spc_rate_v = 10.0, spc_max_v = 1000.0, spc_sim_v = 100.0, spc_arc_v = 360.0;
+                    int32_t spc_shape_v = 0, spc_lrot_v = 0, spc_lscale_v = 0;
+                    double spc_rotot_v = 0.0;
+                    int32_t emit_count_v = 0;
+                    // FloatPair（[min,max]）读取：原版 PropertyType.FloatPair。缺省/异常保持原值。
+                    auto read_fpair = [&](double& a, double& b) -> bool {
+                        sc.skip_ws_only();
+                        if (sc.peek() != '[') { sc.skip_value(); return false; }
+                        sc.next(); sc.skip_ws();
+                        bool got = false;
+                        if (sc.peek() >= 0 && sc.peek() != ']') { a = sc.read_number(); got = true; }
+                        sc.skip_ws();
+                        while (sc.peek() >= 0 && sc.peek() != ']' && sc.peek() != ',') sc.next();
+                        if (sc.peek() == ',') { sc.next(); sc.skip_ws(); if (sc.peek() >= 0 && sc.peek() != ']') { b = sc.read_number(); got = true; } }
+                        int g = 0;
+                        while (sc.peek() >= 0 && g < 4096) { if (sc.next() == ']') break; ++g; }
+                        if (!got) b = a;
+                        return got;
+                    };
+                    // velocity：Vector2Range = [[x0,y0],[x1,y1]]（SRC: scrParticleDecoration.cs:176-178）
+                    auto read_vrange = [&]() -> bool {
+                        sc.skip_ws_only();
+                        if (sc.peek() != '[') { sc.skip_value(); return false; }
+                        sc.next(); sc.skip_ws();
+                        double a0 = 0, a1 = 0, b0 = 0, b1 = 0;
+                        bool got = read_fpair(a0, a1);      // Item1 = (x, y)
+                        sc.skip_ws();
+                        while (sc.peek() >= 0 && sc.peek() != '[' && sc.peek() != ']') sc.next();
+                        bool got2 = false;
+                        if (sc.peek() == '[') got2 = read_fpair(b0, b1);
+                        int g = 0;
+                        while (sc.peek() >= 0 && g < 4096) { if (sc.next() == ']') break; ++g; }
+                        if (!got || !got2) return false;
+                        spc_vx0 = std::min(a0, b0); spc_vx1 = std::max(a0, b0);
+                        spc_vy0 = std::min(a1, b1); spc_vy1 = std::max(a1, b1);
+                        return true;
+                    };
+                    // MinMaxGradient：取 color1 与 gradient1 里 colorKeys/alphaKeys 的平均值
+                    // （SRC: ffxSetParticlePlus.cs:274 `evnt.GetMinMaxGradient("color")`）
+                    float spc_alpha = 1.0f;
+                    auto read_gradient = [&](uint32_t& col_out, float& alpha_out) -> bool {
+                        sc.skip_ws_only();
+                        if (sc.peek() != '{') { sc.skip_value(); return false; }
+                        sc.next();
+                        double acc_a = 0.0; int na = 0;
+                        double cr = 0, cg = 0, cb = 0; int nc = 0;
+                        std::function<void()> read_key_arrays;
+                        read_key_arrays = [&]() {
+                            // 已在 '[' 之前
+                            if (sc.peek() != '[') { sc.skip_value(); return; }
+                            sc.next();
+                            while (true) {
+                                sc.skip_ws();
+                                int c2 = sc.peek();
+                                if (c2 < 0) break;
+                                if (c2 == ']') { sc.next(); break; }
+                                if (c2 == ',') { sc.next(); continue; }
+                                if (c2 != '{') { sc.skip_value(); continue; }
+                                sc.next();
+                                double av = -1.0; std::string cv;
+                                while (true) {
+                                    sc.skip_ws();
+                                    int c3 = sc.peek();
+                                    if (c3 < 0) break;
+                                    if (c3 == '}') { sc.next(); break; }
+                                    if (c3 == ',') { sc.next(); continue; }
+                                    std::string k3;
+                                    if (!sc.read_string(k3)) break;
+                                    sc.skip_ws();
+                                    if (sc.peek() == ':') sc.next();
+                                    sc.skip_ws();
+                                    if (k3 == "alpha") av = sc.read_number();
+                                    else if (k3 == "color") { if (sc.peek() == '"') sc.read_string(cv); else sc.skip_value(); }
+                                    else sc.skip_value();
+                                }
+                                if (av >= 0.0) { acc_a += av; ++na; }
+                                if (!cv.empty()) {
+                                    uint32_t c8 = parse_hex_color(cv.data(), cv.size(), 0xFFFFFFFFu);
+                                    cr += (c8 & 0xFF); cg += ((c8 >> 8) & 0xFF); cb += ((c8 >> 16) & 0xFF); ++nc;
+                                }
+                            }
+                        };
+                        while (true) {
+                            sc.skip_ws();
+                            int ch = sc.peek();
+                            if (ch < 0) break;
+                            if (ch == '}') { sc.next(); break; }
+                            if (ch == ',') { sc.next(); continue; }
+                            std::string k2;
+                            if (!sc.read_string(k2)) break;
+                            sc.skip_ws();
+                            if (sc.peek() == ':') sc.next();
+                            sc.skip_ws();
+                            if (k2 == "color1" && sc.peek() == '"') { std::string v; sc.read_string(v); col_out = parse_hex_color(v.data(), v.size(), col_out); }
+                            else if (k2 == "gradient1" && sc.peek() == '{') {
+                                sc.next();
+                                while (true) {
+                                    sc.skip_ws();
+                                    int c3 = sc.peek();
+                                    if (c3 < 0) break;
+                                    if (c3 == '}') { sc.next(); break; }
+                                    if (c3 == ',') { sc.next(); continue; }
+                                    std::string k3;
+                                    if (!sc.read_string(k3)) break;
+                                    sc.skip_ws();
+                                    if (sc.peek() == ':') sc.next();
+                                    sc.skip_ws();
+                                    if (k3 == "alphaKeys" || k3 == "colorKeys") read_key_arrays();
+                                    else sc.skip_value();
+                                }
+                            }
+                            else if ((k2 == "alphaKeys" || k2 == "colorKeys") && sc.peek() == '[') read_key_arrays();
+                            else sc.skip_value();
+                        }
+                        if (nc > 0) {
+                            uint32_t r8 = static_cast<uint32_t>(std::lround(cr / nc));
+                            uint32_t g8 = static_cast<uint32_t>(std::lround(cg / nc));
+                            uint32_t b8 = static_cast<uint32_t>(std::lround(cb / nc));
+                            col_out = (col_out & 0xFF000000u) | (b8 << 16) | (g8 << 8) | r8;
+                        }
+                        if (na > 0) alpha_out = static_cast<float>(acc_a / na);
+                        return true;
+                    };
 
                     while (true) {
                         sc.skip_ws();
@@ -1564,23 +1792,44 @@ std::vector<HoldEv> holds;
                         if (key == "floor") floor = static_cast<int32_t>(sc.read_int());
                         else if (key == "eventType") sc.read_string(et);
                         else if (key == "eventTag") sc.read_string(ev_tag);
+                        else if (key == "active") ev_active = sc.read_bool() ? 1 : 0;
                         else if (key == "tag") sc.read_string(deco_tag);
                         else if (key == "targetMode") sc.read_string(ev_target_mode);
-                        else if (key == "emissionRate" || key == "maxParticles" || key == "particleSize") {
-                            sp_has_params = 1;
-                            while (sc.peek() == ' ') sc.next();
-                            if (sc.peek() == '[') {
-                                int dep = 0;
-                                while (true) {
-                                    int c = sc.next();
-                                    if (c < 0) break;
-                                    if (c == '[') ++dep;
-                                    else if (c == ']' && --dep == 0) break;
-                                }
-                            } else {
-                                sc.read_number();
-                            }
+                        // ---- HORB0078：SetParticle 的参数（原版 ffxSetParticlePlus.Decode:271-319）----
+                        //   注意 disabled 语义：谱面没写这个键 ⇒ 原版 useXxx=false ⇒ 参数不动。
+                        //   所以这里只记「出现过」的键，事件分支按 has_* 决定要不要生成补间。
+                        else if (key == "count") { emit_count_v = static_cast<int32_t>(sc.read_int()); }
+                        else if (key == "emissionRate") {
+                            double a = 10.0, b = 10.0;
+                            if (read_fpair(a, b)) { spc_rate = 1; spc_rate_v = 0.5 * (a + b); }
                         }
+                        else if (key == "maxParticles") { spc_max = 1; spc_max_v = static_cast<double>(sc.read_int()); }
+                        else if (key == "particleSize") {
+                            double a = 10.0, b = 10.0;
+                            if (read_fpair(a, b)) { spc_size = 1; spc_size_v = 0.5 * (a + b); spc_size_lo = a; spc_size_hi = b; }
+                        }
+                        else if (key == "particleLifetime") {
+                            double a = 1.0, b = 1.0;
+                            if (read_fpair(a, b)) { spc_life = 1; spc_life_v = 0.5 * (a + b); }
+                        }
+                        else if (key == "sizeOverLifetime") {
+                            double a = 100.0, b = 100.0;
+                            if (read_fpair(a, b)) { spc_sol = 1; spc_sol0 = a; spc_sol1 = b; }
+                        }
+                        else if (key == "velocity") { if (read_vrange()) spc_vel = 1; }
+                        else if (key == "shapeRadius") { spc_rad = 1; spc_rad_v = sc.read_number(); }
+                        else if (key == "simulationSpeed") { spc_sim = 1; spc_sim_v = sc.read_number(); }
+                        else if (key == "arc") { spc_arc = 1; spc_arc_v = sc.read_number(); }
+                        else if (key == "shapeType") {
+                            if (sc.peek() == '"') { sc.read_string(val_str); spc_shape = 1; spc_shape_v = (val_str == "Rectangle") ? 1 : 0; }
+                            else sc.skip_value();
+                        }
+                        else if (key == "rotationOverTime") {
+                            double a = 0.0, b = 0.0;
+                            if (read_fpair(a, b)) { spc_rotot = 1; spc_rotot_v = 0.5 * (a + b); }
+                        }
+                        else if (key == "lockRotation") { spc_lrot = 1; spc_lrot_v = sc.read_bool() ? 1 : 0; }
+                        else if (key == "lockScale") { spc_lscale = 1; spc_lscale_v = sc.read_bool() ? 1 : 0; }
                         else if (key == "visible") { d_vis = sc.read_bool() ? 1 : 0; md_mask |= (1u << 0); }
                         else if (key == "decorationImage") { sc.read_string(deco_img); if (!deco_img.empty()) md_mask |= (1u << 13); }
                         else if (key == "depth") { d_depth = static_cast<int32_t>(sc.read_int()); md_mask |= (1u << 8); }
@@ -1647,12 +1896,22 @@ std::vector<HoldEv> holds;
                         else if (key == "trackStyle") { sc.read_string(val_str); c_style = parse_track_style(val_str); c_has_style = 1; }
                         else if (key == "hideTileIcon") { h_icon = sc.read_bool() ? 1 : 0; h_has_icon = 1; }
                         else if (key == "hideJudgment") { h_judge = sc.read_bool() ? 1 : 0; }
-                        else if (key == "relativeToPrev") { pr_rel = sc.read_bool() ? 1 : 0; }
+                        else if (key == "relativeToPrev") { /* HORB0077：SetPlanetRotation 无此字段，保留吞值为兼容旧谱 */ (void)sc.read_bool(); }
+                        else if (key == "easeParts") pr_parts = static_cast<int32_t>(std::llround(sc.read_number()));
+                        else if (key == "easePartBehavior") { sc.read_string(val_str); pr_behavior = (val_str == "Repeat") ? 1 : 0; }
                         else if (key == "startTile") sc.read_tile_ref(st_off, st_rel);
                         else if (key == "endTile") sc.read_tile_ref(en_off, en_rel);
                         else if (key == "startColor") { sc.read_string(val_str); fl_scol = parse_hex_color(val_str.data(), val_str.size(), fl_scol); }
                         else if (key == "endColor") { sc.read_string(val_str); fl_ecol = parse_hex_color(val_str.data(), val_str.size(), fl_ecol); }
-                        else if (key == "color") { sc.read_string(val_str); ev_col = parse_hex_color(val_str.data(), val_str.size(), ev_col); md_mask |= (1u << 6); }
+                        else if (key == "color") {
+                            if (sc.peek() == '{') {
+                                // SetParticle 的 color 是 Unity MinMaxGradient 对象（不是字符串）
+                                uint32_t gc = ev_col;
+                                if (read_gradient(gc, spc_alpha)) { ev_col = gc; spc_col = 1; }
+                            } else {
+                                sc.read_string(val_str); ev_col = parse_hex_color(val_str.data(), val_str.size(), ev_col); md_mask |= (1u << 6);
+                            }
+                        }
                         else if (key == "bgImage") {
                             sc.read_string(val_str); bg_has_img = val_str.empty() ? 0 : 1;
                             bg_img_name = val_str;
@@ -2311,15 +2570,40 @@ std::vector<HoldEv> holds;
                     } else if (et == "ScaleRadius") {
                         raw_scale_radii.push_back({floor, pscale});
                     } else if (et == "SetParticle") {
-                        // 原版 AddParticle 的 autoPlay 默认 false：只有被 SetParticle（targetMode=Start）点名的发射器才开火
-                        // 2026-12-10 修正：targetMode 的取值是 Start / Stop / Clear，原实现只排除了 "Stop"，
-                        // 于是谱面大量 `Clear`（清除并停发）被误判成"开火"，发射器只增不减，
-                        // 258 s 累积到 1072 个 24 格粒子把整屏刷白（见台账 6.37）。改成白名单：只有 Start 才开。
-                        // 6.416：SetParticle 没带 emissionRate/maxParticles/particleSize ⇒ 原版把这几个值写成 0，
-                        //   发射率因此为 0（等于静默）。这种 Start 按 Stop 落库，避免凭空点出一整屏雾。
-                        uint8_t sp_mode = static_cast<uint8_t>((ev_target_mode.empty() || ev_target_mode == "Start") ? 0 : 1);
-                        if (sp_mode == 0 && !sp_has_params) sp_mode = 1;
-                        raw_setparticles.push_back({floor, deco_tag, sp_mode});
+                        // SRC: ffxSetParticlePlus.cs:113-241
+                        //   · targetMode 三态：Start 播放 / Stop 停发 / Clear 停发并清屏（:115-127）
+                        //   · 其余参数各自一条 DOTween，**只有谱面里出现过的键**才补间
+                        //     （LevelEvent.cs:315 键缺失 ⇒ disabled ⇒ useXxx=false ⇒ 参数不动）
+                        // 6.478 修正：旧的「没带参数就按 Stop 落库」（6.416）是误读 —— 键缺失不是「写成 0」，
+                        //   而是「完全不动」。SUPERMIX 的 32 条 SetParticle 全是纯开关，按源码必须真的开火。
+                        RawSetParticleEv sp{};
+                        sp.floor = floor;
+                        sp.tag = deco_tag;
+                        sp.mode = static_cast<uint8_t>(ev_target_mode == "Stop" ? 1 : ev_target_mode == "Clear" ? 2 : 0);
+                        sp.duration_beats = dur_val;
+                        sp.angle_offset = ao_val;
+                        sp.ease = (cam_ease == EaseType::Unset) ? EaseType::Linear : cam_ease;
+                        sp.has_color = spc_col; sp.color = (ev_col & 0x00FFFFFFu) | (static_cast<uint32_t>(std::lround(std::clamp(spc_alpha, 0.0f, 1.0f) * 255.0f)) << 24);
+                        sp.has_life = spc_life; sp.life = spc_life_v;
+                        sp.has_size = spc_size; sp.size = spc_size_v;
+                        sp.size_lo = spc_size_lo; sp.size_hi = spc_size_hi;
+                        sp.has_sol = spc_sol; sp.sol0 = spc_sol0; sp.sol1 = spc_sol1;
+                        sp.has_vel = spc_vel;
+                        sp.vx0 = spc_vx0; sp.vx1 = spc_vx1; sp.vy0 = spc_vy0; sp.vy1 = spc_vy1;
+                        sp.has_radius = spc_rad; sp.radius = spc_rad_v;
+                        sp.has_rate = spc_rate; sp.rate = spc_rate_v;
+                        sp.has_max = spc_max; sp.maxp = spc_max_v;
+                        sp.has_sim = spc_sim; sp.sim = spc_sim_v;
+                        sp.has_arc = spc_arc; sp.arc = spc_arc_v;
+                        sp.has_shape = spc_shape; sp.shape = static_cast<uint8_t>(spc_shape_v);
+                        sp.has_lockrot = spc_lrot; sp.lock_rot = static_cast<uint8_t>(spc_lrot_v);
+                        sp.has_lockscale = spc_lscale; sp.lock_scale = static_cast<uint8_t>(spc_lscale_v);
+                        sp.has_rotot = spc_rotot; sp.rot_over_time = spc_rotot_v;
+                        sp.active = ev_active;   // scnGame.cs:1015
+                        raw_setparticles.push_back(std::move(sp));
+                    } else if (et == "EmitParticle") {
+                        // SRC: ffxEmitParticlePlus.cs:15-21+26 —— 立刻对命中 tag 的发射器 Emit(count)
+                        if (ev_active) raw_emitparticles.push_back({floor, deco_tag, emit_count_v, ao_val});
                     } else if (et == "MoveTrack") {
                         raw_moves.push_back({floor, dur_val, ao_val, st_off, en_off, st_rel, en_rel, px, py, prot, pscale, popac, phas_x, phas_y, phas_rot, phas_scale, phas_opac, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
                     } else if (et == "RecolorTrack") {
@@ -2499,7 +2783,14 @@ std::vector<HoldEv> holds;
                     } else if (et == "ScreenScroll") {
                         raw_scrolls.push_back({floor, ao_val, sc_has_x ? sc_x : 0.0, sc_has_y ? sc_y : 0.0, ev_tag});
                     } else if (et == "SetPlanetRotation") {
-                        raw_planrots.push_back({floor, ao_val, prot, pr_rel, ev_tag});
+                        // HORB0077：ease / easeParts / easePartBehavior 三元组，逐砖状态（原版 scnGame.cs:385-387）
+                        raw_planet_eases.push_back({floor,
+                                                    cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease,
+                                                    std::clamp(static_cast<int32_t>(std::llround(pr_parts)), 1, 128),
+                                                    pr_behavior});
+                    } else if (et == "ScaleMargin") {
+                        // HORB0077：原版 scnGame.cs:595 `num8 = scale/100f`（默认 100%）
+                        raw_scale_margins.push_back({floor, static_cast<float>(pscale)});
                     } else if (et == "SetConditionalEvents") {
                         raw_conds.push_back({floor, ao_val, cond_p, cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl, cond_miss, cond_loss, cond_oncp});
                     } else if (et == "SetInputEvent") {
@@ -2603,6 +2894,97 @@ std::vector<HoldEv> holds;
                         }
                         return sc.read_number();
                     };
+                    // 同 scalar_avg，但同时把两端点交出来（Unity 的 MinMaxCurve 随机区间）
+                    auto scalar_pair = [&](double& lo, double& hi) {
+                        lo = 0.0; hi = 0.0;
+                        if (sc.peek() == '[') {
+                            sc.next();
+                            sc.skip_ws();
+                            if (sc.peek() == '[') {
+                                sc.next(); sc.skip_ws(); lo = sc.read_number(); sc.skip_ws();
+                                while (sc.peek() >= 0 && sc.peek() != ']' && sc.peek() != ',') sc.next();
+                                if (sc.peek() == ',') { sc.next(); sc.skip_ws(); hi = sc.read_number(); }
+                            } else if (sc.peek() >= 0 && sc.peek() != ']') {
+                                lo = sc.read_number(); hi = lo;
+                            }
+                            int g = 0;
+                            while (sc.peek() >= 0 && g < 4096) { if (sc.next() == ']') break; ++g; }
+                            return;
+                        }
+                        lo = hi = sc.read_number();
+                    };
+                    // [[x0,y0],[x1,y1]] → x0,y0,x1,y1（SRC: scrParticleDecoration.cs:176-178 的 Vector2Range）
+                    auto dec_read_vrange = [&](double& ax, double& ay, double& bx, double& by) -> bool {
+                        sc.skip_ws_only();
+                        if (sc.peek() != '[') { sc.skip_value(); return false; }
+                        sc.next(); sc.skip_ws();
+                        auto pair = [&](double& a, double& b) -> bool {
+                            if (sc.peek() != '[') return false;
+                            sc.next(); sc.skip_ws();
+                            bool got = false;
+                            if (sc.peek() >= 0 && sc.peek() != ']') { a = sc.read_number(); got = true; }
+                            sc.skip_ws();
+                            while (sc.peek() >= 0 && sc.peek() != ']' && sc.peek() != ',') sc.next();
+                            if (sc.peek() == ',') { sc.next(); sc.skip_ws(); if (sc.peek() >= 0 && sc.peek() != ']') { b = sc.read_number(); got = true; } }
+                            int g = 0;
+                            while (sc.peek() >= 0 && g < 4096) { if (sc.next() == ']') break; ++g; }
+                            return got;
+                        };
+                        bool g1 = pair(ax, ay);
+                        sc.skip_ws();
+                        while (sc.peek() >= 0 && sc.peek() != '[' && sc.peek() != ']') sc.next();
+                        bool g2 = (sc.peek() == '[') ? pair(bx, by) : false;
+                        int g = 0;
+                        while (sc.peek() >= 0 && g < 4096) { if (sc.next() == ']') break; ++g; }
+                        return g1 && g2;
+                    };
+                    // colorOverLifetime 的 alphaKeys（SRC: scrParticleDecoration.cs:187-189）：存前 4 个停靠点
+                    auto dec_read_alpha_keys = [&](std::vector<ParticleAlphaKey>& dst) {
+                        sc.skip_ws_only();
+                        if (sc.peek() != '{') { sc.skip_value(); return; }
+                        sc.next();
+                        while (true) {
+                            sc.skip_ws();
+                            int c = sc.peek();
+                            if (c < 0) break;
+                            if (c == '}') { sc.next(); break; }
+                            if (c == ',') { sc.next(); continue; }
+                            std::string k2;
+                            if (!sc.read_string(k2)) break;
+                            sc.skip_ws();
+                            if (sc.peek() == ':') sc.next();
+                            sc.skip_ws();
+                            if (k2 == "alphaKeys" && sc.peek() == '[') {
+                                sc.next();
+                                while (true) {
+                                    sc.skip_ws();
+                                    int c2 = sc.peek();
+                                    if (c2 < 0) break;
+                                    if (c2 == ']') { sc.next(); break; }
+                                    if (c2 == ',') { sc.next(); continue; }
+                                    if (c2 != '{') { sc.skip_value(); continue; }
+                                    sc.next();
+                                    double kt = 0.0, ka = 1.0;
+                                    while (true) {
+                                        sc.skip_ws();
+                                        int c3 = sc.peek();
+                                        if (c3 < 0) break;
+                                        if (c3 == '}') { sc.next(); break; }
+                                        if (c3 == ',') { sc.next(); continue; }
+                                        std::string k3;
+                                        if (!sc.read_string(k3)) break;
+                                        sc.skip_ws();
+                                        if (sc.peek() == ':') sc.next();
+                                        sc.skip_ws();
+                                        if (k3 == "time") kt = sc.read_number();
+                                        else if (k3 == "alpha") ka = sc.read_number();
+                                        else sc.skip_value();
+                                    }
+                                    if (dst.size() < 4) dst.push_back({static_cast<float>(kt), static_cast<float>(ka)});
+                                }
+                            } else sc.skip_value();
+                        }
+                    };
                     while (true) {
                         sc.skip_ws();
                         int kch = sc.peek();
@@ -2672,11 +3054,41 @@ std::vector<HoldEv> holds;
                         }
                         else if (key == "objectType") sc.read_string(val_str);
                         else if (key == "emissionRate") d.p_rate = static_cast<float>(scalar_avg());
-                        else if (key == "particleLifetime") d.p_life = static_cast<float>(scalar_avg());
-                        else if (key == "particleSize") d.p_size = static_cast<float>(scalar_avg());
-                        else if (key == "velocity") { d.p_vx = static_cast<float>(scalar_or_first()); d.p_vy = 0.0f; }
+                        else if (key == "particleLifetime") {
+                            double lo = 1.0, hi = 1.0;
+                            scalar_pair(lo, hi);
+                            d.p_life_lo = static_cast<float>(lo); d.p_life_hi = static_cast<float>(hi);
+                            d.p_life = static_cast<float>(0.5 * (lo + hi));
+                        }
+                        else if (key == "particleSize") {
+                            double lo = 10.0, hi = 10.0;
+                            scalar_pair(lo, hi);
+                            d.p_size_lo = static_cast<float>(lo); d.p_size_hi = static_cast<float>(hi);
+                            d.p_size = static_cast<float>(0.5 * (lo + hi));
+                        }
+                        // SRC: scrParticleDecoration.cs:176-178 —— velocity 是 Vector2Range：
+                        //   [[x0,y0],[x1,y1]] ⇒ x∈[x0,x1]、y∈[y0,y1]，单位 tileSize。
+                        else if (key == "velocity") {
+                            double ax = 0.0, ay = 0.0, bx = 0.0, by = 0.0;
+                            if (dec_read_vrange(ax, ay, bx, by)) {
+                                d.p_vx = static_cast<float>(0.5 * (ax + bx));
+                                d.p_vx2 = static_cast<float>(0.5 * std::fabs(bx - ax));
+                                d.p_vy = static_cast<float>(0.5 * (ay + by));
+                                d.p_vy2 = static_cast<float>(0.5 * std::fabs(by - ay));
+                            }
+                        }
                         else if (key == "shapeRadius") d.p_spread = static_cast<float>(scalar_or_first());
                         else if (key == "gravity") d.p_gravity = static_cast<float>(scalar_or_first());
+                        // ---- HORB0078：粒子系统的其余参数（SRC: scrParticleDecoration.cs:141-211）----
+                        else if (key == "maxParticles") d.p_max = static_cast<float>(sc.read_int());
+                        else if (key == "simulationSpeed") d.p_sim = static_cast<float>(sc.read_number() / 100.0);
+                        else if (key == "arc") d.p_arc = static_cast<float>(sc.read_number());
+                        else if (key == "playDuration") d.p_play_dur = static_cast<float>(sc.read_number());
+                        else if (key == "loop") d.p_loop = sc.read_bool() ? 1 : 0;
+                        else if (key == "shapeType") {
+                            if (sc.peek() == '"') { sc.read_string(val_str); d.p_shape = (val_str == "Rectangle") ? 1 : 0; }
+                            else sc.skip_value();
+                        }
                         else if (key == "sizeOverLifetime") {
                             double a = 100.0, b = 100.0;
                             if (sc.peek() == '[') {
@@ -2690,6 +3102,7 @@ std::vector<HoldEv> holds;
                             } else sc.skip_value();
                             sol0 = a; sol1 = b;
                         }
+                        else if (key == "colorOverLifetime") dec_read_alpha_keys(d.p_alpha);
                         else if (key == "depth") d.depth = static_cast<int32_t>(sc.read_int());
                         else if (key == "color") {
                             if (sc.peek() == '"') {
@@ -2801,10 +3214,18 @@ std::vector<HoldEv> holds;
                         d.image_id = intern_image(out.image_names, img_map, img_fn);
                         if (d.p_life <= 0.0f) d.p_life = 1.0f;
                         if (d.p_rate <= 0.0f) d.p_rate = 10.0f;
-                        // sizeOverLifetime 是百分比曲线：起始尺寸乘 sol0，结束尺寸乘 sol1
-                        d.p_size = d.p_size * static_cast<float>(sol0 / 100.0);
-                        d.p_size_end = d.p_size * static_cast<float>(sol1 / 100.0);
+                        // sizeOverLifetime 是百分比曲线（ToLinearCurve(0.01f)）：直接乘 startSize
+                        d.p_sol0 = static_cast<float>(sol0 / 100.0);
+                        d.p_sol1 = static_cast<float>(sol1 / 100.0);
+                        if (d.p_sol0 < 0.0f) d.p_sol0 = 0.0f;
+                        if (d.p_sol1 < 0.0f) d.p_sol1 = 0.0f;
+                        d.p_size = d.p_size * 0.01f * d.p_sol0;                // 世界单位直径（均值）
+                        d.p_size_lo = d.p_size_lo * 0.01f * d.p_sol0;
+                        d.p_size_hi = d.p_size_hi * 0.01f * d.p_sol0;
+                        d.p_size_end = d.p_size * ((d.p_sol0 > 1e-6f) ? (d.p_sol1 / d.p_sol0) : 1.0f);
                         if (d.p_size_end < 0.001f) d.p_size_end = 0.001f;
+                        if (d.p_play_dur <= 0.0f) d.p_play_dur = 5.0f;
+                        if (d.p_max <= 0.0f) d.p_max = 1000.0f;
                         // color 渐变里的平均 alpha 写进颜色 A 通道（原来默认 255 会让粒子整块纯白）
                         if (par_alpha >= 0.0f) {
                             uint32_t aa = static_cast<uint32_t>(std::min(255.0f, std::max(0.0f, par_alpha * 255.0f)) + 0.5f);
@@ -2898,6 +3319,16 @@ std::vector<HoldEv> holds;
     };
 
     std::stable_sort(holds.begin(), holds.end(), [](const HoldEv& a, const HoldEv& b) { return a.floor < b.floor; });
+    // HORB0077：SetPlanetRotation / ScaleMargin 逐砖状态（初值取 MiscSettings，原版 scnGame.cs:304-306）
+    std::stable_sort(raw_planet_eases.begin(), raw_planet_eases.end(),
+                     [](const RawPlanetEaseEv& a, const RawPlanetEaseEv& b) { return a.floor < b.floor; });
+    std::stable_sort(raw_scale_margins.begin(), raw_scale_margins.end(),
+                     [](const RawScaleMarginEv& a, const RawScaleMarginEv& b) { return a.floor < b.floor; });
+    size_t pe_i = 0, sm_i = 0;
+    EaseType cur_planet_ease = out.settings.planet_ease;
+    int32_t cur_planet_ease_parts = std::max(1, out.settings.planet_ease_parts);
+    uint8_t cur_planet_ease_behavior = out.settings.planet_ease_behavior;
+    double cur_margin_scale = 1.0;
     size_t sp_i = 0, mp_i = 0, pa_i = 0, pt_i = 0, ct_i = 0, hd_i = 0, rc_i = 0, hl_i = 0;
     for (size_t i = 0; i <= N; ++i) {
         int32_t fl = static_cast<int32_t>(i);
@@ -2961,6 +3392,17 @@ std::vector<HoldEv> holds;
             if (d > 0.0) pause_beats += d;
             icons |= ICON_PAUSE;
             pa_i++;
+        }
+        // HORB0077：SetPlanetRotation（状态延续）与 ScaleMargin（原版 scnGame.cs:632/635-637）
+        while (pe_i < raw_planet_eases.size() && raw_planet_eases[pe_i].floor == fl) {
+            cur_planet_ease = raw_planet_eases[pe_i].ease;
+            cur_planet_ease_parts = std::max(1, raw_planet_eases[pe_i].parts);
+            cur_planet_ease_behavior = raw_planet_eases[pe_i].behavior;
+            pe_i++;
+        }
+        while (sm_i < raw_scale_margins.size() && raw_scale_margins[sm_i].floor == fl) {
+            cur_margin_scale = static_cast<double>(raw_scale_margins[sm_i].scale_pct) / 100.0;
+            sm_i++;
         }
 
         double just_dx = 0.0, just_dy = 0.0;
@@ -3087,6 +3529,11 @@ std::vector<HoldEv> holds;
         t.hide_icon = cur_hide_icon;
         t.color_seg = cur_seg;
         t.chir = static_cast<int8_t>(sign);
+        t.planet_ease = static_cast<uint8_t>(cur_planet_ease);
+        t.planet_ease_parts = static_cast<uint8_t>(std::clamp(cur_planet_ease_parts, 1, 128));
+        t.planet_ease_behavior = cur_planet_ease_behavior;
+        t.pad_pr = 0;
+        t.margin_scale = static_cast<float>(cur_margin_scale);
 
         prev_exit_deg = exit_deg;
         prev_start_deg = cur_start_deg;
@@ -3103,8 +3550,12 @@ std::vector<HoldEv> holds;
 
     if (EngineConfig::get().tdbg) {
         for (size_t i = 0; i < out.tiles.size(); ++i)
-            std::fprintf(stderr, "[Tdbg] %zu t=%.3f dt=%.3f x=%.3f\n", i,
-                         out.tiles[i].t_ns / 1e9, out.tiles[i].dt_ns / 1e9, out.tiles[i].x);
+            std::fprintf(stderr, "[Tdbg] %zu t=%.3f dt=%.3f x=%.3f pe=%u pparts=%u pbeh=%u ms=%.3f\n", i,
+                         out.tiles[i].t_ns / 1e9, out.tiles[i].dt_ns / 1e9, out.tiles[i].x,
+                         static_cast<unsigned>(out.tiles[i].planet_ease),
+                         static_cast<unsigned>(out.tiles[i].planet_ease_parts),
+                         static_cast<unsigned>(out.tiles[i].planet_ease_behavior),
+                         static_cast<double>(out.tiles[i].margin_scale));
         std::fprintf(stderr, "[Tdbg] countdown=%.3f total=%.3f n=%zu\n",
                      out.countdown_ns / 1e9, out.total_duration_ns / 1e9, out.tiles.size());
     }
@@ -3449,21 +3900,93 @@ std::vector<HoldEv> holds;
         };
         for (auto& d : out.decorations) {
             if (d.kind != 2) continue;
+            // ---- 单位换算（只在接线块做一次；此处设置一定已解析完）----
+            // SRC: scrParticleDecoration.cs:168,177-178 —— shape.radius 与 velocity 在 ResetParticle 里
+            //   乘 tileSize；而 ffxSetParticlePlus.cs:208,178 的补间目标**不乘** tileSize（原版自身不一致）。
+            //   这里 base 乘 tileSize、补间目标保持原值，如实复刻这个差异。
+            const float tsz = out.settings.tile_size;
+            d.p_spread *= tsz;
+            d.p_vx *= tsz; d.p_vx2 *= tsz; d.p_vy *= tsz; d.p_vy2 *= tsz;
             // 谱面里 62 个 AddParticle 全部是 autoPlay:false（实测），原版默认也是 false。
             // 无论 autoPlay 与否，Stop/Clear 都必须生效（之前 autoPlay 分支直接 continue，导致 p_stop 永远无效）。
             float first_start = -1.0f, stop = 1.0e9f;
+            d.p_modes.clear();
+            d.p_twens.clear();
+            d.p_bursts.clear();
             for (const auto& sp : raw_setparticles) {
+                if (!sp.active) continue;   // scnGame.cs:1015 active:false 的事件原版不执行
                 if (sp.tag.empty()) continue;
                 if (!tag_hit(d.tag, sp.tag)) continue;
                 int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
-                floor_time_info(sp.floor, 0.0, 0.0, t_ns, dur_ns, fl);
-                float sec = static_cast<float>(static_cast<double>(t_ns) / 1e9);
+                floor_time_info(sp.floor, sp.angle_offset, sp.duration_beats, t_ns, dur_ns, fl);
+                const double t0 = static_cast<double>(t_ns) / 1e9;
+                const double sec = static_cast<double>(t_ns) / 1e9;
                 if (sp.mode == 0) {
-                    if (first_start < 0.0f || sec < first_start) first_start = sec;
+                    if (first_start < 0.0f || sec < first_start) first_start = static_cast<float>(sec);
                 } else if (sec < stop) {
-                    stop = sec;
+                    stop = static_cast<float>(sec);
+                }
+                // SRC: ffxSetParticlePlus.cs:113-127 —— 三态时间线（同一 tag 可以反复 Start/Stop）
+                d.p_modes.push_back({t0, sp.mode});
+                // SRC: :128-241 —— 每个出现过的参数各自一条 DOTween（起点=事件时刻当前值，终点=to）
+                const double dur = static_cast<double>(dur_ns) / 1e9;
+                auto push = [&](uint8_t f, float to) { d.p_twens.push_back({t0, dur, f, sp.ease, to}); };
+                // SRC: ffxSetParticlePlus.cs:286 `evnt.GetInt("emissionRate")` —— 原版取整
+                if (sp.has_rate) push(PF_RATE, static_cast<float>(std::llround(sp.rate)));
+                if (sp.has_life) push(PF_LIFE, static_cast<float>(sp.life));
+                // SRC: ffxSetParticlePlus.cs:281 `ToRandomCurve(0.01f)` —— 补间目标是世界单位直径
+                if (sp.has_size) {
+                    push(PF_SIZE_LO, static_cast<float>(sp.size_lo * 0.01));
+                    push(PF_SIZE_HI, static_cast<float>(sp.size_hi * 0.01));
+                }
+                if (sp.has_sol) {
+                    // SRC: :160-165 sizeOverLifetime 是**非补间**直接赋值（size = curve），
+                    //   所以按 dur=0 的瞬时切换处理，两条曲线端点各自一条。
+                    d.p_twens.push_back({t0, 0.0, PF_SOL0, sp.ease, static_cast<float>(sp.sol0 / 100.0)});
+                    d.p_twens.push_back({t0, 0.0, PF_SOL1, sp.ease, static_cast<float>(sp.sol1 / 100.0)});
+                }
+                if (sp.has_vel) {
+                    push(PF_VX_MEAN, static_cast<float>(0.5 * (sp.vx0 + sp.vx1)));
+                    push(PF_VX_HALF, static_cast<float>(0.5 * std::fabs(sp.vx1 - sp.vx0)));
+                    push(PF_VY_MEAN, static_cast<float>(0.5 * (sp.vy0 + sp.vy1)));
+                    push(PF_VY_HALF, static_cast<float>(0.5 * std::fabs(sp.vy1 - sp.vy0)));
+                }
+                if (sp.has_radius) push(PF_SPREAD, static_cast<float>(sp.radius));
+                if (sp.has_max) push(PF_MAX, static_cast<float>(sp.maxp));
+                // SRC: ffxSetParticlePlus.cs:287+224-227 —— 补间目标直接写 dec.simulationSpeed（**不除 100**），
+                //   而 ResetParticle(:157) 建的是 发/100。原版这里就是不一致的，如实复刻。
+                if (sp.has_sim) push(PF_SIM, static_cast<float>(sp.sim));
+                if (sp.has_arc) push(PF_ARC, static_cast<float>(sp.arc));
+                if (sp.has_color) {
+                    auto ub = [](uint32_t c) { return static_cast<float>((c >> 16) & 0xFF); };
+                    auto ug = [](uint32_t c) { return static_cast<float>((c >> 8) & 0xFF); };
+                    auto ur = [](uint32_t c) { return static_cast<float>(c & 0xFF); };
+                    auto ua = [](uint32_t c) { return static_cast<float>((c >> 24) & 0xFF); };
+                    push(PF_C_R, ur(sp.color) / 255.0f);
+                    push(PF_C_G, ug(sp.color) / 255.0f);
+                    push(PF_C_B, ub(sp.color) / 255.0f);
+                    push(PF_C_A, ua(sp.color) / 255.0f);
+                }
+                if (sp.has_shape) d.p_shape = sp.shape;
+                if (sp.has_lockrot) d.lock_rot = sp.lock_rot;
+                if (sp.has_lockscale) d.lock_scale = sp.lock_scale;
+                (void)sp.has_rotot;
+            }
+            // SRC: ffxEmitParticlePlus.cs:19 —— 到点就喷 count 颗
+            for (const auto& ep : raw_emitparticles) {
+                if (ep.tag.empty() || ep.count <= 0) continue;
+                if (!tag_hit(d.tag, ep.tag)) continue;
+                int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+                floor_time_info(ep.floor, ep.angle_offset, 0.0, t_ns, dur_ns, fl);
+                d.p_bursts.push_back({static_cast<double>(t_ns) / 1e9, ep.count});
+                if (EngineConfig::get().raw("HYPERORBIT_PARTDBG")) {
+                    std::fprintf(stderr, "[Burst] tag='%.*s' t=%.3f count=%d\n", static_cast<int>(d.tag.size()), d.tag.data(),
+                                 static_cast<double>(t_ns) / 1e9, static_cast<int>(ep.count));
                 }
             }
+            std::stable_sort(d.p_modes.begin(), d.p_modes.end(), [](const ParticleMode& a, const ParticleMode& b) { return a.t < b.t; });
+            std::stable_sort(d.p_twens.begin(), d.p_twens.end(), [](const ParticleTween& a, const ParticleTween& b) { return a.t0 < b.t0; });
+            std::stable_sort(d.p_bursts.begin(), d.p_bursts.end(), [](const ParticleBurst& a, const ParticleBurst& b) { return a.t < b.t; });
             if (d.p_auto) {
                 d.p_start = 0.0f;
             } else {
@@ -3723,13 +4246,8 @@ std::vector<HoldEv> holds;
     }
     if (!std::is_sorted(out.scroll_events.begin(), out.scroll_events.end(), cmp_t)) std::stable_sort(out.scroll_events.begin(), out.scroll_events.end(), cmp_t);
 
-    out.planet_rot_events.reserve(raw_planrots.size());
-    for (const auto& rp : raw_planrots) {
-        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
-        floor_time_info(rp.floor, rp.angle_offset, 0.0, t_ns, dur_ns, fl);
-        out.planet_rot_events.push_back({t_ns, static_cast<float>(rp.rot), rp.relative, {0, 0, 0}});
-    }
-    if (!std::is_sorted(out.planet_rot_events.begin(), out.planet_rot_events.end(), cmp_t)) std::stable_sort(out.planet_rot_events.begin(), out.planet_rot_events.end(), cmp_t);
+    // HORB0077：SetPlanetRotation / ScaleMargin 不走独立事件表 —— 它们在砖循环里已落成
+    // Tile::planet_ease / Tile::margin_scale（与原版 scrFloor 字段一一对应）。
 
     out.cond_events.reserve(raw_conds.size());
     for (const auto& rc : raw_conds) {
@@ -3987,6 +4505,7 @@ std::vector<HoldEv> holds;
         load_log("砖块分块索引: %zu 块, 用时 %.0f ms", out.tile_blocks.size(),
                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_blk).count());
     }
+    load_uv2off_sidecar(adofai_path, out);   // 6.483
     dump_tile_times(out);
     return true;
 }

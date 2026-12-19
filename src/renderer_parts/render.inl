@@ -101,7 +101,8 @@ struct D3D12Renderer::FrameCtx {
     D3D12_GPU_DESCRIPTOR_HANDLE tilenone_h;   // 旧 render.inl:4268
     ID3D12DescriptorHeap* heaps[1];   // 旧 render.inl:4279
     // ---- 原 render() 内的函数级 static（每帧 clear() 一次，放进 FrameCtx 等价）----
-    std::vector<BuiltinSpriteDraw> g_lit_glow_draws;
+    // 点亮光晕（topGlow）：带所属砖下标，绘制时按 sortingOrder = 砖 + 10 插进砖流
+    std::vector<std::pair<size_t, BuiltinSpriteDraw>> g_lit_glow_draws;
     std::mutex g_lit_glow_mu;
     // ---- 被提升为 lambda 的持久状态（供各函数里复制的 set_topo/set_pso/set_root 共用）----
 };
@@ -328,6 +329,10 @@ c.rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
 c.t_c1 = prof ? prof_now_ms() : 0.0;
     world_sprites_.clear();
     icon_draws_.clear();
+    layer_sprites_.clear();
+    inst_order_.clear();
+    // 本帧砖实例流是否带 sortingOrder（顺序发射路径）。为 false 时飘层退回 world_sprites_。
+    order_stream_ok_ = false;
     overlay_sprites_.clear();
     hold_verts_.clear();
     hold_draws_.clear();
@@ -687,6 +692,10 @@ c.t_vfx = prof ? prof_now_ms() : 0.0;
     (void)need_post;
 
 c.main_rtv = need_post ? scene_rtv : rtv;
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG")) {
+        std::fprintf(stderr, "[NP] t=%.3f need_post=%d main_scene=%d\n", hud.time_sec,
+                     need_post ? 1 : 0, (c.main_rtv.ptr == scene_rtv.ptr) ? 1 : 0);
+    }
     // 6.89（实验开关）：把背景装饰拆到自己一层，scene 只留前景。
     // 目的：VideoBloom 的亮部提取只吃前景（docs\原版对齐台账.md 6.88）。
     static const bool kBgSepNoClouds = EngineConfig::get().raw("HYPERORBIT_BGSEP") != nullptr;
@@ -1632,6 +1641,19 @@ c.n_tiles = chart.tiles.size();
             }
             inst.shape_type = -static_cast<float>(style_code + (tile_has_lit ? 0 : 32));
             inst.corner_r = sc;
+            // 6.483: 逐砖 _UV2Offset（原版 scrFloor.cs:673-680 = UnityEngine.Random.value×4，每砖独立）。
+            //   有 `<chart>.uvoff`（探针 uvoffdump 产物）就按 seqID 精确复现原版相位；没有就用位置哈希，
+            //   保证相邻砖纹理/噪点相位不同（原版如此，旧实现全砖零相位 ⇒ 十块砖一个花纹）。
+            if (chart.uv2off.size() >= (idx + 1u) * 2u) {
+                inst.uo_x = chart.uv2off[idx * 2u];
+                inst.uo_y = chart.uv2off[idx * 2u + 1u];
+            } else {
+                const double bx = static_cast<double>(tx), by = static_cast<double>(ty);
+                double v1 = std::sin(bx * 12.9898 + by * 78.233) * 43758.5453;
+                double v2 = std::sin(bx * 39.3468 + by * 11.135) * 24634.6345;
+                inst.uo_x = static_cast<float>(v1 - std::floor(v1));
+                inst.uo_y = static_cast<float>(v2 - std::floor(v2));
+            }
             // 6.295：删掉"当前砖 ×1.25"的提亮。原版砖面颜色与 hasLit/是否当前砖无关
             //   （scrFloor.LightUp 只开 topGlow，不动 floorRenderer.color）；
             //   实测原版站着的砖面 145/122/80 反而**低于**未踩砖 156/131/86。
@@ -1707,9 +1729,10 @@ c.n_tiles = chart.tiles.size();
                                      static_cast<float>(out_deg * (PI / 180.0)),
                                      1.0f, 1.0f, 1.0f, glow_a, 0};
                 // 6.302：不在这里入队（否则发光盘排在砖体之前=被砖盖住），统一延后。
+                // 6.473：连所属砖下标一起带出去 —— 绘制时按 sortingOrder = 砖 + 10 插进砖流。
                 {
                     std::lock_guard<std::mutex> lk(g_lit_glow_mu);
-                    g_lit_glow_draws.push_back(bg);
+                    g_lit_glow_draws.emplace_back(idx, bg);
                 }
             }
 
@@ -1952,10 +1975,18 @@ c.aspect = (gt.orig_h > 0) ? (static_cast<float>(gt.orig_w) / static_cast<float>
             }
         };
         // 单线程路径：直接写进主实例数组
+        //   顺手按 draw_order.h 记下每条实例的原版 sortingOrder（与 instances_ 下标对齐，
+        //   前缀实例用"比谁都小"的占位），供绘制时把飘层 sprite 按 order 插进砖流。
         auto emit_tile = [&](size_t idx) {
             OutBuf ob;
             ob.v = &instances_;
+            const size_t b0 = instances_.size();
             emit_tile_core(ob, idx);
+            const int ord = draw_order::floor_order(static_cast<int>(idx), static_cast<int>(n_tiles));
+            if (inst_order_.size() < b0) {
+                inst_order_.resize(b0, draw_order::prefix_order());
+            }
+            inst_order_.insert(inst_order_.end(), instances_.size() - b0, ord);
         };
 
         // 常驻缓存路径的发射：实例数据早在显存里了，这里只决定"哪些砖、按什么顺序画"，
@@ -2860,20 +2891,43 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
         //   177×176，若按 0.29427 铺 quad 会把画面撑大 256/176.85 = 1.45 倍，白盘
         //   盖满紫环 → 所以 cap 半边长取 176.85/290/1.5/2 = 0.20327。
         //   （数值全部由 UnityPy 读 sprite 的 m_Rect / textureRect / ppu 得出，非截图试参）
-        //   绘制顺序：这里 push 进 world_sprites_，而点亮光晕是 6852 行才追加到 world_sprites_
-        //   末尾的 ⇒ 门排在光晕之前，正好对应 order 506/508 < 515。
+        //   绘制顺序（6.473 修正）：以前这里 push 进 world_sprites_，而 world_sprites_ 是
+        //   "所有砖之后"才有一次批量下发 ⇒ 终点门永远压在所有砖之上（用户："终点砖上的传送门
+        //   绘制顺序怎么在最上面了"）。原版真值是 sortingOrder：
+        //     末砖 = 5*(100 + N - (N-1)) = 505，portalGlow 506、粒子 507、cap 508（scrFloor.cs:1529-1533），
+        //     而倒数第二块砖是 510 ⇒ 门只压在自己这块砖上，**被所有更早的砖盖住**。
+        //   所以改走绘制顺序管理器（draw_order.h）：带 order 进 layer_sprites_，绘制时按
+        //   order 二分找插入点、与砖实例流交替下发。顺序发射路径才有 inst_order_；
+        //   并行/缓存路径下退回 world_sprites_（旧行为，不会更差）。
+        order_stream_ok_ = path_order_ok && !cache_used && tile_extra == 0 &&
+                           inst_order_.size() == instances_.size();
+        const bool inst_order_ok = order_stream_ok_;
+        if (EngineConfig::get().raw("HYPERORBIT_ORDERDBG")) {
+            std::fprintf(stderr,
+                         "[Order] ok=%d path=%d cache=%d extra=%zu inst=%zu ord=%zu portal=%zu layer=%zu\n",
+                         inst_order_ok ? 1 : 0, path_order_ok ? 1 : 0, cache_used ? 1 : 0,
+                         tile_extra, instances_.size(), inst_order_.size(), chart.tiles.size(),
+                         layer_sprites_.size());
+        }
+        const int portal_base_ord =
+            chart.tiles.empty() ? 0 : draw_order::floor_order(static_cast<int>(chart.tiles.size()) - 1,
+                                                              static_cast<int>(chart.tiles.size()));
         if (!EngineConfig::get().raw("HYPERORBIT_NOPORTAL") && !chart.tiles.empty() &&
             builtin_sprites_[BS_PORTAL_CAP].res) {
             const float ex = static_cast<float>(chart.tiles.back().x);
             const float ey = static_cast<float>(chart.tiles.back().y);
             if (builtin_sprites_[BS_PORTAL_GLOW].res) {
                 const GpuTexture& rg = builtin_sprites_[BS_PORTAL_GLOW];
-                world_sprites_.push_back({static_cast<int>(rg.srv_slot), ex, ey, 0.29427f, 0.29427f,
-                                          0.0f, 0.584f, 0.211f, 0.877f, 1.0f, 0});
+                const BuiltinSpriteDraw gd{static_cast<int>(rg.srv_slot), ex, ey, 0.29427f, 0.29427f,
+                                           0.0f, 0.584f, 0.211f, 0.877f, 1.0f, 0};
+                if (inst_order_ok) layer_sprites_.push_back({portal_base_ord + draw_order::kPortalGlow, gd});
+                else world_sprites_.push_back(gd);
             }
             const GpuTexture& cg = builtin_sprites_[BS_PORTAL_CAP];
-            world_sprites_.push_back({static_cast<int>(cg.srv_slot), ex, ey, 0.20327f, 0.20327f,
-                                      0.0f, 0.960f, 0.960f, 0.960f, 1.0f, 0});
+            const BuiltinSpriteDraw cd{static_cast<int>(cg.srv_slot), ex, ey, 0.20327f, 0.20327f,
+                                       0.0f, 0.960f, 0.960f, 0.960f, 1.0f, 0};
+            if (inst_order_ok) layer_sprites_.push_back({portal_base_ord + draw_order::kPortalCap, cd});
+            else world_sprites_.push_back(cd);
         }
         // 单线程原地发射（tile_extra == 0）时砖块实例就躺在 instances_ 里，
         // 槽位映射必须是恒等（tile_phys_end == tile_base）。以前这里没归位，
@@ -3060,7 +3114,8 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                 }
             }
         }
-        const double orbit_deg_draw = ap.orbit_deg + static_cast<double>(vfx_.planet_rot_deg);
+        // HORB0077：行星角（含 SetPlanetRotation 的位移缓动）全在 eval_autoplay 里算完，这里不再叠加偏置。
+        const double orbit_deg_draw = ap.orbit_deg;
         double rad = orbit_deg_draw * (PI / 180.0);
         double ox_orb = ap.orbit_cx + std::cos(rad) * vfx_.orbit_radius;
         double oy_orb = ap.orbit_cy + std::sin(rad) * vfx_.orbit_radius;
@@ -3084,10 +3139,14 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             last_trail_tile_ = ap.cur_tile;
             feedback_valid_ = false;
         }
+        if (no_planet) {
+            // NOPLANET 时连拖尾一起清掉：否则本体虽隐藏，1 s 生命期的拖尾残影还在场
+            for (int p = 0; p < 3; ++p) trails_[p].clear();
+        }
         last_trail_time_ = hud.time_sec;
 
         constexpr double trail_life = 1.0;
-        if (!hud.paused) {
+        if (!hud.paused && !no_planet) {
             auto push_trail = [&](int p, double px, double py, double t_sec) {
                 auto& tr = trails_[p];
                 if (!tr.empty()) {
@@ -3163,10 +3222,18 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
         //   砖缓存路径（远景砖海）下砖是 draw_cached_tiles 现画的，改走 world_sprites_
         //   （它在砖块那一段之后、拖尾之前批量下发），顺序同样是"砖 → 发光 → 拖尾/行星"。
         if (!g_lit_glow_draws.empty()) {
-            if (path_order_ok && !cache_used) {
-                for (const auto& g : g_lit_glow_draws) icon_draws_.emplace_back(instances_.size(), g);
+            if (order_stream_ok_) {
+                // 6.473：按原版 sortingOrder = 所属砖 + 10 入飘层（scrFloor.cs:1775）。
+                //   以前一律钉在 instances_.size()（= 所有砖之上），在砖序里其实是"最前那块砖
+                //   的 +10"，会给谱头的发光盘压住更早的砖；现在按真值插。
+                for (const auto& g : g_lit_glow_draws) {
+                    layer_sprites_.push_back(
+                        {draw_order::floor_order(static_cast<int>(g.first), static_cast<int>(n_tiles)) +
+                             draw_order::kTopGlow,
+                         g.second});
+                }
             } else {
-                world_sprites_.insert(world_sprites_.end(), g_lit_glow_draws.begin(), g_lit_glow_draws.end());
+                for (const auto& g : g_lit_glow_draws) world_sprites_.push_back(g.second);
             }
             g_lit_glow_draws.clear();
         }
@@ -3266,7 +3333,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                         judge_count_[gr]++;
                         // 顶部 Timing Scale 那 9 个计数（TooEarly…Perfect…TooLate）跟判定同源
                         // 原版这里就是 9 个 margin 的直方图；我们之前两边写死 "0"，所以永远"周围 0 计数"。
-                        margin_count_[margin_index(dt_ms)]++;
+                        margin_count_[margin_index(dt_ms, jt)]++;
                     }
                     if (pgdbg) gh[gr]++;
                     if (popup_old) {   // 只为 A/B 参照维护一份 deque，默认不开
@@ -3771,6 +3838,34 @@ c.t_hE = prof ? prof_now_ms() : 0.0;
             pi.corner_r = p.size;
             pi.r = p.r; pi.g = p.g; pi.b = p.b; pi.a = p.a;
             instances_.push_back(pi);
+        }
+    }
+    if (EngineConfig::get().raw("HYPERORBIT_DISCDBG")) {
+        int n = 0;
+        for (const auto& q : instances_) {
+            if (q.shape_type >= 0.5f && q.shape_type < 1.5f) {
+                std::fprintf(stderr, "[Disc] #%d pos=(%.3f,%.3f) hw=%.3f a=%.2f col=(%.2f,%.2f,%.2f)\n",
+                             n++, q.x, q.y, q.half_w, q.a, q.r, q.g, q.b);
+                if (n >= 8) break;
+            }
+        }
+        std::fprintf(stderr, "[Disc] total=%d inst=%zu spr=%zu\n", n, instances_.size(), overlay_sprites_.size());
+        for (const auto& q : instances_) {
+            if (q.shape_type >= 0.0f) continue;                 // 只看砖（负 shape）
+            double dd = static_cast<double>(q.in_rot_rad) - static_cast<double>(q.rot_rad);
+            while (dd < 0.0) dd += 6.283185307179586;
+            double ang = (dd > 3.141592653589793) ? (6.283185307179586 - dd) : dd;
+            std::fprintf(stderr, "[Tile] pos=(%.3f,%.3f) code=%.0f cr=%.3f hw=%.3f hh=%.3f a0=%.1f a1=%.1f ang=%.1f\n",
+                         q.x, q.y, -static_cast<double>(q.shape_type), q.corner_r, q.half_w, q.half_h,
+                         q.rot_rad * 57.2957795, q.in_rot_rad * 57.2957795, ang * 57.2957795);
+        }
+        int m = 0;
+        for (const auto& s : overlay_sprites_) {
+            if (s.half_w > 0.2f) {
+                std::fprintf(stderr, "[Spr] #%d slot=%d pos=(%.3f,%.3f) hw=%.3f a=%.2f bm=%d\n",
+                             m++, s.slot, s.x, s.y, s.half_w, s.a, static_cast<int>(s.blend_mode));
+                if (m >= 10) break;
+            }
         }
     }
 }
@@ -4935,7 +5030,8 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         const size_t est_sprite_insts =
             vfx_.bg_decos.size() * static_cast<size_t>(bg_iters_est) +
             vfx_.particles.size() + world_sprites_.size() +
-            overlay_sprites_.size() + vfx_.fg_decos.size() + icon_draws_.size();
+            overlay_sprites_.size() + vfx_.fg_decos.size() + icon_draws_.size() +
+            layer_sprites_.size();
         ensure_sprite_inst_capacity(est_sprite_insts);
     }
     const D3D12_GPU_DESCRIPTOR_HANDLE spr_hbase = srv_heap_->GetGPUDescriptorHandleForHeapStart();
@@ -6086,14 +6182,40 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     };
 
     const size_t trail_mid = std::min(trail_begin, world_end);
-    // 绘制顺序：砖块（事件图标按所属砖块的位置穿插进来）→ 轨道虚线 → 拖尾 → 行星本体 → 前景
-    // 这样图标会像原版一样被更靠前（更靠近当前进度）的砖块遮住
+    // 绘制顺序：砖块（事件图标 + 终点门 + 点亮光晕按 sortingOrder 穿插进来）→ 轨道虚线
+    //   → 拖尾 → 行星本体 → 前景。sprite 的先后不再由 push 顺序决定，全部由 draw_order.h
+    //   里的原版 sortingOrder 决定：图标 = 砖 + 2，终点门 = 砖 + 1/+3，点亮光晕 = 砖 + 10。
     {
-        size_t cursor = bg_flash_end;
+        struct LayerItem {
+            int order;
+            size_t pos;
+            bool by_pos;
+            const BuiltinSpriteDraw* d;
+        };
+        std::vector<LayerItem> items;
+        items.reserve(icon_draws_.size() + layer_sprites_.size());
+        const size_t io_n = std::min(inst_order_.size(), trail_mid);
         for (const auto& ic : icon_draws_) {
-            size_t pos = std::min(std::max(ic.first, cursor), trail_mid);
+            const int ord = (ic.first < io_n) ? inst_order_[ic.first] : std::numeric_limits<int>::max();
+            items.push_back({ord, ic.first, true, &ic.second});
+        }
+        for (const auto& ks : layer_sprites_) items.push_back({ks.order, 0, false, &ks.d});
+        std::stable_sort(items.begin(), items.end(),
+                         [](const LayerItem& a, const LayerItem& b) { return a.order < b.order; });
+        size_t cursor = bg_flash_end;
+        for (const auto& it : items) {
+            size_t pos;
+            if (it.by_pos) {
+                pos = std::min(std::max(it.pos, cursor), trail_mid);
+            } else if (order_stream_ok_ && cursor < io_n) {
+                // 插入点 = 第一条 order 更大的砖实例：飘层落在自己那块砖之后、下一块砖之前
+                pos = draw_order::upper_index(inst_order_, cursor, io_n, it.order);
+            } else {
+                pos = trail_mid;   // 没有 order 流（并行/缓存/饱和路径）：退化到"砖之后"
+            }
+            pos = std::min(std::max(pos, cursor), trail_mid);
             draw_inst_range(cursor, pos);
-            draw_sprite_one(ic.second);
+            draw_sprite_one(*it.d);
             cursor = pos;
         }
         if (cache_used) {
@@ -6226,6 +6348,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.tile_x = vfx_.screen_tile_x;
     pc.tile_y = vfx_.screen_tile_y;
     pc.grayscale    = vfx_.filter_val[static_cast<size_t>(FilterType::Grayscale)];
+    if (EngineConfig::get().raw("HYPERORBIT_FORCEGRAY")) pc.grayscale = 1.0f;
     pc.sepia        = vfx_.filter_val[static_cast<size_t>(FilterType::Sepia)];
     pc.invert       = vfx_.filter_val[static_cast<size_t>(FilterType::Invert)];
     pc.contrast     = vfx_.filter_val[static_cast<size_t>(FilterType::Contrast)];
@@ -6270,6 +6393,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     // 6.402：Color_Noise（单参数 _Noise，可负；组件值 = 百分比/100）
     // 6.405：TV_Artefact
     pc.tar_on    = vfx_.tar_on ? 1.0f : 0.0f;
+    if (EngineConfig::get().raw("HYPERORBIT_NOTAR")) pc.tar_on = 0.0f;   // 调试：跳过 TV_Artefact（已验证 68s 原版 en=False）
     pc.tar_fade  = vfx_.tar_fade;
     pc.tar_color = vfx_.tar_color;
     pc.tar_para  = vfx_.tar_para;
@@ -6374,6 +6498,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                      static_cast<double>(pc.cdith_level),
                      static_cast<double>(pc.cdith_lx), static_cast<double>(pc.cdith_ly));
     pc.cnoise_on  = vfx_.cnoise_on ? 1.0f : 0.0f;
+    if (EngineConfig::get().raw("HYPERORBIT_NOCNOISE")) pc.cnoise_on = 0.0f;   // 调试：跳过 Color_Noise
     pc.cnoise_val = vfx_.cnoise_val;
     if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
         std::fprintf(stderr, "[Cnoise] t=%.3f on=%.0f raw=%.1f v=%.4f\n",
@@ -6830,8 +6955,16 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     };
     uint32_t post_cb_slot = 0;
     auto bind_post_cb = [&](const PostConstants& p) {
-        if (!post_cb_upload_ || !post_cb_mapped_ || post_cb_slot >= 8) return;
+        if (!post_cb_upload_ || !post_cb_mapped_ || post_cb_slot >= 8) {
+            if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+                std::fprintf(stderr, "[CBFAIL] slot=%u up=%d map=%d cm=%.2f\n", post_cb_slot,
+                             post_cb_upload_ ? 1 : 0, post_cb_mapped_ ? 1 : 0, static_cast<double>(p.copy_mode));
+            return;
+        }
         const size_t off = (static_cast<size_t>(frame_idx) * 8u + post_cb_slot) * POST_CB_BYTES;
+        if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+            std::fprintf(stderr, "[CB] slot=%u off=%zu cm=%.2f gray=%.3f\n", post_cb_slot, off,
+                         static_cast<double>(p.copy_mode), static_cast<double>(p.grayscale));
         ++post_cb_slot;
         std::memcpy(post_cb_mapped_ + off, &p, sizeof(PostConstants));
         cmd_->SetGraphicsRootConstantBufferView(0, post_cb_upload_->GetGPUVirtualAddress() + off);
@@ -7164,6 +7297,29 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
 
     if (pn >= 4) {
     PostConstants pc = build_pc(multi_split ? 7.2f : (post_split ? 7.0f : 0.0f));
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG")) {
+#define ONLIST(X) X(chroma_on) X(tvn_on) X(bloom_on) X(glow_on) X(arcade_on) X(bh_on) X(om2_on) \
+    X(gtherma_on) X(gneon_on) X(g2_on) X(mb_on) X(sharpen_on) X(static_on) X(comp_on) X(neon_on) \
+    X(led_on) X(bliz_on) X(rain_on) X(vh_on) X(rgbc_on) X(er_on) X(diss_on) X(fc_on) X(eg_on) \
+    X(lw_on) X(funk_on) X(e80_on) X(cbright_on) X(cbleach_on) X(cnoise_on) X(cdith_on) \
+    X(bnoise_on) X(tar_on) X(ctv_on) X(tvd_on) X(gl2_on) X(dd_on) X(tvq_on) X(dd2_on) \
+    X(dfg_on) X(tvh_on) X(tvold_on) X(tvrgb_on) X(gb_on) X(toon_on) X(comics_on) X(dlines_on) \
+    X(fxgrid_on) X(fxscan_on) X(cargb_on) X(rgbmul_on) X(mirror_on) X(dc_on) X(yuv_on) \
+    X(hsv_on) X(heat_on) X(fcp_on) X(bf_on) X(lens_on) X(spot_on) X(tvflip_on) X(flush_on) \
+    X(dotc_on) X(fly_on) X(zebra_on) X(thr_on) X(np_on) X(vig_on) X(tun_on)
+        std::fprintf(stderr, "[Ons] t=%.3f", hud.time_sec);
+#define ONP(n) if (pc.n > 0.5f) std::fprintf(stderr, " %s", #n);
+        ONLIST(ONP)
+        std::fprintf(stderr, "\n");
+#undef ONP
+#undef ONLIST
+    }
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG")) {
+        std::fprintf(stderr, "[Final] t=%.3f cm=%.2f multi=%d split=%d gray=%.3f tile=%.3f,%.3f\n",
+                     hud.time_sec, static_cast<double>(pc.copy_mode), multi_split ? 1 : 0,
+                     post_split ? 1 : 0, static_cast<double>(pc.grayscale),
+                     static_cast<double>(pc.tile_x), static_cast<double>(pc.tile_y));
+    }
     pc.flash_pack = hom_flash_pack;   // 6.179：HOM 的整屏 Flash 在最终合成后叠加
     bind_post_cb(pc);
     cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
@@ -7364,12 +7520,18 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
         cmd_->DrawInstanced(4, static_cast<UINT>(popup_instances_.size()), 0, 0);
     }
 
-    if (inst_total > fg_flash_end) {
+    if (inst_total > fg_flash_end && !EngineConfig::get().raw("HYPERORBIT_NOHUDTAIL")) {
         // inst_total 已经是"含砖块段"的逻辑末尾，不能再走 inst_slot_b 换算
         draw_slot_range(inst_slot_a(fg_flash_end), inst_total);
     }
 
     if (capture_dst_ && ensure_readback_buf()) {
+        if (EngineConfig::get().raw("HYPERORBIT_FDBG")) {
+            std::fprintf(stderr, "[CAP] bb=%p scene=%p post=%p idx=%u\n",
+                         static_cast<void*>(backbuffers_[frame_idx]),
+                         static_cast<void*>(scene_rt_), static_cast<void*>(post_rt_),
+                         static_cast<unsigned>(frame_idx));
+        }
         barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
         barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
         cmd_->ResourceBarrier(1, &barrier);
@@ -7378,18 +7540,46 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
         src_loc.pResource = backbuffers_[frame_idx];
         src_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         src_loc.SubresourceIndex = 0;
+        // 调试：HYPERORBIT_CAPPOST=1 时改为回读 post_rt_（两段后处理的中间靶），
+        //   用来判定「滤镜到底作用没作用」——回读 backbuffer 只能看到最终结果。
+        if (EngineConfig::get().raw("HYPERORBIT_CAPPOST") && post_rt_) {
+            D3D12_RESOURCE_BARRIER pb{};
+            pb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            pb.Transition.pResource = post_rt_;
+            pb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            pb.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            pb.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            cmd_->ResourceBarrier(1, &pb);
+            src_loc.pResource = post_rt_;
+            D3D12_TEXTURE_COPY_LOCATION d2 = {};
+            d2.pResource = readback_buf_;
+            d2.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            d2.PlacedFootprint.Offset = 0;
+            d2.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            d2.PlacedFootprint.Footprint.Width = static_cast<UINT>(width_);
+            d2.PlacedFootprint.Footprint.Height = static_cast<UINT>(height_);
+            d2.PlacedFootprint.Footprint.Depth = 1;
+            d2.PlacedFootprint.Footprint.RowPitch = readback_row_pitch_;
+            cmd_->CopyTextureRegion(&d2, 0, 0, 0, &src_loc, nullptr);
+            pb.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            pb.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            cmd_->ResourceBarrier(1, &pb);
+        }
 
-        D3D12_TEXTURE_COPY_LOCATION dst_loc{};
-        dst_loc.pResource = readback_buf_;
-        dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        dst_loc.PlacedFootprint.Offset = 0;
-        dst_loc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        dst_loc.PlacedFootprint.Footprint.Width = static_cast<UINT>(width_);
-        dst_loc.PlacedFootprint.Footprint.Height = static_cast<UINT>(height_);
-        dst_loc.PlacedFootprint.Footprint.Depth = 1;
-        dst_loc.PlacedFootprint.Footprint.RowPitch = readback_row_pitch_;
+        const bool cap_post = (EngineConfig::get().raw("HYPERORBIT_CAPPOST") != nullptr) && (post_rt_ != nullptr);
+        if (!cap_post) {
+            D3D12_TEXTURE_COPY_LOCATION dst_loc{};
+            dst_loc.pResource = readback_buf_;
+            dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            dst_loc.PlacedFootprint.Offset = 0;
+            dst_loc.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            dst_loc.PlacedFootprint.Footprint.Width = static_cast<UINT>(width_);
+            dst_loc.PlacedFootprint.Footprint.Height = static_cast<UINT>(height_);
+            dst_loc.PlacedFootprint.Footprint.Depth = 1;
+            dst_loc.PlacedFootprint.Footprint.RowPitch = readback_row_pitch_;
 
-        cmd_->CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, nullptr);
+            cmd_->CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, nullptr);
+        }
 
         barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
         barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;

@@ -277,7 +277,29 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
     const double u = (nxt.dt_ns > 0)
         ? std::clamp(static_cast<double>(t_ns - prev.t_ns) / static_cast<double>(nxt.dt_ns), 0.0, 1.0)
         : 1.0;
-    ap.orbit_deg = start_deg + dir_chir * total_sweep * u;
+
+    // HORB0077：SetPlanetRotation（编辑器中文名"设置星球轨道"）—— **行星位移比例缓动**
+    //   SRC: scrPlanet.cs:456-466 `float num10 = scrMisc.EasedAngle(num9 + num8, targetExitAngle, num,
+    //        controller.rotationEase, currfloor.planetEaseParts, currfloor.planetEasePartBehavior);`
+    //        （Hold 路径 scrPlanet.cs:307-330 是同一套 loops/Mirror/Repeat 算法）
+    //   公式（scrMisc.cs:451-475）：num3 = |num2/num| * easeParts；loops = floor(num3)；
+    //        num 先除以 easeParts → 每段角度；Mirror 且 loops 为奇 → 该段取"反着缓"的值
+    //        （num - EasedValue(0, num, 1-frac)），否则 EasedValue(0, num, frac)。
+    //   我方以 u（时间比例 = |num2/num|）表达，符号由 dir_chir 提出来，逐段同构。
+    //   Linear 时恒等（原版 `if (rotationEase != Ease.Linear && planetEaseParts > 0)` 才动）。
+    double u_eased = u;
+    if (prev.planet_ease != static_cast<uint8_t>(EaseType::Linear) && prev.planet_ease_parts > 0) {
+        const double parts = static_cast<double>(prev.planet_ease_parts);
+        const double num3 = u * parts;
+        const int loops = static_cast<int>(std::floor(std::fabs(num3)));
+        const double frac = num3 - static_cast<double>(loops);
+        const double part_deg = total_sweep / parts;      // scrMisc: num /= easeParts
+        const double part_seg = ((loops % 2 != 0) && prev.planet_ease_behavior != 1)
+            ? part_deg - part_deg * eval_ease(static_cast<EaseType>(prev.planet_ease), 1.0 - frac)
+            : part_deg * eval_ease(static_cast<EaseType>(prev.planet_ease), frac);
+        u_eased = (part_deg * static_cast<double>(loops) + part_seg) / total_sweep;
+    }
+    ap.orbit_deg = start_deg + dir_chir * total_sweep * u_eased;
 
     if (prev.hold_length >= 0) {
         const double exit_rad = static_cast<double>(prev.angle_deg) * (PI / 180.0);
@@ -730,11 +752,17 @@ bool D3D12Renderer::create_pipeline() {
     tile_samp.ShaderRegister = 0;
     tile_samp.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
+    // 6.488：s3 = 砖面 point-wrap 采样器（TILESAMP_POINT 开关用，判「我方略糊」来源）
+    D3D12_STATIC_SAMPLER_DESC tile_samp_pt = tile_samp;
+    tile_samp_pt.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+    tile_samp_pt.ShaderRegister = 3;
+    D3D12_STATIC_SAMPLER_DESC floor_samps[2] = { tile_samp, tile_samp_pt };
+
     D3D12_ROOT_SIGNATURE_DESC rsd{};
     rsd.NumParameters = 7;
     rsd.pParameters = params;
-    rsd.NumStaticSamplers = 1;
-    rsd.pStaticSamplers = &tile_samp;
+    rsd.NumStaticSamplers = 2;
+    rsd.pStaticSamplers = floor_samps;
     rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
 
     ID3DBlob* sig_blob = nullptr;
@@ -765,6 +793,12 @@ bool D3D12Renderer::create_pipeline() {
         };
         subst("STD_SHADOW_A", "HYPERORBIT_STD_SHADOW", "0.0");
         subst("STD_SHEEN", "HYPERORBIT_STD_SHEEN", "0.0");
+        subst("UV2OFF_ON", "HYPERORBIT_UV2OFF", "1");   // 6.483: 0 = 关掉逐砖随机 uv 相位
+        subst("TILELOD_ON", "HYPERORBIT_TILELOD", "0"); // 6.484: 1 = 砖面贴图用解析 LOD
+        subst("TILEUV_K", "HYPERORBIT_TILEUV", "1.0");  // 6.485: 砖面贴图 uv 标度
+        subst("PERLUV_ON", "HYPERORBIT_PERLUV", "0");   // 6.485: 1 = perlin uv 直接用 uvT
+    subst("TILESAMP_POINT", "HYPERORBIT_TILESAMP", "0");  // 6.488: 1 = 砖面 point-wrap 采样
+    subst("PERL_DIV", "HYPERORBIT_PERLDIV", "0.24");  // 6.489: perlin uv 分母（0.36 = uv1/_PerlinScale 真值）
     }
     if (FAILED(compile_shader_cached("floor", floor_src.c_str(), floor_src.size(), "VSMain", "vs_5_1", nullptr, 0, &vs_blob, &err_blob))) {
         if (err_blob) { std::fprintf(stderr, "VS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }

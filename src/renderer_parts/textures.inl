@@ -505,7 +505,11 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
     for (int i = 0; i < BS_COUNT; ++i) {
         builtin_sprites_[i].tried = true;
         // 只有砖面贴图（2048² 裂纹）需要 mip 链：原版 Unity 贴图默认 mipmap + 三线性。
-        const bool want_mips = (i == static_cast<int>(BS_TILE_TEX));
+        // 6.482：perlin 也必须带 mip 链。原版 `tex2D(_PerlinTex, uv)` 是硬件 LOD，perlin uv 每像素
+        //   推进 (1.5/0.36)/ppu，512² 在 ppu≈108 时 ≈ 19.7 texel/px ⇒ LOD≈4.3（≈32² 的粗颗粒）。
+        //   我方原来只有 mip0 ⇒ SampleLevel(lod>0) 被硬件 clamp 回 0，压暗带里是逐像素抖动，
+        //   原版是粗而平滑的颗粒（接缝 4 列 139~146、缝内几乎无抖动）。
+        const bool want_mips = (i == static_cast<int>(BS_TILE_TEX) || i == static_cast<int>(BS_PERLIN));
         if (load_png_to_gpu(sprite_dir + L"\\" + files[i], 2u + static_cast<UINT>(i), frame_idx,
                             builtin_sprites_[i], want_mips)) {
             ++loaded;

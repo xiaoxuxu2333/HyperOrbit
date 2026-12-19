@@ -272,6 +272,19 @@ struct Tile {
     //   hold_length: -1 = 非 Hold，>= 0 = Hold duration（拍）
     uint8_t hold_flags;
     int16_t hold_length;
+    // HORB0077：SetPlanetRotation（编辑器中文名"设置星球轨道"）逐砖状态
+    // SRC: scnGame.cs:385-387 事件写 planetEase / planetEaseParts / planetEasePartBehavior；
+    //      scnGame.cs:635-637 逐砖落库；消费端 scrPlanet.cs:460 scrMisc.EasedAngle。
+    //   planet_ease = EaseType（0 = Linear ⇒ 原版 `if (rotationEase != Ease.Linear)` 不缓动）
+    //   planet_ease_parts ≥ 1；planet_ease_behavior: 0 = Mirror, 1 = Repeat
+    uint8_t planet_ease = 0;
+    uint8_t planet_ease_parts = 1;
+    uint8_t planet_ease_behavior = 0;
+    uint8_t pad_pr = 0;
+    // HORB0077：ScaleMargin（编辑器中文名"定时窗口大小"）逐砖判定窗缩放
+    // SRC: scnGame.cs:595 `num8 = item5.GetFloat("scale") / 100f`；:632 `floor4.marginScale = num8`；
+    //      scrFloor.cs:320 字段初值 1.0。
+    float margin_scale = 1.0f;
 };
 
 struct CameraEvent {
@@ -654,12 +667,10 @@ struct ScrollEv {
 };
 
 // SetPlanetRotation：行星起始朝向（原版给 player 的 planet 设旋转角）
-struct PlanetRotEv {
-    int64_t t_ns = 0;
-    float rot_deg = 0.0f;
-    uint8_t relative = 1;   // 1 = Relative（在现有角度上加），0 = Absolute
-    uint8_t pad[3]{};
-};
+// HORB0077：SetPlanetRotation 原来的 PlanetRotEv（float rot_deg + relative）是**错解**——
+// 该事件根本没有 rotation / relativeToPrev 字段（LevelEditorProperties: ease / easeParts /
+// easePartBehavior）。真值是「行星沿砖行进的位移比例缓动」，状态逐砖存在 Tile::planet_ease*，
+// 由 eval_autoplay 消费，所以这个结构已删除。
 
 // Checkpoint：原版存档点（复活 + 闪白 + 图标）。自动播放里只做视觉。
 struct CheckpointEv {
@@ -768,6 +779,40 @@ struct HudTextEv {
     uint8_t has_pos = 0;
 };
 
+// ---- 粒子参数时间线（HORB0078：SetParticle / EmitParticle）----
+// SRC: ffxSetParticlePlus.cs:104-241 —— 每个参数各自一条 DOTween（同名 tween 后到者 Kill 前者），
+//      起点 = 事件时刻该参数的当前值，终点 = 事件里给的 to，时长 duration 拍、缓动 ease。
+//      这里按字段各存一条补间，求值时顺序走一遍即可得到「上一段结束值」作为下一段起点。
+struct ParticleTween {
+    double t0 = 0.0;                 // 事件时刻（秒，无倒计时）
+    double dur = 0.0;                // 补间时长（秒）
+    uint8_t field = 0;               // 见 PartField
+    EaseType ease = EaseType::Linear;
+    float to = 0.0f;
+};
+enum PartField : uint8_t {
+    PF_RATE = 0, PF_LIFE, PF_SIZE_LO, PF_SIZE_HI, PF_SOL0, PF_SOL1, PF_SPREAD,
+    PF_VX_MEAN, PF_VX_HALF, PF_VY_MEAN, PF_VY_HALF,
+    PF_MAX, PF_SIM, PF_ARC,
+    PF_C_R, PF_C_G, PF_C_B, PF_C_A,
+    PF_COUNT
+};
+// SRC: ffxSetParticlePlus.cs:113-127 —— targetMode 三态：Start 播放 / Stop 停止发射 / Clear 停止并清屏
+struct ParticleMode {
+    double t = 0.0;
+    uint8_t mode = 0;                // 0 Start, 1 Stop, 2 Clear
+};
+// SRC: ffxEmitParticlePlus.cs:15-21 —— 立刻喷 count 颗（不等发射率）
+struct ParticleBurst {
+    double t = 0.0;
+    int32_t count = 0;
+};
+// SRC: scrParticleDecoration.cs:187-189 + ev.GetMinMaxGradient —— colorOverLifetime 的 alpha 曲线
+//   （最多存 4 个停靠点，按时间线性插值；缺省视为 1→0，与旧行为一致）
+struct ParticleAlphaKey {
+    float t = 0.0f, a = 1.0f;
+};
+
 struct Decoration {
     int32_t floor = 0;
     int32_t image_id = -1;
@@ -799,19 +844,38 @@ struct Decoration {
     std::string text;          // 文字内容（UTF-8）
     float font_size = 40.0f;
     // 粒子参数（周期的持续发射）
+    // 单位口径全按原版：SRC scrParticleDecoration.cs:157-178
+    //   startSize = particleSize*0.01（世界单位=直径）、shape.radius = shapeRadius*tileSize、
+    //   velocity = v*tileSize、simulationSpeed = 发/100；本渲染器 1 世界单位 = 1 个砖间距。
     float p_rate = 10.0f;      // 每秒发射数
     float p_life = 1.0f;       // 寿命（秒）
-    float p_size = 10.0f;      // 初始大小（像素）
-    float p_size_end = 0.0f;   // 末态大小（0 = 同初始）
-    float p_vx = 0.0f, p_vy = 0.0f;         // 速度（像素/秒，世界坐标）
-    float p_vx2 = 0.0f, p_vy2 = 0.0f;       // 速度随机上界
+    float p_size = 10.0f;      // 初始直径（世界单位，已含 sol0 曲线值与 0.01）
+    float p_size_lo = 10.0f, p_size_hi = 10.0f; // particleSize 的随机区间（同单位；Unity MinMaxCurve 随机）
+    float p_life_lo = 1.0f, p_life_hi = 1.0f;   // particleLifetime 的随机区间（秒）
+    float p_size_end = 0.0f;   // 末态直径（仅诊断用；渲染改走 p_sol0/p_sol1）
+    float p_vx = 0.0f, p_vy = 0.0f;         // 速度（世界单位/秒）
+    float p_vx2 = 0.0f, p_vy2 = 0.0f;       // 速度随机半宽
     float p_gravity = 0.0f;
-    float p_spread = 1.0f;     // 形状半径（像素）
+    float p_spread = 1.0f;     // 形状半径（世界单位）
     uint8_t p_shape = 0;       // 0 圆 1 矩形
     uint8_t p_auto = 0;        // autoPlay：原版默认 false（本谱 62 个 AddParticle 全是 false）
     uint8_t pad4[2]{};
     float p_start = 0.0f;      // 实际开始发射的时刻（秒）：由 SetParticle targetMode=Start 解析出
     float p_stop = 1.0e9f;     // 停止发射的时刻（秒）：由 SetParticle targetMode=Stop/Clear 解析出
+    // ---- HORB0078：粒子系统的完整参数（AddParticle 初值 + SetParticle 补间）----
+    // SRC: scrParticleDecoration.cs:141-211
+    float p_max = 1000.0f;     // maxParticles（Unity 存活上限，到顶后停发、死亡即补）
+    float p_sol0 = 1.0f;       // sizeOverLifetime 曲线起点值（sizeOverLifetime[0]/100）
+    float p_sol1 = 1.0f;       // sizeOverLifetime 曲线终点值（sizeOverLifetime[1]/100）
+    float p_sim = 1.0f;        // simulationSpeed/100（原版 update 里 main.simulationSpeed = sim * pitch）
+    float p_arc = 360.0f;      // shape.arc（度）
+    float p_play_dur = 5.0f;   // main.duration（秒）——loop=false 时只发这么久
+    uint8_t p_loop = 1;        // main.loop
+    uint8_t pad5[3]{};
+    std::vector<ParticleMode> p_modes;     // Start/Stop/Clear 时间线
+    std::vector<ParticleBurst> p_bursts;   // EmitParticle 爆发
+    std::vector<ParticleTween> p_twens;    // 参数补间
+    std::vector<ParticleAlphaKey> p_alpha; // colorOverLifetime 的 alpha 曲线
 };
 
 struct MoveDecoEvent {
@@ -853,6 +917,11 @@ struct ChartSettings {
     uint32_t track_color = 0xFF7BBADE; // ABGR or RGBA handled by renderer
     uint32_t sec_track_color = 0xFFFFFFFF;
     TrackStyle track_style = TrackStyle::Standard;
+    // 原版 tileSize = baseFloorDimensions.x*2（scrController.cs:379），Long 默认 ⇒ 1.5。
+    // 粒子 startSize / shape.radius / shape.scale / velocity 全部乘这个值。
+    float tile_size = 1.5f;
+    uint8_t tile_shape = 1;          // 0=Short 1=Long 2=Custom
+    float custom_floor_w = 0.75f;
     // 原版 TrackColorType + Glow/Blink/Switch 的时间参数（scrFloor.ColorFloor / Update）
     //   0 Single, 1 Stripes, 2 Glow, 3 Blink, 4 Switch, 5 Rainbow, 6 Volume
     uint8_t track_color_type = 0;
@@ -887,6 +956,12 @@ struct ChartSettings {
     // 真值：BURN_probe/rottrace.csv 实测 pulsemagnitude=0.100（C# 字段初值 0.2，prefab 序列化为 0.1）。
     bool cam_pulse_on_floor = false;
     double cam_pulse_mag = 0.1;
+    // HORB0077：MiscSettings 的行星位移缓动初值
+    // SRC: ADOFAI/LevelData.cs:331-335（miscSettings["planetEase"/"planetEaseParts"/"planetEasePartBehavior"]）
+    //      scnGame.cs:304-306 取作 levelData.planetEase 等，作为每砖 planetEase 的初值。
+    EaseType planet_ease = EaseType::Linear;
+    int32_t planet_ease_parts = 1;
+    uint8_t planet_ease_behavior = 0;   // 0 = Mirror, 1 = Repeat
 };
 
 // 原版 AnimateTrack（以及 level settings 的同名项）驱动的砖块出现/消失动画。
@@ -969,9 +1044,9 @@ struct Chart {
     // ---- 2.9 事件（HORB0023）----
     std::vector<FloorIconEv> floor_icons;     // SetFloorIcon / Checkpoint
     std::vector<TapEv> taps;                  // Multitap
+    std::vector<float> uv2off;                // 6.483: 逐砖 _UV2Offset，2*N（z,w）
     std::vector<DimSeg> dim_segs;             // TileDimensions
     std::vector<ScrollEv> scroll_events;      // ScreenScroll
-    std::vector<PlanetRotEv> planet_rot_events;  // SetPlanetRotation
     std::vector<CheckpointEv> checkpoints;    // Checkpoint
     std::vector<HitsoundEv> hitsound_events;  // SetHitsound
     std::vector<HoldSoundEv> holdsound_events; // HORB0075: SetHoldsound
