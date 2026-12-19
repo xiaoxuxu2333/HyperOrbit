@@ -1198,6 +1198,22 @@ void build_tile_blocks(Chart& c) {
 }
 
 // 只读 dump：HYPERORBIT_BLOOMDUMP=1 打印 75-95 s 的 Bloom 事件（定位"事件没触发/时刻偏晚"用）
+// Unity 富文本标签剥离（<b>/<i>/<size=..>/<color=..> 等）。源码里 decText 的显示由 Unity Text 解析 RichTag，
+// 本渲染器不支持富文本，只能先剥成纯文本；`[[键]]` 本地化替换需要 RDString 表，暂不处理（保留原样）。
+static std::string strip_rich_tags(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        if (s[i] == '<') {
+            const size_t close = s.find('>', i);
+            if (close != std::string::npos && close - i <= 32) { i = close + 1; continue; }
+        }
+        out.push_back(s[i]);
+        ++i;
+    }
+    return out;
+}
+
 static void dump_bloom_events(const Chart& c) {
     if (!EngineConfig::get().dumpbloom) return;
     std::fprintf(stderr, "[BloomEv] count=%zu\n", c.bloom_events.size());
@@ -3047,7 +3063,22 @@ std::vector<HoldEv> holds;
                         else if (key == "opacity") d.opacity = static_cast<float>(sc.read_number());
                         // ---- 2.9：文字 / 粒子 装饰 ----
                         else if (key == "decText") { sc.read_string(d.text); }
-                        else if (key == "fontSize") d.font_size = static_cast<float>(sc.read_number());
+                        // 字号不在事件里（scrTextDecoration.cs:50-56 startingSize 取自 prefab、:64-77 ×fontData.fontScale）
+                        // 谱面若写 fontSize 一律忽略，只留诊断日志，避免再被假键误导
+                        else if (key == "fontSize") {
+                            const double bogus = sc.read_number();
+                            if (EngineConfig::get().decodbg) std::fprintf(stderr, "[Deco] ignore fontSize=%.2f (not in src; prefab startingSize 40)\n", bogus);
+                        }
+                        else if (key == "font") {
+                            sc.read_string(val_str);
+                            d.font_id = static_cast<uint8_t>(
+                                val_str == "Arial" ? 1 :
+                                val_str == "ComicSansMS" ? 2 :
+                                val_str == "CourierNew" ? 3 :
+                                val_str == "Georgia" ? 4 :
+                                val_str == "Impact" ? 5 :
+                                val_str == "TimesNewRoman" ? 6 : 0);
+                        }
                         else if (key == "alignment") {
                             sc.read_string(val_str);
                             d.text_align = static_cast<uint8_t>(val_str == "Center" ? 1 : val_str == "Right" ? 2 : 0);
@@ -3206,7 +3237,11 @@ std::vector<HoldEv> holds;
                         // 原版 scrTextDecoration：Canvas 文字，位置/旋转/缩放/颜色都走通用装饰字段
                         d.kind = 1;
                         d.image_id = -1;
-                        if (d.font_size <= 0.0f) d.font_size = 40.0f;
+                        // 字号固定走 prefab startingSize(=40)×fontScale，事件里没有字号键（scrTextDecoration.cs:50-56）
+                        d.font_size = 40.0f;
+                        // 显示文本 = GetStringLocalized("decText")；RichTag 由 Unity Text 自己解析，本渲染器不支持，
+                        // 这里先剥成纯文本（<b>/<color=..>/<size=..> 等），避免把标签当字画出来
+                        d.text = strip_rich_tags(d.text);
                         out.decorations.push_back(std::move(d));
                     } else if (et == "AddParticle") {
                         // 简化粒子发射器：按 rate 持续发射，寿命/初速/大小走 d.p_*

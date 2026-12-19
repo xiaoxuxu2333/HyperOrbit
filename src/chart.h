@@ -839,9 +839,13 @@ struct Decoration {
     // ---- 2.9：装饰类型（HORB0023）----
     //   0 = 图片（原有行为）、1 = 文字（AddText/SetText）、2 = 粒子（AddParticle/SetParticle/EmitParticle）
     uint8_t kind = 0;
-    uint8_t text_align = 0;    // 0 左 1 中 2 右
-    uint8_t pad2[2]{};
-    std::string text;          // 文字内容（UTF-8）
+    uint8_t text_align = 0;    // 0 左 1 中 2 右（事件 alignment）
+    // 字体：事件 font -> FontName（scrTextDecoration.cs:64-77 nameToFont 七种）
+    //   0 Default(RDString.fontData) 1 Arial 2 ComicSansMS 3 CourierNew 4 Georgia 5 Impact 6 TimesNewRoman
+    uint8_t font_id = 0;
+    uint8_t pad2 = 0;
+    std::string text;          // 文字内容（UTF-8，已剥富文本标签）
+    // 字号 = prefab startingSize(=40) × fontData.fontScale；事件里没有字号键（scrTextDecoration.cs:50-56/64-77）
     float font_size = 40.0f;
     // 粒子参数（周期的持续发射）
     // 单位口径全按原版：SRC scrParticleDecoration.cs:157-178
