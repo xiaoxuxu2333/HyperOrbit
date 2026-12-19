@@ -1,4 +1,4 @@
-outdir=D:\HyperOrbit\temp\objh_o
+outdir=D:\HyperOrbit\temp\obji_o
 chart=D:\HyperOrbit\temp\orb\obj_parse.adofai
 start=4.4
 shots=4.50

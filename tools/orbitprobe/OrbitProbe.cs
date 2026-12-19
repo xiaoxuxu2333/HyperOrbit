@@ -3527,6 +3527,7 @@ public class Probe : MonoBehaviour
                     sb.Append("#   CH ").Append(ch.name)
                       .Append(" act=").Append(ch.gameObject.activeInHierarchy ? "1" : "0")
                       .Append(" lpos=").Append(F(ch.localPosition.x)).Append(',').Append(F(ch.localPosition.y))
+                      .Append(" wpos=").Append(F(ch.position.x)).Append(',').Append(F(ch.position.y))
                       .Append(" lsc=").Append(F(ch.localScale.x)).Append(',').Append(F(ch.localScale.y))
                       .Append(" spr=").Append((sr2 != null && sr2.sprite != null) ? sr2.sprite.name : "-")
                       .Append(" col=").Append(sr2 != null ? (F(sr2.color.r) + "/" + F(sr2.color.g) + "/" + F(sr2.color.b) + "/" + F(sr2.color.a)) : "-")
