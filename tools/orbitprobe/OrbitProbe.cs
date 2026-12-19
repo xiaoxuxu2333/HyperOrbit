@@ -3508,7 +3508,33 @@ public class Probe : MonoBehaviour
         for (int i = 0; i < dm.allDecorations.Count; i++)
         {
             scrVisualDecoration v = dm.allDecorations[i] as scrVisualDecoration;
-            if (v == null) { sb.Append(i).Append("\t?\n"); continue; }
+            if (v == null)
+            {
+                // 6.489：AddObject 对象装饰不是 scrVisualDecoration，没有 SpriteRenderer，
+                //        旧代码直接打 "?" 丢了全部信息。这里按类型单独导出。
+                scrObjectDecoration od = dm.allDecorations[i] as scrObjectDecoration;
+                if (od == null) { sb.Append(i).Append("\t?\n"); continue; }
+                Vector3 ow = od.transform.position;
+                sb.Append("# OBJ idx=").Append(i).Append(" type=").Append(od.objectType.ToString())
+                  .Append(" world=").Append(F(ow.x)).Append(',').Append(F(ow.y))
+                  .Append(" lsc=").Append(F(od.transform.localScale.x)).Append(',').Append(F(od.transform.localScale.y))
+                  .Append(" rot=").Append(F(od.transform.eulerAngles.z)).Append('\n');
+                Transform[] chs = od.transform.GetComponentsInChildren<Transform>(true);
+                for (int ci = 0; ci < chs.Length; ci++)
+                {
+                    Transform ch = chs[ci];
+                    SpriteRenderer sr2 = ch.GetComponent<SpriteRenderer>();
+                    sb.Append("#   CH ").Append(ch.name)
+                      .Append(" act=").Append(ch.gameObject.activeInHierarchy ? "1" : "0")
+                      .Append(" lpos=").Append(F(ch.localPosition.x)).Append(',').Append(F(ch.localPosition.y))
+                      .Append(" lsc=").Append(F(ch.localScale.x)).Append(',').Append(F(ch.localScale.y))
+                      .Append(" spr=").Append((sr2 != null && sr2.sprite != null) ? sr2.sprite.name : "-")
+                      .Append(" col=").Append(sr2 != null ? (F(sr2.color.r) + "/" + F(sr2.color.g) + "/" + F(sr2.color.b) + "/" + F(sr2.color.a)) : "-")
+                      .Append(" so=").Append(sr2 != null ? sr2.sortingOrder.ToString() : "-")
+                      .Append('\n');
+                }
+                continue;
+            }
             SpriteRenderer sr = v.spriteRenderer;
             string sp = (sr != null && sr.sprite != null) ? ((sr.sprite.texture != null) ? sr.sprite.texture.name : sr.sprite.name) : "-";
             Vector3 wp = sr != null ? sr.transform.position : Vector3.zero;
