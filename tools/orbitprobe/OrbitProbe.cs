@@ -3222,7 +3222,12 @@ public class Probe : MonoBehaviour
                        "|dr" + sr.drawMode.ToString() +
                        "|sz" + F(sr.size.x) + "x" + F(sr.size.y) +
                        "|sprb" + F(sp0.bounds.size.x) + "x" + F(sp0.bounds.size.y) +
-                       "|lsc" + F(sr.transform.lossyScale.x) + "x" + F(sr.transform.lossyScale.y);
+                       "|lsc" + F(sr.transform.lossyScale.x) + "x" + F(sr.transform.lossyScale.y) +
+                       // 台账 6.463：rainbow 的尺寸已对上但亮弧落点不同，必须比**朝向**。
+                       // scrDecoration 的旋转写在 pivotTrans 上，所以同时打世界 Z、自身 local Z、父节点 local Z。
+                       "|rot" + F(sr.transform.rotation.eulerAngles.z) +
+                       "/" + F(sr.transform.localRotation.eulerAngles.z) +
+                       "/" + F(sr.transform.parent != null ? sr.transform.parent.localRotation.eulerAngles.z : -999f);
             }
             if (sr != null && cam != null)
             {

@@ -1,4 +1,4 @@
-outdir=D:\HyperOrbit\temp\orbit_d68c
+outdir=D:\HyperOrbit\temp\orbit_d68r
 chart=D:\HyperOrbit\charts\메인\(SUPERMIX) Camellia - Hello (BPM) SUPERMIX.adofai
 start=68
 shots=68.00

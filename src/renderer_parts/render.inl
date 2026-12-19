@@ -5398,9 +5398,9 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 const char* nm = (static_cast<size_t>(d.image_id) < chart.image_names.size())
                                      ? chart.image_names[static_cast<size_t>(d.image_id)].c_str() : "?";
                 // 注意：hw/hh 打印在 lock 乘子之后，即**屏上真实半尺寸**（6.461 曾在乘子前打印，读数全废）。
-                std::fprintf(stderr, "[Draw] f=%d lay=%s i=%d tag=['%.*s'] '%s' tid=%d ow=%u oh=%u sc=%.3f,%.3f hw=%.2f hh=%.2f at=%.1f,%.1f rel=%d lock=%d lm=%.4f ho=%.3f a=%.2f tuv=%.2f,%.2f piv=%.2f,%.2f bl=%d rgb=%.3f/%.3f/%.3f dep=%d\n",
+                std::fprintf(stderr, "[Draw] f=%d lay=%s i=%d tag=['%.*s'] '%s' tid=%d ow=%u oh=%u sc=%.3f,%.3f hw=%.2f hh=%.2f at=%.1f,%.1f rel=%d lock=%d lm=%.4f ho=%.3f rot=%.2f a=%.2f tuv=%.2f,%.2f piv=%.2f,%.2f bl=%d rgb=%.3f/%.3f/%.3f dep=%d\n",
                              frame_idx, stat_tag, d.seq, static_cast<int>(d.tag.size()), d.tag.data(), nm, tid, gt.orig_w, gt.orig_h, d.scale_x, d.scale_y, hw, hh, sp_x, sp_y,
-                             static_cast<int>(d.rel_to), static_cast<int>(d.lock_scale), static_cast<double>(lock_mul), static_cast<double>(ortho_our), d.a,
+                             static_cast<int>(d.rel_to), static_cast<int>(d.lock_scale), static_cast<double>(lock_mul), static_cast<double>(ortho_our), d.rot_deg, d.a,
                              static_cast<double>(d.tile_x), static_cast<double>(d.tile_y),
                              static_cast<double>(d.pivot_x), static_cast<double>(d.pivot_y),
                              static_cast<int>(d.blend_mode), static_cast<double>(d.r), static_cast<double>(d.g), static_cast<double>(d.b), d.depth);
