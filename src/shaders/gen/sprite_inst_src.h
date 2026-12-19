@@ -53,6 +53,9 @@ SpriteVSOut SpriteVS(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     }
     SpriteVSOut o;
     o.pos = float4(cam_space * view_scale, 0.0, 1.0);
+    // V 轴：贴图 V=0 是图像顶行（stb 行序，上传不翻），c.y=+1（精灵顶）取 V=0 ⇒ 图像顶行贴精灵顶。
+    // 已用 24 s 的「Now playing / 2024.02.04」字幕证伪「整层上下倒置」猜想：翻转后字幕从
+    // 屏幕底部（与原版同位）跳到顶部并镜像，故此处保持 -0.5 系数（实测正解）。
     o.uv = (c * float2(0.5, -0.5) + 0.5) * d.tile_uv;
     o.col = d.tint;
     return o;

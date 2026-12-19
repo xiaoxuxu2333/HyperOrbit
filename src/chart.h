@@ -214,6 +214,14 @@ enum class FilterType : uint8_t {
     FXDotCircle,
     // 6.447：Fly_Vision（772 B）：用偏移图把屏幕按方向推开
     FlyVision,
+    // 6.449：FX_ZebraColor（1828 B）：按 (v+T)/Value 做黑白条纹 + 颜色缩放
+    FXZebraColor,
+    // 6.450：TV_WideScreenCircle（vig_circle_1.asm）：径向圆形遮罩，圆外压黑
+    WideScreenCircle,
+    // 6.451：TV_WideScreenHV（vig_hv_1.asm）：x/y 分离距离遮罩，外侧压黑
+    WideScreenHV,
+    // 6.452：Vision_Tunnel（vig_tunnel_1.asm）：极坐标隧道扭曲 + 角度条纹重复双采样混合
+    VisionTunnel,
     Count
 };
 
@@ -510,6 +518,7 @@ struct FilterEvent {
     float cp_dotc_n;
     float cp_fly_dist;
     float cp_fly_fade;
+    float cp_zebra_value;   // 6.449：FX_ZebraColor 的 _Value（.ctor 3，public；shader 未引用）
     // HORB0044：这一条来自 SetFilterAdvanced（CameraFilterPack_*）还是 legacy SetFilter。
     // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 —— 两个模块各有自己的
     //   filterToComp，disableOthers 只清掉"自己模块里用过"的滤镜。谱面 87.875 的
@@ -536,6 +545,12 @@ struct FilterEvent {
     //   .ctor 只给 PositionX=PositionY=0.5（Value4=1.0 不进 ps）⇒ 缺省恒等。
     float er_deg;              // filter_Rotation（度，vfx 侧取负后进 shader）
     float er_px, er_py;        // PositionX/PositionY（0..100 百分比）
+    // 6.376：EdgeEdge 三通道 Amplifier（组件字段 Red/Green/BlueAmplifier，float % ⇒ /100），未传置 0
+    float edge_amp_r, edge_amp_g, edge_amp_b;
+    // 6.375：SuperComputer _AlphaHexa（组件字段，float % ⇒ /100），未传置 0；末混 a=1−sc_alpha
+    float sc_alpha;
+    // 6.374：EarthQuake Speed/X/Y（组件字段，float % ⇒ /100），未传置 0；0 ⇒ 恒等
+    float eq_speed, eq_x, eq_y;
     // 6.380：Distortion_Dissipation 唯一参数（组件 .ctor 缺省 1.0，ps 只读 cb0[2].y）
     float diss_val;
     // 6.381：Colors_Adjust_FullColors 的 3×3 矩阵 + 3 个常量（filterProperties 原始百分比）
@@ -547,6 +562,13 @@ struct FilterEvent {
     float eg_switch, eg_fade;
     // 6.386：Waves 的 _TimeX（首个 Waves 启用时刻起的启用时长，不含 +1）
     float waves_time;
+    // 6.450/6.451：TV_WideScreenCircle/HV 的 filter_Size（.ctor 0.55）/ filter_Smooth（.ctor 0.01）
+    //   原始百分比，运行时 /100；StretchX/Y 事件未传且 ps 不读，不存。
+    float cp_vig_size;
+    // 6.452：Vision_Tunnel 的 _Value(.ctor .60) / _Value2(.40) / _Value3=Intensity(1)，原始百分比 /100
+    float cp_tun_val;
+    float cp_tun_val2;
+    float cp_tun_int;
 };
 
 struct ScreenTileEvent {
@@ -962,16 +984,14 @@ struct Chart {
     int64_t countdown_ns = 0;
     int64_t total_duration_ns = 0;
     double parse_ms = 0.0;
-    bool loaded_from_cache = false;
 
     // 可玩（可判定）砖数 = 全部砖（6.305 起不再补"终点砖"，tiles 就是 angleData 的 N 块，
     // 每块都要踩、都要发声；原版多出来的那一块是**起始砖/pad**，目前还没复刻，见台账 6.305）。
     size_t playable() const { return tiles.size(); }
 };
 
-// Loads from .horb binary cache if up-to-date, otherwise parses .adofai in O(N) and writes .horb cache.
-bool load_or_build_chart(const std::string& adofai_path, Chart& out, bool force_reparse = false);
+// 解析 .adofai（O(N)），结果写入 out。无磁盘缓存，每次启动现场解析。
+bool load_or_build_chart(const std::string& adofai_path, Chart& out);
 
-// 重新计算 chart.tile_blocks（加载/缓存后调用）
-void build_tile_blocks(Chart& c);bool load_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t src_mtime, Chart& out);
-bool save_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t src_mtime, const Chart& chart);
+// 重新计算 chart.tile_blocks（加载后调用）
+void build_tile_blocks(Chart& c);

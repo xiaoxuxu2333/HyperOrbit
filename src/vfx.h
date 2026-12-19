@@ -179,20 +179,23 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     //   shader 只读 cb0[2] = (_TimeX, _Value=Speed, _Value2=X, _Value3=Y)：
     //     s1 = round_z(_TimeX*Speed)；hx/hy = 哈希(s1) / 哈希(s1+23)
     //     uv = v0 + (X*hx - X*0.5, Y*hy - Y*0.5)  ⇒ 每帧整屏平移 ±(X/2, Y/2)
-    //   intensity 不直连（advanced 走 filter_X/filter_Y/filter_Speed）⇒ 约定
-    //   eq_amt = filter_X/filter_Y 的百分比（100 → 0.008，组件 .ctor 真值），见台账 6.374。
+    //   反射层未初始化未传字段置 0（非 ctor Speed=15/X=Y=0.008）；0 ⇒ s1=0、offset=0 恒等。
+    //   eq_speed/eq_x/eq_y 已是组件字段值（chart.cpp 谱面 % /100）。intensity 不进计算。
     bool eq_on = false;
-    float eq_amt = 1.0f;   // 0..1 = X/0.008 = Y/0.008
+    float eq_speed = 0.0f, eq_x = 0.0f, eq_y = 0.0f;
     // 6.375：CameraFilterPack/AAA_SuperComputer（sc_ps.asm 188 行）。
-    //   全部常量都来自组件字段真值（_Distortion=0.30 / _SpotSize=2.5 / _BorderSize=1.0 /
-    //   _BorderColor=(0,0.2,1) / _AlphaHexa=1.0 / _Radius=0.77 / center=(0,0)），
-    //   shader 里写死；只留开关位（打包进 ws_flags bit8，CB 512 B 不加槽）。
+    //   反射层未初始化未传字段置 0（非 ctor）。末混 `a = 1 − _AlphaHexa`：
+    //   _AlphaHexa=0 ⇒ a=1 原图直通；=1 ⇒ a=0 全用计算色。sc_alpha 已是 0..1（chart.cpp /100）。
+    //   其余槽位（ShapeFormula/Shape/Radius/BorderSize/SpotSize/BorderColor/center）asm 槽位推断，非零帧待验。
     bool sc_on = false;
+    float sc_alpha = 0.0f;   // _AlphaHexa（cb0[6].x），缺省 0 ⇒ 直通
     // 6.376：CameraFilterPack/Edge_Edge_filter（edge_p1.asm 47 行 + edge_il.txt）。
     //   ps：g4 = |up−dn| + |rt−lf|，len = sqrt(dp4(g4*0.5))（含 alpha 通道），o.rgb = c.rgb + len·amp.rgb。
     //   组件 .ctor 只给 TimeX=1.0 / GreenAmplifier=2.0，Red/Blue 是 C# 字段默认 0.0 ⇒ amp = (0,2,0)，
     //   intensity 不进计算（组件无该字段）。开关走 ws_flags bit9。
     bool edge_edge_on = false;
+    // 6.376：三通道 Amplifier（float，反射层 % ⇒ /100）。运行时未传字段置 0（非 ctor Green=2.0）。
+    float edge_amp_r = 0.0f, edge_amp_g = 0.0f, edge_amp_b = 0.0f;
     // 6.376：CameraFilterPack/Color_Switching（cs_p1.asm）：按模式做 6 路通道重排，
     //   模式来自 filter_Color（组件把 int Color 塞进 `_Distortion`），其它值输出白。
     //   开关走 ws_flags bit10，模式放 bits 20..23（2^20 倍数，对所有既有 fmod 判据无扰动）。
@@ -212,6 +215,7 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     float er_deg = 0.0f;   // = -filter_Rotation（ps 里乘 π/180，IL 里先 neg）
     float er_px = 0.5f;    // PositionX/100
     float er_py = 0.5f;    // PositionY/100
+    uint8_t er_plane = 1;  // 1=Foreground(主相机整幅) / 0=Background(BGMovingCam 只背景层)
     // 6.380：Distortion_Dissipation（= cb0[2].y；inten=0 时数学恒等，见 post.hlsl 短路）
     bool  diss_on = false;
     float diss_val = 1.0f;
@@ -343,6 +347,20 @@ bool  fly_on = false;
 float fly_dist = 0.25f;
 float fly_fade = 0.4f;
 float fly_value4 = 1.0f;
+// 6.449：FX_ZebraColor（_Value .ctor 3；_TimeX 累加）
+bool  zebra_on = false;
+float zebra_value = 3.0f;
+float zebra_time = 1.0f;
+// 6.450/6.451：TV_WideScreenCircle/HV（Size .55 / Smooth .01；_TimeX 累加；StretchX/Y=1 不读）
+bool  vig_on = false;
+float vig_size = 0.55f;
+float vig_smooth = 0.01f;
+float vig_kind = 0.0f;   // 0 = Circle（径向），1 = HV（x/y 分离）
+// 6.452：Vision_Tunnel（_Value .60 / _Value2 .40 / _Value3=Intensity 1）
+bool  tun_on = false;
+float tun_val = 0.60f;
+float tun_val2 = 0.40f;
+float tun_int = 1.00f;
 // 6.430：Colors_NewPosterize（_Value=Gamma 1.0 / _Value2=Colors 11 / _Value3=Green_Mod 1）
 bool  np_on = false;
 float np_gamma = 1.0f;

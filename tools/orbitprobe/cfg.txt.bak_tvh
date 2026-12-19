@@ -1,0 +1,12 @@
+outdir=D:\HyperOrbit\temp\orbit_gl2_95
+chart=D:\HyperOrbit\charts\filters\one\camerafilterpack_fx_glitch2.adofai
+start=0
+shots=9.50
+auto=1
+nohud=1
+nobloom=1
+dumpall=0
+dumpdeco=0
+format=raw
+encode=none
+exit=1

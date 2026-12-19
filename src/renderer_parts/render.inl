@@ -5048,6 +5048,11 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         static const char* kSkipImg = EngineConfig::get().raw("HYPERORBIT_SKIPIMG");   // 逗号分隔的图名子串，调试用
         // 6.223：反向开关——只画名字含该子串的装饰（定位"某张卡到底是谁画的"）
         static const char* kOnlyImg = EngineConfig::get().raw("HYPERORBIT_ONLYIMG");
+        // 6.40x：按 **装饰 tag 子串**（逗号分隔）整组剔除，只用于定位哪一组装饰多画/过曝。
+        //   与 SKIPIMG 的区别：SKIPIMG 匹配贴图文件名（同一张图被多个 tag 复用时切不干净），
+        //   这里直接匹配 DecoRenderItem.tag（= 谱面 decorations[].tag 原文），可做到逐组 A/B。
+        //   默认空字符串 = 行为完全不变。
+        static const char* kSkipTag = EngineConfig::get().raw("HYPERORBIT_SKIPTAG");
         // 6.221：按层 + dep 区间二分（bg 层 1295 条单精灵消融无效，只能整段剪）
         //   HYPERORBIT_BGDEPLO / HYPERORBIT_BGDEPHI 只对 lay=bg 生效，闭区间。
         static const bool kBgDepBisect = [] {
@@ -5251,6 +5256,19 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 if (static_cast<size_t>(d.image_id) >= chart.image_names.size()) continue;
                 if (chart.image_names[static_cast<size_t>(d.image_id)].find(kOnlyImg) == std::string::npos) continue;
             }
+            if (kSkipTag && *kSkipTag) {
+                static const std::string kTagKeys(kSkipTag);
+                size_t tp = 0;
+                bool thit = false;
+                while (tp <= kTagKeys.size()) {
+                    size_t tq = kTagKeys.find(',', tp);
+                    std::string one = kTagKeys.substr(tp, (tq == std::string::npos ? kTagKeys.size() : tq) - tp);
+                    if (!one.empty() && std::string(d.tag).find(one) != std::string::npos) { thit = true; break; }
+                    if (tq == std::string::npos) break;
+                    tp = tq + 1;
+                }
+                if (thit) continue;
+            }
             if (kSkipImg && *kSkipImg && static_cast<size_t>(d.image_id) < chart.image_names.size()) {
                 const std::string& nm = chart.image_names[static_cast<size_t>(d.image_id)];
                 std::string keys(kSkipImg);
@@ -5331,7 +5349,17 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             //   (pos+pivot)/20+0.5，scale 走 camScaleMultiplier（zoom≈100 时 ≈1），即
             //   「贴图px × scale/100」直接就是屏幕像素（stimulus 1920×1080 scale 92.59 ⇒ 半宽 888.9 px）。
             //   按世界空间的 /150 ppu 折一遍会小 1.5 倍（旧值 592.6 ⇒ 屏上 1185 px）。
-            if (d.rel_to == 1) {
+            // 6.461（2026-12-19，探针实测推翻 6.396 的「屏幕空间」口径）：
+            //   原版 `sira Si-4 Si-4rain`（relativeTo=Camera、parallax=89、scale=2222）在 t=68.176 的
+            //   `sr.bounds` 对应世界尺寸 = 贴图2000/100 × 22.22 = **444.4 原版单位**，与「世界空间」公式逐位一致；
+            //   而按 6.396 的「贴图px × scale/100 = 屏幕像素」口径会得到 44440 px，比原版大 2.6 倍。
+            //   ⇒ relativeTo=Camera 只影响**位置**（UpdateScreenClamp 归一），**尺寸仍走世界单位**。
+            //   HYPERORBIT_DECOSCR=1 可还原旧口径做 A/B。
+            const bool kDecoScrSize = [] {
+                const char* s = EngineConfig::get().raw("HYPERORBIT_DECOSCR");
+                return s && *s == '1';
+            }();
+            if (d.rel_to == 1 && kDecoScrSize) {
                 // 目标：装饰在屏幕上正好是「贴图px × scale/100」。NDC 半宽 = 屏半宽px / 屏半宽px，
                 // 再除以 dfc.scale_x（世界→NDC 比例）换成 shader 里的 cam_space 量。
                 const float ndc_hw = (static_cast<float>(gt.orig_w) * 0.5f * eff_sx) / (static_cast<float>(width_) * 0.5f);
@@ -5396,9 +5424,33 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 const double rc = std::cos(rot_deg * PI / 180.0), rs = std::sin(rot_deg * PI / 180.0);
                 const double px_x = (std::abs(rc) * hw + std::abs(rs) * hh) * dfc.scale_x * 960.0;
                 const double px_y = (std::abs(rs) * hw + std::abs(rc) * hh) * dfc.scale_y * 540.0;
-                std::fprintf(stderr, "[Scr] '%s' rot=%.1f half=(%.2f,%.2f)u -> screen half=(%.0f,%.0f)px full=(%.0f,%.0f)px a=%.2f\n",
-                             nm2, rot_deg, static_cast<double>(hw), static_cast<double>(hh),
-                             px_x, px_y, px_x * 2.0, px_y * 2.0, static_cast<double>(d.a));
+                // 6.41x：给出去钳位（unclamped）的屏幕矩形，坐标 top-down、像素，可直接与 OrbitProbe
+                //   装饰 dump 的 screenRectLBRT（Unity bottom-up）对拍：x0/x1 同向，y 需 1080 - y 互换。
+                //   之前只打 half/full 尺寸、不给位置，导致"按面积比装饰"时把位移误算成尺寸差。
+                double rx0 = 1e30, ry0 = 1e30, rx1 = -1e30, ry1 = -1e30;
+                {
+                    const double cxs[4] = {-1.0, 1.0, -1.0, 1.0};
+                    const double cys[4] = {-1.0, -1.0, 1.0, 1.0};
+                    for (int k = 0; k < 4; ++k) {
+                        const double lx = cxs[k] * hw, ly = cys[k] * hh;
+                        const double px_ = sp_x + lx * rc - ly * rs;
+                        const double py_ = sp_y + lx * rs + ly * rc;
+                        double csx = px_, csy = py_;
+                        if (d.rel_to != 1) {
+                            const double wx = px_ - dfc.cam_x, wy = py_ - dfc.cam_y;
+                            csx = wx * dfc.cos_r + wy * dfc.sin_r;
+                            csy = -wx * dfc.sin_r + wy * dfc.cos_r;
+                        }
+                        const double sx = (csx * dfc.scale_x * 0.5 + 0.5) * static_cast<double>(width_);
+                        const double sy = (-csy * dfc.scale_y * 0.5 + 0.5) * static_cast<double>(height_);
+                        rx0 = std::min(rx0, sx); rx1 = std::max(rx1, sx);
+                        ry0 = std::min(ry0, sy); ry1 = std::max(ry1, sy);
+                    }
+                }
+                std::fprintf(stderr, "[Scr] i=%d lay=%s '%s' rot=%.1f half=(%.2f,%.2f)u -> screen half=(%.0f,%.0f)px full=(%.0f,%.0f)px a=%.2f srect=%.1f,%.1f,%.1f,%.1f rel=%d\n",
+                             static_cast<int>(d.seq), stat_tag, nm2, rot_deg, static_cast<double>(hw), static_cast<double>(hh),
+                             px_x, px_y, px_x * 2.0, px_y * 2.0, static_cast<double>(d.a),
+                             rx0, ry0, rx1, ry1, static_cast<int>(d.rel_to));
             }
             double drad = rot_deg * (PI / 180.0);
             const float sp_cos = static_cast<float>(std::cos(drad));
@@ -6126,12 +6178,24 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
 
     // Pass 2: Post-process scene_rt_ -> backbuffer (只在需要后处理时执行)
     if (need_post) {
-    // 6.176 两段后处理：仅在 Arcade 开启时分两段（使 VideoBloom 吃到 Arcade 抬亮后的输出）；
-    // 非 Arcade 时若分两段，Contrast 等滤镜会把暗部压黑后再喂给 bloom_rt_，导致 Bloom 塌陷。
-    // 可用 HYPERORBIT_POSTSPLIT=0/1 显式覆盖。
+    // 6.176 两段后处理：Arcade 开启时两段（VideoBloom 吃 Arcade 抬亮后的输出）；
+    // 6.453 路径2 探针：存在回采型 B 段（Chroma2 / Dream2）时也两段——单 PS 内位移段
+    //   不能自读刚写的靶，必须两段 pass，B 段末段从 gPost（上游链结果）取样，替代恒采 gScene。
+    //   已在主谱 65s(Contrast/灰雾/bloom)、105s(撕裂/白带) 强制两段对照，零可见回归、bloom 未塌陷。
+    //   其余 B/C 回采段在 #14 逐支推广时纳入此判定。可用 HYPERORBIT_POSTSPLIT=0/1 显式覆盖。
     const char* ps_env = EngineConfig::get().raw("HYPERORBIT_POSTSPLIT");
     const bool post_split = (post_rt_ != nullptr) &&
-        (ps_env ? (std::atoi(ps_env) != 0) : vfx_.arcade_on);
+        (ps_env ? (std::atoi(ps_env) != 0) :
+                  (vfx_.arcade_on || vfx_.chroma_on || vfx_.dd2_on));
+    // 6.453 路径2 分组多段（#14 切片 a）：env 强制开启，默认关 ⇒ 现状两段/单段一字不动。
+    //   P1(6.0) gScene→W1 → P2(8.0) W1→W2 → P3(9.0) W2→gPost → P4(7.2) gPost→backbuffer。
+    //   HYPERORBIT_PN=1..4 逐 pass 观察（第 N pass 直写 backbuffer，跳过其后 pass），默认 4 全链。
+    const char* ms_env = EngineConfig::get().raw("HYPERORBIT_MULTISPLIT");
+    const bool multi_split = post_split && (w1_rt_ != nullptr) && (w2_rt_ != nullptr) &&
+        (ms_env != nullptr && std::atoi(ms_env) != 0);
+    const char* pn_env = EngineConfig::get().raw("HYPERORBIT_PN");
+    const int pn = (pn_env != nullptr && std::atoi(pn_env) > 0) ? std::atoi(pn_env) : 4;
+    const bool p1_only = (pn <= 1);
     const bool use_half = (vfx_.blur_movie > 0.5f) && (vfx_.blur_radius > 0.0f) &&
                           (vfx_.blur_fast >= 1.5f) && (half_rt_ != nullptr) &&
                           !EngineConfig::get().raw("HYPERORBIT_NOHALF") &&
@@ -6242,6 +6306,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.tvq_time = vfx_.tvq_time;
     // 6.412：Dream2
     pc.dd2_on    = vfx_.dd2_on ? 1.0f : 0.0f;
+    if (EngineConfig::get().raw("HYPERORBIT_NODD2")) pc.dd2_on = 0.0f;   // 调试：跳过 Distortion_Dream2
     pc.dd2_dist  = vfx_.dd2_dist;
     pc.dd2_speed = vfx_.dd2_speed;
     pc.dd2_time  = vfx_.dd2_time;
@@ -6345,6 +6410,11 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     pc.er_deg = vfx_.er_deg;
     pc.er_px  = vfx_.er_px;
     pc.er_py  = vfx_.er_py;
+    pc.er_plane = static_cast<float>(vfx_.er_plane);
+    pc.edge_amp_r = vfx_.edge_amp_r;
+    pc.edge_amp_g = vfx_.edge_amp_g;
+    pc.edge_amp_b = vfx_.edge_amp_b;
+    pc.sc_alpha = vfx_.sc_alpha;
     // 6.380-6.382
     pc.diss_on = vfx_.diss_on ? 1.0f : 0.0f;
     pc.diss_val = vfx_.diss_val;
@@ -6681,14 +6751,27 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         pc.fly_dist = vfx_.fly_dist;
         pc.fly_fade = vfx_.fly_fade;
         pc.fly_value4 = vfx_.fly_value4;
+        pc.zebra_on = vfx_.zebra_on ? 1.0f : 0.0f;
+        pc.zebra_value = vfx_.zebra_value;
+        pc.zebra_time = vfx_.zebra_time;
         pc.thr_on = vfx_.thr_on ? 1.0f : 0.0f;
         pc.thr_val = vfx_.thr_val;
         pc.np_on = vfx_.np_on ? 1.0f : 0.0f;
         pc.np_gamma = vfx_.np_gamma;
         pc.np_colors = vfx_.np_colors;
         pc.np_green = vfx_.np_green;
-    // 6.374：display_dim 位回收给 FX_EarthQuake 振幅（见 header.inl PostConstants 注释）
-    pc.eq_amt = vfx_.eq_on ? vfx_.eq_amt : 0.0f;
+        pc.vig_on = vfx_.vig_on ? 1.0f : 0.0f;
+        pc.vig_size = vfx_.vig_size;
+        pc.vig_smooth = vfx_.vig_smooth;
+        pc.vig_kind = vfx_.vig_kind;
+        pc.tun_on = vfx_.tun_on ? 1.0f : 0.0f;
+        pc.tun_val = vfx_.tun_val;
+        pc.tun_val2 = vfx_.tun_val2;
+        pc.tun_int = vfx_.tun_int;
+    // 6.374：FX_EarthQuake Speed/X/Y（见 header.inl PostConstants 注释）
+    pc.eq_speed = vfx_.eq_on ? vfx_.eq_speed : 0.0f;
+    pc.eq_x = vfx_.eq_on ? vfx_.eq_x : 0.0f;
+    pc.eq_y = vfx_.eq_on ? vfx_.eq_y : 0.0f;
     // CameraMotionBlur（UnityStandardAssets filterType=Reconstruction）：
     //   速度 = 上一帧 vs 当前正交相机的屏幕位移，11-tap 模糊由 shader 按 Shader pass4 复刻。
     //   prev 缺省 = 当前，速度为 0（只影响首帧，不引入假模糊）。
@@ -6772,7 +6855,8 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
 
     // 原版 Blur_Movie 的 pass 跑在 1/FastFilter 分辨率上（IL：GetTemporary(w/ff, h/ff) → 糊 → 放大）。
     // 先把 scene 降采样到 half_rt_，blur 分支从它取样，这样高频细节是真的被丢掉了。
-    if (use_half) {
+    // 切片 b：multi_split 时 half 改在 P2 后从 W2(gWork2) 重降采样（见 P2 后 pass），链前不从 gScene 采。
+    if (use_half && !multi_split) {
         D3D12_CPU_DESCRIPTOR_HANDLE hrtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
         hrtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 1) * rtv_inc_;
         cmd_->OMSetRenderTargets(1, &hrtv, FALSE, nullptr);
@@ -6805,7 +6889,167 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     // 6.62：VideoBloom 的 bright-pass 写 352×198 靶（t3）。这是 84 s 段"整屏红雾"的必要前提：
     //   bright-pass 必须在**降采样后的靶**上做，整流 (max(·-th,0)) 才会发生在盒平均之后。
     // 6.176 第一段：合成 + 滤镜 + Arcade + Glow → post_rt_（bloom 的源）
-    if (post_split) {
+    if (multi_split) {
+        // P1 (6.0)：gScene 合成 + 灰度/Aberration/ER/A 段 → W1
+        if (w1_in_srv_) {
+            D3D12_RESOURCE_BARRIER w1r{};
+            w1r.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            w1r.Transition.pResource = w1_rt_;
+            w1r.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            w1r.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            w1r.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            cmd_->ResourceBarrier(1, &w1r);
+            w1_in_srv_ = false;
+        }
+        {
+            D3D12_CPU_DESCRIPTOR_HANDLE p1_rtv;
+            if (p1_only) {
+                p1_rtv = rtv; // 隔离：P1 直写 backbuffer，跳过 P4
+            } else {
+                p1_rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+                p1_rtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 6) * rtv_inc_;
+            }
+            cmd_->OMSetRenderTargets(1, &p1_rtv, FALSE, nullptr);
+            cmd_->RSSetViewports(1, &vp);
+            cmd_->RSSetScissorRects(1, &scissor);
+            set_pso(post_pso_); set_root(post_root_sig_);
+            cmd_->SetDescriptorHeaps(1, heaps);
+            PostConstants pc1 = build_pc(6.0f);
+            bind_post_cb(pc1);
+            cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            cmd_->DrawInstanced(3, 1, 0, 0);
+        }
+        {
+            D3D12_RESOURCE_BARRIER w1s{};
+            w1s.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            w1s.Transition.pResource = w1_rt_;
+            w1s.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            w1s.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            w1s.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            cmd_->ResourceBarrier(1, &w1s);
+            w1_in_srv_ = true;
+        }
+
+        // P2 (8.0)：W1 → Dream2 位移 → W2
+        if (pn >= 2) {
+        if (w2_in_srv_) {
+            D3D12_RESOURCE_BARRIER w2r{};
+            w2r.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            w2r.Transition.pResource = w2_rt_;
+            w2r.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            w2r.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            w2r.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            cmd_->ResourceBarrier(1, &w2r);
+            w2_in_srv_ = false;
+        }
+        {
+            D3D12_CPU_DESCRIPTOR_HANDLE p2_rtv = (pn == 2)
+                ? rtv : [&]() {
+                    D3D12_CPU_DESCRIPTOR_HANDLE h = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+                    h.ptr += static_cast<SIZE_T>(FRAME_COUNT + 7) * rtv_inc_;
+                    return h;
+                }();
+            cmd_->OMSetRenderTargets(1, &p2_rtv, FALSE, nullptr);
+            cmd_->RSSetViewports(1, &vp);
+            cmd_->RSSetScissorRects(1, &scissor);
+            set_pso(post_pso_); set_root(post_root_sig_);
+            cmd_->SetDescriptorHeaps(1, heaps);
+            PostConstants pc2 = build_pc(8.0f);
+            bind_post_cb(pc2);
+            cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            cmd_->DrawInstanced(3, 1, 0, 0);
+        }
+        {
+            D3D12_RESOURCE_BARRIER w2s{};
+            w2s.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            w2s.Transition.pResource = w2_rt_;
+            w2s.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            w2s.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            w2s.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            cmd_->ResourceBarrier(1, &w2s);
+            w2_in_srv_ = true;
+        }
+        } // P2 (8.0)
+
+        // 切片 b（#14）：P2 后把 W2(gWork2) 降采样到 half，供 P3 Movie 核糊上游链结果。
+        //   链前 gScene→half pass 在 multi_split 已跳过（6806），half 进入本 pass 时已是 RTV 态
+        //   （上帧末 7096 复位），画完转 SRV 供 P3 gBlur 取样。
+        if (use_half && pn >= 3) {
+            D3D12_CPU_DESCRIPTOR_HANDLE hrtv2 = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+            hrtv2.ptr += static_cast<SIZE_T>(FRAME_COUNT + 1) * rtv_inc_;
+            cmd_->OMSetRenderTargets(1, &hrtv2, FALSE, nullptr);
+            D3D12_VIEWPORT hvp2{0.0f, 0.0f, static_cast<float>(std::max(1, width_ / 2)),
+                                 static_cast<float>(std::max(1, height_ / 2)), 0.0f, 1.0f};
+            D3D12_RECT hsc2{0, 0, std::max(1, width_ / 2), std::max(1, height_ / 2)};
+            cmd_->RSSetViewports(1, &hvp2);
+            cmd_->RSSetScissorRects(1, &hsc2);
+            set_pso(post_pso_);
+            set_root(post_root_sig_);
+            cmd_->SetDescriptorHeaps(1, heaps);
+            PostConstants ph2{};
+            ph2.inv_w = fc.inv_w; ph2.inv_h = fc.inv_h;
+            ph2.copy_mode = 1.6f;
+            bind_post_cb(ph2);
+            cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            cmd_->DrawInstanced(3, 1, 0, 0);
+
+            D3D12_RESOURCE_BARRIER hb2{};
+            hb2.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            hb2.Transition.pResource = half_rt_;
+            hb2.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            hb2.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            hb2.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            cmd_->ResourceBarrier(1, &hb2);
+            half_in_srv_ = true;
+        }
+
+        // P3 (9.0)：W2 → Movie 核 → gPost
+        if (pn >= 3) {
+        if (post_in_srv_) {
+            D3D12_RESOURCE_BARRIER pr{};
+            pr.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            pr.Transition.pResource = post_rt_;
+            pr.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            pr.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            pr.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            cmd_->ResourceBarrier(1, &pr);
+            post_in_srv_ = false;
+        }
+        {
+            D3D12_CPU_DESCRIPTOR_HANDLE p3_rtv = (pn == 3)
+                ? rtv : [&]() {
+                    D3D12_CPU_DESCRIPTOR_HANDLE h = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+                    h.ptr += static_cast<SIZE_T>(FRAME_COUNT + 4) * rtv_inc_;
+                    return h;
+                }();
+            cmd_->OMSetRenderTargets(1, &p3_rtv, FALSE, nullptr);
+            cmd_->RSSetViewports(1, &vp);
+            cmd_->RSSetScissorRects(1, &scissor);
+            set_pso(post_pso_); set_root(post_root_sig_);
+            cmd_->SetDescriptorHeaps(1, heaps);
+            PostConstants pc3 = build_pc(9.0f);
+            bind_post_cb(pc3);
+            cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            cmd_->DrawInstanced(3, 1, 0, 0);
+        }
+        {
+            D3D12_RESOURCE_BARRIER ps{};
+            ps.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            ps.Transition.pResource = post_rt_;
+            ps.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            ps.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            ps.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            cmd_->ResourceBarrier(1, &ps);
+            post_in_srv_ = true;
+        }
+        } // P3 (9.0)
+    }
+
+    if (post_split && !multi_split) {
         if (post_in_srv_) {
             D3D12_RESOURCE_BARRIER pb{};
             pb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -6917,12 +7161,14 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     cmd_->SetDescriptorHeaps(1, heaps);
 
 
-    PostConstants pc = build_pc(post_split ? 7.0f : 0.0f);
+    if (pn >= 4) {
+    PostConstants pc = build_pc(multi_split ? 7.2f : (post_split ? 7.0f : 0.0f));
     pc.flash_pack = hom_flash_pack;   // 6.179：HOM 的整屏 Flash 在最终合成后叠加
     bind_post_cb(pc);
     cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
     set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     cmd_->DrawInstanced(3, 1, 0, 0);
+    }
 
     D3D12_RESOURCE_BARRIER srv_to_rt{};
     srv_to_rt.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;

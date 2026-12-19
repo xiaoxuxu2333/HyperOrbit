@@ -194,35 +194,27 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 int run_bench(const std::string& path) {
     Chart chart;
     std::printf("[Bench] Parsing .adofai: %s\n", path.c_str());
-    if (!load_or_build_chart(path, chart, true)) {
+    if (!load_or_build_chart(path, chart)) {
         std::fprintf(stderr, "Failed to parse chart: %s\n", path.c_str());
         return 1;
     }
     double parse_ms = chart.parse_ms;
-    std::printf("  Parse + .horb write: %.2f ms (%.3f s)\n", parse_ms, parse_ms / 1000.0);
+    std::printf("  Parse: %.2f ms (%.3f s)\n", parse_ms, parse_ms / 1000.0);
     std::printf("  Tiles: %zu (%.2f MB), CameraEvents: %zu, Duration: %.2fs\n",
                 chart.tiles.size(), (chart.tiles.size() * sizeof(Tile)) / (1024.0 * 1024.0),
                 chart.camera_events.size(),
                 chart.tiles.empty() ? 0.0 : chart.tiles.back().t_ns / 1e9);
 
-    Chart cached;
-    if (!load_or_build_chart(path, cached, false)) {
-        std::fprintf(stderr, "Failed to reload .horb cache!\n");
-        return 1;
-    }
-    std::printf("  Binary .horb cache reload: %.2f ms (from_cache=%d)\n",
-                cached.parse_ms, cached.loaded_from_cache ? 1 : 0);
-
     CameraController cam;
-    cam.init(cached);
+    cam.init(chart);
     constexpr int ITERS = 10000;
     auto t0 = std::chrono::high_resolution_clock::now();
     volatile double sink = 0.0;
     for (int i = 0; i < ITERS; ++i) {
-        int64_t t_ns = (cached.total_duration_ns * i) / ITERS;
-        AutoPlayState ap = eval_autoplay(cached, t_ns);
+        int64_t t_ns = (chart.total_duration_ns * i) / ITERS;
+        AutoPlayState ap = eval_autoplay(chart, t_ns);
         cam.set_hold_offset(ap.hold_off_x, ap.hold_off_y);
-        cam.update(cached, t_ns, 0.001, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
+        cam.update(chart, t_ns, 0.001, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
         sink += ap.orbit_deg + cam.state().world_x;
     }
     auto t1 = std::chrono::high_resolution_clock::now();
@@ -245,7 +237,7 @@ HWND create_offscreen_wnd(int w, int h) {
 
 int run_snap(const std::string& chart_path, const std::string& times_csv, const std::string& out_dir) {
     Chart chart;
-    if (!load_or_build_chart(chart_path, chart, false)) {
+    if (!load_or_build_chart(chart_path, chart)) {
         std::fprintf(stderr, "Failed to load chart: %s\n", chart_path.c_str());
         return 1;
     }
@@ -430,7 +422,7 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
 
 int run_render(const std::string& chart_path, const std::string& out_mp4, double max_sec) {
     Chart chart;
-    if (!load_or_build_chart(chart_path, chart, false)) {
+    if (!load_or_build_chart(chart_path, chart)) {
         std::fprintf(stderr, "Failed to load chart: %s\n", chart_path.c_str());
         return 1;
     }
@@ -651,15 +643,14 @@ int main() {
 
     boot_log("开始加载谱面…");
     Chart chart;
-    if (!load_or_build_chart(chart_path, chart, false)) {
+    if (!load_or_build_chart(chart_path, chart)) {
         MessageBoxA(nullptr, ("Failed to load chart:\n" + chart_path).c_str(), "HyperOrbit Error", MB_ICONERROR);
         return 1;
     }
-    boot_log("谱面就绪: %zu 砖（可玩 %zu）, 时长 %.2f s, 相机事件 %zu, 装饰 %zu%s",
+    boot_log("谱面就绪: %zu 砖（可玩 %zu）, 时长 %.2f s, 相机事件 %zu, 装饰 %zu",
              chart.tiles.size(), chart.playable(),
              static_cast<double>(chart.total_duration_ns) / 1e9,
-             chart.camera_events.size(), chart.decorations.size(),
-             chart.loaded_from_cache ? "  [来自 .horb 缓存]" : "  [新解析]");
+             chart.camera_events.size(), chart.decorations.size());
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);

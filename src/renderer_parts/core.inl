@@ -1,4 +1,22 @@
 // renderer_parts/core.inl — mip 生成、并行线程池、wrap360/sweep_residual/pick_dir、eval_autoplay、init/PSO/根签名/场景 RT（来源 renderer.cpp 原 331-1746 行）
+
+// 无磁盘缓存：shader 每次启动现场 D3DCompile，不落盘 dxbc。成功 *out_blob 由调用方 Release。
+static HRESULT compile_shader_cached(const char* name, const char* src, size_t srclen,
+                                     const char* entry, const char* target,
+                                     const D3D_SHADER_MACRO* macros,
+                                     UINT compile_flags,
+                                     ID3DBlob** out_blob, ID3DBlob** err_blob) {
+    auto t0 = std::chrono::steady_clock::now();
+    HRESULT hr = D3DCompile(src, srclen, nullptr, macros, nullptr, entry, target,
+                     compile_flags, 0, out_blob, err_blob);
+    static const bool trace = getenv("HYPERORBIT_SHADER_TIME") != nullptr;
+    if (trace) {
+        double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        std::fprintf(stderr, "[ShaderTime] %-14s %-14s %8.2f ms  hr=0x%08x\n", name, entry, ms, (unsigned)hr);
+    }
+    return hr;
+}
+
 static bool is_deco_mip_on() {
     static const bool on = [] {
         const char* s = EngineConfig::get().raw("HYPERORBIT_DECOMIP");
@@ -380,7 +398,7 @@ bool D3D12Renderer::init(HWND hwnd, int width, int height) {
     sc1->Release();
 
     D3D12_DESCRIPTOR_HEAP_DESC rtv_hd{};
-    rtv_hd.NumDescriptors = FRAME_COUNT + 6;   // +3 bg_rt_ / +4 post_rt_ / +5 mask_rt_
+    rtv_hd.NumDescriptors = FRAME_COUNT + 8;   // +1 half / +2 bloom / +3 bg / +4 post / +5 mask / +6 w1 / +7 w2
     rtv_hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     if (FAILED(device_->CreateDescriptorHeap(&rtv_hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&rtv_heap_)))) {
         return false;
@@ -388,7 +406,7 @@ bool D3D12Renderer::init(HWND hwnd, int width, int height) {
     rtv_inc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
     D3D12_DESCRIPTOR_HEAP_DESC srv_hd{};
-    srv_hd.NumDescriptors = FLY_SRV_SLOT + 1;   // 6.447：堆尾扩到 t11（Fly_Vision）
+    srv_hd.NumDescriptors = WORK2_SRV_SLOT + 1;   // 路径2：堆尾扩到 t13（工作靶乒乓对）
     srv_hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     srv_hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(device_->CreateDescriptorHeap(&srv_hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&srv_heap_)))) {
@@ -460,8 +478,12 @@ bool D3D12Renderer::create_scene_rt() {
     if (post_rt_) { post_rt_->Release(); post_rt_ = nullptr; }
     if (grab_rt_) { grab_rt_->Release(); grab_rt_ = nullptr; }
     if (mask_rt_) { mask_rt_->Release(); mask_rt_ = nullptr; }
+    if (w1_rt_) { w1_rt_->Release(); w1_rt_ = nullptr; }
+    if (w2_rt_) { w2_rt_->Release(); w2_rt_ = nullptr; }
     post_in_srv_ = false;
     half_in_srv_ = false;
+    w1_in_srv_ = false;
+    w2_in_srv_ = false;
     scene_rt_cleared_ = false;
     feedback_valid_ = false;
 
@@ -581,6 +603,30 @@ bool D3D12Renderer::create_scene_rt() {
     D3D12_CPU_DESCRIPTOR_HANDLE psrv = srv_heap_->GetCPUDescriptorHandleForHeapStart();
     psrv.ptr += static_cast<SIZE_T>(POST_SRV_SLOT) * srv_inc_;
     device_->CreateShaderResourceView(post_rt_, &srvd, psrv);
+
+    // 路径2 上游工作靶乒乓对（全屏 R8G8B8A8_UNORM，格式同 post_rt_）。
+    //   初始 SRV 态；B/C 组 Blit 链写靶前由 render.inl 屏障切到 RENDER_TARGET。
+    D3D12_RESOURCE_DESC wrd = rd;
+    wrd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    wrd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    for (int wi = 0; wi < 2; ++wi) {
+        ID3D12Resource** w = (wi == 0) ? &w1_rt_ : &w2_rt_;
+        UINT rtv_off = static_cast<UINT>(FRAME_COUNT + 6 + wi);
+        UINT srv_slot = (wi == 0) ? WORK1_SRV_SLOT : WORK2_SRV_SLOT;
+        bool* w_in_srv = (wi == 0) ? &w1_in_srv_ : &w2_in_srv_;
+        if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &wrd,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+                __uuidof(ID3D12Resource), reinterpret_cast<void**>(w)))) {
+            return false;
+        }
+        *w_in_srv = true;
+        D3D12_CPU_DESCRIPTOR_HANDLE wrtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+        wrtv.ptr += static_cast<SIZE_T>(rtv_off) * rtv_inc_;
+        device_->CreateRenderTargetView(*w, nullptr, wrtv);
+        D3D12_CPU_DESCRIPTOR_HANDLE wsrv = srv_heap_->GetCPUDescriptorHandleForHeapStart();
+        wsrv.ptr += static_cast<SIZE_T>(srv_slot) * srv_inc_;
+        device_->CreateShaderResourceView(*w, &srvd, wsrv);
+    }
 
     D3D12_RESOURCE_DESC grab_d = rd;
     grab_d.Flags = D3D12_RESOURCE_FLAG_NONE;
@@ -720,11 +766,11 @@ bool D3D12Renderer::create_pipeline() {
         subst("STD_SHADOW_A", "HYPERORBIT_STD_SHADOW", "0.0");
         subst("STD_SHEEN", "HYPERORBIT_STD_SHEEN", "0.0");
     }
-    if (FAILED(D3DCompile(floor_src.c_str(), floor_src.size(), nullptr, nullptr, nullptr, "VSMain", "vs_5_1", 0, 0, &vs_blob, &err_blob))) {
+    if (FAILED(compile_shader_cached("floor", floor_src.c_str(), floor_src.size(), "VSMain", "vs_5_1", nullptr, 0, &vs_blob, &err_blob))) {
         if (err_blob) { std::fprintf(stderr, "VS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }
         return false;
     }
-    if (FAILED(D3DCompile(floor_src.c_str(), floor_src.size(), nullptr, nullptr, nullptr, "PSMain", "ps_5_1", 0, 0, &ps_blob, &err_blob))) {
+    if (FAILED(compile_shader_cached("floor", floor_src.c_str(), floor_src.size(), "PSMain", "ps_5_1", nullptr, 0, &ps_blob, &err_blob))) {
         if (err_blob) { std::fprintf(stderr, "PS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }
         vs_blob->Release();
         return false;
@@ -763,7 +809,7 @@ bool D3D12Renderer::create_pipeline() {
 bool D3D12Renderer::create_post_pipeline() {
     // 四个 SRV：t0 = scene，t1 = Blur_Movie 低分辨率靶，t2 = Noise_TV_3 的噪点贴图，
     // t3 = VideoBloom 亮部靶（352×198）
-    D3D12_DESCRIPTOR_RANGE ranges[12]{};
+    D3D12_DESCRIPTOR_RANGE ranges[14]{};
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[0].NumDescriptors = 1;
     ranges[0].BaseShaderRegister = 0;      // t0 = scene
@@ -836,6 +882,18 @@ bool D3D12Renderer::create_post_pipeline() {
     ranges[11].RegisterSpace = 0;
     ranges[11].OffsetInDescriptorsFromTableStart = FLY_SRV_SLOT;
 
+    // 路径2：t12/t13 = 上游工作靶乒乓对（W1/W2）。B/C 组 Blit 链从上游靶邻域取样。
+    ranges[12].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[12].NumDescriptors = 1;
+    ranges[12].BaseShaderRegister = 12;
+    ranges[12].RegisterSpace = 0;
+    ranges[12].OffsetInDescriptorsFromTableStart = WORK1_SRV_SLOT;
+    ranges[13].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[13].NumDescriptors = 1;
+    ranges[13].BaseShaderRegister = 13;
+    ranges[13].RegisterSpace = 0;
+    ranges[13].OffsetInDescriptorsFromTableStart = WORK2_SRV_SLOT;
+
     D3D12_ROOT_PARAMETER params[2]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[0].Descriptor.ShaderRegister = 0;
@@ -843,7 +901,7 @@ bool D3D12Renderer::create_post_pipeline() {
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[1].DescriptorTable.NumDescriptorRanges = 12;
+    params[1].DescriptorTable.NumDescriptorRanges = 14;
     params[1].DescriptorTable.pDescriptorRanges = ranges;
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
@@ -885,21 +943,15 @@ bool D3D12Renderer::create_post_pipeline() {
     if (FAILED(hr)) return false;
 
     ID3DBlob* vs_blob = nullptr;
-    ID3DBlob* ps_blob = nullptr;
-    if (FAILED(D3DCompile(POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), nullptr, nullptr, nullptr, "PostVS", "vs_5_1", 0, 0, &vs_blob, &err_blob))) {
+    if (FAILED(compile_shader_cached("post", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostVS", "vs_5_1", nullptr, 0, &vs_blob, &err_blob))) {
         if (err_blob) { std::fprintf(stderr, "PostVS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }
-        return false;
-    }
-    if (FAILED(D3DCompile(POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), nullptr, nullptr, nullptr, "PostPS", "ps_5_1", 0, 0, &ps_blob, &err_blob))) {
-        if (err_blob) { std::fprintf(stderr, "PostPS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }
-        vs_blob->Release();
         return false;
     }
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pso_desc{};
     pso_desc.pRootSignature = post_root_sig_;
     pso_desc.VS = {vs_blob->GetBufferPointer(), vs_blob->GetBufferSize()};
-    pso_desc.PS = {ps_blob->GetBufferPointer(), ps_blob->GetBufferSize()};
+    pso_desc.PS = {POST_PS_DXBC, POST_PS_DXBC_SIZE};
     pso_desc.BlendState.RenderTarget[0].BlendEnable = FALSE;
     pso_desc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     pso_desc.SampleMask = UINT_MAX;
@@ -912,7 +964,6 @@ bool D3D12Renderer::create_post_pipeline() {
 
     hr = device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_pso_));
     vs_blob->Release();
-    ps_blob->Release();
     if (FAILED(hr)) return false;
 
     // 6.378：RgbClamp 的 9 个 float 越过旧 512 B 槽 ⇒ 步长放宽到 1024 B（uint 常量见 POST_CB_BYTES）
@@ -1003,11 +1054,11 @@ bool D3D12Renderer::create_sprite_pipeline() {
 
     ID3DBlob* vs_blob = nullptr;
     ID3DBlob* ps_blob = nullptr;
-    if (FAILED(D3DCompile(SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), nullptr, spr_macros, nullptr, "SpriteVS", "vs_5_1", 0, 0, &vs_blob, &err_blob))) {
+    if (FAILED(compile_shader_cached("sprite", SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), "SpriteVS", "vs_5_1", spr_macros, 0, &vs_blob, &err_blob))) {
         if (err_blob) { std::fprintf(stderr, "SpriteVS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }
         return false;
     }
-    if (FAILED(D3DCompile(SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), nullptr, spr_macros, nullptr, "SpritePS", "ps_5_1", 0, 0, &ps_blob, &err_blob))) {
+    if (FAILED(compile_shader_cached("sprite", SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), "SpritePS", "ps_5_1", spr_macros, 0, &ps_blob, &err_blob))) {
         if (err_blob) { std::fprintf(stderr, "SpritePS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }
         vs_blob->Release();
         return false;
@@ -1036,7 +1087,7 @@ bool D3D12Renderer::create_sprite_pipeline() {
     hr = device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&sprite_pso_alpha_));
     if (SUCCEEDED(hr)) {
         ID3DBlob* pps_blob = nullptr;
-        if (SUCCEEDED(D3DCompile(SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), nullptr, nullptr, nullptr, "SpritePSPoint", "ps_5_1", 0, 0, &pps_blob, &err_blob))) {
+        if (SUCCEEDED(compile_shader_cached("sprite_point", SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), "SpritePSPoint", "ps_5_1", nullptr, 0, &pps_blob, &err_blob))) {
             D3D12_GRAPHICS_PIPELINE_STATE_DESC pso_pt = pso_desc;
             pso_pt.PS = {pps_blob->GetBufferPointer(), pps_blob->GetBufferSize()};
             device_->CreateGraphicsPipelineState(&pso_pt, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&sprite_pso_alpha_point_));
@@ -1128,7 +1179,7 @@ bool D3D12Renderer::create_sprite_pipeline() {
         }
         ID3DBlob* bps_blob = nullptr;
         if (SUCCEEDED(hr)) {
-            if (FAILED(D3DCompile(SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), nullptr, spr_macros, nullptr, "SpriteBlendPS", "ps_5_1", 0, 0, &bps_blob, &berr_blob))) {
+            if (FAILED(compile_shader_cached("sprite_blend", SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), "SpriteBlendPS", "ps_5_1", spr_macros, 0, &bps_blob, &berr_blob))) {
                 if (berr_blob) { std::fprintf(stderr, "SpriteBlendPS error: %s\n", static_cast<const char*>(berr_blob->GetBufferPointer())); berr_blob->Release(); }
                 hr = E_FAIL;
             }
@@ -1159,7 +1210,7 @@ bool D3D12Renderer::create_sprite_pipeline() {
 
         ID3DBlob* mps_blob = nullptr;
         if (SUCCEEDED(hr)) {
-            if (FAILED(D3DCompile(SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), nullptr, spr_macros, nullptr, "SpriteMaskWritePS", "ps_5_1", 0, 0, &mps_blob, &berr_blob))) {
+            if (FAILED(compile_shader_cached("sprite_mask", SPRITE_SHADER_SRC, std::strlen(SPRITE_SHADER_SRC), "SpriteMaskWritePS", "ps_5_1", spr_macros, 0, &mps_blob, &berr_blob))) {
                 if (berr_blob) { std::fprintf(stderr, "SpriteMaskWritePS error: %s\n", static_cast<const char*>(berr_blob->GetBufferPointer())); berr_blob->Release(); }
                 hr = E_FAIL;
             }
@@ -1226,11 +1277,11 @@ bool D3D12Renderer::create_hold_pipeline() {
 
     ID3DBlob* vs_blob = nullptr;
     ID3DBlob* ps_blob = nullptr;
-    if (FAILED(D3DCompile(HOLD_SHADER_SRC, std::strlen(HOLD_SHADER_SRC), nullptr, nullptr, nullptr, "HoldVS", "vs_5_1", 0, 0, &vs_blob, &err_blob))) {
+    if (FAILED(compile_shader_cached("hold", HOLD_SHADER_SRC, std::strlen(HOLD_SHADER_SRC), "HoldVS", "vs_5_1", nullptr, 0, &vs_blob, &err_blob))) {
         if (err_blob) { std::fprintf(stderr, "HoldVS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }
         return false;
     }
-    if (FAILED(D3DCompile(HOLD_SHADER_SRC, std::strlen(HOLD_SHADER_SRC), nullptr, nullptr, nullptr, "HoldPS", "ps_5_1", 0, 0, &ps_blob, &err_blob))) {
+    if (FAILED(compile_shader_cached("hold", HOLD_SHADER_SRC, std::strlen(HOLD_SHADER_SRC), "HoldPS", "ps_5_1", nullptr, 0, &ps_blob, &err_blob))) {
         if (err_blob) { std::fprintf(stderr, "HoldPS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }
         vs_blob->Release();
         return false;
@@ -1367,11 +1418,11 @@ bool D3D12Renderer::create_sprite_inst_pipeline() {
 
     ID3DBlob* vs_blob = nullptr;
     ID3DBlob* ps_blob = nullptr;
-    if (FAILED(D3DCompile(SPRITE_INST_SHADER_SRC, std::strlen(SPRITE_INST_SHADER_SRC), nullptr, spr_macros, nullptr, "SpriteVS", "vs_5_1", 0, 0, &vs_blob, &err_blob))) {
+    if (FAILED(compile_shader_cached("sprite_inst", SPRITE_INST_SHADER_SRC, std::strlen(SPRITE_INST_SHADER_SRC), "SpriteVS", "vs_5_1", spr_macros, 0, &vs_blob, &err_blob))) {
         if (err_blob) { std::fprintf(stderr, "SpriteInstVS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }
         return false;
     }
-    if (FAILED(D3DCompile(SPRITE_INST_SHADER_SRC, std::strlen(SPRITE_INST_SHADER_SRC), nullptr, spr_macros, nullptr, "SpritePS", "ps_5_1", 0, 0, &ps_blob, &err_blob))) {
+    if (FAILED(compile_shader_cached("sprite_inst", SPRITE_INST_SHADER_SRC, std::strlen(SPRITE_INST_SHADER_SRC), "SpritePS", "ps_5_1", spr_macros, 0, &ps_blob, &err_blob))) {
         if (err_blob) { std::fprintf(stderr, "SpriteInstPS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }
         vs_blob->Release();
         return false;

@@ -281,10 +281,9 @@ struct PostConstants {
     float g2_switch;
     float g2_fade;
     float g2_kind;
-    // 6.374：原 display_dim（HYPERORBIT_DISPLAY_DIM 调试压暗，§38 已证为伪影、默认恒 1.0）
-    //   的 CB 位回收给 FX_EarthQuake 的振幅：eq_amt = filter_X/0.008（0 = 关）。
-    //   CB 512 B 已满（core.inl:908 static_assert），不再新增槽位。
-    float eq_amt;
+    // 6.374：FX_EarthQuake Speed/X/Y（组件字段值，0 = 关/恒等）。
+    //   反射层未传=0（非 ctor Speed=15/X=Y=0.008）；CB 已放宽到 1280 B。
+    float eq_speed, eq_x, eq_y;
     // UnityStandardAssets CameraMotionBlur（filterType=Reconstruction）：
     //   mb_scale = velocityScale（0.375*intensity/100），mb_max = 8 px，mb_soft = 0.005，mb_jitter = 0.05
     //   cur/prev = 相机世界位置、rotZ、ortho 半高；速度由两帧正交投影反解（shader 内 11-tap）
@@ -348,6 +347,11 @@ struct PostConstants {
     float er_on;
     float er_deg;
     float er_px, er_py;
+    float er_plane;   // 1=Foreground 整幅 / 0=Background 只背景
+    // 6.376：EdgeEdge 三通道 Amplifier（0..1），未传置 0
+    float edge_amp_r, edge_amp_g, edge_amp_b;
+    // 6.375：SuperComputer _AlphaHexa（0..1），未传置 0；末混 a=1−sc_alpha
+    float sc_alpha;
     // 6.380-6.382：Dissipation(1) + FullColors(13) + ElectricGradient(3)
     float diss_on;
     float diss_val;
@@ -516,6 +520,10 @@ float lap_fade;
     float fly_dist;
     float fly_fade;
     float fly_value4;
+    // 6.449
+    float zebra_on;
+    float zebra_value;
+    float zebra_time;
     float thr_on;
     float thr_val;
     // 6.430: Colors_NewPosterize
@@ -523,6 +531,16 @@ float lap_fade;
     float np_gamma;
     float np_colors;
     float np_green;
+    // 6.450/6.451: TV_WideScreenCircle / TV_WideScreenHV
+    float vig_on;
+    float vig_size;
+    float vig_smooth;
+    float vig_kind;
+    // 6.452: Vision_Tunnel
+    float tun_on;
+    float tun_val;
+    float tun_val2;
+    float tun_int;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).
@@ -532,6 +550,9 @@ static constexpr UINT POST_CB_BYTES = 1280;
 const char* POST_SHADER_SRC =
 #include "../shaders/gen/post_src.h"
 ;
+
+// PostPS 预编译 dxbc（fxc /Od，构建期离线生成）；运行时跳过 D3DCompile，免现场编译耗时。
+#include "../shaders/gen/post_ps_dxbc.h"
 
 struct HoldConstants {
     float cam_x, cam_y;

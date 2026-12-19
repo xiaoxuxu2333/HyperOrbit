@@ -920,11 +920,13 @@ public class Probe : MonoBehaviour
                     try { pt = mt.shader.GetPropertyType(j); } catch { continue; }
                     string pn;
                     try { pn = mt.shader.GetPropertyName(j); } catch { continue; }
-                    if (pt == UnityEngine.Rendering.ShaderPropertyType.Float)
+                    bool isScalar = pt == UnityEngine.Rendering.ShaderPropertyType.Float
+                                 || pt == UnityEngine.Rendering.ShaderPropertyType.Range;
+                    if (isScalar)
                     {
                         float fv; try { fv = mt.GetFloat(pn); } catch { continue; }
-                        if (Math.Abs(fv) < 1e-7f) continue;
-                        Log("[CMAT]   " + pn + "=" + fv.ToString("F4", CultureInfo.InvariantCulture));
+                        string tag = pt == UnityEngine.Rendering.ShaderPropertyType.Range ? "[R]" : "[F]";
+                        Log("[CMAT]   " + pn + tag + "=" + fv.ToString("F4", CultureInfo.InvariantCulture));
                     }
                     else if (pt == UnityEngine.Rendering.ShaderPropertyType.Vector)
                     {
@@ -2723,13 +2725,16 @@ public class Probe : MonoBehaviour
             {
                 UnityEngine.Rendering.ShaderPropertyType pt2;
                 try { pt2 = mm.shader.GetPropertyType(j); } catch { continue; }
-                if (pt2 == UnityEngine.Rendering.ShaderPropertyType.Float)
+                bool isScalar = pt2 == UnityEngine.Rendering.ShaderPropertyType.Float
+                             || pt2 == UnityEngine.Rendering.ShaderPropertyType.Range;
+                if (isScalar)
                 {
                     string pn2;
                     try { pn2 = mm.shader.GetPropertyName(j); } catch { continue; }
                     float pv2;
                     try { pv2 = mm.GetFloat(pn2); } catch { continue; }
-                    sb.Append(' ').Append(pn2).Append('=').Append(pv2.ToString("F4", CultureInfo.InvariantCulture));
+                    string tag2 = pt2 == UnityEngine.Rendering.ShaderPropertyType.Range ? "[R]" : "[F]";
+                    sb.Append(' ').Append(pn2).Append(tag2).Append('=').Append(pv2.ToString("F4", CultureInfo.InvariantCulture));
                 }
                 else if (pt2 == UnityEngine.Rendering.ShaderPropertyType.Vector)
                 {
@@ -3211,7 +3216,13 @@ public class Probe : MonoBehaviour
                 Sprite sp0 = sr.sprite;
                 geom = F((double)sp0.pixelsPerUnit) + "|" + F(sp0.rect.width) + "x" + F(sp0.rect.height) + "|" +
                        F(sr.bounds.size.x) + "x" + F(sr.bounds.size.y) + "|" +
-                       "piv" + F(sp0.pivot.x) + "," + F(sp0.pivot.y);
+                       "piv" + F(sp0.pivot.x) + "," + F(sp0.pivot.y) +
+                       // 台账 6.459/6.460：区分「运行时贴图被改成 2628」/「ppu 被改」/「tiled mesh 按整张纹理铺」
+                       "|tw" + (sp0.texture != null ? (sp0.texture.width + "x" + sp0.texture.height) : "-") +
+                       "|dr" + sr.drawMode.ToString() +
+                       "|sz" + F(sr.size.x) + "x" + F(sr.size.y) +
+                       "|sprb" + F(sp0.bounds.size.x) + "x" + F(sp0.bounds.size.y) +
+                       "|lsc" + F(sr.transform.lossyScale.x) + "x" + F(sr.transform.lossyScale.y);
             }
             if (sr != null && cam != null)
             {

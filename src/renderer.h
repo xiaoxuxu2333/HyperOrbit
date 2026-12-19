@@ -220,6 +220,10 @@ private:
     static constexpr UINT VHS1_SRV_SLOT = STATIC_NOISE_SRV_SLOT + 1;
     static constexpr UINT VHS2_SRV_SLOT = VHS1_SRV_SLOT + 1;
     static constexpr UINT FLY_SRV_SLOT = VHS2_SRV_SLOT + 1;   // 6.447：Fly_Vision 的偏移图（t11）
+    // 路径2 分组分段 Blit：上游工作靶乒乓对（全屏 R8G8B8A8，格式同 post_rt_）。
+    //   B/C 组段从上游靶邻域取样，替代恒采原始 gScene。t12/t13，range 与 shader 声明在取样源改造阶段接入。
+    static constexpr UINT WORK1_SRV_SLOT = FLY_SRV_SLOT + 1;
+    static constexpr UINT WORK2_SRV_SLOT = WORK1_SRV_SLOT + 1;
     // 判定弹字独立实例缓冲（不跟砖块抢）：起步 262144 个实例，弹字更多时按需扩容
     static constexpr size_t POPUP_MAX = 262144;
     static constexpr size_t POPUP_MAX_HARD = 4194304;   // 最后一道显存保险（4M 实例 = 128MB/帧）
@@ -299,6 +303,11 @@ private:
     bool bg_valid_ = false;
     // 6.176：两段后处理的中间靶（R8G8B8A8_UNORM，全屏）。第一段写它，第二段读它 + bloom。
     ID3D12Resource* post_rt_ = nullptr;
+    // 路径2 上游工作靶乒乓对（全屏 R8G8B8A8_UNORM）。B/C 组 Blit 链：读 W1 写 W2，交换。
+    ID3D12Resource* w1_rt_ = nullptr;
+    ID3D12Resource* w2_rt_ = nullptr;
+    bool w1_in_srv_ = false;
+    bool w2_in_srv_ = false;
     ID3D12Resource* grab_rt_ = nullptr;
     ID3D12Resource* mask_rt_ = nullptr;
     bool post_in_srv_ = false;

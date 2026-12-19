@@ -27,7 +27,6 @@ namespace {
 constexpr double PI = 3.14159265358979323846;
 
 // 加载进度日志：统一 "[Load  1234 ms] " 前缀，走 stderr（无缓冲，重定向到文件也能实时看到）。
-// 4.8GB 的 .horb 读一次要几十秒，没有进度的话控制台看着像卡死。
 double load_now_ms() {
     using clock = std::chrono::steady_clock;
     static const clock::time_point t0 = clock::now();
@@ -182,7 +181,10 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     //   因此默认就走重建路径；旧的「MotionBlur → Blur 高斯」映射（radius=2·fI，边宽 2.21/4.20）作废。
     //   ⚠ 必须放在 has("Blur") 之前：名字里 "MotionBlur" 含 "Blur" 子串。
     if (has("MotionBlur")) return FilterType::MotionBlur;
-    if (has("WideScreenCircle") || has("WideScreenHV") || has("Tunnel") || has("Tilt_Shift")) return FilterType::Vignette;
+    if (has("WideScreenCircle")) return FilterType::WideScreenCircle;
+    if (has("WideScreenHV")) return FilterType::WideScreenHV;
+    if (has("Vision_Tunnel")) return FilterType::VisionTunnel;
+    if (has("Tunnel") || has("Tilt_Shift")) return FilterType::Vignette;
     if (has("Blur_Radial_Fast")) return FilterType::RadialBlur;
     if (has("Blur_Radial")) return FilterType::RadialBlur16;
     // 6.354：Legacy Blur 家族是三个独立组件（scrVfxPlus.cs:122-138 分别绑 Blur_Blurry /
@@ -283,6 +285,8 @@ if (has("Blur")) return FilterType::Blur;
     if (has("Distortion_Flush")) return FilterType::DistortionFlush;
     if (has("FX_Dot_Circle")) return FilterType::FXDotCircle;
     if (has("Fly_Vision")) return FilterType::FlyVision;
+    // 6.449：FX_ZebraColor（shader CameraFilterPack/FX_ZebraColor，PS 1828 B）
+    if (has("FX_ZebraColor") || has("ZebraColor") || has("Zebra")) return FilterType::FXZebraColor;
     if (has("Gradients_ElectricGradient")) return FilterType::ElectricGradient;
     // 6.394：原版类名是 Distortion_FishEye（大写 E），只认 "Fisheye" 会漏
     if (has("Fisheye") || has("FishEye")) return FilterType::Fisheye;
@@ -897,6 +901,12 @@ struct RawFilterEv {
     double fp_b0 = -1e9, fp_b1 = -1e9, fp_s0 = -1e9, fp_s1 = -1e9;
     // 6.379：EXTRA_Rotation 的 Rotation/PositionX/PositionY（缺省 -1e9 ⇒ push 时按 .ctor 补 0/50/50）
     double fp_rot = -1e9, fp_posx = -1e9, fp_posy = -1e9;
+    // 6.376：EdgeEdge 三通道 Amplifier（缺省 -1e9 ⇒ push 时补 0）
+    double fp_amp_r = -1e9, fp_amp_g = -1e9, fp_amp_b = -1e9;
+    // 6.375：SuperComputer _AlphaHexa（缺省 -1e9 ⇒ push 时补 0）
+    double fp_sc_alpha = -1e9;
+    // 6.374：EarthQuake Speed/X/Y（缺省 -1e9 ⇒ push 时补 0）
+    double fp_eq_speed = -1e9, fp_eq_x = -1e9, fp_eq_y = -1e9;
     // 6.380-6.382：Dissipation 1 参 / FullColors 12 参 / ElectricGradient 2 参
     double fp_diss = -1e9;
     // 6.431：Colors_Adjust_ColorRGB 四参
@@ -915,6 +925,10 @@ struct RawFilterEv {
     double fp_flush_value = -1e9;   // 6.444
     double fp_dotc_n = -1e9;   // 6.446
     double fp_fly_dist = -1e9, fp_fly_fade = -1e9;   // 6.447
+    double fp_zebra_value = -1e9;   // 6.449：FX_ZebraColor 的 filter_Value
+    double fp_vig_size = -1e9;      // 6.450/6.451：Circle/HV 的 filter_Size（%，-1e9 = 未出现）
+    // 6.452：Vision_Tunnel 的 filter_Value / filter_Value2 / filter_Intensity（%）
+    double fp_tun_val = -1e9, fp_tun_val2 = -1e9, fp_tun_int = -1e9;
 };
 
 struct RawScreenTileEv {
@@ -1091,615 +1105,6 @@ inline bool has_tag_token(std::string_view tag_str, std::string_view target) {
 
 } // namespace
 
-bool save_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t src_mtime, const Chart& chart) {
-#ifdef _WIN32
-    FILE* f = open_utf8(horb_path, L"wb");
-#else
-    FILE* f = open_utf8(horb_path, "wb");
-#endif
-    if (!f) return false;
-
-    // 版本号必须在“摆砖/时间/砖形等影响 Tile 内容的代码”改动时 +1，否则旧的 .horb
-    // 会被继续当成有效缓存读回来，改动等于没生效（EX4096 的 wing 偏移就是这么复现的）。
-    const char magic[8] = {'H','O','R','B','0','0','8','8'};  // HORB0088: MotionBlur 实验开关（默认仍走 Blur 近似）
-    std::fwrite(magic, 1, 8, f);
-    std::fwrite(&src_size, sizeof(uint64_t), 1, f);
-    std::fwrite(&src_mtime, sizeof(uint64_t), 1, f);
-
-    auto write_str = [&](const std::string& s) {
-        uint32_t n = static_cast<uint32_t>(s.size());
-        std::fwrite(&n, sizeof(uint32_t), 1, f);
-        if (n > 0) std::fwrite(s.data(), 1, n, f);
-    };
-
-    write_str(chart.settings.song_filename);
-    std::fwrite(&chart.settings.bpm, sizeof(double), 1, f);
-    std::fwrite(&chart.settings.offset_ms, sizeof(double), 1, f);
-    std::fwrite(&chart.settings.countdown_ticks, sizeof(int), 1, f);
-    std::fwrite(&chart.settings.cam_relative_to, sizeof(CamRelativeTo), 1, f);
-    std::fwrite(&chart.settings.cam_pos_x, sizeof(double), 1, f);
-    std::fwrite(&chart.settings.cam_pos_y, sizeof(double), 1, f);
-    std::fwrite(&chart.settings.cam_rot, sizeof(double), 1, f);
-    std::fwrite(&chart.settings.cam_zoom, sizeof(double), 1, f);
-    std::fwrite(&chart.settings.beats_ahead, sizeof(double), 1, f);
-    std::fwrite(&chart.settings.beats_behind, sizeof(double), 1, f);
-    std::fwrite(&chart.settings.bg_color, sizeof(uint32_t), 1, f);
-    std::fwrite(&chart.settings.track_color, sizeof(uint32_t), 1, f);
-    std::fwrite(&chart.settings.sec_track_color, sizeof(uint32_t), 1, f);
-    std::fwrite(&chart.settings.track_style, sizeof(TrackStyle), 1, f);
-    std::fwrite(&chart.settings.track_color_type, sizeof(uint8_t), 1, f);
-    std::fwrite(&chart.settings.track_pulse_type, sizeof(uint8_t), 1, f);
-    std::fwrite(&chart.settings.track_pulse_len, sizeof(double), 1, f);
-    std::fwrite(&chart.settings.track_anim_dur, sizeof(double), 1, f);
-    std::fwrite(&chart.settings.track_glow_intensity, sizeof(double), 1, f);
-    std::fwrite(&chart.settings.track_tex_index, sizeof(int32_t), 1, f);
-    std::fwrite(&chart.settings.track_tex_scale, sizeof(float), 1, f);
-    // HORB0049：默认背景五项（showDefaultBGIfNoImage / showDefaultBGTile /
-    //   defaultBGTileColor / defaultBGShapeType / defaultBGShapeColor）
-    std::fwrite(&chart.settings.bg_show_default_if_no_image, sizeof(bool), 1, f);
-    std::fwrite(&chart.settings.bg_default_tile, sizeof(bool), 1, f);
-    std::fwrite(&chart.settings.bg_default_tile_color, sizeof(uint32_t), 1, f);
-    std::fwrite(&chart.settings.bg_default_shape_type, sizeof(uint8_t), 1, f);
-    std::fwrite(&chart.settings.bg_default_shape_color, sizeof(uint32_t), 1, f);
-    std::fwrite(&chart.settings.bg_has_image, sizeof(bool), 1, f);
-    // 6.315：背景图 id + 颜色（CustomBackground 图像通路）
-    std::fwrite(&chart.settings.bg_image_id, sizeof(int32_t), 1, f);
-    std::fwrite(&chart.settings.bg_image_color, sizeof(uint32_t), 1, f);
-    std::fwrite(&chart.countdown_ns, sizeof(int64_t), 1, f);
-    std::fwrite(&chart.total_duration_ns, sizeof(int64_t), 1, f);
-
-    uint64_t nt = chart.tiles.size();
-    uint64_t nc = chart.camera_events.size();
-    std::fwrite(&nt, sizeof(uint64_t), 1, f);
-    std::fwrite(&nc, sizeof(uint64_t), 1, f);
-    if (nt > 0) {
-        // 写 4.8GB 同样要几十秒，分段写并打进度
-        const uint64_t tile_bytes = static_cast<uint64_t>(nt) * sizeof(Tile);
-        constexpr uint64_t kChunk = 256ull << 20;
-        const char* src = reinterpret_cast<const char*>(chart.tiles.data());
-        uint64_t done = 0;
-        const auto t_wr = std::chrono::steady_clock::now();
-        while (done < tile_bytes) {
-            const uint64_t n = std::min<uint64_t>(kChunk, tile_bytes - done);
-            if (std::fwrite(src + done, 1, static_cast<size_t>(n), f) != n) { std::fclose(f); return false; }
-            done += n;
-            if (tile_bytes > kChunk) {
-                const double el = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_wr).count();
-                const double mb = static_cast<double>(done) / 1048576.0;
-                load_log("写出砖块 %6.2f%%  (%.0f / %.0f MB, %.1f MB/s)",
-                         100.0 * static_cast<double>(done) / static_cast<double>(tile_bytes),
-                         mb, static_cast<double>(tile_bytes) / 1048576.0,
-                         mb / std::max(1e-3, el / 1000.0));
-            }
-        }
-        load_log("砖块写出完成 %.0f MB, 用时 %.0f ms",
-                 static_cast<double>(tile_bytes) / 1048576.0,
-                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_wr).count());
-    }
-    if (nc > 0) std::fwrite(chart.camera_events.data(), sizeof(CameraEvent), nc, f);
-
-    auto write_vec = [&](const auto& v) {
-        uint64_t n = v.size();
-        std::fwrite(&n, sizeof(uint64_t), 1, f);
-        if (n > 0) std::fwrite(v.data(), sizeof(v[0]), n, f);
-    };
-    write_vec(chart.flash_events);
-    write_vec(chart.shake_events);
-    write_vec(chart.bg_color_events);
-    write_vec(chart.bloom_events);
-    write_vec(chart.scale_planet_events);
-    write_vec(chart.scale_radius_events);
-    write_vec(chart.move_track_events);
-    write_vec(chart.recolor_track_events);
-    write_vec(chart.filter_events);
-    write_vec(chart.screen_tile_events);
-    write_vec(chart.hall_of_mirrors_events);
-    write_vec(chart.fps_events);
-
-    uint64_t n_imgs = chart.image_names.size();
-    std::fwrite(&n_imgs, sizeof(uint64_t), 1, f);
-    for (const auto& s : chart.image_names) write_str(s);
-
-    uint64_t n_decos = chart.decorations.size();
-    std::fwrite(&n_decos, sizeof(uint64_t), 1, f);
-    for (const auto& d : chart.decorations) {
-        std::fwrite(&d.floor, sizeof(int32_t), 1, f);
-        std::fwrite(&d.image_id, sizeof(int32_t), 1, f);
-        write_str(d.tag);
-        std::fwrite(&d.rel_to, sizeof(uint8_t), 1, f);
-        std::fwrite(&d.visible, sizeof(uint8_t), 1, f);
-        std::fwrite(&d.blend_mode, sizeof(uint8_t), 1, f);
-        std::fwrite(&d.lock_rot, sizeof(uint8_t), 1, f);
-        std::fwrite(&d.lock_scale, sizeof(uint8_t), 1, f);
-        std::fwrite(&d.masking_type, sizeof(uint8_t), 1, f);
-        std::fwrite(&d.use_mask_depth, sizeof(uint8_t), 1, f);
-        std::fwrite(&d.mask_front_depth, sizeof(int32_t), 1, f);
-        std::fwrite(&d.mask_back_depth, sizeof(int32_t), 1, f);
-        std::fwrite(&d.pos_x, sizeof(float), 14, f); // pos_x..parallax_oy (14 floats)
-        std::fwrite(&d.color, sizeof(uint32_t), 1, f);
-        std::fwrite(&d.depth, sizeof(int32_t), 1, f);
-        // HORB0023：文字/粒子装饰
-        std::fwrite(&d.kind, sizeof(uint8_t), 1, f);
-        std::fwrite(&d.text_align, sizeof(uint8_t), 1, f);
-        write_str(d.text);
-        std::fwrite(&d.font_size, sizeof(float), 1, f);
-        std::fwrite(&d.p_rate, sizeof(float), 1, f);
-        std::fwrite(&d.p_life, sizeof(float), 1, f);
-        std::fwrite(&d.p_size, sizeof(float), 1, f);
-        std::fwrite(&d.p_size_end, sizeof(float), 1, f);
-        std::fwrite(&d.p_vx, sizeof(float), 1, f);
-        std::fwrite(&d.p_vy, sizeof(float), 1, f);
-        std::fwrite(&d.p_vx2, sizeof(float), 1, f);
-        std::fwrite(&d.p_vy2, sizeof(float), 1, f);
-        std::fwrite(&d.p_gravity, sizeof(float), 1, f);
-        std::fwrite(&d.p_spread, sizeof(float), 1, f);
-        std::fwrite(&d.p_shape, sizeof(uint8_t), 1, f);
-        std::fwrite(&d.p_auto, sizeof(uint8_t), 1, f);
-        std::fwrite(&d.p_start, sizeof(float), 1, f);
-        std::fwrite(&d.p_stop, sizeof(float), 1, f);
-    }
-
-    uint64_t n_mdecos = chart.move_deco_events.size();
-    std::fwrite(&n_mdecos, sizeof(uint64_t), 1, f);
-    for (const auto& md : chart.move_deco_events) {
-        std::fwrite(&md.t_ns, sizeof(int64_t), 1, f);
-        std::fwrite(&md.duration_ns, sizeof(int64_t), 1, f);
-        write_str(md.tag);
-        std::fwrite(&md.image_id, sizeof(int32_t), 1, f);
-        std::fwrite(&md.pos_x, sizeof(float), 10, f); // pos_x..parallax_oy (10 floats)
-        std::fwrite(&md.color, sizeof(uint32_t), 1, f);
-        std::fwrite(&md.depth, sizeof(int32_t), 1, f);
-        std::fwrite(&md.visible, sizeof(uint8_t), 1, f);
-        std::fwrite(&md.ease, sizeof(EaseType), 1, f);
-        std::fwrite(&md.mask, sizeof(uint32_t), 1, f);
-        std::fwrite(&md.masking_type, sizeof(uint8_t), 1, f);
-        std::fwrite(&md.use_mask_depth, sizeof(uint8_t), 1, f);
-        std::fwrite(&md.mask_front_depth, sizeof(int32_t), 1, f);
-        std::fwrite(&md.mask_back_depth, sizeof(int32_t), 1, f);
-    }
-
-    // 砖块出现/消失动画（HORB0018 新增，追加在末尾）
-    std::fwrite(&chart.settings.track_animation, sizeof(uint8_t), 1, f);
-    std::fwrite(&chart.settings.track_disappear_animation, sizeof(uint8_t), 1, f);
-    std::fwrite(&chart.settings.track_beats_ahead, sizeof(double), 1, f);
-    std::fwrite(&chart.settings.track_beats_behind, sizeof(double), 1, f);
-    write_vec(chart.anim_segs);
-    write_vec(chart.color_segs);
-    // HORB0022：ChangeTrack 的 trackTexture 列表（顺序就是 ColorSeg::tex_index - 1）
-    {
-        uint64_t n_tex = chart.track_textures.size();
-        std::fwrite(&n_tex, sizeof(uint64_t), 1, f);
-        for (const auto& s : chart.track_textures) write_str(s);
-    }
-    // HORB0023：2.9 新事件
-    write_vec(chart.floor_icons);
-    write_vec(chart.taps);
-    write_vec(chart.dim_segs);
-    write_vec(chart.scroll_events);
-    write_vec(chart.planet_rot_events);
-    write_vec(chart.checkpoints);
-    write_vec(chart.hitsound_events);
-    {
-        uint64_t n = chart.play_sound_events.size();
-        std::fwrite(&n, sizeof(uint64_t), 1, f);
-        for (const auto& e : chart.play_sound_events) {
-            std::fwrite(&e.t_ns, sizeof(int64_t), 1, f);
-            write_str(e.key);
-            std::fwrite(&e.hitsound, sizeof(int16_t), 1, f);
-            std::fwrite(&e.volume, sizeof(float), 1, f);
-            std::fwrite(&e.pitch, sizeof(float), 1, f);
-            std::fwrite(&e.offset_ns, sizeof(int64_t), 1, f);
-            std::fwrite(&e.dur_ns, sizeof(int64_t), 1, f);
-        }
-    }
-    {
-        uint64_t n = chart.tagged_actions.size();
-        std::fwrite(&n, sizeof(uint64_t), 1, f);
-        for (const auto& a : chart.tagged_actions) {
-            write_str(a.tag);
-            std::fwrite(&a.kind, sizeof(uint8_t), 1, f);
-            std::fwrite(&a.ease, sizeof(EaseType), 1, f);
-            std::fwrite(&a.dur_ns, sizeof(int64_t), 1, f);
-            std::fwrite(&a.f, sizeof(float), 6, f);
-            std::fwrite(&a.color, sizeof(uint32_t), 1, f);
-            std::fwrite(&a.i, sizeof(uint8_t), 6, f);
-            std::fwrite(&a.a, sizeof(int32_t), 1, f);
-            std::fwrite(&a.b, sizeof(int32_t), 1, f);
-        }
-    }
-    {
-        uint64_t n = chart.cond_events.size();
-        std::fwrite(&n, sizeof(uint64_t), 1, f);
-        for (const auto& e : chart.cond_events) {
-            std::fwrite(&e.t_ns, sizeof(int64_t), 1, f);
-            std::fwrite(&e.floor, sizeof(int32_t), 1, f);
-            write_str(e.perfect); write_str(e.early); write_str(e.late);
-            write_str(e.very_early); write_str(e.very_late);
-            write_str(e.too_early); write_str(e.too_late); write_str(e.loss);
-        }
-    }
-    {
-        uint64_t n = chart.input_events.size();
-        std::fwrite(&n, sizeof(uint64_t), 1, f);
-        for (const auto& e : chart.input_events) {
-            std::fwrite(&e.t_ns, sizeof(int64_t), 1, f);
-            std::fwrite(&e.floor, sizeof(int32_t), 1, f);
-            std::fwrite(&e.target, sizeof(uint8_t), 1, f);
-            std::fwrite(&e.state, sizeof(uint8_t), 1, f);
-            write_str(e.tag);
-        }
-    }
-    {
-        uint64_t n = chart.hud_text_events.size();
-        std::fwrite(&n, sizeof(uint64_t), 1, f);
-        for (const auto& e : chart.hud_text_events) {
-            std::fwrite(&e.t_ns, sizeof(int64_t), 1, f);
-            std::fwrite(&e.dur_ns, sizeof(int64_t), 1, f);
-            std::fwrite(&e.ease, sizeof(EaseType), 1, f);
-            write_str(e.title);
-            std::fwrite(&e.title_color, sizeof(uint32_t), 1, f);
-            std::fwrite(&e.has_title, sizeof(uint8_t), 1, f);
-            std::fwrite(&e.has_color, sizeof(uint8_t), 1, f);
-            std::fwrite(&e.has_pos, sizeof(uint8_t), 1, f);
-            std::fwrite(&e.pos_x, sizeof(float), 1, f);
-            std::fwrite(&e.pos_y, sizeof(float), 1, f);
-        }
-    }
-    // HORB0029：Hide.hideJudgment 命中的砖
-    write_vec(chart.hide_judge_floors);
-    // HORB0074：SetText 事件
-    {
-        uint64_t n = chart.set_text_events.size();
-        std::fwrite(&n, sizeof(uint64_t), 1, f);
-        for (const auto& e : chart.set_text_events) {
-            std::fwrite(&e.t_ns, sizeof(int64_t), 1, f);
-            write_str(e.tag);
-            write_str(e.text);
-        }
-    }
-    // HORB0075：SetHoldsound 事件
-    write_vec(chart.holdsound_events);
-
-    std::fclose(f);
-    return true;
-}
-
-bool load_horb_cache(const std::string& horb_path, uint64_t src_size, uint64_t src_mtime, Chart& out) {
-#ifdef _WIN32
-    FILE* f = open_utf8(horb_path, L"rb");
-#else
-    FILE* f = open_utf8(horb_path, "rb");
-#endif
-    if (!f) return false;
-
-    char magic[8]{};
-    uint64_t fsize = 0, fmtime = 0;
-    if (std::fread(magic, 1, 8, f) != 8 || std::memcmp(magic, "HORB0085", 8) != 0) {
-        std::fclose(f);
-        return false;
-    }
-    if (std::fread(&fsize, sizeof(uint64_t), 1, f) != 1 ||
-        std::fread(&fmtime, sizeof(uint64_t), 1, f) != 1 ||
-        fsize != src_size || fmtime != src_mtime) {
-        std::fclose(f);
-        return false;
-    }
-
-    auto read_str = [&](std::string& s) -> bool {
-        uint32_t n = 0;
-        if (std::fread(&n, sizeof(uint32_t), 1, f) != 1) return false;
-        s.resize(n);
-        if (n > 0 && std::fread(s.data(), 1, n, f) != n) return false;
-        return true;
-    };
-
-    if (!read_str(out.settings.song_filename)) { std::fclose(f); return false; }
-    std::fread(&out.settings.bpm, sizeof(double), 1, f);
-    std::fread(&out.settings.offset_ms, sizeof(double), 1, f);
-    std::fread(&out.settings.countdown_ticks, sizeof(int), 1, f);
-    std::fread(&out.settings.cam_relative_to, sizeof(CamRelativeTo), 1, f);
-    std::fread(&out.settings.cam_pos_x, sizeof(double), 1, f);
-    std::fread(&out.settings.cam_pos_y, sizeof(double), 1, f);
-    std::fread(&out.settings.cam_rot, sizeof(double), 1, f);
-    std::fread(&out.settings.cam_zoom, sizeof(double), 1, f);
-    std::fread(&out.settings.beats_ahead, sizeof(double), 1, f);
-    std::fread(&out.settings.beats_behind, sizeof(double), 1, f);
-    std::fread(&out.settings.bg_color, sizeof(uint32_t), 1, f);
-    std::fread(&out.settings.track_color, sizeof(uint32_t), 1, f);
-    std::fread(&out.settings.sec_track_color, sizeof(uint32_t), 1, f);
-    std::fread(&out.settings.track_style, sizeof(TrackStyle), 1, f);
-    std::fread(&out.settings.track_color_type, sizeof(uint8_t), 1, f);
-    std::fread(&out.settings.track_pulse_type, sizeof(uint8_t), 1, f);
-    std::fread(&out.settings.track_pulse_len, sizeof(double), 1, f);
-    std::fread(&out.settings.track_anim_dur, sizeof(double), 1, f);
-    std::fread(&out.settings.track_glow_intensity, sizeof(double), 1, f);
-    std::fread(&out.settings.track_tex_index, sizeof(int32_t), 1, f);
-    std::fread(&out.settings.track_tex_scale, sizeof(float), 1, f);
-    std::fread(&out.settings.bg_show_default_if_no_image, sizeof(bool), 1, f);
-    std::fread(&out.settings.bg_default_tile, sizeof(bool), 1, f);
-    std::fread(&out.settings.bg_default_tile_color, sizeof(uint32_t), 1, f);
-    std::fread(&out.settings.bg_default_shape_type, sizeof(uint8_t), 1, f);
-    std::fread(&out.settings.bg_default_shape_color, sizeof(uint32_t), 1, f);
-    std::fread(&out.settings.bg_has_image, sizeof(bool), 1, f);
-    if (std::fread(&out.settings.bg_image_id, sizeof(int32_t), 1, f) != 1) { std::fclose(f); return false; }
-    if (std::fread(&out.settings.bg_image_color, sizeof(uint32_t), 1, f) != 1) { std::fclose(f); return false; }
-    std::fread(&out.countdown_ns, sizeof(int64_t), 1, f);
-    std::fread(&out.total_duration_ns, sizeof(int64_t), 1, f);
-
-    uint64_t nt = 0, nc = 0;
-    std::fread(&nt, sizeof(uint64_t), 1, f);
-    std::fread(&nc, sizeof(uint64_t), 1, f);
-    load_log("缓存内容: %llu 砖 (%.1f MB), %llu 相机事件",
-             static_cast<unsigned long long>(nt),
-             static_cast<double>(nt * sizeof(Tile)) / 1048576.0,
-             static_cast<unsigned long long>(nc));
-    const auto t_alloc = std::chrono::steady_clock::now();
-    out.tiles.resize(nt);
-    out.camera_events.resize(nc);
-    load_log("分配砖块数组 %.1f MB, 用时 %.0f ms",
-             static_cast<double>(nt * sizeof(Tile)) / 1048576.0,
-             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_alloc).count());
-    // 4.8GB 一次性 fread 会静默几十秒，改成 256MB 一段并按段打进度
-    if (nt > 0) {
-        const uint64_t tile_bytes = static_cast<uint64_t>(nt) * sizeof(Tile);
-        constexpr uint64_t kChunk = 256ull << 20;
-        char* dst = reinterpret_cast<char*>(out.tiles.data());
-        uint64_t done = 0;
-        const auto t_rd = std::chrono::steady_clock::now();
-        while (done < tile_bytes) {
-            const uint64_t n = std::min<uint64_t>(kChunk, tile_bytes - done);
-            if (std::fread(dst + done, 1, static_cast<size_t>(n), f) != n) { std::fclose(f); return false; }
-            done += n;
-            if (tile_bytes > kChunk) {
-                const double el = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_rd).count();
-                const double mb = static_cast<double>(done) / 1048576.0;
-                load_log("读入砖块 %6.2f%%  (%.0f / %.0f MB, %.1f MB/s)",
-                         100.0 * static_cast<double>(done) / static_cast<double>(tile_bytes),
-                         mb, static_cast<double>(tile_bytes) / 1048576.0,
-                         mb / std::max(1e-3, el / 1000.0));
-            }
-        }
-        load_log("砖块读入完成 %.0f MB, 用时 %.0f ms",
-                 static_cast<double>(tile_bytes) / 1048576.0,
-                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_rd).count());
-    }
-    if (nc > 0 && std::fread(out.camera_events.data(), sizeof(CameraEvent), nc, f) != nc) { std::fclose(f); return false; }
-
-    auto read_vec = [&](auto& v) -> bool {
-        uint64_t n = 0;
-        if (std::fread(&n, sizeof(uint64_t), 1, f) != 1) return false;
-        v.resize(n);
-        if (n > 0 && std::fread(v.data(), sizeof(v[0]), n, f) != n) return false;
-        return true;
-    };
-    if (!read_vec(out.flash_events) || !read_vec(out.shake_events) ||
-        !read_vec(out.bg_color_events) || !read_vec(out.bloom_events) ||
-        !read_vec(out.scale_planet_events) || !read_vec(out.scale_radius_events) ||
-        !read_vec(out.move_track_events) || !read_vec(out.recolor_track_events) ||
-        !read_vec(out.filter_events) || !read_vec(out.screen_tile_events) ||
-        !read_vec(out.hall_of_mirrors_events) || !read_vec(out.fps_events)) {
-        std::fclose(f);
-        return false;
-    }
-
-    uint64_t n_imgs = 0;
-    if (std::fread(&n_imgs, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
-    out.image_names.resize(n_imgs);
-    for (uint64_t i = 0; i < n_imgs; ++i) {
-        if (!read_str(out.image_names[i])) { std::fclose(f); return false; }
-    }
-
-    uint64_t n_decos = 0;
-    if (std::fread(&n_decos, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
-    out.decorations.resize(n_decos);
-    for (uint64_t i = 0; i < n_decos; ++i) {
-        auto& d = out.decorations[i];
-        if (std::fread(&d.floor, sizeof(int32_t), 1, f) != 1 ||
-            std::fread(&d.image_id, sizeof(int32_t), 1, f) != 1 ||
-            !read_str(d.tag) ||
-            std::fread(&d.rel_to, sizeof(uint8_t), 1, f) != 1 ||
-            std::fread(&d.visible, sizeof(uint8_t), 1, f) != 1 ||
-            std::fread(&d.blend_mode, sizeof(uint8_t), 1, f) != 1 ||
-            std::fread(&d.lock_rot, sizeof(uint8_t), 1, f) != 1 ||
-            std::fread(&d.lock_scale, sizeof(uint8_t), 1, f) != 1 ||
-            std::fread(&d.masking_type, sizeof(uint8_t), 1, f) != 1 ||
-            std::fread(&d.use_mask_depth, sizeof(uint8_t), 1, f) != 1 ||
-            std::fread(&d.mask_front_depth, sizeof(int32_t), 1, f) != 1 ||
-            std::fread(&d.mask_back_depth, sizeof(int32_t), 1, f) != 1 ||
-            std::fread(&d.pos_x, sizeof(float), 14, f) != 14 ||
-            std::fread(&d.color, sizeof(uint32_t), 1, f) != 1 ||
-            std::fread(&d.depth, sizeof(int32_t), 1, f) != 1 ||
-            std::fread(&d.kind, sizeof(uint8_t), 1, f) != 1 ||
-            std::fread(&d.text_align, sizeof(uint8_t), 1, f) != 1 ||
-            !read_str(d.text) ||
-            std::fread(&d.font_size, sizeof(float), 1, f) != 1 ||
-            std::fread(&d.p_rate, sizeof(float), 1, f) != 1 ||
-            std::fread(&d.p_life, sizeof(float), 1, f) != 1 ||
-            std::fread(&d.p_size, sizeof(float), 1, f) != 1 ||
-            std::fread(&d.p_size_end, sizeof(float), 1, f) != 1 ||
-            std::fread(&d.p_vx, sizeof(float), 1, f) != 1 ||
-            std::fread(&d.p_vy, sizeof(float), 1, f) != 1 ||
-            std::fread(&d.p_vx2, sizeof(float), 1, f) != 1 ||
-            std::fread(&d.p_vy2, sizeof(float), 1, f) != 1 ||
-            std::fread(&d.p_gravity, sizeof(float), 1, f) != 1 ||
-            std::fread(&d.p_spread, sizeof(float), 1, f) != 1 ||
-            std::fread(&d.p_shape, sizeof(uint8_t), 1, f) != 1 ||
-            std::fread(&d.p_auto, sizeof(uint8_t), 1, f) != 1 ||
-            std::fread(&d.p_start, sizeof(float), 1, f) != 1 ||
-            std::fread(&d.p_stop, sizeof(float), 1, f) != 1) {
-            std::fclose(f); return false;
-        }
-    }
-
-    uint64_t n_mdecos = 0;
-    if (std::fread(&n_mdecos, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
-    out.move_deco_events.resize(n_mdecos);
-    for (uint64_t i = 0; i < n_mdecos; ++i) {
-        auto& md = out.move_deco_events[i];
-        if (std::fread(&md.t_ns, sizeof(int64_t), 1, f) != 1 ||
-            std::fread(&md.duration_ns, sizeof(int64_t), 1, f) != 1 ||
-            !read_str(md.tag) ||
-            std::fread(&md.image_id, sizeof(int32_t), 1, f) != 1 ||
-            std::fread(&md.pos_x, sizeof(float), 10, f) != 10 ||
-            std::fread(&md.color, sizeof(uint32_t), 1, f) != 1 ||
-            std::fread(&md.depth, sizeof(int32_t), 1, f) != 1 ||
-            std::fread(&md.visible, sizeof(uint8_t), 1, f) != 1 ||
-            std::fread(&md.ease, sizeof(EaseType), 1, f) != 1 ||
-            std::fread(&md.mask, sizeof(uint32_t), 1, f) != 1 ||
-            std::fread(&md.masking_type, sizeof(uint8_t), 1, f) != 1 ||
-            std::fread(&md.use_mask_depth, sizeof(uint8_t), 1, f) != 1 ||
-            std::fread(&md.mask_front_depth, sizeof(int32_t), 1, f) != 1 ||
-            std::fread(&md.mask_back_depth, sizeof(int32_t), 1, f) != 1) {
-            std::fclose(f); return false;
-        }
-    }
-
-    // 砖块出现/消失动画（HORB0018 新增，追加在末尾）
-    if (std::fread(&out.settings.track_animation, sizeof(uint8_t), 1, f) != 1 ||
-        std::fread(&out.settings.track_disappear_animation, sizeof(uint8_t), 1, f) != 1 ||
-        std::fread(&out.settings.track_beats_ahead, sizeof(double), 1, f) != 1 ||
-        std::fread(&out.settings.track_beats_behind, sizeof(double), 1, f) != 1) {
-        std::fclose(f); return false;
-    }
-    {
-        uint64_t n_seg = 0;
-        if (std::fread(&n_seg, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
-        out.anim_segs.resize(n_seg);
-        if (n_seg > 0 && std::fread(out.anim_segs.data(), sizeof(AnimSeg), n_seg, f) != n_seg) {
-            std::fclose(f); return false;
-        }
-    }
-    {
-        uint64_t n_cseg = 0;
-        if (std::fread(&n_cseg, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
-        out.color_segs.resize(n_cseg);
-        if (n_cseg > 0 && std::fread(out.color_segs.data(), sizeof(ColorSeg), n_cseg, f) != n_cseg) {
-            std::fclose(f); return false;
-        }
-    }
-    {
-        uint64_t n_tex = 0;
-        if (std::fread(&n_tex, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
-        out.track_textures.resize(static_cast<size_t>(n_tex));
-        for (auto& s : out.track_textures) {
-            if (!read_str(s)) { std::fclose(f); return false; }
-        }
-    }
-    // HORB0023：2.9 新事件
-    if (!read_vec(out.floor_icons) || !read_vec(out.taps) || !read_vec(out.dim_segs) ||
-        !read_vec(out.scroll_events) || !read_vec(out.planet_rot_events) ||
-        !read_vec(out.checkpoints) || !read_vec(out.hitsound_events)) {
-        std::fclose(f);
-        return false;
-    }
-    {
-        uint64_t n = 0;
-        if (std::fread(&n, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
-        out.play_sound_events.resize(static_cast<size_t>(n));
-        for (auto& e : out.play_sound_events) {
-            if (std::fread(&e.t_ns, sizeof(int64_t), 1, f) != 1 ||
-                !read_str(e.key) ||
-                std::fread(&e.hitsound, sizeof(int16_t), 1, f) != 1 ||
-                std::fread(&e.volume, sizeof(float), 1, f) != 1 ||
-                std::fread(&e.pitch, sizeof(float), 1, f) != 1 ||
-                std::fread(&e.offset_ns, sizeof(int64_t), 1, f) != 1 ||
-                std::fread(&e.dur_ns, sizeof(int64_t), 1, f) != 1) {
-                std::fclose(f); return false;
-            }
-        }
-    }
-    {
-        uint64_t n = 0;
-        if (std::fread(&n, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
-        out.tagged_actions.resize(static_cast<size_t>(n));
-        for (auto& a : out.tagged_actions) {
-            if (!read_str(a.tag) ||
-                std::fread(&a.kind, sizeof(uint8_t), 1, f) != 1 ||
-                std::fread(&a.ease, sizeof(EaseType), 1, f) != 1 ||
-                std::fread(&a.dur_ns, sizeof(int64_t), 1, f) != 1 ||
-                std::fread(&a.f, sizeof(float), 6, f) != 6 ||
-                std::fread(&a.color, sizeof(uint32_t), 1, f) != 1 ||
-                std::fread(&a.i, sizeof(uint8_t), 6, f) != 6 ||
-                std::fread(&a.a, sizeof(int32_t), 1, f) != 1 ||
-                std::fread(&a.b, sizeof(int32_t), 1, f) != 1) {
-                std::fclose(f); return false;
-            }
-        }
-    }
-    {
-        uint64_t n = 0;
-        if (std::fread(&n, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
-        out.cond_events.resize(static_cast<size_t>(n));
-        for (auto& e : out.cond_events) {
-            if (std::fread(&e.t_ns, sizeof(int64_t), 1, f) != 1 ||
-                std::fread(&e.floor, sizeof(int32_t), 1, f) != 1 ||
-                !read_str(e.perfect) || !read_str(e.early) || !read_str(e.late) ||
-                !read_str(e.very_early) || !read_str(e.very_late) ||
-                !read_str(e.too_early) || !read_str(e.too_late) || !read_str(e.loss)) {
-                std::fclose(f); return false;
-            }
-        }
-    }
-    {
-        uint64_t n = 0;
-        if (std::fread(&n, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
-        out.input_events.resize(static_cast<size_t>(n));
-        for (auto& e : out.input_events) {
-            if (std::fread(&e.t_ns, sizeof(int64_t), 1, f) != 1 ||
-                std::fread(&e.floor, sizeof(int32_t), 1, f) != 1 ||
-                std::fread(&e.target, sizeof(uint8_t), 1, f) != 1 ||
-                std::fread(&e.state, sizeof(uint8_t), 1, f) != 1 ||
-                !read_str(e.tag)) {
-                std::fclose(f); return false;
-            }
-        }
-    }
-    {
-        uint64_t n = 0;
-        if (std::fread(&n, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
-        out.hud_text_events.resize(static_cast<size_t>(n));
-        for (auto& e : out.hud_text_events) {
-            if (std::fread(&e.t_ns, sizeof(int64_t), 1, f) != 1 ||
-                std::fread(&e.dur_ns, sizeof(int64_t), 1, f) != 1 ||
-                std::fread(&e.ease, sizeof(EaseType), 1, f) != 1 ||
-                !read_str(e.title) ||
-                std::fread(&e.title_color, sizeof(uint32_t), 1, f) != 1 ||
-                std::fread(&e.has_title, sizeof(uint8_t), 1, f) != 1 ||
-                std::fread(&e.has_color, sizeof(uint8_t), 1, f) != 1 ||
-                std::fread(&e.has_pos, sizeof(uint8_t), 1, f) != 1 ||
-                std::fread(&e.pos_x, sizeof(float), 1, f) != 1 ||
-                std::fread(&e.pos_y, sizeof(float), 1, f) != 1) {
-                std::fclose(f); return false;
-            }
-        }
-    }
-    // HORB0029：Hide.hideJudgment
-    {
-        uint64_t n = 0;
-        if (std::fread(&n, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
-        out.hide_judge_floors.resize(static_cast<size_t>(n));
-        if (n && std::fread(out.hide_judge_floors.data(), sizeof(int32_t), static_cast<size_t>(n), f) != n) {
-            std::fclose(f); return false;
-        }
-    }
-    // HORB0074：SetText 事件
-    {
-        uint64_t n = 0;
-        if (std::fread(&n, sizeof(uint64_t), 1, f) != 1) { std::fclose(f); return false; }
-        out.set_text_events.resize(static_cast<size_t>(n));
-        for (auto& e : out.set_text_events) {
-            if (std::fread(&e.t_ns, sizeof(int64_t), 1, f) != 1 || !read_str(e.tag) || !read_str(e.text)) {
-                std::fclose(f); return false;
-            }
-        }
-    }
-    // HORB0075：SetHoldsound 事件
-    if (!read_vec(out.holdsound_events)) { std::fclose(f); return false; }
-
-    std::fclose(f);
-    return true;
-}
-
 void build_tile_blocks(Chart& c) {
     const size_t BS = size_t(1) << Chart::TILE_BLOCK_SHIFT;
     const size_t n = c.tiles.size();
@@ -1783,7 +1188,7 @@ static void dump_tile_times(const Chart& c) {
     std::fprintf(stderr, "[TD] 已导出 %zu 砖 -> %s\n", c.tiles.size(), p);
 }
 
-bool load_or_build_chart(const std::string& adofai_path, Chart& out, bool force_reparse) {
+bool load_or_build_chart(const std::string& adofai_path, Chart& out) {
     auto t_start = std::chrono::high_resolution_clock::now();
     uint64_t src_size = 0, src_mtime = 0;
     if (!get_file_info(adofai_path, src_size, src_mtime)) {
@@ -1797,30 +1202,6 @@ bool load_or_build_chart(const std::string& adofai_path, Chart& out, bool force_
     // Extract directory
     size_t slash = adofai_path.find_last_of("/\\");
     out.settings.chart_dir = (slash != std::string::npos) ? adofai_path.substr(0, slash) : ".";
-
-    std::string horb_path = adofai_path;
-    size_t dot = horb_path.find_last_of('.');
-    if (dot != std::string::npos) horb_path.resize(dot);
-    horb_path += ".horb";
-
-    load_log("查缓存: %s", horb_path.c_str());
-    if (!force_reparse && load_horb_cache(horb_path, src_size, src_mtime, out)) {
-        auto t_end = std::chrono::high_resolution_clock::now();
-        out.parse_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
-        out.loaded_from_cache = true;
-        dump_bloom_events(out);
-        load_log("缓存命中: %llu 砖, %zu 相机事件, %.2f s 时长",
-                 static_cast<unsigned long long>(out.tiles.size()), out.camera_events.size(),
-                 static_cast<double>(out.total_duration_ns) / 1e9);
-        const auto t_blk = std::chrono::steady_clock::now();
-        build_tile_blocks(out);
-        load_log("砖块分块索引: %zu 块, 用时 %.0f ms",
-                 out.tile_blocks.size(),
-                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_blk).count());
-        dump_tile_times(out);
-        return true;
-    }
-    load_log("缓存不可用，改为解析 .adofai（这一步比读缓存慢很多）");
 
 #ifdef _WIN32
     FILE* fp = open_utf8(adofai_path, L"rb");
@@ -2058,6 +1439,12 @@ std::vector<HoldEv> holds;
                     double fp_b0 = -1e9, fp_b1 = -1e9, fp_s0 = -1e9, fp_s1 = -1e9;
                     // 6.379：EXTRA_Rotation 三参（局部副本，缺省同 .ctor）
                     double fp_rot = -1e9, fp_posx = -1e9, fp_posy = -1e9;
+                    // 6.376：EdgeEdge 三通道 Amplifier（float % ⇒ /100），未传置 0
+                    double fp_amp_r = -1e9, fp_amp_g = -1e9, fp_amp_b = -1e9;
+                    // 6.375：SuperComputer _AlphaHexa（float % ⇒ /100），未传置 0
+                    double fp_sc_alpha = -1e9;
+                    // 6.374：EarthQuake Speed/X/Y（float % ⇒ /100），未传置 0
+                    double fp_eq_speed = -1e9, fp_eq_x = -1e9, fp_eq_y = -1e9;
                     // 6.380-6.382 局部副本
                     double fp_diss = -1e9;
                     // 6.431：Colors_Adjust_ColorRGB 四参
@@ -2076,6 +1463,9 @@ std::vector<HoldEv> holds;
     double fp_flush_value = -1e9;   // 6.444
     double fp_dotc_n = -1e9;   // 6.446
     double fp_fly_dist = -1e9, fp_fly_fade = -1e9;   // 6.447
+    double fp_zebra_value = -1e9;   // 6.449：FX_ZebraColor 的 filter_Value
+    double fp_vig_size = -1e9;   // 6.450/6.451：Circle/HV 的 filter_Size（%）
+    double fp_tun_val = -1e9, fp_tun_val2 = -1e9, fp_tun_int = -1e9;   // 6.452：Vision_Tunnel 三参
                     int32_t fp_fast = 1;
                     uint8_t f_movie = 0;
                     // TV_Chromatical2 的四个字段（原始百分比，-1 = 该字段没出现）
@@ -2113,6 +1503,12 @@ std::vector<HoldEv> holds;
                     double cp_movx = 0.5, cp_movy = 0.5;
                     double st_x = 1.0, st_y = 1.0;
                     std::string ev_tag, deco_tag, deco_img, ev_target_mode;
+                    // 6.416：SetParticle 是否带粒子参数。ffxSetParticlePlus.cs:276-304 把
+                    //   maxParticles / emissionRate / particleSize 从**事件**写进粒子系统，谱面省略这些键
+                    //   ⇒ GetInt/GetFloat 取默认 0 ⇒ emissionRate=0、maxParticles=0，发射器等于静默
+                    //   （useXxx = !evnt.disabled["x"]，键缺失不算 disabled）。SUPERMIX 的 32 条 SetParticle
+                    //   全部只有 floor/tag/targetMode/duration/ease，所以原版这些粒子从头到尾不发射。
+                    uint8_t sp_has_params = 0;
                     double d_sx = 100.0, d_sy = 100.0;
                     uint8_t d_has_sx = 0, d_has_sy = 0, d_vis = 1;
                     double par_x = 0.0, par_y = 0.0, par_ox = 0.0, par_oy = 0.0;
@@ -2170,6 +1566,21 @@ std::vector<HoldEv> holds;
                         else if (key == "eventTag") sc.read_string(ev_tag);
                         else if (key == "tag") sc.read_string(deco_tag);
                         else if (key == "targetMode") sc.read_string(ev_target_mode);
+                        else if (key == "emissionRate" || key == "maxParticles" || key == "particleSize") {
+                            sp_has_params = 1;
+                            while (sc.peek() == ' ') sc.next();
+                            if (sc.peek() == '[') {
+                                int dep = 0;
+                                while (true) {
+                                    int c = sc.next();
+                                    if (c < 0) break;
+                                    if (c == '[') ++dep;
+                                    else if (c == ']' && --dep == 0) break;
+                                }
+                            } else {
+                                sc.read_number();
+                            }
+                        }
                         else if (key == "visible") { d_vis = sc.read_bool() ? 1 : 0; md_mask |= (1u << 0); }
                         else if (key == "decorationImage") { sc.read_string(deco_img); if (!deco_img.empty()) md_mask |= (1u << 13); }
                         else if (key == "depth") { d_depth = static_cast<int32_t>(sc.read_int()); md_mask |= (1u << 8); }
@@ -2344,6 +1755,22 @@ std::vector<HoldEv> holds;
                             fp_rot = grab_signed("filter_Rotation");
                             fp_posx = grab_signed("filter_PositionX");
                             fp_posy = grab_signed("filter_PositionY");
+                            // 6.376：EdgeEdge 三通道 Amplifier（组件字段 Red/Green/BlueAmplifier，float %）
+                            if (f_type == FilterType::EdgeEdge) {
+                                fp_amp_r = grab_signed("filter_RedAmplifier");
+                                fp_amp_g = grab_signed("filter_GreenAmplifier");
+                                fp_amp_b = grab_signed("filter_BlueAmplifier");
+                            }
+                            // 6.375：SuperComputer _AlphaHexa（组件字段，float %）
+                            if (f_type == FilterType::SuperComputer) {
+                                fp_sc_alpha = grab_signed("filter_AlphaHexa");
+                            }
+                            // 6.374：EarthQuake Speed/X/Y（组件字段 Speed/X/Y，float %；exact 防 filter_X 前缀误抓）
+                            if (f_type == FilterType::EarthQuake) {
+                                fp_eq_speed = grab_exact("filter_Speed");
+                                fp_eq_x = grab_exact("filter_X");
+                                fp_eq_y = grab_exact("filter_Y");
+                            }
                             // 6.380：Distortion_Dissipation
                             fp_diss = grab_signed("filter_Dissipation");
                             // 6.431：Colors_Adjust_ColorRGB（四个字段名互不为前缀）
@@ -2375,6 +1802,19 @@ std::vector<HoldEv> holds;
                             if (f_type == FilterType::FlyVision) {
                                 fp_fly_dist = grab_signed("filter_Distortion");
                                 fp_fly_fade = grab_signed("filter_Fade");
+                            }
+                            // 6.449：FX_ZebraColor —— _Value 是 public 字段（.ctor 3）；IL 未写 _Distortion
+                            if (f_type == FilterType::FXZebraColor) fp_zebra_value = grab_signed("filter_Value");
+                            // 6.450/6.451：TV_WideScreenCircle/HV —— filter_Size（.ctor 55）/ filter_Smooth（.ctor 1）
+                            if (f_type == FilterType::WideScreenCircle || f_type == FilterType::WideScreenHV) {
+                                fp_vig_size = grab_signed("filter_Size");
+                                fp_smooth = grab_signed("filter_Smooth");
+                            }
+                            // 6.452：Vision_Tunnel —— _Value(.ctor .60) / _Value2(.40) / _Value3=Intensity(1)
+                            if (f_type == FilterType::VisionTunnel) {
+                                fp_tun_val = grab_signed("filter_Value");
+                                fp_tun_val2 = grab_signed("filter_Value2");
+                                fp_tun_int = grab_signed("filter_Intensity");
                             }
                             if (f_type == FilterType::ColorsHSV) {
                                 fp_hsv_h = grab_signed("filter__HueShift");
@@ -2537,7 +1977,7 @@ std::vector<HoldEv> holds;
                                 double f1 = grab2("filter_Fade");
                                 if (f1 > -9000.0) cp_fade = f1;
                             }
-                            // 6.412：Distortion_Dream2 的 filter_Distortion（%）与 filter_Speed（原值）
+                            // 6.412：Distortion_Dream2 的 filter_Distortion / filter_Speed（%，运行时 /100；组件 ctor D=6←600、Speed=5←500）
                             if (f_type == FilterType::DistortionDream2) {
                                 double d2 = grab2("filter_Distortion");
                                 if (d2 > -9000.0) cp_fade = d2;
@@ -2875,8 +2315,11 @@ std::vector<HoldEv> holds;
                         // 2026-12-10 修正：targetMode 的取值是 Start / Stop / Clear，原实现只排除了 "Stop"，
                         // 于是谱面大量 `Clear`（清除并停发）被误判成"开火"，发射器只增不减，
                         // 258 s 累积到 1072 个 24 格粒子把整屏刷白（见台账 6.37）。改成白名单：只有 Start 才开。
-                        raw_setparticles.push_back({floor, deco_tag,
-                                                    static_cast<uint8_t>((ev_target_mode.empty() || ev_target_mode == "Start") ? 0 : 1)});
+                        // 6.416：SetParticle 没带 emissionRate/maxParticles/particleSize ⇒ 原版把这几个值写成 0，
+                        //   发射率因此为 0（等于静默）。这种 Start 按 Stop 落库，避免凭空点出一整屏雾。
+                        uint8_t sp_mode = static_cast<uint8_t>((ev_target_mode.empty() || ev_target_mode == "Start") ? 0 : 1);
+                        if (sp_mode == 0 && !sp_has_params) sp_mode = 1;
+                        raw_setparticles.push_back({floor, deco_tag, sp_mode});
                     } else if (et == "MoveTrack") {
                         raw_moves.push_back({floor, dur_val, ao_val, st_off, en_off, st_rel, en_rel, px, py, prot, pscale, popac, phas_x, phas_y, phas_rot, phas_scale, phas_opac, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
                     } else if (et == "RecolorTrack") {
@@ -2977,6 +2420,13 @@ std::vector<HoldEv> holds;
                                                 static_cast<float>(fp_rot > -1e8 ? fp_rot : 0.0),
                                                 static_cast<float>(fp_posx > -1e8 ? fp_posx : 50.0),
                                                 static_cast<float>(fp_posy > -1e8 ? fp_posy : 50.0),
+                                                static_cast<float>(fp_amp_r > -1e8 ? fp_amp_r : 0.0),
+                                                static_cast<float>(fp_amp_g > -1e8 ? fp_amp_g : 0.0),
+                                                static_cast<float>(fp_amp_b > -1e8 ? fp_amp_b : 0.0),
+                                                static_cast<float>(fp_sc_alpha > -1e8 ? fp_sc_alpha : 0.0),
+                                                static_cast<float>(fp_eq_speed > -1e8 ? fp_eq_speed : 0.0),
+                                                static_cast<float>(fp_eq_x > -1e8 ? fp_eq_x : 0.0),
+                                                static_cast<float>(fp_eq_y > -1e8 ? fp_eq_y : 0.0),
                                                 // 6.380：Dissipation 缺省 1.0（.ctor）
                                                 static_cast<float>(fp_diss > -1e8 ? fp_diss : 1.0),
                                                 // 6.431：ColorRGB 四参（原始百分比，-1e9 = 未出现）
@@ -3005,7 +2455,8 @@ std::vector<HoldEv> holds;
                                                 fp_yuv_y, fp_yuv_u, fp_yuv_v,
                                                 fp_hsv_h, fp_hsv_s, fp_hsv_v,
                                                 fp_heat_dis, fp_bf_size, fp_bf_dis, fp_cp_gamma,
-                                                fp_lens_cx, fp_lens_cy, fp_lens_dis, fp_spot_r, fp_flush_value, fp_dotc_n, fp_fly_dist, fp_fly_fade});
+                                                fp_lens_cx, fp_lens_cy, fp_lens_dis, fp_spot_r, fp_flush_value, fp_dotc_n, fp_fly_dist, fp_fly_fade, fp_zebra_value, fp_vig_size,
+                                                fp_tun_val, fp_tun_val2, fp_tun_int});
                     } else if (et == "ScreenTile") {
                         raw_screen_tiles.push_back({floor, dur_val, ao_val, st_x, st_y, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
                     } else if (et == "HallOfMirrors") {
@@ -4093,6 +3544,11 @@ std::vector<HoldEv> holds;
     for (const auto& rf : raw_filters) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rf.floor, rf.angle_offset, rf.duration_beats, t_ns, dur_ns, fl);
+        if (EngineConfig::get().fdbg)
+            std::fprintf(stderr, "[rf] floor=%d t=%.3f id=%u en=%d fade=%g int=%g\n",
+                         rf.floor, static_cast<double>(t_ns) / 1e9,
+                         static_cast<unsigned>(rf.filter), static_cast<int>(rf.enabled),
+                         static_cast<double>(rf.cp_fade), static_cast<double>(rf.intensity));
         // 6.157：V 的 250 ms 压缩已撤销。原版 crotchet 口径已核明：本段每拍 ≈0.0296 s
         //   （Mod floors.txt 的 bpm 列 10.12 × 基准 200 = 2024 BPM），我们的 beat_ns 0.03 与之对齐；
         //   用 64 拍 = 1.9 s 的 OutExpo 反算 90.0 的 Size = 77-27*(1-2^-1.19) = 61.8，
@@ -4148,6 +3604,7 @@ std::vector<HoldEv> holds;
                                       static_cast<float>(rf.fp_dotc_n == -1e9 ? 0.0 : rf.fp_dotc_n / 100.0),
                                       static_cast<float>(rf.fp_fly_dist == -1e9 ? 0.0 : rf.fp_fly_dist / 100.0),
                                       static_cast<float>(rf.fp_fly_fade == -1e9 ? 0.0 : rf.fp_fly_fade / 100.0),
+                                      static_cast<float>(rf.fp_zebra_value == -1e9 ? 3.0 : rf.fp_zebra_value / 100.0),
                                      rf.advanced, rf.plane, 0,
                                      static_cast<float>(rf.cp_movx), static_cast<float>(rf.cp_movy),
                                      static_cast<float>(rf.fp_color > -1e8 ? rf.fp_color : 1.0),
@@ -4156,12 +3613,24 @@ std::vector<HoldEv> holds;
                                      static_cast<float>(rf.fp_b0), static_cast<float>(rf.fp_b1),
                                      static_cast<float>(rf.fp_s0), static_cast<float>(rf.fp_s1),
                                      static_cast<float>(rf.fp_rot), static_cast<float>(rf.fp_posx), static_cast<float>(rf.fp_posy),
+                                     static_cast<float>(rf.fp_amp_r == -1e9 ? 0.0 : rf.fp_amp_r / 100.0),
+                                     static_cast<float>(rf.fp_amp_g == -1e9 ? 0.0 : rf.fp_amp_g / 100.0),
+                                     static_cast<float>(rf.fp_amp_b == -1e9 ? 0.0 : rf.fp_amp_b / 100.0),
+                                     static_cast<float>(rf.fp_sc_alpha == -1e9 ? 0.0 : rf.fp_sc_alpha / 100.0),
+                                     static_cast<float>(rf.fp_eq_speed == -1e9 ? 0.0 : rf.fp_eq_speed / 100.0),
+                                     static_cast<float>(rf.fp_eq_x == -1e9 ? 0.0 : rf.fp_eq_x / 100.0),
+                                     static_cast<float>(rf.fp_eq_y == -1e9 ? 0.0 : rf.fp_eq_y / 100.0),
                                      static_cast<float>(rf.fp_diss),
                                      static_cast<float>(rf.fp_rr), static_cast<float>(rf.fp_rg), static_cast<float>(rf.fp_rb),
                                      static_cast<float>(rf.fp_gr), static_cast<float>(rf.fp_gg), static_cast<float>(rf.fp_gb),
                                      static_cast<float>(rf.fp_br), static_cast<float>(rf.fp_bg), static_cast<float>(rf.fp_bb),
                                      static_cast<float>(rf.fp_cr), static_cast<float>(rf.fp_cg), static_cast<float>(rf.fp_cb),
-                                     static_cast<float>(rf.fp_sw), static_cast<float>(rf.fp_fd)});
+                                     static_cast<float>(rf.fp_sw), static_cast<float>(rf.fp_fd),
+                                     0.0f,   // waves_time（预留未回填，占位对齐 FilterEvent 字段序）
+                                     static_cast<float>(rf.fp_vig_size == -1e9 ? 0.55 : rf.fp_vig_size / 100.0),
+                                     static_cast<float>(rf.fp_tun_val == -1e9 ? 0.60 : rf.fp_tun_val / 100.0),
+                                     static_cast<float>(rf.fp_tun_val2 == -1e9 ? 0.40 : rf.fp_tun_val2 / 100.0),
+                                     static_cast<float>(rf.fp_tun_int == -1e9 ? 1.00 : rf.fp_tun_int / 100.0)});
     }
     if (!std::is_sorted(out.filter_events.begin(), out.filter_events.end(), cmp_t)) std::stable_sort(out.filter_events.begin(), out.filter_events.end(), cmp_t);
 
@@ -4508,7 +3977,6 @@ std::vector<HoldEv> holds;
 
     auto t_end = std::chrono::high_resolution_clock::now();
     out.parse_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
-    out.loaded_from_cache = false;
     load_log("JSON 解析 + 摆砖完成: %llu 砖, %.2f s 时长, 用时 %.0f ms",
              static_cast<unsigned long long>(out.tiles.size()),
              static_cast<double>(out.total_duration_ns) / 1e9, out.parse_ms);
@@ -4519,9 +3987,6 @@ std::vector<HoldEv> holds;
         load_log("砖块分块索引: %zu 块, 用时 %.0f ms", out.tile_blocks.size(),
                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_blk).count());
     }
-    load_log("开始写 .horb 缓存（%.1f MB）", static_cast<double>(out.tiles.size() * sizeof(Tile)) / 1048576.0);
-    save_horb_cache(horb_path, src_size, src_mtime, out);
-    load_log("缓存写出结束");
     dump_tile_times(out);
     return true;
 }

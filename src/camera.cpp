@@ -334,7 +334,9 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
         if (ev.has_rot) {
             // HYPERORBIT_ROTDBG=1：把真正触发的地面/时间/目标角打出来，用来和原版录屏拟合角同轴对比
             static const bool rotdbg = EngineConfig::get().rotdbg;
-            if (rotdbg && ev.t_ns >= 80000000000LL && ev.t_ns <= 87000000000LL) {
+            static const double rdbg_lo = [] { const char* s = std::getenv("HYPERORBIT_ROTDBG_LO"); return s ? std::atof(s) : 80.0; }();
+            static const double rdbg_hi = [] { const char* s = std::getenv("HYPERORBIT_ROTDBG_HI"); return s ? std::atof(s) : 87.0; }();
+            if (rotdbg && ev.t_ns >= static_cast<int64_t>(rdbg_lo * 1e9) && ev.t_ns <= static_cast<int64_t>(rdbg_hi * 1e9)) {
                 std::fprintf(stderr, "[CamFire] t=%.4f floor=%d dur=%.4f ease=%d from=%.2f to=%.2f\n",
                              ev.t_ns / 1e9, ev.floor, ev.duration_ns / 1e9, static_cast<int>(ease),
                              current_.rot_deg, ev.rot);
@@ -373,6 +375,16 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
                 zoom_tween_.active = false;
             }
             double z = std::max(1.0, ev.zoom);
+            {
+                static const bool zdbg = EngineConfig::get().rotdbg;
+                static const double zlo = [] { const char* s = std::getenv("HYPERORBIT_ROTDBG_LO"); return s ? std::atof(s) : 80.0; }();
+                static const double zhi = [] { const char* s = std::getenv("HYPERORBIT_ROTDBG_HI"); return s ? std::atof(s) : 87.0; }();
+                if (zdbg && ev.t_ns >= static_cast<int64_t>(zlo * 1e9) && ev.t_ns <= static_cast<int64_t>(zhi * 1e9)) {
+                    std::fprintf(stderr, "[CamZoom] t=%.4f floor=%d dur=%.4f ease=%d from=%.2f to=%.2f\n",
+                                 ev.t_ns / 1e9, ev.floor, ev.duration_ns / 1e9, static_cast<int>(ease),
+                                 current_.zoom, z);
+                }
+            }
             if (end_ns <= ev.t_ns) {
                 current_.zoom = z;
                 zoom_tween_.active = false;

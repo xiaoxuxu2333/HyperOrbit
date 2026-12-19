@@ -41,7 +41,15 @@ inline double compute_eff_zoom(double cam_zoom, double user_zoom) {
     uz = std::clamp(uz, kUserZoomMin, kUserZoomMax);
     const double e = cz / uz;
     if (!std::isfinite(e) || e <= 0.0) return 1.0;
-    return std::clamp(e, 1e-3, 1e8);
+    // 6.413 诊断开关：HYPERORBIT_ZOOMK=k 把最终 eff_zoom 乘 k（默认 1 无影响）。
+    //   用途：68s 实测原版 orthoSize=17.044、我方 281/20=14.07，视野窄 1.2146 倍，
+    //   世界类装饰宽度比恰为 1.2146 ⇒ 用它单独验「视野差」能解释多少 MAE。
+    static const double kZoomK = [] {
+        const char* s = std::getenv("HYPERORBIT_ZOOMK");
+        const double v = (s && *s) ? std::atof(s) : 1.0;
+        return (std::isfinite(v) && v > 0.0) ? v : 1.0;
+    }();
+    return std::clamp(e, 1e-3, 1e8) * kZoomK;
 }
 
 struct CameraState {

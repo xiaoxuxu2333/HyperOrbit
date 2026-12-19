@@ -94,7 +94,7 @@ cbuffer PostCB : register(b0) {
     float g2_switch;
     float g2_fade;
     float g2_kind;
-    float eq_amt;      // 6.374：原 display_dim 位 → FX_EarthQuake 振幅（0 = 关）
+    float eq_speed, eq_x, eq_y;  // 6.374：FX_EarthQuake Speed/X/Y（0 = 关/恒等）
     // UnityStandardAssets CameraMotionBlur（filterType=Reconstruction）
     float mb_on;
     float mb_scale;
@@ -144,6 +144,11 @@ float rgbc_s0, rgbc_s1;
 float er_on;
 float er_deg;
 float er_px, er_py;
+float er_plane;   // 1=Foreground 整幅 / 0=Background 只背景
+// 6.376：EdgeEdge 三通道 Amplifier（0..1）
+float edge_amp_r, edge_amp_g, edge_amp_b;
+// 6.375：SuperComputer _AlphaHexa（0..1），未传置 0；末混 a=1−sc_alpha
+float sc_alpha;
 // 6.380-6.382（顺序必须与 C++ PostConstants 尾部完全一致）
 float diss_on;
 float diss_val;
@@ -312,6 +317,10 @@ float fly_on;
 float fly_dist;
 float fly_fade;
 float fly_value4;
+// 6.449：FX_ZebraColor
+float zebra_on;
+float zebra_value;
+float zebra_time;
 float thr_on;
 float thr_val;
 // 6.430：Colors_NewPosterize
@@ -319,6 +328,16 @@ float np_on;
 float np_gamma;
 float np_colors;
 float np_green;
+// 6.450/6.451：TV_WideScreenCircle / TV_WideScreenHV
+float vig_on;
+float vig_size;
+float vig_smooth;
+float vig_kind;
+// 6.452：Vision_Tunnel
+float tun_on;
+float tun_val;
+float tun_val2;
+float tun_int;
 };
 
 Texture2D gScene : register(t0);
@@ -340,6 +359,9 @@ Texture2D gStaticNoise : register(t8);
 Texture2D gVhs1 : register(t9);
 Texture2D gVhs2 : register(t10);
 Texture2D gFly  : register(t11);   // 6.447：Fly_Vision 的偏移图
+// 路径2 上游工作靶乒乓对（W1=t12 / W2=t13，全屏 R8G8B8A8）。B/C 组 Blit 链从上游靶邻域取样。
+Texture2D gWork1 : register(t12);
+Texture2D gWork2 : register(t13);
 SamplerState gSamp : register(s0);
 SamplerState gNoiseSamp : register(s1);
 SamplerState gFlySamp : register(s2);   // 6.447
@@ -377,6 +399,21 @@ float3 SceneColAt(float2 p) {
     float2 bp = clamp(ErotUv(p), 0.0, 1.0);
     float4 s = gScene.SampleLevel(gSamp, cp, 0.0);
     return s.rgb + gSceneBg.SampleLevel(gSamp, bp, 0.0).rgb * (1.0 - s.a);
+}
+
+// 路径2 探针：上游靶取样（gPost = 首段滤镜链结果）。回采型段邻域取上游 col，替代恒采原始 gScene。
+//   gPost 已是前景 over 背景的合成结果，不再叠加 gSceneBg，也不再套 ER 背景翻转。
+float3 PostColAt(float2 p) {
+    return gPost.SampleLevel(gSamp, clamp(p, 0.0, 1.0), 0.0).rgb;
+}
+
+// 路径2 分组多段：按 copy_mode 取链上当前上游靶——P3(9.0) gWork2、P2(8.0) gWork1、其余 gPost。
+//   回采型 B/C 段在邻域位移后采上游帧，替代恒采 gScene（asm 真值：t0 = 上游 Blit 输出）。
+float3 ChainColAt(float2 p) {
+    float2 cp = clamp(p, 0.0, 1.0);
+    if (copy_mode > 8.5) return gWork2.SampleLevel(gSamp, cp, 0.0).rgb;
+    if (copy_mode > 7.5) return gWork1.SampleLevel(gSamp, cp, 0.0).rgb;
+    return gPost.SampleLevel(gSamp, cp, 0.0).rgb;
 }
 
 // Legacy Aberration 需在 Blur 之前作用于采样源，防止 Blur 后再覆写未模糊的 R/B 导致色度分裂（粉红砖/绿边）
@@ -625,6 +662,10 @@ float3 GlowOne(float2 uvp, float offv, float moff, float thr, float prec, float 
 //   GradNeon / Static 四支一次都没生效过（单滤镜谱实测：原版 PlanetMars mean 37.0，我方 110.7）。
 bool InFilterPass(float cm) { return cm < 0.5 || (cm > 5.5 && cm < 6.5); }
 
+// 路径2 分组拓扑：末段身份（单段 0.0 / 旧末段 7.0 / 新 P4=7.2）；D 叠加段（WSH/TVN/Static）
+//   只在末段跑，排除 P1(6.2)/P2(8.0)/P3(9.0)。
+bool IsFinalPass(float cm) { return cm < 0.5 || (cm > 6.5 && cm < 7.5); }
+
 float3 GlowAdd(float2 uvp) {
     if (glow_on < 0.5) return float3(0.0, 0.0, 0.0);
     return GlowOne(uvp, glow_off, glow_moff, glow_thr, glow_prec, glow_int, float3(glow_r, glow_g, glow_b));
@@ -847,6 +888,11 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     if (copy_mode > 0.5 && copy_mode < 1.5) {
         return float4(gScene.Sample(gSamp, i.uv).rgb, 1.0);
     }
+    // 切片 b（#14）：multi_split P2 后把 W2(gWork2) 降采样到 half，供 P3 Movie 核糊上游链结果，
+    //   不再从 gScene 现降采样（那样 half 里没有上游灰度/模糊，会被 P3 抹掉）。
+    if (copy_mode >= 1.5 && copy_mode < 1.8) {
+        return float4(gWork2.SampleLevel(gSamp, i.uv, 0.0).rgb, 1.0);
+    }
 
     // 调试分支（顺序敏感：大的阈值必须先判）
     //  show_bloom = 6 ⇒ 两张靶在画面中心的常数值（判断 t3 到底绑到了谁）
@@ -886,11 +932,11 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   作用点 = 链头的 uv（整屏平移），后面的每个滤镜都吃这个偏移后的 uv，
     //   与"Blit 链里某一步整体位移"等价；注意**不要**在中段直接重采样 gScene，
     //   那会绕掉上游已经算好的 aberration / Blur 结果（§6.374 首版曾因此让 SUPERMIX t=78 差 25/255）。
-    if (eq_amt > 0.0001) {
-        float eqSeed = trunc(time_sec * 15.0);
+    if (eq_x != 0.0 || eq_y != 0.0) {
+        float eqSeed = trunc(time_sec * eq_speed);
         float eqHx = frac(sin(eqSeed * 12.9898) * 43758.546875);
         float eqHy = frac(sin((eqSeed + 23.0) * 12.9898) * 43758.546875);
-        float2 eqOff = float2(0.008 * eq_amt * (eqHx - 0.5), -0.008 * eq_amt * (eqHy - 0.5));
+        float2 eqOff = float2(eq_x * (eqHx - 0.5), -eq_y * (eqHy - 0.5));
         uv = frac(uv + eqOff);   // Unity 默认 sampler Repeat ⇒ wrap
     }
 
@@ -1003,15 +1049,27 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         uv = floor(uv * blocks) / blocks;
     }
 
-    // 6.379：EXTRA_Rotation 只作用于背景层（BGMovingCam）⇒ 前景采样仍用 uv
+    // 6.379：EXTRA_Rotation。plane=Background(BGMovingCam) 只转背景层；plane=Foreground(主相机 Camera)
+    //   整幅转（前景 gScene 也走旋转 uv）。见台账 6.379 作用域真值。
     float2 uvR = ErotUv(uv);
-    float4 sc4 = gScene.Sample(gSamp, uv);
+    float2 uvF = (er_plane > 0.5) ? uvR : uv;
+    float4 sc4 = gScene.Sample(gSamp, uvF);
     // 前景盖在背景层上（bg 是背景色 + bg 装饰）。未启用分层时 scene 是全不透明的，
     // 1-a = 0，这里等于原样返回 gScene，行为不变。
-    float3 col = (copy_mode > 6.5) ? gPost.SampleLevel(gSamp, i.uv, 0.0).rgb
-                                   : ((abs(aberration) > 1e-6 && !(chroma_on > 0.5 && chroma_a >= 0.0))
-                                      ? SceneColAber(uv)
-                                      : (sc4.rgb + gSceneBg.Sample(gSamp, uvR).rgb * (1.0 - sc4.a)));
+    // 6.453 路径2 分组多段：copy_mode 选链上靶——P3(9.0) 采 gWork2、P2(8.0) 采 gWork1、
+    //   P4 末段(7.0) 采 gPost，其余（P1/单段/half/bloom）走 gScene 链。探针拓扑，mode0 不变。
+    float3 col;
+    if (copy_mode > 8.5) {
+        col = gWork2.SampleLevel(gSamp, i.uv, 0.0).rgb;
+    } else if (copy_mode > 7.5) {
+        col = gWork1.SampleLevel(gSamp, i.uv, 0.0).rgb;
+    } else if (copy_mode > 6.5 && copy_mode < 7.5) {
+        col = gPost.SampleLevel(gSamp, i.uv, 0.0).rgb;
+    } else {
+        col = ((abs(aberration) > 1e-6 && !(chroma_on > 0.5 && chroma_a >= 0.0))
+               ? SceneColAber(uv)
+               : (sc4.rgb + gSceneBg.Sample(gSamp, uvR).rgb * (1.0 - sc4.a)));
+    }
     // 6.438：CameraFilterPack_Distortion_Heat（distortion_heat_01.asm，8 条指令）
     //   c = tex(uv) ; uv2 = uv + c.rg / _Distortion ; out = tex(uv2)
     if (heat_on > 0.5) {
@@ -1125,6 +1183,80 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         col = SceneColAt(float2(uv2.x, 1.0 - uv2.y));
     }
 
+    // 6.449：CameraFilterPack/FX_ZebraColor（zebracolor_01.asm，ps_4_0，11 条 SIMD 指令）
+    //   CB0[4].x = _Value（.ctor 3）；CB0[5].xy = _ScreenResolution；其余槽位 asm 未引用。
+    //   1) 以分辨率把 uv 还原成像素坐标 t0 = uv·res；2) t0.xy ·= cb0[3].xy（asm 未用 cb0[3]，
+    //      我方 cb0[3] 恒为 (1,1)）；3) 色调角 h = atan2(r,g)，色相循环相位由 (r+g+b)/_Value 取整；
+    //      色相/亮度两路 sincos 合成方向 d，dp2(d, t0) 得到像素条纹坐标；4) 条纹因子 f =
+    //      0.5 - 0.5·sin(π·(dp2(d,t0)/res·_Value))；5) 颜色按 RGB 归一化方向 ×f 输出。
+    if (zebra_on > 0.5) {
+        float2 rw2 = float2(1.0 / inv_w, 1.0 / inv_h);
+        float2 tp = float2(i.uv.x * rw2.x, (1.0 - i.uv.y) * rw2.y);
+        float2 t0 = tp * float2(1.0, 1.0);   // cb0[3].xy：asm 未引用，取恒 1
+        float3 s = col;
+        float mx = max(abs(s.y), abs(s.x));
+        float mn = min(abs(s.y), abs(s.x));
+        float z = (mx > 1e-6) ? mn / mx : 0.0;
+        float z2 = z * z;
+        // asm 里 atan 多项式：f = z2·(z2·(z2·0.020835 - 0.085133) + 0.180141) - 0.330299；f·z - 0.0851...
+        float f = z2 * (z2 * 0.020835 - 0.085133) + 0.180141;
+        f = z2 * f - 0.330299;
+        f = z2 * f + 0.999866;
+        f = f * z - 2.0;
+        f = f + 1.570796;
+        float lt = abs(s.y) < abs(s.x) ? 1.0 : 0.0;
+        f = f * lt;
+        float h = z * f + f;
+        h = h + (s.y < -s.y ? -1.570796 : 0.0);
+        float minxy = min(s.y, s.x);
+        float maxxy = max(s.y, s.x);
+        float sign = ((minxy < -minxy) && (maxxy >= -maxxy)) ? -1.0 : 1.0;
+        h = sign * h;
+        h = h * zebra_value;
+        h = h * 0.636620;
+        h = floor(h + 0.5);                 // round_ni
+        h = h * 3.141593;
+        h = h / zebra_value;
+        h = h + 1.570796;
+        float ch = sin(h);                  // r2.x = sincos(x).x（sin）
+        float cg = cos(h);                  // r3.x = sincos(x).y（cos）
+        float2 d = float2(ch, cg);
+        float hue = dot(d, t0);
+        float lum = (s.y + s.x + s.z) * zebra_value;
+        lum = lum * 0.333333;
+        lum = floor(lum + 0.5);
+        lum = lum / zebra_value;
+        hue = hue * lum;
+        hue = hue * 3.141593;
+        float sinf = sin(hue);              // sincos null, r0.x, r0.x（取 sin）
+        float stripe = 0.5 - 0.5 * sinf;
+        float len = sqrt(dot(s, s));
+        float3 nrm = len > 1e-6 ? s / len : s;
+        col = nrm * stripe;
+    }
+
+    // 6.450/6.451：TV_WideScreenCircle / TV_WideScreenHV（vig_circle_1 / vig_hv_1.asm）
+    //   Circle：r=sqrt(dx²+dy²)；t=saturate((r-Size)/(-Smooth))；s=1-(3-2t)t²；out=src·(1-s)
+    //   HV：|dx|、|dy| 各算 smoothstep，s=sx+sy；out=src·(1-s)。cb0[4].xy=StretchX/Y（=1，ps 不读）
+    if (vig_on > 0.5) {
+        float2 d = i.uv - 0.5;
+        float sm = -vig_smooth;
+        float s;
+        if (vig_kind < 0.5) {
+            float r = sqrt(dot(d, d));
+            float t = saturate((r - vig_size) / sm);
+            s = 1.0 - (3.0 - 2.0 * t) * t * t;
+        } else {
+            float ax = abs(d.x), ay = abs(d.y);
+            float tx = saturate((ax - vig_size) / sm);
+            float ty = saturate((ay - vig_size) / sm);
+            float sx = 1.0 - (3.0 - 2.0 * tx) * tx * tx;
+            float sy = 1.0 - (3.0 - 2.0 * ty) * ty * ty;
+            s = sx + sy;
+        }
+        col = col * (1.0 - s);
+    }
+
     // 6.436：CameraFilterPack_Color_YUV（color_yuv_01.asm，44 行）
     //   U = -0.147R -0.289G +0.436B + _U ; Y = dot(rgb,0.299/0.587/0.114) + _Y ; V = 0.615R -0.515G -0.100B + _V
     //   out.z = U*2.032 + Y ; out.y = -(U*0.395 - Y)*... 见下（逐条照抄 asm）
@@ -1217,6 +1349,11 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 acc += gScene.SampleLevel(gSamp, p, 0.0).rgb;
             }
             col = acc * 0.1;
+        } else {
+            // asm 外层 9 次采样累加后 ÷10（acc·0.1）；inten=0 时 p 不动，9 次同点采样
+            // ⇒ 输出 0.9·输入（恒等区也衰减，不是短路原样）。2026-12-18 复验：原版纯色块
+            // orig/mine≈0.898–0.900，坐实此衰减。
+            col *= 0.9;
         }
     }
 
@@ -1224,12 +1361,11 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   组件 IL（temp\evidence\il_dump.txt）：OnRenderImage 里 TimeX += deltaTime/4.0000、>100 归零，
     //   每帧 SetFloat(_TimeX/_Value=ShapeFormula/_Value2=Shape/_PositionX/_PositionY/_Radius/
     //   _BorderSize/_AlphaHexa/_SpotSize) + SetColor(_BorderColor) + SetVector(_ScreenResolution)，单次 Blit。
-    //   .ctor：ShapeFormula=10、Shape=1、BorderSize=1、BorderColor=(0,0.2,1,1)、SpotSize=2.5、
-    //          center=(0,0)、Radius=0.77、AlphaHexa=1.0；shader props 里 _Distortion=0.30（脚本从不 SetFloat ⇒ 真值就是 0.30）。
-    //   ⚠ CB 槽位映射没法实测（RDEF 段被 strip、且全库 98 条事件全是 enabled=false ⇒ 原版从不创建组件），
-    //   下面按 asm 里"槽位用法 + 唯一合理量级"落常量：4.x=1.0(描边强度)、4.y=1.0(边距公式系数)、
-    //   4.z=0.30(_Distortion)、5.xyz=(0,0.2,1)(_BorderColor)、6.x=1.0(_AlphaHexa)、6.y/z=0(center)、
-    //   6.w=0.77(_Radius)、7.x=1.0(_BorderSize)、9=_MainTex_ST=(1,1,0,0)。
+    //   反射层口径（探针实测 f: 全 0）：组件未初始化时谱面未传字段置 **0**（不取 ctor）；
+    //   已接通 `_AlphaHexa`（cb0[6].x → uniform sc_alpha）：a=1−sc_alpha，=0 ⇒ 原图直通。
+    //   ⚠ 其余槽位（ShapeFormula/Shape/Radius/BorderSize/SpotSize/BorderColor/center）RDEF 被 strip + 原版零启用，
+    //   asm 槽位推断，下面写死的 ctor 量级常量仅非零路径待验；4.z=0.30(_Distortion props 默认)、
+    //   5.xyz=(0,0.2,1)(_BorderColor)、6.w=0.77(_Radius)、7.x=1.0(_BorderSize)、9=_MainTex_ST=(1,1,0,0)。
     //   开关走 ws_flags bit8（CB 512 B 已满，不加槽位）。见台账 6.375。
     if (fmod(ws_flags, 512.0) > 255.5) {   // ws_flags bit8（float 值 256）
         float3 ssrc = col.rgb;
@@ -1337,7 +1473,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         //   （asm 就是 xxyz 取法，照抄；_BorderColor 由组件 SetColor 为 (0,0.2,1)）
         float3 cadd = g * float3(0.0, 0.0, 0.20) + ssrc;
         float3 cmix = dm * (ssrc - cadd) + cadd;
-        float a = 1.0 - 1.0;              // cb0[6].x = _AlphaHexa = 1.0
+        float a = 1.0 - sc_alpha;          // cb0[6].x = _AlphaHexa；未传=0 ⇒ a=1 原图直通
         col = a * (ssrc - cmix) + cmix;
     }
 
@@ -1359,7 +1495,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                    + abs(gScene.SampleLevel(gSamp, uv + float2( tpx.x, 0.0), 0.0)
                        - gScene.SampleLevel(gSamp, uv + float2(-tpx.x, 0.0), 0.0));
         float edl = length(edg * 0.5);
-        col = edc.rgb + edl * float3(0.0, 2.0, 0.0);
+        col = edc.rgb + edl * float3(edge_amp_r, edge_amp_g, edge_amp_b);
     }
 
     // 6.376：CameraFilterPack/Color_Switching（真值 temp\evidence\shaders\cs_p1.asm，ps_4_0 47 行）
@@ -1434,7 +1570,32 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     // 6.176 两段后处理：第一段（copy_mode 6）跑完 Blur→滤镜→Arcade→Glow 就落 post_rt_，
     //   第二段（copy_mode 7）从 gPost 起，只补 bloom→黑边→TV 噪声。
     //   这样 bloom 的源是「已衰减前的完整滤镜画面」，与 VideoBloom 在滤镜链末端的语义一致。
-    if (copy_mode > 6.5) {
+    if (copy_mode > 6.5 && copy_mode < 7.5) {
+        // 路径2 探针：回采型段（Chroma2 / Dream2）挪到末段，邻域采 gPost（首段链结果），
+        //   替代首段恒采原始 gScene，避免回采覆盖上游灰度/模糊。单段模式(copy0)不走此块。
+        //   P2(8.0)/P3(9.0) 被区间排除；新 P4=7.2 只跑 Chroma2，DD2 归 P2。
+        if (chroma_on > 0.5 && chroma_a >= 0.0) {
+            float zoomf = 1.0 + chroma_zoom * (sin(0.1 * time_sec * chroma_speed) * 0.1 - 0.1);
+            float2 q = uv + chroma_fade * (uv - 0.5) * (zoomf - 1.0);
+            float d = abs(q.x - 0.5) * chroma_a;
+            float off = 0.019 * d;
+            float3 c0 = col;
+            float rr = PostColAt(clamp(float2(q.x + off, q.y), 0.0, 1.0)).r;
+            float bb = PostColAt(clamp(float2(q.x - off, q.y), 0.0, 1.0)).b;
+            col.r = c0.r + chroma_fade * (rr - c0.r);
+            col.b = c0.b + chroma_fade * (bb - c0.b);
+        }
+        if (dd2_on > 0.5 && copy_mode < 7.1) {
+            float T = dd2_time;
+            float su = i.uv.x * dd2_speed + dd2_dist * T;
+            float sv = i.uv.y * dd2_speed + dd2_dist * T;
+            float aa = 1.0 + 0.5 * cos(su);
+            float db = 1.0 + 0.5 * sin(sv);
+            float rx = aa + cos(db);
+            float ry = sin(aa) + db;
+            float2 uv2 = float2(i.uv.x + 0.02 * rx, i.uv.y + 0.02 * ry) * 0.9;
+            col = PostColAt(uv2);
+        }
         // 6.251：结构改按「分段实测反解」定稿。
         //   原版同段两帧 A/B（86.746 bloom 开 / 86.810 bloom 关，同一 arcade 相位）：
         //     y=150 内部 开 (7,21,7) G/R=3.0 ｜ 关 (11,13,11) G/R=1.18（≈2.94/2.66 的 arcade 本体）
@@ -1456,7 +1617,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         }
         col = AddBloom(col, uv, float2(inv_w, inv_h));
     }
-    if (copy_mode < 6.5) {
+    if (copy_mode < 6.1 || copy_mode > 8.5) {
 
     // Blur（原版 CameraFilterPack_Blur_Movie / GaussianBlur / Blur_Radial 的合并近似）
     // 原版 Blur_Movie 的 filter_Radius 可以到 200000，等于把整屏糊成一团；这里按强度分两圈取样。
@@ -1490,7 +1651,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 // 复制成一格格的网格（intro t=3 曾因此出现满屏 8×8 日期）。原版 Blit 用 Clamp。
                 float2 suv = clamp(uv + off, float2(0.0, 0.0), float2(1.0, 1.0));
                 float3 c = (fmod(ws_flags, 8.0) > 3.5) ? gBlur.SampleLevel(gSamp, suv, 0.0).rgb
-                                                         : SceneColAt(suv);
+                                                         : ((copy_mode > 8.5) ? gWork2.SampleLevel(gSamp, suv, 0.0).rgb
+                                                                              : SceneColAt(suv));
                 float3 c2 = c * c;
                 float3 w = c2 * c * gain + 1.0;
                 acc += c * w;
@@ -1544,7 +1706,6 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             col = acc / max(cnt, 1.0);
         }
     }
-
     // SRC: CameraFilterPack/Blur_Radial (blur_radial_1.asm, 16-tap, i*0.075*Intensity, *0.0625)
     if (abs(rad16_int) > 0.0001) {
         float2 rcen = float2(rad16_mx, 1.0 - rad16_my);
@@ -1915,7 +2076,9 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //    注意 0.019 这个系数是 shader 里的字面量，不是分辨率相关；Aberration=0.05 时
     //    偏移上限只有 ~0.0005 UV（1920 宽约 1px），再被 Fade 放大色差量 —— 这才是原版
     //    那种“细彩边”，而不是整块被染色。
-    if (chroma_on > 0.5 && chroma_a >= 0.0) {
+    // 路径2：两段模式首段(mode6)不跑本 B 位移段，回采留给末段块(mode7)采 gPost；
+    //   仅单段模式(mode0)在此回采 gScene（单段既有缺陷，完整修需多 pass 链）。
+    if (chroma_on > 0.5 && chroma_a >= 0.0 && copy_mode < 0.5) {
         float zoomf = 1.0 + chroma_zoom * (sin(0.1 * time_sec * chroma_speed) * 0.1 - 0.1);
         float2 q = uv + chroma_fade * (uv - 0.5) * (zoomf - 1.0);
         float d = abs(q.x - 0.5) * chroma_a;
@@ -2011,7 +2174,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   灰度后底色被压成中性 lum≈57，再加上谱面指定的红色 Bloom(+58) ⇒ (115,57,57) 精确吻合。
     //   （6.145 里"原版 84 是中性灰所以灰度在 bloom 之后"是拿 0.11 s 后的另一帧下的结论，
     //     84 s 有真频闪，bloom 强度在 0↔777 之间跳，那一帧正好处于 bloom 关断相，见台账 6.146。）
-    if (grayscale > 0.0001) {
+    if (grayscale > 0.0001 && InFilterPass(copy_mode)) {
         float lum = dot(col, float3(0.222, 0.707, 0.071));
         col = saturate(col + (lum.xxx - col) * saturate(grayscale));
     }
@@ -2250,7 +2413,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     }  // end：6.176 第一段（滤镜→Glow→Arcade）到此为止，bloom/黑边留给第二段
     // 6.176：两段模式的第一段在这里收尾 —— 只做 Arcade 的「CRT 非线性 + 增益」，
     //   边缘遮罩 m 与扫描线 sc 留给第二段（bloom 之后乘），bloom 本身也留给第二段。
-    if (copy_mode > 5.5 && copy_mode < 6.5) {
+    if (copy_mode > 5.5 && copy_mode < 6.1) {
         if (arcade_on > 0.5) {
             // 6.243：同上，sRGB 空间（不再 SrgbToLin3/LinToSrgb3）
             float3 c = (col + 0.05) + col * float3(0.08, 0.05, 0.08);
@@ -2288,7 +2451,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
 
     // Bloom（VideoBloom 组件在滤镜链之后，见 AddBloom 注释）
     // 6.178：两段模式的第一段（copy_mode 6）在这里就返回，bloom 由第二段在 Arcade 之前加
-    if (copy_mode < 6.5) col = AddBloom(col, uv, float2(inv_w, inv_h));
+    if (copy_mode < 0.5) col = AddBloom(col, uv, float2(inv_w, inv_h));
 
     // 2026-12-17：滤镜段必须落在第一段后处理（copy_mode 6.0），旧条件
     //   `copy_mode > 6.5 || copy_mode < 0.5` 把 6.0 排除 ⇒ PlanetMars / GradTherma / GradNeon / Static
@@ -2429,7 +2592,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   位置在 bloom 之后：原版黑边是纯黑，同一帧画面里却有红噪雾 ⇒ 黑边最后裁。
     // 6.82 实测修正：Smooth<=0 时谱面的 Size 不生效，黑边取组件缺省 120 px（等效 Size 37.5）
     //   （206.4–206.8 / 198–199 / 209.3 / 211 / 213 s 原版恒 120 px，判据=每行 98 分位 > 12）
-    if (fmod(ws_flags, 2.0) > 0.5) {
+    if (fmod(ws_flags, 2.0) > 0.5 && IsFinalPass(copy_mode)) {
         float sm_h = floor(ws_h / 1000.0);
         float size_h = ws_h - sm_h * 1000.0 - 1.0;
         // 2026-12-17：组件缺省（谱里不给 filterProperties）时 Size 原样进 shader，A=0
@@ -2441,7 +2604,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float t = saturate((Xh - dh) / max(Yh, 1e-4));
         col *= t * t * (3.0 - 2.0 * t);
     }
-    if (fmod(ws_flags, 4.0) > 1.5) {
+    if (fmod(ws_flags, 4.0) > 1.5 && IsFinalPass(copy_mode)) {
         float sm_v = floor(ws_v / 1000.0);
         float size_v = ws_v - sm_v * 1000.0 - 1.0;
         float Xv = (size_v > 0.0) ? (size_v * 0.01) : 0.0;
@@ -2468,7 +2631,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //     旧实现把权重写成 Fade/100，于是谱面里大量 Fade=0 的短事件被画成纯雪花。
     //   Pass state 是 srcBlend=One / destBlend=Zero（直接覆盖），输出即最终画面。
     //   Unity 的 uv 原点在左下，我们的 uv 原点在左上，所以时间滚动和 x 偏移之外的 y 方向取负。
-    if (tvn_on > 0.5) {
+    if (tvn_on > 0.5 && IsFinalPass(copy_mode)) {
         // uv 溢出要循环（电视卷动），不能用 CLAMP：原版画面在 _TimeX 推进时仍然完整、只被撕裂
         float2 uv2 = float2(i.uv.x + tvn_time * 10.0, i.uv.y - tvn_time * 0.5);
         // 6.210：**必须取合成后的画面**（前景 over 背景层），不能只采样 gScene。
@@ -2479,7 +2642,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         //   `_MainTex` 就是上一步的输出（含 bloom 加回）；旧实现固定取 `SceneColAt(uv2)`，
         //   等于把刚加回的 bloom 整块丢掉 —— 86.708 实测：AddBloom 内部算出的增量是 16/255，
         //   最终画面只多出 4.8/255（0.29×，正好等于 noise 的 (w+additive) 混合权重）。
-        float4 mcol = float4(((copy_mode > 6.5) ? col.rgb : SceneColAt(uv2)), 1.0);
+        float4 mcol = float4(((copy_mode > 6.5 && copy_mode < 7.5) ? col.rgb : SceneColAt(uv2)), 1.0);
         float2 uvn = float2(uv2.x + mcol.r * tvn_dist * 0.03125, uv2.y);
         float4 nz = gNoise.Sample(gNoiseSamp, uvn);
         // shader 原文就是 lerp(noise, main, _Value)：_Value(=Fade)=100 → 原画面，
@@ -2501,7 +2664,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //        （只有 _MainTex/_TimeX/_ScreenResolution），资源侧查不到它的名字 ⇒ 图案不可对位，判据走统计量。
     //   t1 = Blit 送进来的上一步输出。_Value = fI：I=0 段与 src 逐字节相同、I=100 段整屏雪花（均已实测）。
     //   Unity 的 v 轴向上 ⇒ y 滚动取负（与 Aberration 同一条规律）。
-    if (static_on > 0.5) {
+    if (static_on > 0.5 && IsFinalPass(copy_mode)) {
         float2 uvs = float2(i.uv.x + static_time * 10.0, i.uv.y - static_time * 0.5);
         float3 nzs = gStaticNoise.Sample(gNoiseSamp, uvs).rgb;
         col.rgb = lerp(col.rgb, nzs, static_fade);
@@ -2673,7 +2836,9 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     }
 
     // CameraFilterPack_Distortion_Dream2 (EXACT: dd2_01.asm)
-    if (dd2_on > 0.5) {
+    // 路径2：两段首段(mode6)跳过，回采交给末段块(mode7)采 gPost；仅单段(mode0)回采 gScene。
+    //   分组拓扑：P2=8.0 独立跑 Dream2，采上游 gWork1（ChainColAt），不回采 gScene。
+    if (dd2_on > 0.5 && (copy_mode < 0.5 || (copy_mode > 7.5 && copy_mode < 8.5))) {
         float T = dd2_time;
         float su = i.uv.x * dd2_speed + dd2_dist * T;
         float sv = i.uv.y * dd2_speed + dd2_dist * T;
@@ -2682,7 +2847,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float rx = aa + cos(bb);
         float ry = sin(aa) + bb;
         float2 uv2 = float2(i.uv.x + 0.02 * rx, i.uv.y + 0.02 * ry) * 0.9;
-        col = SceneColAt(uv2);
+        col = (copy_mode > 7.5) ? ChainColAt(uv2) : SceneColAt(uv2);
     }
 
     // CameraFilterPack_Distortion_Flag (EXACT: df_01.asm)
@@ -2755,67 +2920,74 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   asm 里的 sincos 绝大多数 dst2=null（只有 cos）；两处例外是
     //   `sincos null, r0.z, r0.x`（sin(c0.x)）与 `sincos null, r0.yw, r3.yyyz`（sin(179x), sin(0.8468x)）。
     if (gl2_on > 0.5) {
-        const float2 K = float2(12.9898, 78.233);   // 未用，占位说明：本支不用点积哈希
+        // EXACT: gl2_01.asm ps_4_0 逐条落码；cb2.y=_TimeX 时间（shader 未声明 _Glitch），cb4=ScreenResolution。
+        // sincos 定论：dst0=sin、dst1=cos（dst 置 null 只丢弃那一路）。
+        float2 glres = float2(1.0 / inv_w, 1.0 / inv_h);
+        float2 glpx = uv * glres;                          // L29 像素坐标
         float3 src = SceneColAt(i.uv);
-        float c0 = SceneColAt(float2(0.5, 0.5)).x;
-        float lt1 = (c0 < 1.0) ? 1.0 : 0.0;
-        float2 uv = i.uv;
-        float r1x = uv.x + 100.05;
-        float r1y = uv.y - 0.5;
-        float r1z = uv.x - 0.5;
-        float r1w = uv.y - 0.5;
+        float c0 = SceneColAt(float2(0.5, 0.5)).x;         // L27
+        float lt1 = c0 < 1.0;                              // L28
+        // L30 r1 = px + (100.05, -0.5, -0.5, -0.5)
+        float r1x = glpx.x + 100.050003;
+        float r1y = glpx.y - 0.5;
+        float r1z = glpx.x - 0.5;
+        float r1w = glpx.y - 0.5;
+        // L32
         float r3x = r1z * 500000.0;
         float r3y = r1w * 500000.0;
         float r3z = r1z * 0.000045;
         float r3w = r1w * 0.000045;
+        // L33
         float2 r0yz = lt1 > 0.5 ? float2(r3z, r3w) : float2(r1z, r1w);
-        float4 r4 = (c0 < float4(0.2, 0.4, 0.6, 0.8)) ? 1.0 : 0.0;
-        r0yz = r4.w > 0.5 ? float2(r3x, r3y) : r0yz;
+        float4 r4 = (c0 < float4(0.2, 0.4, 0.6, 0.8)) ? 1.0 : 0.0;  // L34
+        r0yz = r4.w > 0.5 ? float2(r3x, r3y) : r0yz;       // L35
+        // L36
         float b3x = r1x * 0.00005, b3y = r1y * 0.00005;
         float b3z = r1z * 0.00045, b3w = r1w * 0.00045;
-        r0yz = r4.z > 0.5 ? float2(b3z, b3w) : r0yz;
-        r0yz = r4.y > 0.5 ? float2(b3x, b3y) : r0yz;
-        float2 r1xy = r4.x > 0.5 ? float2(r1z, r1w) : r0yz;
+        r0yz = r4.z > 0.5 ? float2(b3z, b3w) : r0yz;       // L37
+        r0yz = r4.y > 0.5 ? float2(b3x, b3y) : r0yz;       // L38
+        float2 r1xy = r4.x > 0.5 ? float2(r1z, r1w) : r0yz; // L39
 
-        float a3 = SceneColAt(float2(r1xy.x, 0.25)).x;
-        float a4 = SceneColAt(float2(r1xy.x, 0.35)).x;
-        float c4 = cos(a4);
-        float lg = cos(6.931472 * log(max(a3, 1.17549435e-38)));
-        float lz = lg * 200.0;
-        float ry = lz * r1xy.x;
-        float rz = lz * r1xy.x;     // asm: mul r1.yz, r0.zzzz, r1.xxyx —— 两路都是 r1.x
-        float s0 = sin(c0);
-        float mad1 = rz * 40005.0 + s0;
-        float m2 = c4 * cos(mad1) + ry;
-        float rx = (c4 < 0.5) ? m2 : ry;
-        float c179 = cos(uv.x * 179.0);
-        float s225 = sin(uv.x * 2.25);
-        float s084 = sin(uv.x * 0.8468);
-        float gx = c179 * rx;
-        float gy = c179 * rz;
-        float f1 = frac(gx), f2 = frac(gy);
-        float n1 = round(gx), n2 = round(gy);
-        float q = n2 * 59.0 + n1;
-        float u1 = (3.0 - 2.0 * f1) * (f1 * f1);
-        float u2 = (3.0 - 2.0 * f2) * (f2 * f2);
-        float cq = cos(q);
-        float h0 = frac(cq * 43812.175781);
-        float g0 = s225 * 0.4;
-        float g2 = s084 * 0.8;
-        float hx0 = frac(cos(q + 1.0) * 43812.175781);
-        float hy0 = frac(cos(q + 59.0) * 43812.175781);
-        float hz0 = frac(cos(q + 60.0) * 43812.175781);
-        float t1 = u1 * (hz0 - hy0) + hy0;
-        float nz = u1 * (hx0 - h0) + h0;
-        nz = u2 * (t1 - nz) + nz;
-        g0 = nz * 6.2384 + g0;
+        float a3 = SceneColAt(float2(r1xy.x, 0.25)).x;    // L41
+        float a4 = SceneColAt(float2(r1xy.x, 0.35)).x;     // L42
+        float sa4 = sin(a4);                               // L43 dst0=sin(a4)
+        float lz = sin(6.931472 * log(max(a3, 1.17549435e-38))) * 200.0; // L44-47 sin
+        float ry = lz * r1xy.x;                            // L48 两路同 r1.x
+        float rz = lz * r1xy.x;
+        float cosc0 = cos(c0);                             // L49 dst1=cos(c0)
+        // L50 r3 = r0.x(c0) * (179, 2.25, 0.8468)；三路操作数是中心亮度 c0，不是 uv.x。
+        float mad1 = rz * 40005.0 + cosc0;                  // L51
+        float smad = sin(mad1);                            // L52 dst0=sin
+        float m2 = sa4 * smad + ry;                        // L53
+        float rx = (sa4 < 0.5) ? m2 : ry;                   // L54-55
+        float sin179 = sin(c0 * 179.0);                    // L56
+        float cos225 = cos(c0 * 2.25);                     // L57
+        float cos084 = cos(c0 * 0.8468);
+        float gx = sin179 * rx;                             // L58
+        float gy = sin179 * rz;
+        float f1 = frac(gx);                                // L59
+        float f2 = frac(gy);
+        float n1 = floor(gx);                               // L60 round_ni=floor(-∞)
+        float n2 = floor(gy);
+        float q = n2 * 59.0 + n1;                           // L61
+        float u1 = (3.0 - 2.0 * f1 * f1) * f1 * f1;        // L62-64
+        float u2 = (3.0 - 2.0 * f2 * f2) * f2 * f2;
+        float h0 = frac(sin(q) * 43812.175781);             // L66-68
+        float g0 = cos225 * 0.4;                            // L67
+        float g2 = cos084 * 0.8;
+        float hx0 = frac(sin(q + 1.0) * 43812.175781);     // L69-71
+        float hy0 = frac(sin(q + 59.0) * 43812.175781);
+        float hz0 = frac(sin(q + 60.0) * 43812.175781);
+        float t1 = u1 * (hz0 - hy0) + hy0;                  // L72-73
+        float nz = u1 * (hx0 - h0) + h0;                    // L74-75
+        nz = u2 * (t1 - nz) + nz;                           // L76-77
+        g0 = nz * 6.2384 + g0;                              // L78
         g2 = nz * 6.2384 + g2;
-        float m3 = rz * nz * 6.238;
-        float gainR = frac(cos(m3) * 43812.175781);
-        // asm: sincos r0.xy, null, r0.ywyy —— dst2=null ⇒ 两个都是 cos（先前列作 sin 是错的）
-        float gainG = frac(cos(g0) * 43812.175781);
-        float gainB = frac(cos(g2) * 43812.175781);
-        col = src * (1.0 + gl2_amt * (float3(gainR, gainG, gainB) - 1.0));
+        float m3 = cosc0 * nz * 6.238;                      // L79-80
+        float gainR = frac(sin(m3) * 43812.175781);         // L81-83
+        float gainG = frac(sin(g0) * 43812.175781);         // L84-86 G=sin(g0)
+        float gainB = frac(cos(g2) * 43812.175781);         // B=cos(g2)（L84 dst1=cos）
+        col = src * (1.0 + gl2_amt * (float3(gainR, gainG, gainB) - 1.0)); // L87-88
     }
 
     // CameraFilterPack_TV_Distorted (EXACT: tvd_01.asm，ps_4_0)
@@ -3183,6 +3355,32 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         col = float3(s.r * wR, s.g * wG, s.b * wB) * rowOn;
     }
 
+    // 6.452：Vision_Tunnel（vig_tunnel_1.asm，ps_4_0）—— 极坐标隧道扭曲 + 角度条纹重复双采样混合
+    //   p=uv；x=2p.x-1, y=2p.y-1；r=hypot(x,y)；θ=atan2(y,x)
+    //   rem = θ/π - Intensity·round((θ/π)/Intensity)  （角度条纹重复余数，S1 采样 v 坐标）
+    //   S1 = tex(0.8 - 0.1/r, rem)；k = t²(3-2t)，t=min(2r,1)（径向权重）
+    //   d=|p-0.5|；W=-0.05-Value2；mask=saturate((d-Value)/W)；mp=1-mask²(3-2mask)
+    //   out = S2 + mp·(S1·k - S2)，S2=col（原 uv 采样）
+    if (tun_on > 0.5) {
+        // 几何与管线同处向下 v 空间；原版向上公式经 y 取反等价到向下坐标（实测与原版帧对齐）
+        float2 p = i.uv;
+        float x = 2.0 * p.x - 1.0;
+        float y = 2.0 * p.y - 1.0;
+        float r = sqrt(x * x + y * y);
+        float theta = atan2(y, x) * 0.318309;            // θ/π
+        // asm 56: round_ni = floor 向 −∞（DXBC 非就近），不是 HLSL round()
+        float rem = theta - tun_int * floor(theta / tun_int);
+        float rad = 0.10 / max(r, 1e-6);
+        float3 S1 = SceneColAt(float2(0.8 - rad, rem));
+        float t = min(2.0 * r, 1.0);
+        float k = t * t * (3.0 - 2.0 * t);
+        float d = length(p - 0.5);
+        float W = -0.05 - tun_val2;
+        float mask = saturate((d - tun_val) / W);
+        float mp = 1.0 - mask * mask * (3.0 - 2.0 * mask);
+        col = col + mp * (S1 * k - col);
+    }
+
     // 6.179：HallOfMirrors 下整屏 Flash 平面**不能**画进 camRT——它会把累积画面按 (1-a) 擦掉，
     //   实测我方等效 keep≈0.43（正好等于 Flash alpha），原版 keep≈0.96。原版里 Flash 是在累积之后叠加的。
     //   所以这里在最终合成（copy_mode 7 = 两段模式、0 = 单段模式）之后补这一层。
@@ -3193,7 +3391,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             float3 fc = float3(float((fp >> 8) & 255u), float((fp >> 16) & 255u), float((fp >> 24) & 255u)) / 255.0;
             col.rgb = lerp(col.rgb, fc, fa);
         }
-        // 6.374：原 6.307 的 0.70 显示压暗已按 §38 判定为 UMM 黑罩伪影，位已回收给 eq_amt
+        // 6.374：原 6.307 的 0.70 显示压暗已按 §38 判定为 UMM 黑罩伪影，位已回收给 EQ Speed/X/Y
     }
 
     return float4(saturate(col), 1.0);

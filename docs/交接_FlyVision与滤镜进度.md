@@ -28,10 +28,9 @@
 
 ## 三、下一步建议
 
-1. 从缺口清单挑 **FX_ZebraColor**（PS 1828 B，参数 `_TimeX/_Distortion/_Value`，无外挂贴图）。
-2. 动手前**先 `Select-String` 确认确实没实现**（上次因没查把已完成的 BleachBypass 重做了一轮）。
-3. 流程：`python temp\mk_asm.py "<短名>"` → `fxc /dumpbin /Fc` 读全 → 按真值写公式 → 七处接线 → `.\build.ps1` → 刺激谱对拍目检。
-4. 缺口约 80 支，清单在 `docs\工程记忆.md` 与台账 6.4xx 段落。
+1. **FX_ZebraColor（6.449）已完成，对拍 0.00**（2026-12-18）：三帧（关/开/开）逐像素 MAE=0.00、色差>32 占比 0%，台账 6.449 已落账。
+2. 缺口约 80 支，清单在 `docs\工程记忆.md` 与台账 6.4xx 段落；下一支从缺口清单挑。
+3. 流程：`python temp\mk_asm.py "<短名>"` → `fxc /dumpbin /Fc` 读全 → 按真值写公式 → 七处接线 → `.\build.ps1`（必要时 `-Clean` 强制全量，避免 ccache/obj 时间戳误判 skip）→ 刺激谱对拍目检。
 
 ## 四、纪律（用户已定，勿违）
 
