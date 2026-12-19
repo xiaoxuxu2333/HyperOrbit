@@ -813,6 +813,40 @@ struct ParticleAlphaKey {
     float t = 0.0f, a = 1.0f;
 };
 
+// SRC: scrDecoration.cs:619-645 (Decode) + scrObjectDecoration.cs:217-300 (Apply)
+//   AddObject 的三类对象：Planet / Floor / PlayerBubble。事件字段名与源码 ev["..."] 一一对应。
+struct ObjectFields {
+    // ev["objectType"]（字符串枚举名）
+    uint8_t type = 0;                 // 0 Planet 1 Floor 2 PlayerBubble 3 未知
+    // ---- Planet ----
+    uint8_t planet_color_type = 0;    // ev["planetColorType"]
+    uint32_t planet_color = 0xFFFFFFFF;      // ev["planetColor"]
+    uint32_t planet_tail_color = 0xFFFFFFFF; // ev["planetTailColor"]
+    // ---- Floor ----
+    uint8_t track_type = 0;           // ev["trackType"]：0 Normal / 1 Midspin（FloorDecorationType）
+    float track_angle = 0.0f;         // ev["trackAngle"]
+    uint32_t track_color = 0xFFFFFFFF;        // ev["trackColor"]
+    uint32_t track2_color = 0xFFFFFFFF;       // ev["secondaryTrackColor"]
+    uint8_t track_color_type = 0;     // ev["trackColorType"]（FloorDecorationColorType）
+    float track_color_anim = 0.0f;    // ev["trackColorAnimDuration"]
+    float track_opacity = 100.0f;     // ev["trackOpacity"] / 100
+    uint8_t track_style = 0;          // ev["trackStyle"]（TrackStyle）
+    uint8_t track_glow_en = 0;        // ev["trackGlowEnabled"]
+    uint32_t track_glow_color = 0xFFFFFFFF;   // ev["trackGlowColor"]
+    uint8_t track_icon = 0;           // ev["trackIcon"]（CustomFloorIcon）
+    float track_icon_angle = 0.0f;    // ev["trackIconAngle"]
+    uint8_t track_icon_flipped = 0;   // ev["trackIconFlipped"]
+    uint8_t track_red_swirl = 0;      // ev["trackRedSwirl"]
+    uint8_t track_gray_set_speed = 0; // ev["trackGraySetSpeedIcon"]
+    float track_ss_bpm = 0.0f;        // ev["trackSetSpeedIconBpm"]
+    uint8_t track_icon_outline = 0;   // ev["trackIconOutlines"]
+    // ---- PlayerBubble ----
+    int16_t bubble_appear_start = 8;  // ev["bubbleAppearStartOffset"]
+    int16_t bubble_appear_end = 2;    // ev["bubbleAppearEndOffset"]
+    int16_t bubble_disappear = 4;     // ev["bubbleDisappearOffset"]
+    int16_t bubble_spawn = 3;         // ev["bubbleSpawnOffset"]
+};
+
 struct Decoration {
     int32_t floor = 0;
     int32_t image_id = -1;
@@ -847,6 +881,8 @@ struct Decoration {
     std::string text;          // 文字内容（UTF-8，已剥富文本标签）
     // 字号 = prefab startingSize(=40) × fontData.fontScale；事件里没有字号键（scrTextDecoration.cs:50-56/64-77）
     float font_size = 40.0f;
+    // SRC: scrDecoration.cs:619-645 —— AddObject 对象参数（kind==3 时有效）
+    ObjectFields obj{};
     // 粒子参数（周期的持续发射）
     // 单位口径全按原版：SRC scrParticleDecoration.cs:157-178
     //   startSize = particleSize*0.01（世界单位=直径）、shape.radius = shapeRadius*tileSize、
