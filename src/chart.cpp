@@ -3087,12 +3087,12 @@ std::vector<HoldEv> holds;
                         else if (key == "objectType") {
                             sc.read_string(val_str);
                             d.obj.type = static_cast<uint8_t>(
-                                val_str == "Planet" ? 0 : val_str == "Floor" ? 1 : val_str == "PlayerBubble" ? 2 : 3);
+                                val_str == "Floor" ? 0 : val_str == "Planet" ? 1 : val_str == "PlayerBubble" ? 2 : 3);
                         }
                         else if (key == "planetColorType") { sc.read_string(val_str);
                             d.obj.planet_color_type = static_cast<uint8_t>(
-                                val_str == "DefaultRed" ? 0 : val_str == "DefaultBlue" ? 1 : val_str == "DefaultGreen" ? 2 :
-                                val_str == "Custom" ? 3 : val_str == "None" ? 4 : 0); }
+                                val_str == "DefaultRed" ? 0 : val_str == "DefaultBlue" ? 1 : val_str == "Gold" ? 2 :
+                                val_str == "Overseer" ? 3 : val_str == "Custom" ? 4 : 0); }
                         else if (key == "planetColor") { sc.read_string(val_str);
                             d.obj.planet_color = parse_hex_color(val_str.data(), val_str.size(), d.obj.planet_color); }
                         else if (key == "planetTailColor") { sc.read_string(val_str);
@@ -3106,14 +3106,14 @@ std::vector<HoldEv> holds;
                             d.obj.track2_color = parse_hex_color(val_str.data(), val_str.size(), d.obj.track2_color); }
                         else if (key == "trackColorType") { sc.read_string(val_str);
                             d.obj.track_color_type = static_cast<uint8_t>(
-                                val_str == "Single" ? 0 : val_str == "Stripes" ? 1 : val_str == "Glow" ? 2 :
-                                val_str == "Blink" ? 3 : val_str == "Switch" ? 4 : val_str == "Rainbow" ? 5 : 0); }
+                                val_str == "Single" ? 0 : val_str == "Glow" ? 1 : val_str == "Blink" ? 2 :
+                                val_str == "Switch" ? 3 : val_str == "Rainbow" ? 4 : val_str == "Volume" ? 5 : 0); }
                         else if (key == "trackColorAnimDuration") d.obj.track_color_anim = static_cast<float>(sc.read_number());
                         else if (key == "trackOpacity") d.obj.track_opacity = static_cast<float>(sc.read_number());
                         else if (key == "trackStyle") { sc.read_string(val_str);
                             d.obj.track_style = static_cast<uint8_t>(
-                                val_str == "Standard" ? 0 : val_str == "Neon" ? 1 : val_str == "Basic" ? 2 :
-                                val_str == "Gems" ? 3 : val_str == "Minimal" ? 4 : 0); }
+                                val_str == "Standard" ? 0 : val_str == "Neon" ? 1 : val_str == "NeonLight" ? 2 :
+                                val_str == "Basic" ? 3 : val_str == "Gems" ? 4 : val_str == "Minimal" ? 5 : 0); }
                         else if (key == "trackGlowEnabled") d.obj.track_glow_en = static_cast<uint8_t>(sc.read_bool());
                         else if (key == "trackGlowColor") { sc.read_string(val_str);
                             d.obj.track_glow_color = parse_hex_color(val_str.data(), val_str.size(), d.obj.track_glow_color); }
