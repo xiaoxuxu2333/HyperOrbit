@@ -3328,6 +3328,11 @@ std::vector<HoldEv> holds;
                                 d.obj.bubble_appear_start, d.obj.bubble_appear_end, d.obj.bubble_disappear, d.obj.bubble_spawn);
                         }
                         out.decorations.push_back(std::move(d));
+                        // 注意（6.488）：**不许**把 Floor 对象的 trackColor 直接写进真实砖。
+                        // 实测原版 obj_parse 谱（floor 3/6 上挂 Floor 对象、trackColor=ff0000）在同刻帧里
+                        // 砖面颜色毫无变化（temp\orb\obj_floor_cmp.png、obj_floor_cmp2.png 左图）；
+                        // scrObjectDecoration.cs:11-17 里 Floor 对象是 floorObject/floor 的**独立副本装饰**，
+                        // 不是改写 listFloors 里的那块砖。渲染端要按"另画一块砖"实现，不能污染 Tile。
                     }
                 }
             }
