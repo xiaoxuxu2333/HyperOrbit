@@ -338,6 +338,8 @@ float tun_on;
 float tun_val;
 float tun_val2;
 float tun_int;
+// 6.453 顺序链：SceneColAt 取样源（0=合成场景 / 1=gWork1 / 2=gWork2）
+float src_mode;
 };
 
 Texture2D gScene : register(t0);
@@ -389,11 +391,18 @@ float2 ErotUv(float2 p) {
     if (er_on < 0.5) return p;
     float a = er_deg * 0.017444;
     float s = sin(a), c = cos(a);
-    float2 q = p - float2(er_px, er_py);
-    return float2(q.x * c + q.y * s, -q.x * s + q.y * c) + 0.5;
+    float2 q = float2(p.x, 1.0 - p.y) - float2(er_px, er_py);
+    return float2(q.x * c + q.y * s + 0.5, 0.5 - (-q.x * s + q.y * c));
 }
 
 float3 SceneColAt(float2 p) {
+    // 6.453 顺序链：原版每支滤镜都是一次独立 Blit，输入 = 上一支的输出。
+    //   src_mode 非 0 时取样源换成链上工作靶（已合成好的画面，不再叠 bg、不再套 ER——ER 自己在链里）。
+    if (src_mode > 0.5) {
+        float2 q = clamp(p, 0.0, 1.0);
+        return (src_mode > 1.5) ? gWork2.SampleLevel(gSamp, q, 0.0).rgb
+                                : gWork1.SampleLevel(gSamp, q, 0.0).rgb;
+    }
     // 6.379 修正：EXTRA_Rotation 挂 BGMovingCam（背景相机）⇒ 只包住 bg 层采样，前景原样。
     float2 cp = clamp(p, 0.0, 1.0);
     float2 bp = clamp(ErotUv(p), 0.0, 1.0);
@@ -416,18 +425,28 @@ float3 ChainColAt(float2 p) {
     return gPost.SampleLevel(gSamp, cp, 0.0).rgb;
 }
 
+// 6.454 顺序链统一输入：一支滤镜一次 Blit，输入是上一支的输出。
+//   src_mode=0 → 就是 gScene（旧路径逐字节不变）；1 → gWork1；2 → gWork2。
+//   规矩：滤镜体内凡是"读自己这张输入图"的采样都走这里，不许直接 gScene.Sample。
+float4 SrcCol4(float2 p) {
+    if (src_mode > 1.5) return gWork2.SampleLevel(gSamp, clamp(p, 0.0, 1.0), 0.0);
+    if (src_mode > 0.5) return gWork1.SampleLevel(gSamp, clamp(p, 0.0, 1.0), 0.0);
+    return gScene.SampleLevel(gSamp, p, 0.0);
+}
+
 // Legacy Aberration 需在 Blur 之前作用于采样源，防止 Blur 后再覆写未模糊的 R/B 导致色度分裂（粉红砖/绿边）
 // 6.369：aberration_legacy_p1.asm 逐指令是
 //   r0.xy = v0 + (d,0)，r0.zw = v0 + (0,d)，o0.x = tex(r0.xy).x（R）、o0.z = tex(r0.zw).z（B）
-//   我方原先照抄成 +float2(0,d)，实测 B 通道走向与原版相反：
-//     原版 I=0(d=-0.02) B 上移 22 px、I=100(d=+0.02) B 下移 22 px；我方恰相反（FFT 互相关实测，
-//     temp\ab_dir.py）。R 通道 ±38 px 两侧完全一致 ⇒ 只有 UV 的 y 轴差一号：
-//     Unity 的 v 轴向上、D3D 的 UV.y 向下，原版 `(0,d)` 在像素空间就是 `(0,-d)`。
+// 6.509 纠正：6.369 那次"B 取 (0,-d)"的结论是错的（依据的 ab_dir.py 只测了 R 侧与单点谱）。
+//   2026-12-20 用 t_ab.adofai（只挂一条 legacy Aberration，默认 d=+0.02）与原版同刻抓帧做
+//   "B 对 R 的竖向互相关"：原版 B 相对 R 位移 +15 px（1080p→720p 后），我方链式与旧路径都是 -14 px
+//   ⇒ 采样点方向反了。Unity 的 v0 是**自下而上**的贴图坐标，我方 uv.y 自上而下，
+//   所以原版 `v0 + (0,d)` 在我方像素空间就是 `uv + (0,d)`（**不是** 减）。
 float3 SceneColAber(float2 p) {
     float3 c = SceneColAt(p);
     if (abs(aberration) > 1e-6 && !(chroma_on > 0.5 && chroma_a >= 0.0)) {
         c.r = SceneColAt(p + float2(aberration, 0.0)).r;
-        c.b = SceneColAt(p - float2(0.0, aberration)).b;
+        c.b = SceneColAt(p + float2(0.0, aberration)).b;
     }
     return c;
 }
@@ -797,6 +816,29 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         //  CB 往返哨兵（0.42）：输出 R=copy_mode/10、G=grayscale、B=tile_x
         //  用来判断 GPU 侧到底读没读到 bind_post_cb 写进去的那份 CB
         if (show_bloom > 0.41 && show_bloom < 0.43) return float4(copy_mode * 0.1, grayscale, tile_x, 1.0);
+        //  0.37：当前这张输入图 gScene 的 rgb+a（判断链式那趟到底读到了什么）
+        if (show_bloom > 0.36 && show_bloom < 0.38) {
+            float4 g = gScene.SampleLevel(gSamp, i.uv, 0.0);
+            return float4(g.rgb, g.a);
+        }
+        //  0.385：背景层 gSceneBg 原值
+        if (show_bloom > 0.38 && show_bloom < 0.39) return float4(gSceneBg.SampleLevel(gSamp, i.uv, 0.0).rgb, 1.0);
+        //  0.44：blur 参数往返（R=blur_gauss G=blur_amt B=src_mode，仅 src_mode==0 的那趟输出）
+        if (show_bloom > 0.43 && show_bloom < 0.445) {
+            if (src_mode > 0.5) return float4(0.0, 1.0, 0.0, 1.0);
+            return float4(blur_gauss * 0.1, blur_amt * 0.1, 0.0, 1.0);
+        }
+        //  0.49：只在"读合成场景"（src_mode==0）的那趟输出它实际读到的内容（诊断用）
+        if (show_bloom > 0.485 && show_bloom < 0.495 && src_mode < 0.5) {
+            return float4(SceneColAt(i.uv), 1.0);
+        }
+        //    R=blur_gauss*0.1  G=blur_amt*0.1  B=inv_w*1000*0.1
+        if (show_bloom > 0.475 && show_bloom < 0.485 && src_mode < 0.5) {
+            if (i.uv.x < 0.06 && i.uv.y < 0.06)
+                return float4(blur_gauss * 0.1, blur_amt * 0.1, inv_w * 100.0, 1.0);
+        }
+        //  0.345：亮部靶 gBloom 原值（任何 copy_mode 都能看；链式末段与旧路径末段都能导，用于靶对拍）
+        if (show_bloom > 0.33 && show_bloom < 0.36) return float4(gBloom.SampleLevel(gSamp, i.uv, 0.0).rgb, 1.0);
         //  0.46：末段到底把 t5(gPost) 采到了什么
         if (show_bloom > 0.45 && show_bloom < 0.47 && copy_mode > 6.5)
             return float4(gPost.SampleLevel(gSamp, i.uv, 0.0).rgb, 1.0);
@@ -835,15 +877,26 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             acc = 0.25 * (gPost.Sample(gSamp, q0).rgb + gPost.Sample(gSamp, q1).rgb
                         + gPost.Sample(gSamp, q2).rgb + gPost.Sample(gSamp, q3).rgb);
         } else {
+        // 6.457 顺序链：VideoBloom 的那一趟，输入是链上当时那张图（src_mode），
+        //   而它的 Film_Grain / Grayscale / Glow 都已经是上游独立的几趟 ⇒ 这里不能再叠一次。
+        const bool chain_src = (src_mode > 0.5);
+        if (chain_src) {
+            acc = 0.25 * (SrcCol4(s0).rgb + SrcCol4(s1).rgb + SrcCol4(s2).rgb
+                        + SrcCol4(s3).rgb);
+        } else {
         acc = 0.25 * ((gScene.Sample(gSamp, s0).rgb + filmGrain(s0))
                            + (gScene.Sample(gSamp, s1).rgb + filmGrain(s1))
                            + (gScene.Sample(gSamp, s2).rgb + filmGrain(s2))
                            + (gScene.Sample(gSamp, s3).rgb + filmGrain(s3)));
         }
+        }
         if (copy_mode < 2.2) {
-        acc = lerp(acc, dot(acc, float3(0.300, 0.590, 0.110)).xxx, saturate(grayscale));
+        if (!(src_mode > 0.5)) {
+        // 同 gray_1.asm：灰度权重是 (0.222,0.707,0.071)，不是 bloom 亮部的 (0.30,0.59,0.11)
+        acc = acc + (dot(acc, float3(0.222, 0.707, 0.071)).xxx - acc) * grayscale;
         // Glow 在 bloom 之前，所以它也在 bloom 的源里（原版：VideoBloom 收到的是滤镜链输出）
         acc += GlowAdd(i.uv);
+        }
         // 6.173：原版 VideoBloom 是滤镜链**之后**的组件（同一台相机的 OnRenderImage 按组件顺序执行），
         //   所以它的输入是"滤镜已经作用过"的画面。86.5 把这点钉死了：
         //     原版 nobloom=1 → 12.3，bloom 开 → 24.5（≈ ×2 = 1+1.11）；
@@ -1054,7 +1107,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   ⇒ 等价 uv = floor(uv * B) / B，B = 512/_Pixelisation（与 _SizeX/_SizeY 无关，二者在推导中抵消）
     //   真值 _Pixelisation = 4*fI（_SizeX=_SizeY=1）：I=50 → 2 → B=256；I=100 → 4 → B=128
     if (pixelate > 0.01) {
-        float blocks = 128.0 / max(saturate(pixelate), 1e-4);
+        float blocks = 128.0 / max(pixelate, 1e-4);
         uv = floor(uv * blocks) / blocks;
     }
 
@@ -1074,6 +1127,13 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         col = gWork1.SampleLevel(gSamp, i.uv, 0.0).rgb;
     } else if (copy_mode > 6.5 && copy_mode < 7.5) {
         col = gPost.SampleLevel(gSamp, i.uv, 0.0).rgb;
+    } else if (src_mode > 0.5) {
+        // 6.453 顺序链：输入 = 上一支的输出（已合成的画面），不再拼 bg、不再套 ER
+        //   原版 Aberration 是一支独立 Blit（R 采 uv+(d,0)、B 采 uv-(0,d) 都从上游图取），
+        //   所以链上必须在这里做，而不是落到下面 else 分支（那只服务旧的分段合并路径）。
+        col = ((abs(aberration) > 1e-6 && !(chroma_on > 0.5 && chroma_a >= 0.0))
+               ? SceneColAber(uv)
+               : SceneColAt(uv));
     } else {
         col = ((abs(aberration) > 1e-6 && !(chroma_on > 0.5 && chroma_a >= 0.0))
                ? SceneColAber(uv)
@@ -1350,12 +1410,12 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float2 dv = 0.0;
                 [loop] for (int j = 0; j < 6; ++j) {
                     float e = exp((float)j);
-                    float3 s = gScene.SampleLevel(gSamp, e * ctr * 0.001, 0.0).rgb;
+                    float3 s = SrcCol4(e * ctr * 0.001).rgb;
                     dv += (s.xy - 0.5) / e;
                 }
                 p += inten * dv * 0.01 / (float)i;
                 p.y -= inten * 0.003;
-                acc += gScene.SampleLevel(gSamp, p, 0.0).rgb;
+                acc += SrcCol4(p).rgb;
             }
             col = acc * 0.1;
         } else {
@@ -1498,11 +1558,11 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   开关走 ws_flags bit9（严格按位：floor(w/512) 的奇偶，避免与 bit0/1 的 fmod 写法互扰）。
     if (fmod(floor(ws_flags / 512.0 + 0.001), 2.0) > 0.5) {
         float2 tpx = float2(inv_w, inv_h);
-        float4 edc = gScene.SampleLevel(gSamp, uv, 0.0);
-        float4 edg = abs(gScene.SampleLevel(gSamp, uv + float2(0.0,  tpx.y), 0.0)
-                       - gScene.SampleLevel(gSamp, uv + float2(0.0, -tpx.y), 0.0))
-                   + abs(gScene.SampleLevel(gSamp, uv + float2( tpx.x, 0.0), 0.0)
-                       - gScene.SampleLevel(gSamp, uv + float2(-tpx.x, 0.0), 0.0));
+        float4 edc = SrcCol4(uv);
+        float4 edg = abs(SrcCol4(uv + float2(0.0,  tpx.y))
+                       - SrcCol4(uv + float2(0.0, -tpx.y)))
+                   + abs(SrcCol4(uv + float2( tpx.x, 0.0))
+                       - SrcCol4(uv + float2(-tpx.x, 0.0)));
         float edl = length(edg * 0.5);
         col = edc.rgb + edl * float3(edge_amp_r, edge_amp_g, edge_amp_b);
     }
@@ -1516,7 +1576,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   开关 bit10；模式在 ws_flags bits20..23（2^20 倍数，不扰动别的位段）。
     if (fmod(floor(ws_flags / 1024.0), 2.0) > 0.5) {
         float  cs_m = round(ws_flags / 1048576.0);
-        float4 csc = gScene.SampleLevel(gSamp, uv, 0.0);
+        float4 csc = SrcCol4(uv);
         float3 csr;
         if      (cs_m < 0.5) csr = csc.rgb;                                  // 0: (R,G,B)
         else if (cs_m < 1.5) csr = float3(csc.r, csc.b, csc.g);              // 1: (R,B,G)
@@ -1553,7 +1613,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     }
 
     if (rgbc_on > 0.5) {
-        float3 rc = gScene.SampleLevel(gSamp, uv, 0.0).rgb;
+        float3 rc = SrcCol4(uv).rgb;
         rc.r = max(rc.r, rgbc_r0); rc.g = max(rc.g, rgbc_g0); rc.b = max(rc.b, rgbc_b0);
         rc.r = min(rc.r, rgbc_r1); rc.g = min(rc.g, rgbc_g1); rc.b = min(rc.b, rgbc_b1);
         rc = max(rc, rgbc_s0);
@@ -1646,7 +1706,10 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             rsum += SceneColAt(ruv);
         }
         col = rsum * 0.125;
-    } else if (blur_mode > 0.5 && blur > 0.01) {
+    } else if (blur_mode > 0.5 && blur_mode < 1.5 && blur_tex_x > 0.0) {
+        // 门控用"组件开着"（blur_tex_x 只在 build_pc 的 Blur_Movie 块里被填），
+        //   不能用 blur（= filter_val[Blur]，那是 legacy Blurry 的 _Amount，vfx.cpp 对 Movie 事件会清零）：
+        //   旧条件 blur>0.01 让 Movie 分支永远进不来（E044）。
         // SRC: CameraFilterPack/Blur_Movie 的 ps_4_0（temp\ov\sh\blur_movie_ps.dxbc）+ IL OnRenderImage
         // ---- CameraFilterPack_Blur_Movie：按反编译的 ps_4_0 逐指令复刻 ----
         // 原 shader：11x11 双环（i+j, i-j）取样，权重 w_c = 1 + gain*c_c^3（逐通道），
@@ -2056,22 +2119,37 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         col = src0 + rnF * rnMix;                                                            // 75
     }
 
-    // CameraFilterPack_Blur_BlurHole (EXACT: CameraFilterPack_BlurHole_1.asm:31-84)
+    // CameraFilterPack_Blur_BlurHole / Blur_Tilt_Shift_Hole (btsh_1/2/3.asm when bh_alpha_in < -0.5)
     if (bh_on > 0.5) {
-        float2 bstep = float2(inv_w, inv_h) * bh_size;
-        float3 bacc = 0.0;
-        [unroll] for (int bi = -2; bi <= 2; ++bi) {
-            [unroll] for (int bj = -2; bj <= 2; ++bj) {
-                float2 buv = clamp(uv + float2(float(bi), float(bj)) * bstep, 0.0, 1.0);
-                bacc += SceneColAber(buv) * 0.04;
+        if (bh_alpha_in < -0.5) {
+            float2 uvU = float2(uv.x, 1.0 - uv.y);
+            float d = length(float2(bh_cx, bh_cy) - uvU);
+            float t = saturate((d - bh_radius) / (-max(bh_spot, 1e-4)));
+            float m = t * t * (3.0 - 2.0 * t);
+            float2 st = (1.0 - m) * bh_size * float2(inv_w, inv_h);
+            float3 acc = 0.0;
+            [unroll] for (int bi = -1; bi <= 1; ++bi) {
+                [unroll] for (int bj = -1; bj <= 1; ++bj) {
+                    acc += SceneColAber(clamp(uv + float2(float(bi), float(bj)) * st, 0.0, 1.0));
+                }
             }
+            col = lerp(acc * (1.0 / 9.0), col, m);
+        } else {
+            float2 bstep = float2(inv_w, inv_h) * bh_size;
+            float3 bacc = 0.0;
+            [unroll] for (int bi = -2; bi <= 2; ++bi) {
+                [unroll] for (int bj = -2; bj <= 2; ++bj) {
+                    float2 buv = clamp(uv + float2(float(bi), float(bj)) * bstep, 0.0, 1.0);
+                    bacc += SceneColAber(buv) * 0.04;
+                }
+            }
+            float2 bdiff = float2(bh_cx, 1.0 - bh_cy) - uv;
+            float bdist = length(bdiff);
+            float bt = saturate((bdist - bh_radius) / max(bh_spot * 0.15, 1e-6));
+            float bhole = 1.0 - bt * bt * (3.0 - 2.0 * bt);
+            float3 binner = lerp(col, bacc, bh_alpha_in);
+            col = lerp(binner, bacc, (1.0 - bhole) * bh_alpha);
         }
-        float2 bdiff = float2(bh_cx, 1.0 - bh_cy) - uv;
-        float bdist = length(bdiff);
-        float bt = saturate((bdist - bh_radius) / max(bh_spot * 0.15, 1e-6));
-        float bhole = 1.0 - bt * bt * (3.0 - 2.0 * bt);
-        float3 binner = lerp(col, bacc, bh_alpha_in);
-        col = lerp(binner, bacc, (1.0 - bhole) * bh_alpha);
     }
 
     // ---- 色差（两条互斥路径，都有反编译证据）----
@@ -2100,6 +2178,20 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         col.r = c0.r + chroma_fade * (rr - c0.r);
         col.b = c0.b + chroma_fade * (bb - c0.b);
     }
+    // C) CameraFilterPack_Distortion_Dream2（dd2_01.asm）：回采型（uv2 = (i.uv + 0.02*rx/ry)*0.9）。
+    //   原版两段是因为"第二段要读第一段的靶"；顺序链每趟的源就是上一趟的输出 ⇒ 链上一趟即可。
+    //   取样源走 SceneColAt（链源 / 单段模式的 gScene），旧两段路径另有 PostColAt 版（copy_mode 6.5..7.1）。
+    if (dd2_on > 0.5 && copy_mode < 0.5) {
+        float T = dd2_time;
+        float su = i.uv.x * dd2_speed + dd2_dist * T;
+        float sv = i.uv.y * dd2_speed + dd2_dist * T;
+        float aa = 1.0 + 0.5 * cos(su);
+        float db = 1.0 + 0.5 * sin(sv);
+        float rx = aa + cos(db);
+        float ry = sin(aa) + db;
+        float2 uv2 = float2(i.uv.x + 0.02 * rx, i.uv.y + 0.02 * ry) * 0.9;
+        col = SceneColAt(uv2);
+    }
     // B) CameraFilterPackLegacy/Color_Chromatic_Aberration（SetFilter("Aberration")）
     //    aberration_legacy_p1.dxbc：常量平移（已在 Blur 之前通过 SceneColAber 采样，避免 Blur 后覆写未模糊的 R/B）
     // ---- 6.373 Glitch（FX_Glitch1 pass1，真值 temp\evidence\shaders\glitch1_p1_d.asm 全 91 条）
@@ -2126,7 +2218,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float sat1 = saturate(0.5 - FI * shift);
         float uScale = 1.0 - abs(sh) * 3.0 * sat1;
         float2 suv = float2(saturate(uv.x + 0.1 * sh), flipY ? (1.0 - uv.y) : uv.y);
-        float3 cc = gScene.Sample(gSamp, suv).rgb;
+        float3 cc = SrcCol4(suv).rgb;
         float U = dot(cc, float3(-0.14713, -0.28886, 0.436));
         float Vv = dot(cc, float3(0.615, -0.51499, -0.10001)) + 0.125 * sh * saturate(sh - 0.5);
         float Y = dot(cc, float3(0.299, 0.587, 0.114));
@@ -2185,9 +2277,13 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   灰度后底色被压成中性 lum≈57，再加上谱面指定的红色 Bloom(+58) ⇒ (115,57,57) 精确吻合。
     //   （6.145 里"原版 84 是中性灰所以灰度在 bloom 之后"是拿 0.11 s 后的另一帧下的结论，
     //     84 s 有真频闪，bloom 强度在 0↔777 之间跳，那一帧正好处于 bloom 关断相，见台账 6.146。）
-    if (grayscale > 0.0001 && InFilterPass(copy_mode)) {
+    // 6.509 待办①：Intensity **可为负**（SUPERMIX 13.5 s 真值 -0.550、en=True）。
+    //   gray_1.asm 里 `mad o0.xyz, cb0[2].z, (lum-c), c` 既不 abs 也不 saturate：
+    //   I=-0.55 ⇒ o = 1.55c - 0.55lum（过饱和方向），打进 8bit 靶时由 UNORM 隐式钳位。
+    //   旧实现 saturate(grayscale) 把 -0.55 抹成 0 ⇒ 该支彻底空跑（t_gray 单滤镜谱 n=0 实证）。
+    if (abs(grayscale) > 0.0001 && InFilterPass(copy_mode)) {
         float lum = dot(col, float3(0.222, 0.707, 0.071));
-        col = saturate(col + (lum.xxx - col) * saturate(grayscale));
+        col = col + (lum.xxx - col) * grayscale;
     }
 
     // Sepia
@@ -2290,7 +2386,23 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   参数真值（filters.txt）：TRACKING = 0.212·fI（I=50→0.106、I=100→0.212）、Constrast=1.000 恒 ⇒ CONTRAST = 1-1 = 0。
     //   时间源 cb1[0].x = Unity _Time.y ⇒ 相位逐运行不同，逐像素不可对拍（按空间结构判）。
     //   原版另经 GetTemporary(382,576)+Point 放大（IL 99-118）；该量化已实测「单谱 −1.3 / SUPERMIX 2 帧 FAIL」⇒ 暂不叠加（6.388）。
-    if (vh_on > 0.5) {
+    if (vh_on > 1.5) {
+        // CameraFilterPack_TV_Vintage (EXACT: c_tvvintage_01.dxbc)
+        float T = time_sec;
+        float2 q = float2(uv.x, 1.0 - uv.y) - 0.5;
+        float rz = sin(T * 0.1) * 0.1 + 0.9;
+        float rw = sin(T * 110.0) * 0.01 + 0.99;
+        float2 uv2 = q * rz + 0.5;
+        float dx = vhs * 0.003;
+        float3 r3;
+        r3.r = SceneColAt(float2(uv2.x + dx, 1.0 - uv2.y)).r;
+        r3.g = SceneColAt(float2(uv2.x,      1.0 - uv2.y)).g;
+        r3.b = SceneColAt(float2(uv2.x - dx, 1.0 - uv2.y)).b;
+        float3 c = saturate(0.5 * r3 + 0.6 * r3 * r3);
+        float vig = uv2.x * uv2.y * (1.0 - uv2.x) * (1.0 - uv2.y) * 8.0 + 0.5;
+        float scan = sin(uv2.y * 1000.0 + T * 10.0) * 0.1 + 0.9;
+        col = c * vig * float3(0.95, 1.05, 0.95) * scan * rw;
+    } else if (vh_on > 0.5) {
         float T   = time_sec;                     // ≈ Unity _Time.y
         // 原版整支在 GetTemporary(382,576) 上跑（IL 99-118），屏上看到的是 Point 放大 ⇒ 块常量输出
         float2 vres = float2(382.0, 576.0);
@@ -2851,13 +2963,14 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   分组拓扑：P2=8.0 独立跑 Dream2，采上游 gWork1（ChainColAt），不回采 gScene。
     if (dd2_on > 0.5 && (copy_mode < 0.5 || (copy_mode > 7.5 && copy_mode < 8.5))) {
         float T = dd2_time;
+        float v = 1.0 - i.uv.y;
         float su = i.uv.x * dd2_speed + dd2_dist * T;
-        float sv = i.uv.y * dd2_speed + dd2_dist * T;
-        float aa = 1.0 + 0.5 * cos(su);
-        float bb = 1.0 + 0.5 * sin(sv);
-        float rx = aa + cos(bb);
-        float ry = sin(aa) + bb;
-        float2 uv2 = float2(i.uv.x + 0.02 * rx, i.uv.y + 0.02 * ry) * 0.9;
+        float sv = v * dd2_speed + dd2_dist * T;
+        float aa = 1.0 + 0.5 * sin(su);
+        float bb = 1.0 + 0.5 * cos(sv);
+        float rx = aa + sin(bb);
+        float ry = cos(aa) + bb;
+        float2 uv2 = float2((i.uv.x + 0.02 * rx) * 0.9, 1.0 - (v + 0.02 * ry) * 0.9);
         col = (copy_mode > 7.5) ? ChainColAt(uv2) : SceneColAt(uv2);
     }
 
@@ -2890,24 +3003,21 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     if (tvh_on > 0.5) {
         const float2 K2 = float2(11.9898, 75.133);
         float T = tvh_time;
-        float v = i.uv.y, u2 = i.uv.x;
-        float rz = frac(cos(dot(float2(v, T + 2.0), K2)) * 43528.148438);
-        float ry = frac(cos(dot(float2(v, T + 1.0), K2)) * 43528.148438);
-        float rx = frac(cos(dot(float2(v, T), K2)) * 43528.148438);
-        float h2 = frac(cos(dot(float2(T, v), K2)) * 43528.148438);
+        float v = 1.0 - i.uv.y, u2 = i.uv.x;
+        float rz = frac(sin(dot(float2(v, T + 2.0), K2)) * 43528.148438);
+        float ry = frac(sin(dot(float2(v, T + 1.0), K2)) * 43528.148438);
+        float rx = frac(sin(dot(float2(v, T), K2)) * 43528.148438);
+        float h2 = frac(sin(dot(float2(T, v), K2)) * 43528.148438);
         float jx = (h2 - 0.5) / tvh_cryp;
-        float b = frac(T * tvh_cali + (1.0 - v)) + (frac(cos(T * 87.1228) * 43528.148438) - 0.5) / tvh_para;
+        float b = frac(T * tvh_cali + v) + (frac(sin(T * 87.1228) * 43528.148438) - 0.5) / tvh_para;
         float2 uv1 = float2(u2 + jx, 1.0 - b);
         float3 c0 = SceneColAt(uv1);
         float3 nz = float3(rx, ry, rz) - 0.5;
         float3 cbase = c0 + nz * 0.1;
         float3 cwhite = cbase + tvh_white;
-        float hb = frac(cos(dot(float2(floor(b * 80.0) + T, floor(uv1.x * 50.0)), K2)) * 43528.148438);
+        float hb = frac(sin(dot(float2(floor(b * 80.0) + T, floor(uv1.x * 50.0)), K2)) * 43528.148438);
         float z1 = 11.5 - 30.0 * uv1.y;
         float z2 = 1.5 - 5.0 * uv1.y;
-        // asm 字面：lt r1.y,r1.z,r1.x → z<H ; lt r1.x,r1.x,r1.w → H<w ; or
-        // 实测：两种写法下 cond 都近恒真，白色叠加带复现不出来（原版下半部有大片白）。
-        // 待用 RenderDoc 读 cb0[2]/cb0[3] 实值定案，这里按字面保留。
         bool cond = (z1 < hb) || (hb < z2);
         col = cond ? cbase : cwhite;
     }
@@ -2933,8 +3043,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     if (gl2_on > 0.5) {
         // EXACT: gl2_01.asm ps_4_0 逐条落码；cb2.y=_TimeX 时间（shader 未声明 _Glitch），cb4=ScreenResolution。
         // sincos 定论：dst0=sin、dst1=cos（dst 置 null 只丢弃那一路）。
-        float2 glres = float2(1.0 / inv_w, 1.0 / inv_h);
-        float2 glpx = uv * glres;                          // L29 像素坐标
+        float2 glpx = float2(uv.x, 1.0 - uv.y);             // L29 归一化底原点坐标
         float3 src = SceneColAt(i.uv);
         float c0 = SceneColAt(float2(0.5, 0.5)).x;         // L27
         float lt1 = c0 < 1.0;                              // L28
@@ -2963,8 +3072,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float a4 = SceneColAt(float2(r1xy.x, 0.35)).x;     // L42
         float sa4 = sin(a4);                               // L43 dst0=sin(a4)
         float lz = sin(6.931472 * log(max(a3, 1.17549435e-38))) * 200.0; // L44-47 sin
-        float ry = lz * r1xy.x;                            // L48 两路同 r1.x
-        float rz = lz * r1xy.x;
+        float ry = lz * r1xy.x;                            // L48-49 rx/ry/rz
+        float rz = lz * r1xy.y;
         float cosc0 = cos(c0);                             // L49 dst1=cos(c0)
         // L50 r3 = r0.x(c0) * (179, 2.25, 0.8468)；三路操作数是中心亮度 c0，不是 uv.x。
         float mad1 = rz * 40005.0 + cosc0;                  // L51
@@ -2981,8 +3090,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float n1 = floor(gx);                               // L60 round_ni=floor(-∞)
         float n2 = floor(gy);
         float q = n2 * 59.0 + n1;                           // L61
-        float u1 = (3.0 - 2.0 * f1 * f1) * f1 * f1;        // L62-64
-        float u2 = (3.0 - 2.0 * f2 * f2) * f2 * f2;
+        float u1 = (3.0 - 2.0 * f1) * f1 * f1;             // L62-64
+        float u2 = (3.0 - 2.0 * f2) * f2 * f2;
         float h0 = frac(sin(q) * 43812.175781);             // L66-68
         float g0 = cos225 * 0.4;                            // L67
         float g2 = cos084 * 0.8;
@@ -2997,7 +3106,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float m3 = cosc0 * nz * 6.238;                      // L79-80
         float gainR = frac(sin(m3) * 43812.175781);         // L81-83
         float gainG = frac(sin(g0) * 43812.175781);         // L84-86 G=sin(g0)
-        float gainB = frac(cos(g2) * 43812.175781);         // B=cos(g2)（L84 dst1=cos）
+        float gainB = frac(sin(g2) * 43812.175781);         // B=sin(g2)（L84 dst0=sin）
         col = src * (1.0 + gl2_amt * (float3(gainR, gainG, gainB) - 1.0)); // L87-88
     }
 
@@ -3408,5 +3517,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //  0.64：末尾品红哨兵——若回读图全品红，证明"最后这一段"的输出确实落进了回读靶
     if (show_bloom > 0.37 && show_bloom < 0.39 && copy_mode > 6.5) return float4(1.0, 0.0, 1.0, 1.0);
 
-    return float4(saturate(col), 1.0);
+    float out_a = (copy_mode > 0.15 && copy_mode < 0.35)
+        ? gWork1.SampleLevel(gSamp, i.uv, 0.0).a
+        : 1.0;
+    return float4(saturate(col), out_a);
 }

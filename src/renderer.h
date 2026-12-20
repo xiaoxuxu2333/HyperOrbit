@@ -13,6 +13,7 @@
 #include <vector>
 #include <atomic>
 #include "draw_order.h"
+#include "filter_order.h"
 #include <functional>
 #include <thread>
 #include <mutex>
@@ -69,6 +70,7 @@ struct HudStats {
     // 没变 = 哪怕一帧跨了 166 块（10fps × 100000BPM），也是真过去了，要照实判。
     uint64_t seek_epoch = 0;
     const AutoPlayKeyViewer* kv = nullptr;
+    bool skip_scene_render = false;
 };
 
 struct InstanceData {
@@ -176,6 +178,22 @@ private:
         BS_HOLD_ARROW_LONG,      // 原版 tile_hold_arrowlong.png
         BS_HOLD_RELEASE_SHORT,   // 原版 tile_hold_release_short.png
         BS_HOLD_RELEASE_LONG,    // 原版 tile_hold_release_long.png
+        // AddObject-Planet 本体（原版 tex_planetWhite/Red/Blue/Gold：1024×93 横排 11 帧 × 93²，
+        //   PlanetSprite.cs:84 `_Frame = unscaledTime*12 % 11`）。这里取第 0 帧单帧静态贴图。
+        BS_OBJ_PLANET_W,  // planet-white 帧0：PlanetDecorationColorType.Custom 的本体
+        BS_OBJ_PLANET_R,  // planet-red 帧0：DefaultRed
+        BS_OBJ_PLANET_B,  // planet-blue 帧0：DefaultBlue
+        BS_OBJ_PLANET_G,  // planet-gold 帧0：Gold
+        // 6.506 Gems 轨道风格（TrackStyle.Gems）：原版 _isSprite=1，砖体是 1×1 游戏单位的整砖
+        //   sprite，贴图 = gc.tex_gem（gem_floorMesh.png 511×512）。SRC: scrFloor.cs:1608-1613/1669-1670
+        BS_GEM_TEX,
+        BS_SPEED_UP_OUTLINE,
+        BS_SPEED_DOWN_OUTLINE,
+        BS_HOLD_ARROW_SHORT_OUTLINE,
+        BS_HOLD_ARROW_LONG_OUTLINE,
+        BS_HOLD_RELEASE_OUTLINE,
+        BS_TWO_PLANETS_OUTLINE,
+        BS_THREE_PLANETS_OUTLINE,
         BS_COUNT
     };
 
@@ -226,6 +244,7 @@ private:
     //   B/C 组段从上游靶邻域取样，替代恒采原始 gScene。t12/t13，range 与 shader 声明在取样源改造阶段接入。
     static constexpr UINT WORK1_SRV_SLOT = FLY_SRV_SLOT + 1;
     static constexpr UINT WORK2_SRV_SLOT = WORK1_SRV_SLOT + 1;
+    static constexpr UINT BG_VIDEO_SRV_SLOT = WORK2_SRV_SLOT + 1;
     // 判定弹字独立实例缓冲（不跟砖块抢）：起步 262144 个实例，弹字更多时按需扩容
     static constexpr size_t POPUP_MAX = 262144;
     static constexpr size_t POPUP_MAX_HARD = 4194304;   // 最后一道显存保险（4M 实例 = 128MB/帧）
@@ -431,6 +450,8 @@ private:
     uint32_t tile_uniform_color_ = 0;             // 一致时那个颜色（ABGR）
     size_t lut_len_ = 0;                          // 本帧色波表条数（0 = 不用表）
     bool scene_rt_cleared_ = false;
+    bool scene_rt_valid_ = false;
+    VfxState cached_scene_vfx_{};
     ID3D12Resource* readback_buf_ = nullptr;
     UINT64 readback_size_ = 0;
     UINT readback_row_pitch_ = 0;
@@ -446,6 +467,8 @@ private:
         int slot;
         float x, y, half_w, half_h, rot_rad, r, g, b, a;
         uint8_t blend_mode;
+        float tile_u = 1.0f;
+        float uv_off_x = 0.0f;
     };
     GpuTexture builtin_sprites_[BS_COUNT]{};
     GpuTexture noise_tex_;   // Noise_TV_3 的噪点贴图（NOISE_SRV_SLOT）
@@ -550,6 +573,33 @@ private:
     std::vector<TileTexRun> tex_runs_;
     const Chart* tex_chart_ = nullptr;
     UINT next_srv_slot_ = 2 + BS_COUNT;
+    struct BgVideoState {
+        const Chart* chart = nullptr;
+        std::string filename;
+        std::wstring full_path;
+        bool tried_open = false;
+        bool valid = false;
+        bool visible = false;
+        bool has_frame = false;
+        UINT orig_w = 0, orig_h = 0;
+        UINT dec_w = 0, dec_h = 0;
+        double fps = 30.0;
+        double duration_s = 0.0;
+        // Persistent ffmpeg stdout pipe for streaming + fast seek
+        HANDLE proc_handle = nullptr;
+        HANDLE pipe_read = nullptr;
+        double stream_start_s = 0.0;
+        int64_t cur_frame_idx = -1;
+        bool eof = false;
+        std::vector<uint8_t> rgba_buf;
+        GpuTexture tex;
+        ID3D12Resource* up_buf[FRAME_COUNT]{};
+        uint8_t* up_mapped[FRAME_COUNT]{};
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+    } bg_vid_;
+    void close_bg_video_pipe();
+    void release_bg_video();
+    void update_bg_video(const Chart& chart, double t_now, UINT frame_idx);
     std::vector<ID3D12Resource*> upload_trash_[FRAME_COUNT];
     void* wic_factory_ = nullptr;
 
@@ -655,4 +705,6 @@ private:
     int hud_sys_key_[5] = {-2, -2, -2, -2, -1};
     std::vector<InstanceData> hud_sys_insts_;
     VfxState vfx_;
+    VfxState bg_vfx_;
+    std::vector<VfxState> deco_filter_states_;
 };

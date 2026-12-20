@@ -147,6 +147,7 @@ void D3D12Renderer::start_deco_preloader(const Chart& chart) {
 void D3D12Renderer::reset_chart_textures(const Chart& chart) {
     stop_deco_preloader();
     wait_for_gpu();
+    release_bg_video();
     for (auto& gt : deco_textures_) {
         if (gt.res) { gt.res->Release(); gt.res = nullptr; }
     }

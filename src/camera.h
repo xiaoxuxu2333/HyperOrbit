@@ -25,7 +25,7 @@ inline double ortho_c_base() {
             if (*s == '5') return 5.0;
             return std::atof(s);
         }
-        return 5.0 / 1.5;
+        return 36.0 / 11.0;   // 3.272727... => 165 px/砖 @1080p（110 px/砖 @720p）
     }();
     return v;
 }

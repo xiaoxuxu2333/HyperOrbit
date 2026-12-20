@@ -8,6 +8,8 @@
 
 namespace {
 constexpr double PI = 3.14159265358979323846;
+// 1 砖 = 1.5 世界单位（scrController.cs:379 tileSize = baseFloorDimensions.x*2，Long 默认）
+constexpr double kTileUnits = 1.5;
 }
 
 void CameraController::init(const Chart& chart) {
@@ -27,6 +29,11 @@ void CameraController::reset(const Chart& chart) {
     base_anchor_x_ = 0.0;
     base_anchor_y_ = 0.0;
 
+    // SRC: scnGame.cs:1090 `ffxCameraPlus2.targetPos = levelData.camPosition * ADOBase.controller.tileSize`
+    //   ⇒ 原版 position 是**砖**为单位；我方相机内部世界坐标已经是「1 单位 = 1 砖」
+    //   （chart.tiles[i].x = i，kUnitScale=1.5 只在渲染期换算），所以直接取原值、**不能再乘 tileSize**。
+    //   2026-12-20 对拍实证：乘 1.5 后 position=[8,0] 的相机跑到 tile 12（终点门当中心），
+    //   不乘才与原版同刻对齐（原版 8 砖 = 12 Unity 世界单位 = 我方 8 内部单位）。
     offset_x_ = chart.settings.cam_pos_x;
     offset_y_ = chart.settings.cam_pos_y;
 
@@ -201,18 +208,12 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
             }
         }
         if (dt_sec > 0.0 && dt_sec < 0.25) follow_timer_ += dt_sec;
-        const double beat = 60.0 / std::max(1.0, std::abs(cur_bpm));
+        const double pitch = std::max(0.01, static_cast<double>(chart.settings.song_pitch));
+        const double beat = 60.0 / std::max(1.0, std::abs(cur_bpm) * pitch);
         const double camspeed = beat * 2.0;
         const double tgt_x = follow_to_x_ + hold_off_x_;
         const double tgt_y = follow_to_y_ + hold_off_y_;
-        const double fdx = tgt_x - follow_from_x_;
-        const double fdy = tgt_y - follow_from_y_;
-        const double dist2 = fdx * fdx + fdy * fdy;
-        double num5 = 1.0;
-        if (dist2 > 25.0) {
-            const double dist = std::sqrt(dist2);
-            num5 = std::min(1.0, (dist - 5.0) * 0.2) * 0.5 + 1.0;
-        }
+        const double num5 = 1.0;   // scrCamera.cs:371-374: customLevel has followMovingPlatforms=false => num5=1f
         const double u = std::clamp(follow_timer_ / (camspeed / num5), 0.0, 1.0);
         follow_x_ = follow_from_x_ + (tgt_x - follow_from_x_) * u;
         follow_y_ = follow_from_y_ + (tgt_y - follow_from_y_) * u;
@@ -222,7 +223,9 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
     const auto& evs = chart.camera_events;
     while (next_ev_idx_ < evs.size() && evs[next_ev_idx_].t_ns <= t_ns) {
         const CameraEvent& ev = evs[next_ev_idx_++];
-        CamRelativeTo rel = (ev.relative_to == CamRelativeTo::Unset) ? base_rel_ : ev.relative_to;
+        const bool legacy_rel = chart.settings.legacy_cam_relative_to && (ev.relative_to == CamRelativeTo::Unset);
+        CamRelativeTo rel = legacy_rel ? CamRelativeTo::LastPosition
+                          : ((ev.relative_to == CamRelativeTo::Unset) ? base_rel_ : ev.relative_to);
         EaseType ease = (ev.ease == EaseType::Unset) ? EaseType::Linear : ev.ease;
         int64_t end_ns = ev.t_ns + std::max<int64_t>(0, ev.duration_ns);
         // **6.237 实测：原版相机 tween 比谱面时刻晚一整帧（60 fps ⇒ 16.67 ms）才起跑。**

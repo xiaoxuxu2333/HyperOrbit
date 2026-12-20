@@ -51,6 +51,7 @@ struct DecoRenderItem {
     float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;
     int32_t seq = 0; // 收集顺序（= 谱面 decorations 下标顺序），用于同 depth 内的稳定叠放
     std::string_view tag; // 谱面 tag 原文（调试对拍用；指向 chart 内存，生命周期够）
+    int32_t deco_filter_idx = -1;
 };
 
 struct TextItem {
@@ -70,13 +71,69 @@ struct ParticleItem {
     int32_t image_id = -1;   // 粒子贴图（decorationImage）；<0 表示原版默认白点
 };
 
-struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-    // 6.315：当前 CustomBackground 图像（chart.image_names 下标，-1 = 无）
+// ---- AddObject 对象装饰（kind==3）· Floor 副本 ----
+// 真值链：
+//   SRC scrObjectDecoration.cs:9-19  floor/floorRenderer 指向 prefab **副本**，不改 listFloors
+//   SRC scrDecoration.cs:229-234      SetPosition 开头 `if (parallax == null) return;`
+//   ⇒ 副本根与子物体全在 prefab 原点 = 世界 (0,0)（台账 6.490 探针实测）
+//   SRC scrObjectDecoration.cs:264-289 砖面 = ColorFloor(trackColor/secondaryTrackColor/
+//       trackColorType/trackColorAnimDuration)、顶光 = light_white，ScaleXY(1.28)，
+//       color.a = trackGlowColor.a × 0.8 × floor.opacity
+//   SRC scrFloor.cs:257-262 + scrDecoration.cs:868-874  trackType=Midspin 时 SetFloorMidspin(360°)
+//       否则 SetFloorAngle(trackAngle)：_angle0=-180、_angle1=180-angle
+struct ObjFloorDraw {
+    float x = 0.0f, y = 0.0f;   // 世界坐标（真值恒 0,0）
+    float in_deg = 180.0f;      // 入口方向（含装饰自身 rotation）
+    float out_deg = 0.0f;       // 出口方向（含装饰自身 rotation）
+    uint8_t midspin = 0;        // 走 PS 的 +16 尖头砖分支
+    uint8_t style = 0;          // TrackStyle（Standard/Neon/NeonLight/Basic/Gems/Minimal）
+    uint8_t glow_on = 0;
+    uint8_t pad_[3]{};
+    float half = 0.95f;         // 砖半宽（砖间距单位；= 0.95 × tileSize × scale）
+    float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;   // 砖面颜色（已乘 trackOpacity/装饰 opacity）
+    float glow_r = 1.0f, glow_g = 1.0f, glow_b = 1.0f, glow_a = 0.0f;
+    float glow_half = 1.0923f;  // 顶光半边（砖间距单位；light_white 3.2768 世界单位 /1.5 /2 × scale）
+    int32_t depth = 0;
+};
+
+// ---- AddObject 对象装饰（kind==3）· Planet 副本 ----
+// 真值链：
+//   SRC scrObjectDecoration.cs:157-168  Planet 的 6 个 appearanceRenderer 统一
+//       `sortingOrder = -depth`、`sortingLayer = depth>=0 ? "Bg" : "Default"`
+//       ⇒ 本体/光晕彼此不分先后，整团都在砖层之上（Bg 压 Default，台账 6.99）
+//   SRC PlanetRenderer.cs:281-296  SetPlanetColor：sprite.color = color；ring alpha = a×0.4
+//   SRC PlanetRenderer.cs:338-344  SetCoreColor：glow.color = color.WithAlpha(glow.color.a × color.a)
+//   SRC PlanetRenderer.cs:242-246  EnableCustomColor：本体贴图 = tex_planetWhite
+//   SRC PlanetSprite.cs:82-85      _Frame = unscaledTime × 12 % 11（11 帧 12fps）
+//   探针真值（6.492 decos）：Planet lsc 0.9、Glow = bottomglow_E2 lsc 1.0 alpha 0.4 so=-1
+//   精灵真值（UnityPy）：white-planet-pixel ppu 1.2931 ⇒ 本体方片 0.7733 世界单位；
+//       bottomglow_E2 220² @ppu100 ⇒ 2.2 世界单位
+//   像素真值（6.492 ff0000 帧）：本体直径 76.7px = 0.7733×0.9×110.15 ✓、外晕 ~±100px ✓
+struct ObjPlanetDraw {
+    float x = 0.0f, y = 0.0f;    // 世界坐标（同 Floor 副本：SetPosition 早退，恒 0,0）
+    float body_half = 0.232f;    // 本体半边 = 0.7733/2 × 0.9 / 1.5（内部单位=砖距；世界→内部 ÷1.5）
+    float glow_half = 0.733f;    // 光晕半边 = 2.2/2 / 1.5
+    float rot = 0.0f;            // 装饰自身 rotation（弧度；圆盘无视觉差异，仅记录）
+    uint8_t tex = 0;             // 0=planet-white 1=red 2=blue 3=gold
+    uint8_t pad_[3]{};
+    float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;   // 本体 color（planetColor）
+    float glow_r = 1.0f, glow_g = 1.0f, glow_b = 1.0f, glow_a = 0.0f;
+    int32_t depth = 0;
+};
+
+struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};    // 6.315：当前 CustomBackground 图像（chart.image_names 下标，-1 = 无）
     int32_t bg_img_id = -1;
     float bg_img_color[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     uint8_t bg_img_lock_rot = 1;
     uint8_t bg_img_mode = 0;     // 0=FitToScreen 1=Unscaled 2=Tiled
     float bg_img_scaling = 1.0f;
+    uint8_t bg_img_loop = 1;     // loopBG（scrCustomBackgroundSprite.cs:91-184 的重复逻辑）
+    uint8_t bg_img_smooth = 1;   // imageSmoothing（false ⇒ SetPointSamplingVariant(true)）
+    // SRC: scrFloor.cs:1623-1655 —— _ShadowColor 按风格给默认（Basic/Minimal 透明、
+    //   Neon/NeonLight 白 0.35、Standard 黑 0.45），谱面写了 trackShadowColor 就整色覆盖。
+    //   口径 ABGR（parse_hex_color 同口径）。
+    uint32_t floor_shadow_color = 0x73000000u;  // 默认 Standard：黑 a=0.45
+    uint8_t floor_icon_outline = 0;             // miscSettings.floorIconOutlines
     float bg_flash[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float fg_flash[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     double shake_dx = 0.0;
@@ -89,6 +146,11 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     float planet_scale[3] = {1.0f, 1.0f, 1.0f};
     float orbit_radius = 1.0f;
     float filter_val[static_cast<size_t>(FilterType::Count)]{};
+    // 6.456 组件安装序（顺序链用）：原版 Decode→Setup 按谱面 actions 的顺序 AddComponent，
+    //   动态段就从 52/13 往后追加 ⇒ "某个滤镜第一次出现在谱面里"的先后 = 组件在相机上的先后。
+    //   存 1 起算（0 = 没出现过），由 vfx.cpp 的事件循环按时间顺序打标。
+    uint16_t filter_rank[static_cast<size_t>(FilterType::Count)]{};
+    uint16_t filter_rank_next = 0;
     // CameraFilterPack_Blur_Movie 的真实字段（对应 shader 的 _Radius / _Factor / FastFilter）
     float blur_movie = 0.0f;
     float blur_radius = 0.0f;   // 已 /100 的 Radius
@@ -172,6 +234,7 @@ struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     // 6.372：Real_VHS 启用标志。原版 intensity=0 也有效果（amt 只乘最后一项 VHS2 叠加），
     //   所以 filter_val 为 0 不能当"关"，需要独立开关位。
     bool vhs_on = false;
+    bool vhs_vintage = false;
     // 6.373：FX_Glitch1 启用标志。真值 glitch1_p1_d.asm 里 cb0[2].y(FI) 只缩放位移/色差强度，
     //   `_Value`(cb0[2].x) 恒 6.000 只进块种子 ⇒ intensity=0 走组件默认强度，不能当"关"。
     bool glitch_on = false;
@@ -356,6 +419,12 @@ bool  vig_on = false;
 float vig_size = 0.55f;
 float vig_smooth = 0.01f;
 float vig_kind = 0.0f;   // 0 = Circle（径向），1 = HV（x/y 分离）
+// 6.520：TV_WideScreenHorizontal 在原版是**独立组件**（Camera 上 Circle 与 Horizontal 同帧都 en=True，
+//   13.62 s 真值 0.52 / 0.5345）。PostConstants 只有一套 vig_*，所以末段按原版"每支一次 Blit"
+//   拆成两趟：第一趟 Circle（写工作图），第二趟 Horizontal（kind=1，写 backbuffer）。
+bool  vigh_on = false;
+float vigh_size = 0.55f;
+float vigh_smooth = 0.01f;
 // 6.452：Vision_Tunnel（_Value .60 / _Value2 .40 / _Value3=Intensity 1）
 bool  tun_on = false;
 float tun_val = 0.60f;
@@ -503,6 +572,8 @@ float np_green = 1.0f;
     int64_t cond_base_ns = 0;
     std::vector<TextItem> text_items;
     std::vector<ParticleItem> particles;
+    std::vector<ObjFloorDraw> obj_floors;   // AddObject-Floor 副本砖（每帧重建）
+    std::vector<ObjPlanetDraw> obj_planets; // AddObject-Planet 副本（每帧重建）
     std::vector<TileMoveActive> active_moves;
     std::vector<TileRecolorActive> active_recolors;
     int32_t move_min_floor = 0, move_max_floor = -1;
@@ -556,6 +627,33 @@ float np_green = 1.0f;
     const Chart* cached_chart = nullptr;
     std::vector<std::vector<uint32_t>> move_targets;
     std::vector<std::vector<uint32_t>> set_text_targets;
+    std::vector<std::vector<uint32_t>> set_obj_targets;   // SetObject：事件 → 命中对象装饰
+    // SetObject 改写后的对象装饰运行态（每帧从谱面初值重算再套事件；台账 6.494）
+    struct ObjState {
+        uint32_t color = 0xFFFFFFFFu;   // planet: planetColor / floor: specialColor1
+        uint32_t tail = 0xFFFFFFFFu;    // planet: planetTailColor（我方不画尾迹）
+        uint32_t color2 = 0xFFFFFFFFu;  // floor: specialColor2
+        uint32_t glow = 0xFFFFFFFFu;    // floor: topGlow 色
+        float angle = 0.0f;             // floor: trackAngle（-angle..+angle）
+        float opacity = 100.0f;         // floor: 0..100（源值已 ×100）
+        float anim = 1.0f;              // floor: trackColorAnimDuration
+        float icon_angle = 0.0f;
+        uint8_t color_type = 0, style = 0, glow_on = 0;
+        uint8_t icon = 0, icon_flip = 0, icon_outline = 0, red_swirl = 0, gray_ss = 0;
+    };
+    std::vector<ObjState> obj_states;
+    std::vector<ObjState> base_obj_states;
+    // SetDefaultText（台账 6.495）：原版改的是 scrController.txtLevelName（Unity UI Text）的
+    //   颜色 / Shadow.effectColor / anchoredPosition 偏移 / 文本，全部持久化不回落；
+    //   文本为空时本引擎不画标题（探针播放取证：原版编辑器播放里也不画）。
+    struct HudTitle {
+        std::string text;
+        uint32_t color = 0xFFFFFFFFu;    // ABGR
+        uint32_t shadow = 0x00000000u;   // ABGR（本引擎文本渲染暂无阴影层，仅保存状态）
+        float off_x = 0.0f;              // 画布像素，右为正（anchoredPosition 增量）
+        float off_y = 0.0f;              // 画布像素，上为正
+    };
+    HudTitle hud_title;
     std::vector<DecoWork> base_work_decos;
     std::vector<DecoWork> work_decos;
 };
@@ -565,6 +663,10 @@ float np_green = 1.0f;
 void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end,
               double cam_x, double cam_y, double half_w, double half_h, VfxState& out,
               double red_x = 0.0, double red_y = 0.0, double blue_x = 0.0, double blue_y = 0.0);
+void eval_bg_filters(const Chart& chart, int64_t t_ns, VfxState& out);
+bool has_active_filters(const VfxState& v);
+void eval_deco_filters(const Chart& chart, int64_t t_ns, VfxState& vfx,
+                       std::vector<VfxState>& out_states);
 // 2.9：把一个 tag 对应的动作立刻派发成一次性效果（SetConditionalEvents / SetInputEvent 用）
 void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxState& st);
 // 每帧推进 SetConditionalEvents（自动播放恒 Perfect）

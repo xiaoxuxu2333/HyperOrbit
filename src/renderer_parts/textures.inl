@@ -499,7 +499,19 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
         L"tile_hold_arrowshort.png",           // BS_HOLD_ARROW_SHORT
         L"tile_hold_arrowlong.png",            // BS_HOLD_ARROW_LONG
         L"tile_hold_release_short.png",        // BS_HOLD_RELEASE_SHORT
-        L"tile_hold_release_long.png"          // BS_HOLD_RELEASE_LONG
+        L"tile_hold_release_long.png",         // BS_HOLD_RELEASE_LONG
+        L"planet_white_strip.png",             // BS_OBJ_PLANET_W（planet-white 1024×93 11 帧横排图集）
+        L"planet_red_strip.png",               // BS_OBJ_PLANET_R
+        L"planet_blue_strip.png",              // BS_OBJ_PLANET_B
+        L"planet_gold_strip.png",              // BS_OBJ_PLANET_G
+        L"..\\textures\\gem_floorMesh.png",    // BS_GEM_TEX（Gems 整砖 sprite，511×512）
+        L"tile_rabbit_light_new0_outline.png",
+        L"tile_snail_light_new0_outline.png",
+        L"outline_hold_arrowshort.png",
+        L"outline_hold_arrowlong.png",
+        L"outline_hold_release.png",
+        L"outline_multiplanet_two.png",
+        L"outline_multiplanet_three.png"
     };
     int loaded = 0;
     for (int i = 0; i < BS_COUNT; ++i) {

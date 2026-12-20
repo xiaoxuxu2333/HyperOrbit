@@ -22,6 +22,10 @@ struct FrameCB {
     float inv_w;
     float inv_h;
     float pad;
+    // 6.504：float4 必须 16 字节对齐（cbuffer 打包），C++ 侧在 40..47 垫了空洞
+    float2 pad_hi;
+    // SRC: scrFloor.cs:1656 `material.SetColor("_ShadowColor", value4)`：条带 PS 用 rgb 上色、a 乘进剖面
+    float4 shadow_rgba;
 };
 ConstantBuffer<FrameCB> gFrame : register(b0);
 
@@ -42,6 +46,8 @@ Texture2D gPerlinTex : register(t2);
 // 原版 tex_floorTileNone：非 Standard 风格（Neon/NeonLight/Basic/Minimal）的 _TileTex
 // SRC: scrFloor.cs:1613 —— `style == Standard ? tex_floorTileDefault : tex_floorTileNone`
 Texture2D gTileNone : register(t5);
+// 6.506 Gems 轨道风格的整砖 sprite 贴图（gc.tex_gem → gem_floorMesh.png 511×512）
+Texture2D gGemTex : register(t6);
 // 实例间接层：每个实例号 → gInstances 里的槽位。
 // 这样一份常驻显存的砖实例可以被任意顺序的绘制序列复用（远景砖海时每帧
 // 只需重传这张 4 字节/条的表，而不是 64 字节/条的实例本体）。
@@ -95,7 +101,9 @@ PSIn VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         float2( 1.0,  1.0)
     };
     float2 uv = corners[vid];
-    float2 local = uv * inst.half_ext;
+    float2 local = (inst.shape < 0.5)
+        ? (uv * max(abs(inst.half_ext.x), abs(inst.half_ext.y)))
+        : (uv * inst.half_ext);
     // 6.475：砖外侧阴影条带宽 0.0733*sc（PS 的 strip 分支），实例 quad 本与砖形等大，
     //   砖外像素根本不会被光栅化 ⇒ 四周各放 0.09*sc 留给条带 + AA。
     if (inst.shape < 3.5) local += uv * (0.09 * inst.corner_r);
@@ -106,7 +114,13 @@ PSIn VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     PSIn o;
     if (inst.shape >= 3.5) {
         // Screen-space HUD (pixels from top-left)
-        float2 pix = inst.pos + local;
+        float2 rloc = local;
+        if (abs(inst.rot) > 1e-5) {
+            float cr = cos(inst.rot);
+            float sr = sin(inst.rot);
+            rloc = float2(local.x * cr - local.y * sr, local.x * sr + local.y * cr);
+        }
+        float2 pix = inst.pos + rloc;
         o.sv_pos = float4(pix.x * 2.0 * gFrame.inv_w - 1.0, 1.0 - pix.y * 2.0 * gFrame.inv_h, 0.0, 1.0);
         o.local = uv;
         o.gpos = pix;
@@ -200,6 +214,11 @@ float4 PSMain(PSIn i) : SV_TARGET {
         if (tile_unlit) code -= 32;
         bool mid_cap = (code & 16) != 0;
         if (mid_cap) code -= 16;
+        // 6.507：Multitap 剩 2 下 ⇒ Neon 的边缘贴图换成 tex_floorEdgeNeon2（双亮线）。
+        //   SRC: scrFloor.cs:1637 `value5 = ((tapsNeeded - tapsSoFar == 2) ? gc.tex_floorEdgeNeon2 : gc.tex_floorEdgeNeon)`
+        //        + :1936 UpdateMultitapTexture（每敲一下重挑一次贴图）。
+        bool neon2 = (code & 64) != 0;
+        if (neon2) code -= 64;
         int style = code;
         float sc = i.corner_r;
         // 6.233：Mod 直读 mesh 顶点定案（temp\o865_art9\tileart.txt）——
@@ -209,11 +228,51 @@ float4 PSMain(PSIn i) : SV_TARGET {
         //   旧值 0.495/0.28 只差 5%，不是主因；主因是 uv.y 口径（见下面 abs(i.local.y) 那段注释）。
         // 6.466：改回**真值** —— 探针 meshdump 实测 FloorMesh width=0.4125 / length=0.75（1 砖 = 1.5 世界单位）
         //   ⇒ 半长 = 0.5000·sc、半厚 = 0.2750·sc（旧值 0.505/0.2754 是照观感把砖拉长 1% 去盖砖缝，已废弃）
-        float L = 0.5000 * sc;
-        float w = (style == 4) ? (0.2020 * sc) : (0.2750 * sc);
+        // 6.501 逐风格砖体尺寸（真值）：SRC scrFloor.cs:15-21 `NonStandardExtraLength = 0.03` /
+        //   `NonStandardExtraWidth = 0.0375` + SetTrackStyle 的四个分支：
+        //     初值 num = (x + 0.03) * lengthMult、width = (y + 0.0375) * widthMult（x=0.75, y=0.4125, mult=2）
+        //     ⇒ 加宽值 = 长 1.56 / 宽 0.9；收回值 = 长 1.50 / 宽 0.825。
+        //     Basic(3)/Neon(1)/NeonLight(2)：长宽都保持加宽值 ⇒ 长 ×1.04、宽 ×0.9/0.825 = ×1.0909；
+        //     Minimal(5)：只把长度收回 x*lengthMult，**宽度仍 0.9** ⇒ 只加宽；
+        //     Standard(0)/Gems(4)（default 分支）：长宽都收回 ⇒ 原值。
+        //   原版像素验证（zoom 30、540 px/砖）：Basic/Minimal 带高 324 = 0.9×360 ✓、Neon/NeonLight 364（+白影）。
+        float lenk = 1.0, widk = 1.0;
+        if (style == 1 || style == 2 || style == 3) { lenk = 1.04; widk = 1.0909091; }
+        else if (style == 5) { widk = 1.0909091; }
+        float hh0 = is_shadow ? (abs(i.half_ext.y) / 1.22) : abs(i.half_ext.y);
+        float hw0 = is_shadow ? max(0.0, abs(i.half_ext.x) - 0.22 * hh0) : abs(i.half_ext.x);
+        float dim_denom = max(0.95 * sc, 1e-5);
+        float dim_len = clamp(hw0 / dim_denom, 0.05, 20.0);
+        float dim_wid = clamp(hh0 / dim_denom, 0.05, 20.0);
+        float L = 0.5000 * sc * lenk * dim_len;
+        float w = ((style == 4) ? 0.2020 : 0.2750) * sc * widk * dim_wid;
         float2 p = i.local;
         float2 d1 = float2(cos(i.rots.x), sin(i.rots.x));
         float2 d2 = float2(cos(i.rots.y), sin(i.rots.y));
+
+        // ===== 6.506 Gems(4) 整砖 sprite：直接按原版 FloorMesh 的 sprite 分支画，不做砖形/棱面近似 =====
+        // SRC: scrFloor.cs:1608-1613/1669-1670 —— style==Gems ⇒ _TileTex = gc.tex_gem、floorMesh._isSprite = 1；
+        //   FloorMesh.cs:450-491 的 sprite 分支是**单位四边形**（顶点 ±0.5、uv ±0.5、无 inset 环、无阴影多边形），
+        //   长度/宽度不参与建面 ⇒ 原版 Gems 砖体是 **1×1 游戏单位**、以砖心为中心的四边形（不受 1.5×0.825 砖形约束）。
+        //   实测（fxo4 原版帧 x=960）：竖向 360..718 = 359 px ≈ 1 游戏单位（360 px/单位），横向中心 x=961 ⇒ 对称居中 ✓，
+        //   且带高 359 ⇒ 完全没有 0.11 的阴影裙边（sprite 分支不建 cw/ccwShadowPolygon）。
+        // 半边长换算到我方 shader 单位：x 1 单位 = 1.5 世界 ⇒ 0.5/1.5 = 0.33333；y 1 单位 = 1.6364 世界 ⇒ 0.5/1.6364 = 0.30556。
+        if (style == 4) {
+            // 原版 sprite 分支在建面时就 return（FloorMesh.cs:450-491），**没有 cw/ccwShadowPolygon**，
+            // 所以这块砖的「投影副本」（code+1000）必须整块不画，否则会把 gem 再叠一遍（实测下半被压暗 20 级）。
+            if (is_shadow) return float4(0.0, 0.0, 0.0, 0.0);
+            // 单位：local/uv 是「砖单位」（1 砖 = 1.5 世界 = 本 zoom 下 540 px）。
+            // 原版 sprite 四边形顶点 ±0.5（世界单位，FloorMesh.cs:467），1 世界单位 = 2/3 砖 ⇒ 半长 1/3 砖。
+            float2 gq = float2(0.33333, 0.33333) * sc;
+            float gd = sd_box(p, gq, 0.0);
+            if (gd > taa) return float4(0.0, 0.0, 0.0, 0.0);
+            float ga = 1.0 - smoothstep(-taa, taa, gd);
+            // uv：sprite 的 uv 就是 ±0.5（FloorMesh.cs:467-473），即整张贴图铺满四边形
+            float2 guv = float2(p.x / (2.0 * gq.x) + 0.5, 0.5 - p.y / (2.0 * gq.y));
+            float4 g = gGemTex.SampleLevel(gTileSamp, guv, 0.0);
+            // 原版 PS 的 sprite 路径同样是 `rgb = _TileTex.rgb * _Color(tint)`，alpha 取贴图 alpha × 砖 alpha
+            return float4(g.rgb * i.col.rgb, g.a * i.col.a * ga);
+        }
 
         // 原版 SetTrackStyle（scrFloor.cs L1613-1670）：标准风格把 gc.tex_floorTileDefault
         // 当成砖面贴图，_TileScale = 10（沿砖长重复 10 次），再乘轨道色。原版砖面几乎
@@ -480,13 +539,20 @@ float4 PSMain(PSIn i) : SV_TARGET {
             // 6.478：对灰底剖面做最小二乘拟合（7 个像素中心，rms 0.0019）：
             //   A = 0.4264（= 材质 _ShadowColor.a 0.45 减我方渲染的 +0.024 常数底），p = 1.300（与 PS 的 pow(...,1.3) 一致），
             //   S = 7.70 px（不是先前按"非零行数"估的 7.3）。112.5 px/单位 ⇒ S = 7.70 / 112.5 = 0.0684*sc。
-            float S = 0.0684 * sc;
+            // 6.504：S 回到 mesh 真值 —— FloorMesh.cs `shadowWidth = 0.11`（游戏单位）
+            //   ⇒ 0.11/1.5 = 0.0733 我方单位。旧值 0.0684*sc 是当年按「可见截止行」估的，
+            //   把 pow(...,1.3) 的衰减尾巴也算进宽度里了；剖面本身由 pow + _ShadowColor.a 决定。
+            float S = 0.07333 * sc;
             float sa = 0.0;
             bool end_ok = use_cap ? (cap_d >= d) : (abs(along) <= L);
             float dd = use_cap ? dm : d;     // 折角走斜接偏移场（SRC: :908-915 顶点法线外扩），直砖走欧氏距离
             if (!is_shadow && strip_ok && dd > 0.0 && dd < S && end_ok)
-                sa = pow(1.0 - dd / S, 1.3) * 0.45 * i.col.a;
-            return float4(0.0, 0.0, 0.0, sa);
+                sa = pow(1.0 - dd / S, 1.3) * gFrame.shadow_rgba.a * i.col.a;
+            // SRC: floomesh_ps.asm:44-48 —— 条带色 = _ShadowColor.rgb * _Tint.rgb（真值：原版 Neon 裙边 R160/G148/B126，
+            //   比值 32:20:-2 精确对应 trackColor debb7b 的 (255*0.859-128, 255*0.718-128, 255*0.482-128) = 91:55:-5）。
+            //   i.col.rgb 就是砖面用的轨道色（= _Tint），黑/透明风格乘出来仍为 0，不影响已验收的 Standard/Basic/Minimal。
+            float3 shrgb = gFrame.shadow_rgba.rgb * i.col.rgb;
+            return float4(shrgb, sa);
         }
 
         float fill_a = 1.0 - smoothstep(-taa, taa, d);
@@ -607,7 +673,32 @@ float4 PSMain(PSIn i) : SV_TARGET {
                 //   旧实现把 10..63 当成 233→0 的直线，于是 y=20 处给 0.74（真值 0.235）——
                 //   亮带被放大约 3 倍，这就是「我方亮带 4–10px、原版 1–2px」的直接原因。
                 const float ypx = (1.0 - uv_y) * 127.0;
-                if (ypx <= 9.0) ramp = 1.0;
+                if (neon2) {
+                    // 6.507 SRC neon_edge2（`assets\textures\neon_edge2.png`，2×128 RGBA 逐行实测）：
+                    //   与 neon_edge 前 10 行相同，但**在 y28 处又冲回 255**，形成第二条亮线：
+                    //     y 0..3  = 241,241,246,250     y 4..9  = 255        饱和
+                    //     y10..17 = 233→66（-23.86/行）  y18..27 = 66→43      第一条线 + 衰减
+                    //     **y28..31 = 243,243,247,250**  y32..37 = 255        第二条亮线
+                    //     y38..45 = 233→66               y46..55 = 66→43
+                    //     y56..73 = 40→9                 y74..127 = 0         内半纯黑
+                    //   y27→y28 是硬跳（43→243，无过渡），照真值直接切。
+                    if (ypx <= 9.0) {
+                        ramp = 1.0;
+                    } else if (ypx < 28.0) {
+                        if (ypx <= 17.0) ramp = saturate((233.0 - (ypx - 10.0) * 23.857) / 255.0);
+                        else ramp = lerp(66.0 / 255.0, 43.0 / 255.0, (ypx - 17.0) / 10.0);
+                    } else if (ypx <= 32.0) {
+                        ramp = lerp(243.0 / 255.0, 1.0, (ypx - 28.0) / 4.0);
+                    } else if (ypx <= 37.0) {
+                        ramp = 1.0;
+                    } else if (ypx < 74.0) {
+                        if (ypx <= 45.0) ramp = saturate((233.0 - (ypx - 38.0) * 23.857) / 255.0);
+                        else if (ypx <= 55.0) ramp = lerp(66.0 / 255.0, 43.0 / 255.0, (ypx - 45.0) / 10.0);
+                        else ramp = lerp(40.0 / 255.0, 9.0 / 255.0, (ypx - 55.0) / 19.0);
+                    } else {
+                        ramp = 0.0;
+                    }
+                } else if (ypx <= 9.0) ramp = 1.0;
                 else if (ypx >= 63.0) ramp = 0.0;
                 else if (ypx <= 17.0) ramp = saturate((233.0 - (ypx - 10.0) * 23.857) / 255.0);
                 else if (ypx <= 25.0) ramp = lerp(0.2588, 0.1882, (ypx - 17.0) / 8.0);
@@ -616,10 +707,47 @@ float4 PSMain(PSIn i) : SV_TARGET {
                 else if (ypx <= 50.0) ramp = lerp(0.0588, 0.0196, (ypx - 40.0) / 10.0);
                 else ramp = lerp(0.0196, 0.0039, (ypx - 50.0) / 12.0);
             } else if (style == 2) {
-                // neonLight_edge：外轮廓 255 → 砖心 128 的线性斜坡
-                ramp = 0.5 + 0.5 * uv_y;
+                // 6.503 SRC neonLight_edge（`assets\textures\neonLight_edge.png`，2×128 RGBA 逐行实测）：
+                //   y0..9 = 255 饱和；y10..16 陡降 252/243/235/220/197/174/162；
+                //   y17..56 缓降 161→129；**y57..127 = 128 恒定**（占 55% 的行）。
+                //   旧实现 `0.5 + 0.5*uv_y` 是整条线性 ⇒ 亮度从 89 涨到 177 要走满整个半厚
+                //   （162 px），原版只要 ~62 px（57 行 × 1.27 px/行）。实测：原版面内 89、缝边峰 177、
+                //   过渡 62 px；我方改前过渡 ~176 px，砖面被画成"大亮框"。
+                //   锚点按原贴图行值取（每段线性，误差 <1 灰度级）。
+                const float ypx2 = (1.0 - uv_y) * 127.0;
+                if (ypx2 <= 9.0) {
+                    ramp = 1.0;
+                } else if (ypx2 >= 57.0) {
+                    ramp = 128.0 / 255.0;
+                } else {
+                    const float ky[15] = {  9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0,
+                                           20.0, 25.0, 30.0, 36.0, 45.0, 50.0, 57.0 };
+                    const float kv[15] = { 1.0, 252.0 / 255.0, 243.0 / 255.0, 235.0 / 255.0,
+                                           220.0 / 255.0, 197.0 / 255.0, 174.0 / 255.0, 162.0 / 255.0,
+                                           157.0 / 255.0, 151.0 / 255.0, 146.0 / 255.0, 138.0 / 255.0,
+                                           132.0 / 255.0, 130.0 / 255.0, 128.0 / 255.0 };
+                    ramp = kv[14];
+                    for (int k = 0; k < 14; ++k) {
+                        if (ypx2 <= ky[k + 1]) {
+                            ramp = lerp(kv[k], kv[k + 1], (ypx2 - ky[k]) / (ky[k + 1] - ky[k]));
+                            break;
+                        }
+                    }
+                }
             } else if (style == 3) {
-                ramp = 219.1 / 255.0;                                        // basic_edge: 近纯白平色
+                // 6.502 SRC basic_edge（`assets\textures\basic_edge.png`，2×128 RGB 逐行实测）：
+                //   y0..17 = (0,0,0) **纯黑 18 行**，y18..127 = 255 纯白。旧实现取的是整条贴图的均值
+                //   219.1/255（= (18*0 + 110*255)/128）⇒ 平色无框。真值的黑边宽 = 18/128 × 半厚
+                //   0.45 Unity = 0.0633 Unity = 22.8 px（360 px/Unity），两块砖在缝处重叠
+                //   0.06 Unity（1.56 - 1.5）⇒ 黑区并集 = 0.0633*2 - 0.06 = **0.0666 Unity = 24.0 px**，
+                //   与原版实测（y=540 行 x=138..161 = 24 px，(0,0,0)）完全吻合。
+                //   原版 PS `color = tileBlend * min(rim*_ShadowTune + perlin^3, 1)`，Basic 的 perlin
+                //   是 tex_perlinNone(blacksquare)=0 ⇒ 黑边里颜色恒 0，硬边（双线性只糊 1 行 ≈1.2 px）。
+                //   采样按纹素中心（bpx = 行号+0.5）：y0..17 全黑 ⇒ 黑/白分界在 bpx=17.5，
+                //   即 17.5/128 × 0.45 = 0.0615 Unity，并集 2×0.0615-0.06 = 0.063 Unity ≈ 22.7 px；
+                //   加上斜坡 1 行(1.2 px)的过渡被 lum<70 判据一并算进去 ⇒ 实测 24 px 与原版一致。
+                const float bpx = (1.0 - uv_y) * 127.0;
+                ramp = saturate(bpx - 17.5);                                  // 前 18 行纯黑，其后全白
             } else {
                 ramp = 1.0;                                                  // minimal_edge: 全 255
             }

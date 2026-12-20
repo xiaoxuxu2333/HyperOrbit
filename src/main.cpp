@@ -877,10 +877,29 @@ int main() {
             return (v > 0.0) ? v : 0.0;
         }();
         const double fps_ev = chart.frame_rate_limit_ns(t_ns);
-        double fps_limit = 0.0;
-        // 三路取最严：F4 手选上限、HYPERORBIT_MAXFPS、谱面 SetFrameRate 事件；全 0 = 不限。
-        for (const double c : {app.fps_cap_user, maxfps_env, fps_ev}) {
-            if (c > 0.0 && (fps_limit <= 0.0 || c < fps_limit)) fps_limit = c;
+        double fps_cap_loop = 0.0;
+        for (const double c : {app.fps_cap_user, maxfps_env}) {
+            if (c > 0.0 && (fps_cap_loop <= 0.0 || c < fps_cap_loop)) fps_cap_loop = c;
+        }
+        double fps_limit = fps_cap_loop;
+        if (fps_ev > 0.0 && (fps_limit <= 0.0 || fps_ev < fps_limit)) fps_limit = fps_ev;
+
+        // T18: 谱面 SetFrameRate 仅限制场景 RT 刷新频率，HUD 与主循环保持全速（scrCamera.cs:587-625）
+        static auto last_scene_tp = now;
+        static double last_fps_ev = -1.0;
+        static uint64_t last_seek_ep = static_cast<uint64_t>(-1);
+        const uint64_t cur_seek_ep = audio.seek_epoch();
+        bool skip_scene_rt = false;
+        if (fps_ev > 0.0 && last_fps_ev == fps_ev && last_seek_ep == cur_seek_ep && total_smoke_frames > 0) {
+            const double scene_el = std::chrono::duration<double>(now - last_scene_tp).count();
+            if (scene_el < (1.0 / fps_ev)) {
+                skip_scene_rt = true;
+            }
+        }
+        if (!skip_scene_rt) {
+            last_scene_tp = now;
+            last_fps_ev = fps_ev;
+            last_seek_ep = cur_seek_ep;
         }
         if (EngineConfig::get().raw("HYPERORBIT_FPSDBG")) {
             static double dbg_last_t = -1.0;
@@ -918,6 +937,7 @@ int main() {
         hud.show_hud = app.show_hud;
         hud.seek_epoch = audio.seek_epoch();   // 方向键/R 重播会让它变，渲染端据此不把跳转算判定
         hud.kv = &kv;
+        hud.skip_scene_render = skip_scene_rt;
 
         renderer.render(chart, cam.state(), cam.user_zoom(), ap, app.vsync, hud, &cam.prev_state());
 
@@ -998,9 +1018,9 @@ int main() {
         // 限帧：补足到 1/fps_limit 再进下一帧（vsync 已经卡住就不用再睡）。
         // sleep_for 的粒度即便是 1ms 也会多睡 1–2ms，所以最后一小段自旋等，宁可烧 <2ms CPU
         // 也要把 48/60 这种整数帧率钉准（否则 48 会跑成 45，判定窗口的量化就会被额外污染）。
-        if (!smoke_mode && fps_limit > 0.0) {
+        if (!smoke_mode && fps_cap_loop > 0.0) {
             const auto target_tp = now + std::chrono::duration_cast<std::chrono::high_resolution_clock::duration>(
-                                             std::chrono::duration<double>(1.0 / fps_limit));
+                                             std::chrono::duration<double>(1.0 / fps_cap_loop));
             for (;;) {
                 const auto t_now = std::chrono::high_resolution_clock::now();
                 if (t_now >= target_tp) break;

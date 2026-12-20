@@ -16,6 +16,7 @@
 #include "renderer_parts/header.inl"
 #include "renderer_parts/core.inl"
 #include "renderer_parts/textures.inl"
+#include "renderer_parts/video.inl"
 #include "renderer_parts/decos.inl"
 #include "renderer_parts/tiles.inl"
 #include "renderer_parts/buffers.inl"

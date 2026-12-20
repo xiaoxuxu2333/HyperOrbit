@@ -71,7 +71,10 @@ private:
     std::vector<float> hold_sfx_[5];
     std::vector<HoldCue> hold_cues_;
     bool pseudo_bgm_mode_ = false;
+    float song_gain_ = 0.85f;
+    float song_pitch_ = 1.0f;
     int64_t countdown_frames_ = 0;
+    int64_t music_start_frames_ = 0;
     int64_t offset_frames_ = 0;
 
     std::atomic<int64_t> play_frame_{0};    // write cursor in audio thread (0 = start of countdown)

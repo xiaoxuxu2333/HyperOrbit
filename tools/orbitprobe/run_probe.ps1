@@ -134,6 +134,18 @@ if (-not $loaded) {
   Write-Host $logTail; exit 3
 }
 if ($WaitExit -eq 1) { $pr = Get-Process -Name 'A Dance of Fire and Ice' -ErrorAction SilentlyContinue; if ($pr) { $pr | Wait-Process -Timeout 120 -ErrorAction SilentlyContinue } }
+# ---------- 6.5 自动校正翻转：.raw 行序自下而上，统一出正立 png ----------
+# 见 docs\工程记忆.md 第 17 条 / docs\错误清单.md E038、E050。raw 本体不改，只额外出 png。
+if ($FormatRaw -eq 1) {
+  $conv = Join-Path $PSScriptRoot '..\raw2png.py'
+  if (Test-Path -LiteralPath $conv) {
+    try {
+      & python $conv --dir $out 2>&1 | Out-Host
+    } catch { Write-Host "[warn] raw2png 失败：$_（.raw 仍在，需手动 python tools\raw2png.py --dir <目录>）" -ForegroundColor Yellow }
+  } else {
+    Write-Host "[warn] 缺少 tools\raw2png.py，raw 未经翻转校正" -ForegroundColor Yellow
+  }
+}
 $files = Get-ChildItem -LiteralPath $out -File | Select-Object Name, Length, LastWriteTime
 Write-Host "[ok] 取证成功  出帧目录=$out" -ForegroundColor Green
 $files | Format-Table -AutoSize | Out-String | Write-Host

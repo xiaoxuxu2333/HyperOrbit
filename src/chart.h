@@ -280,7 +280,7 @@ struct Tile {
     uint8_t planet_ease = 0;
     uint8_t planet_ease_parts = 1;
     uint8_t planet_ease_behavior = 0;
-    uint8_t pad_pr = 0;
+    uint8_t icon_outline = 0;
     // HORB0077：ScaleMargin（编辑器中文名"定时窗口大小"）逐砖判定窗缩放
     // SRC: scnGame.cs:595 `num8 = item5.GetFloat("scale") / 100f`；:632 `floor4.marginScale = num8`；
     //      scrFloor.cs:320 字段初值 1.0。
@@ -766,6 +766,10 @@ struct InputEv {
 };
 
 // SetDefaultText / SetText：HUD 文字（标题、congrats 等）
+// SRC: ffxSetDefaultText.cs:105-154 —— 改写的是 scrUIController.txtLevelName（关卡名 Text）：
+//   defaultTextColor → txtLevelName.color、defaultTextShadowColor → Shadow.effectColor、
+//   levelTitlePosition → rectTransform.anchoredPosition 的**偏移**（相对原始位置的 Vector2，画布像素）、
+//   levelTitleText → txtLevelName.text；congrats/perfect 只影响过关结算画面。
 struct HudTextEv {
     int64_t t_ns = 0;
     int64_t dur_ns = 0;
@@ -777,6 +781,9 @@ struct HudTextEv {
     uint8_t pad[2]{};
     float pos_x = 0.0f, pos_y = 0.0f;
     uint8_t has_pos = 0;
+    uint32_t shadow_color = 0x00000000;
+    uint8_t has_shadow = 0;
+    uint8_t pad2[3]{};
 };
 
 // ---- 粒子参数时间线（HORB0078：SetParticle / EmitParticle）----
@@ -814,25 +821,27 @@ struct ParticleAlphaKey {
 };
 
 // SRC: scrDecoration.cs:619-645 (Decode) + scrObjectDecoration.cs:217-300 (Apply)
-//   AddObject 的三类对象：Planet / Floor / PlayerBubble。事件字段名与源码 ev["..."] 一一对应。
+//   AddObject 的三类对象：Floor / Planet / PlayerBubble。事件字段名与源码 ev["..."] 一一对应。
+//   枚举真值（6.488）：ObjectDecorationType { Floor=0, Planet=1, PlayerBubble=2 }。
+//   颜色缺键时原版取 Color.clear（scrDecoration.cs:571-584），所以默认全 0，不是白。
 struct ObjectFields {
     // ev["objectType"]（字符串枚举名）
-    uint8_t type = 0;                 // 0 Planet 1 Floor 2 PlayerBubble 3 未知
+    uint8_t type = 0;                 // 0 Floor 1 Planet 2 PlayerBubble 3 未知
     // ---- Planet ----
     uint8_t planet_color_type = 0;    // ev["planetColorType"]
-    uint32_t planet_color = 0xFFFFFFFF;      // ev["planetColor"]
-    uint32_t planet_tail_color = 0xFFFFFFFF; // ev["planetTailColor"]
+    uint32_t planet_color = 0x00000000;      // ev["planetColor"]（缺键 = Color.clear）
+    uint32_t planet_tail_color = 0x00000000; // ev["planetTailColor"]
     // ---- Floor ----
     uint8_t track_type = 0;           // ev["trackType"]：0 Normal / 1 Midspin（FloorDecorationType）
     float track_angle = 0.0f;         // ev["trackAngle"]
-    uint32_t track_color = 0xFFFFFFFF;        // ev["trackColor"]
-    uint32_t track2_color = 0xFFFFFFFF;       // ev["secondaryTrackColor"]
+    uint32_t track_color = 0x00000000;        // ev["trackColor"]
+    uint32_t track2_color = 0x00000000;       // ev["secondaryTrackColor"]
     uint8_t track_color_type = 0;     // ev["trackColorType"]（FloorDecorationColorType）
     float track_color_anim = 0.0f;    // ev["trackColorAnimDuration"]
     float track_opacity = 100.0f;     // ev["trackOpacity"] / 100
     uint8_t track_style = 0;          // ev["trackStyle"]（TrackStyle）
     uint8_t track_glow_en = 0;        // ev["trackGlowEnabled"]
-    uint32_t track_glow_color = 0xFFFFFFFF;   // ev["trackGlowColor"]
+    uint32_t track_glow_color = 0x00000000;   // ev["trackGlowColor"]（缺键 = Color.clear）
     uint8_t track_icon = 0;           // ev["trackIcon"]（CustomFloorIcon）
     float track_icon_angle = 0.0f;    // ev["trackIconAngle"]
     uint8_t track_icon_flipped = 0;   // ev["trackIconFlipped"]
@@ -933,7 +942,10 @@ struct MoveDecoEvent {
     int32_t depth = 0;
     uint8_t visible = 1;
     EaseType ease = EaseType::Linear;
-    uint32_t mask = 0; // bitmask: 0=vis,1=px,2=py,3=rot,4=sx,5=sy,6=col,7=opac,8=depth,9=parx,10=pary,11=parox,12=paroy,13=img,14=maskType,15=useMaskDepth,16=maskFront,17=maskBack
+    uint32_t mask = 0; // bitmask: 0=vis,1=px,2=py,3=rot,4=sx,5=sy,6=col,7=opac,8=depth,9=parx,10=pary,11=parox,12=paroy,13=img,14=maskType,15=useMaskDepth,16=maskFront,17=maskBack,18=pivotX,19=pivotY,20=relTo
+    float pivot_x = 0.0f, pivot_y = 0.0f;
+    // relativeTo（DecPlacementType）：0=Tile 1=Camera 2=Global 3=LastPosition 4=不支持(RedPlanet/BluePlanet/CameraAspect)
+    uint8_t rel_to = 3;
     uint8_t masking_type = 0;
     uint8_t use_mask_depth = 0;
     int32_t mask_front_depth = -1;
@@ -943,10 +955,15 @@ struct MoveDecoEvent {
 struct ChartSettings {
     std::string song_filename;
     std::string chart_dir;
+    float song_volume = 1.0f;        // SongSettings.volume / 100 (default 100 -> 1.0)
+    float song_pitch = 1.0f;         // SongSettings.pitch / 100 (default 100 -> 1.0)
+    float hitsound_volume = 1.0f;    // SongSettings.hitsoundVolume / 100 (default 100 -> 1.0)
+    bool separate_countdown_time = true; // LevelSettings.separateCountdownTime (default true)
     double bpm = 100.0;
     double offset_ms = 0.0;
     int countdown_ticks = 4;
     CamRelativeTo cam_relative_to = CamRelativeTo::Player;
+    bool legacy_cam_relative_to = false;
     double cam_pos_x = 0.0;
     double cam_pos_y = 0.0;
     double cam_rot = 0.0;
@@ -968,7 +985,13 @@ struct ChartSettings {
     uint8_t track_pulse_type = 0;      // 0 None, 1 Forward, 2 Backward
     double track_pulse_len = 1.0;      // trackPulseLength（整数，>=1）
     double track_anim_dur = 1.0;       // trackColorAnimDuration（秒）
-    double track_glow_intensity = 0.0; // trackGlowIntensity（0..100）
+    // 7.x（6.492 同批）：默认值必须是 100，不是 0。
+    //   原版 LevelData.trackGlowIntensity 缺键即 100（scnGame.cs:327 glowMult = /100f）；
+    //   实证：temp\orb\base7.adofai 里根本没这个键，探针 dumpfloor 打出
+    //   `topGlow ... col=1.000/1.000/1.000/0.800` ⇒ glowMult = 1.0 ⇒ 缺键 = 100。
+    //   默认 0 的后果：只写了必要键的谱（本仓库 temp\orb\* 全是）整块砖面发光层全灭，
+    //   表现为"我方砖面上方全黑、原版有一大圈白光晕"。
+    double track_glow_intensity = 100.0; // trackGlowIntensity（0..100，缺键 100）
     // 原版 level settings 里的砖块出现/消失动画（scnGame L321-326）
     uint8_t track_animation = 0;           // TrackAnimationType
     uint8_t track_disappear_animation = 0; // TrackAnimationType2
@@ -988,9 +1011,34 @@ struct ChartSettings {
     uint8_t bg_default_shape_type = 0;   // 0=Default, 1=SingleColor, 2=Disabled
     uint32_t bg_default_shape_color = 0xFFFFFFFF;
     bool bg_has_image = false;           // settings.bgImage 非空
+    // SRC: LevelData.cs:325 / scnGame.cs:1596,1846,1886 / scrVfxPlus.cs:238-252
+    std::string bg_video;
+    bool loop_video = false;
+    double vid_offset_ms = 0.0;
     // settings.bgImage 的贴图 id（chart.image_names 下标）；bg_has_image 仍保留给旧逻辑
     int32_t bg_image_id = -1;
-    uint32_t bg_image_color = 0xFFFFFFFF;   // settings 没有 imageColor，恒白
+    uint32_t bg_image_color = 0xFFFFFFFF;   // settings.bgImageColor（LevelData.cs:278）
+    // SRC: scrCustomBackgroundSprite.cs:214 `displayedSprite.material.SetPointSamplingVariant(!smoothing)`
+    //   ⇒ imageSmoothing = false 时用点采样变体；缺键默认 true（编辑器面板默认「开启」）。
+    uint8_t bg_image_smoothing = 1;
+    // 设置级的四项（scnGame.cs:1912 一次性传给 SetCustomBG 的实参）：
+    //   bgTiling/bgLooping/bgFitScreen(=mode!=Unscaled)/scalingRatio/bgLockRot/bgSmoothing。
+    //   以前这四个位置在 vfx.cpp 里被硬编码成 mode=0/lock=1/scale=1，等于设置面板不生效。
+    uint8_t bg_display_mode_set = 0;   // 0 FitToScreen 1 Unscaled 2 Tiled（BgDisplayMode.cs）
+    uint8_t bg_loop_set = 1;           // loopBG，缺键 true
+    uint8_t bg_lock_rot_set = 1;       // lockRot，缺键 true
+    float bg_scaling_set = 1.0f;       // scalingRatio / 100
+    // SRC: LevelData.cs:337-338 miscSettings["defaultTextColor"/"defaultTextShadowColor"]
+    //   截图真值：默认 ffffff / 00000050（阴影色带 alpha 0x50）
+    uint32_t hud_text_color = 0xFFFFFFFF;
+    uint32_t hud_text_shadow = 0x50000000;
+    // SRC: LevelData.cs:222 trackSettings.GetNullableColor("trackShadowColor") → scrFloor.cs:1652
+    //   `if (customShadowColor.HasValue) value4 = customShadowColor.Value` 覆盖 _ShadowColor。
+    //   可空：缺键时按风格默认（Standard 黑 0.45 / Neon 白 0.35 / Basic·Minimal 透明）。
+    uint32_t track_shadow_color = 0x00000000;  // ABGR
+    uint8_t has_track_shadow_color = 0;
+    // SRC: LevelData.cs:327 miscSettings.GetBool("floorIconOutlines") → scrFloor.cs:1050
+    uint8_t floor_icon_outlines = 0;
     // SRC: ADOFAI/LevelData.cs:314 `pulseCamOnLandingFloor => cameraSettings["pulseOnFloor"]`
     // SRC: scrCamera.cs:446-464 Pulse()：每次落砖 fromsize=5.0-pulsemagnitude、tosize=5.0、1 s 回弹。
     // 真值：BURN_probe/rottrace.csv 实测 pulsemagnitude=0.100（C# 字段初值 0.2，prefab 序列化为 0.1）。
@@ -1030,6 +1078,39 @@ struct SetTextEvent {
     std::string text;
 };
 
+// SRC: ffxSetObjectPlus.cs:238-283（Decode）+ :104-236（StartEffect）
+//   SetObject = 对 tag 命中的 scrObjectDecoration 逐字段改写。原版 `*Used` 全部来自
+//   `!evnt.disabled[key]`，而 JSON 里被禁用的属性根本不会写出来 ⇒ **有键即生效**，
+//   本结构用 has_* 表达同一语义。
+//   duration 单位是"拍"：Decode 里 `duration = evnt.GetFloat("duration") * crotchet`；
+//   除 trackStyle / trackIcon / trackIconFlipped / trackRedSwirl / trackGraySetSpeedIcon /
+//   trackGlowEnabled / trackIconOutlines 是**瞬设**外，其余字段都是 DOTween 补间（时长/缓动同上）。
+struct SetObjectEv {
+    int64_t t_ns = 0;
+    int64_t dur_ns = 0;
+    EaseType ease = EaseType::Linear;
+    std::string tag;
+    // ---- Planet（ffxSetObjectPlus.cs:116-139）----
+    uint32_t planet_color = 0x00000000u;      uint8_t has_planet_color = 0;
+    uint32_t planet_tail_color = 0x00000000u; uint8_t has_planet_tail_color = 0;
+    // ---- Floor（ffxSetObjectPlus.cs:140-233）----
+    float track_angle = 0.0f;        uint8_t has_track_angle = 0;
+    uint8_t track_color_type = 0;    uint8_t has_track_color_type = 0;
+    uint32_t track_color = 0x00000000u;       uint8_t has_track_color = 0;
+    uint32_t sec_track_color = 0x00000000u;   uint8_t has_sec_track_color = 0;
+    float track_color_anim = 1.0f;   uint8_t has_track_color_anim = 0;
+    float track_opacity = 1.0f;      uint8_t has_track_opacity = 0;   // 已 /100
+    uint8_t track_style = 0;         uint8_t has_track_style = 0;
+    uint8_t track_icon = 0;          uint8_t has_track_icon = 0;
+    float track_icon_angle = 0.0f;   uint8_t has_track_icon_angle = 0;
+    uint8_t track_icon_flipped = 0;  uint8_t has_track_icon_flipped = 0;
+    uint8_t track_red_swirl = 0;     uint8_t has_track_red_swirl = 0;
+    uint8_t track_gray_ss = 0;       uint8_t has_track_gray_ss = 0;
+    uint8_t track_glow_enabled = 0;  uint8_t has_track_glow_enabled = 0;
+    uint32_t track_glow_color = 0x00000000u;  uint8_t has_track_glow_color = 0;
+    uint8_t track_icon_outlines = 0; uint8_t has_track_icon_outlines = 0;
+};
+
 struct Chart {
     // 每 256 块砖的包围盒（只含砖心坐标），用于渲染时整块跳过屏幕外区段
     struct TileBlock { float minx, miny, maxx, maxy; };
@@ -1057,6 +1138,12 @@ struct Chart {
     // ChangeTrack 里出现过的自定义砖面贴图（去重，相对谱面目录），ColorSeg::tex_index 索引它
     std::vector<std::string> track_textures;
     std::vector<FilterEvent> filter_events;
+    bool has_bg_filters = false;
+    struct DecoFilterEvent {
+        std::string tag;
+        FilterEvent ev;
+    };
+    std::vector<DecoFilterEvent> deco_filter_events;
     std::vector<ScreenTileEvent> screen_tile_events;
     std::vector<HallOfMirrorsEvent> hall_of_mirrors_events;
     std::vector<FpsEv> fps_events;   // HORB0031：SetFrameRate，按 t_ns 升序
@@ -1079,6 +1166,7 @@ struct Chart {
     std::vector<Decoration> decorations;
     std::vector<MoveDecoEvent> move_deco_events;
     std::vector<SetTextEvent> set_text_events;
+    std::vector<SetObjectEv> set_object_events;   // SetObject（ffxSetObjectPlus）
     // 砖块出现/消失动画区间（空 = 全谱没有动画，渲染走常驻砖实例缓存）
     std::vector<AnimSeg> anim_segs;
     // ---- 2.9 事件（HORB0023）----

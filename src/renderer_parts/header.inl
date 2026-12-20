@@ -142,6 +142,14 @@ struct FrameConstants {
     float inv_w;
     float inv_h;
     float pad;
+    // 6.504：cbuffer 打包对齐。HLSL 的 `float4` 必须落在 16 字节边界上，
+    //   原先 C++ 把 shadow_rgba 放在 offset 40，HLSL 却把它读成 48..63
+    //   ⇒ 着色器里的 shadow_rgba 实际读到的是 [2],[3],pad2,pad3（rgb 恒 0、a 恒 0），
+    //   外侧阴影条带整段失效（实测 Standard 砖带 298 px 无裙边，原版 352）。
+    //   这里显式补两个 float 空洞，让 shadow_rgba 落在 48。
+    float pad_hi[2];          // 40..47 空洞
+    // SRC: scrFloor.cs:1656 `material.SetColor("_ShadowColor", ...)` —— rgb + a（条带的剖面乘 a）
+    float shadow_rgba[4];     // 48..63
 };
 
 const char* SHADER_SRC =
@@ -541,11 +549,19 @@ float lap_fade;
     float tun_val;
     float tun_val2;
     float tun_int;
+    // 6.453 顺序链（seqpass）：SceneColAt 的取样源。
+    //   0 = 现口径（gScene 合成 gSceneBg，再套 ER）；1 = gWork1 链上结果；2 = gWork2 链上结果。
+    //   原版每支滤镜都是独立 Blit，输入就是上一次 Blit 的输出，这里用它把"上一支的结果"喂进 PS。
+    float src_mode;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).
 // 6.431: Colors_Adjust_ColorRGB 的 5 个 float 越过 1024 B ⇒ 步长放宽到 1280 B
 static constexpr UINT POST_CB_BYTES = 1280;
+// 6.520：每帧 post CB 环的槽数。原来写死 8，顺序链跑 8 趟 + bloom/half/末段后
+//   末段的 bind_post_cb 会撞 `slot>=8` 直接 return（[CBFAIL]），于是末段那一趟
+//   用的是上一趟的 CB —— 黑边/暗角参数根本没送达 shader（wsH 从 0→1 画面零变化）。
+static constexpr UINT kPostCbSlots = 64;
 
 const char* POST_SHADER_SRC =
 #include "../shaders/gen/post_src.h"

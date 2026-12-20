@@ -72,6 +72,8 @@ struct D3D12Renderer::FrameCtx {
     D3D12_CPU_DESCRIPTOR_HANDLE main_rtv;   // 旧 render.inl:487
     bool hom_accum;   // 旧 render.inl:496
     bool bgsep;   // 旧 render.inl:498
+    bool bg_filter_active;
+    uint32_t post_cb_slot;
     D3D12_CPU_DESCRIPTOR_HANDLE bg_rtv;   // 旧 render.inl:505
     D3D12_VIEWPORT vp;   // 旧 render.inl:547
     D3D12_RECT scissor;   // 旧 render.inl:548
@@ -99,6 +101,7 @@ struct D3D12Renderer::FrameCtx {
     FrameConstants dfc;   // 旧 render.inl:4240
     D3D12_GPU_DESCRIPTOR_HANDLE tile_tex_h;   // 旧 render.inl:4265
     D3D12_GPU_DESCRIPTOR_HANDLE tilenone_h;   // 旧 render.inl:4268
+    D3D12_GPU_DESCRIPTOR_HANDLE gem_h;        // 6.506: t6 = Gems 整砖 sprite（gem_floorMesh.png）
     ID3D12DescriptorHeap* heaps[1];   // 旧 render.inl:4279
     // ---- 原 render() 内的函数级 static（每帧 clear() 一次，放进 FrameCtx 等价）----
     // 点亮光晕（topGlow）：带所属砖下标，绘制时按 sortingOrder = 砖 + 10 插进砖流
@@ -310,6 +313,7 @@ c.cur_root = nullptr;
         int bg_budget = 1;
         ensure_deco_texture(chart, vfx_.bg_img_id, frame_idx, bg_budget);
     }
+    update_bg_video(chart, hud.time_sec, frame_idx);
 
 c.barrier = D3D12_RESOURCE_BARRIER{};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -533,6 +537,14 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
     eval_vfx(chart, static_cast<int64_t>(hud.time_sec * 1e9),
              blocks_ok ? size_t(0) : start, blocks_ok ? N : end, cam_x, cam_y,
              units_half_w, units_half_h, vfx_, rx_p, ry_p, bx_p, by_p);
+    c.post_cb_slot = 0;
+    if (chart.has_bg_filters) {
+        eval_bg_filters(chart, static_cast<int64_t>(hud.time_sec * 1e9), bg_vfx_);
+        c.bg_filter_active = has_active_filters(bg_vfx_);
+    } else {
+        c.bg_filter_active = false;
+    }
+    eval_deco_filters(chart, static_cast<int64_t>(hud.time_sec * 1e9), vfx_, deco_filter_states_);
     // 调试隔离开关（只影响显式开启的环境变量，默认路径不变）：
     //   HYPERORBIT_NOHOM=1     关掉 HallOfMirrors 反馈
     //   HYPERORBIT_NOBLOOM=1   关掉 Bloom
@@ -662,7 +674,7 @@ c.t_vfx = prof ? prof_now_ms() : 0.0;
         const char* s = EngineConfig::get().raw("HYPERORBIT_DISPLAY_DIM");
         return (s && *s) ? std::strtof(s, nullptr) : 1.0f;
     }();
-    c.need_post = (kDisplayDim < 0.999f) ||   // 原声明跨行，初始化式原样续下
+    c.need_post = (kDisplayDim < 0.999f) || c.bg_filter_active ||   // 原声明跨行，初始化式原样续下
                      vfx_.hall_of_mirrors ||
                      vfx_.bcs_on ||
                      vfx_.bh_on ||
@@ -1614,6 +1626,19 @@ c.n_tiles = chart.tiles.size();
             // lut_color 时 half_h 取负：给顶点着色器留一个"RGB 从色波表取"的标记位
             inst.half_h = use_lut ? (-0.95f * sc * dim_wid) : (0.95f * sc * dim_wid);
             int style_code = static_cast<int>(tile_style);
+            // 6.507：Multitap 剩 2 下时 Neon 换边缘贴图（双亮线），占编码位 +64。
+            //   SRC scrFloor.cs:1637 / :1932-1938 —— 条件是 `tapsNeeded - tapsSoFar == 2`。
+            //   我方还没有输入模拟，tapsSoFar 恒 0（= 该砖一下未敲），所以条件退化为 taps == 2；
+            //   敲到一半的状态等输入系统接上再补（真值里的 tapsSoFar 由 scrPlanet.cs:867 维护）。
+            int mt2_bit = 0;
+            if (style_code == 1 && !chart.taps.empty()) {
+                auto tp = std::lower_bound(chart.taps.begin(), chart.taps.end(),
+                                           static_cast<int32_t>(idx),
+                                           [](const TapEv& e, int32_t v) { return e.floor < v; });
+                if (tp != chart.taps.end() && tp->floor == static_cast<int32_t>(idx) && tp->taps == 2) {
+                    mt2_bit = 64;
+                }
+            }
             // 6.284：未踩过的砖打 +32 标记（max(1000) 留给投影副本），
             //   着色器据此不加 topGlow 那层白罩。SRC: scrFloor.cs:647。
             // 6.291：`idx < cur_tile` 漏掉两种"已踩却不亮"的砖：
@@ -1639,7 +1664,7 @@ c.n_tiles = chart.tiles.size();
                              static_cast<long long>(ap.cur_tile), static_cast<double>(t.t_ns) / 1e9,
                              tile_has_lit ? 1 : 0);
             }
-            inst.shape_type = -static_cast<float>(style_code + (tile_has_lit ? 0 : 32));
+            inst.shape_type = -static_cast<float>(style_code + (tile_has_lit ? 0 : 32) + mt2_bit);
             inst.corner_r = sc;
             // 6.483: 逐砖 _UV2Offset（原版 scrFloor.cs:673-680 = UnityEngine.Random.value×4，每砖独立）。
             //   有 `<chart>.uvoff`（探针 uvoffdump 产物）就按 seqID 精确复现原版相位；没有就用位置哈希，
@@ -1707,17 +1732,18 @@ c.n_tiles = chart.tiles.size();
             //   扫 0.62/1.0/1.4/1.8 × alpha 0.3~1.0：0.62 太尖（砖心 +29、砖缘 +9），
             //   1.4 太平太淡（+10）。取 1.0 + 强度 0.45：砖心 +20/+30/+50、砖缘 +13/+25/+50，
             //   和原版 (+21/+27/+56) 基本同高同平。
+            // 6.493：Standard 档回到真值 —— 探针 dumpfloor 实测（temp\lf_base，base7.adofai）：
+            //   `SR topGlow light_white 128x128 ppu=50 col=1,1,1,0.800 worldScale=1.280 bounds=3.277`
+            //   ⇒ 半边 = 3.277/2/1.5 = 1.0923（sprite 空间 1 单位 = 164 px ⇒ 179 px 半边 = 358 px 盘），
+            //     alpha = 0.8 × glowMult(1.0) × 砖 alpha。
+            //   6.281/6.302 的 `min(1.00)` + `×0.56` 是当年发光盘还画在砖下面时的补偿，撤销。
             static const float glow_std_size = [] {
                 const char* e = EngineConfig::get().raw("HYPERORBIT_GLOW_SIZE_STD");
-                return e ? static_cast<float>(std::atof(e)) : 1.00f;
+                return e ? static_cast<float>(std::atof(e)) : 1.0923f;
             }();
             const bool std_style = (tile_style == 0);
             const float glow_half = (std_style ? std::min(glow_size_env, glow_std_size) : glow_size_env) * sc;
-            // 6.302：Standard 的 light_white 贴图比原版 topGlow 更"实"，同样 0.8 的白罩
-            //   会把砖面洗过头（实测 1.0/0.8 砖心 +29/+36/+59，原版只有 +21/+27/+56），
-            //   所以这一档乘 0.56（等效 alpha 0.45）。Neon 等大光晕样式不动。
-            const float glow_a = std::min(0.8f * tile_glow_gain * glow_alpha_env, 1.0f) *
-                                 (std_style ? 0.56f : 1.0f) * a;
+            const float glow_a = std::min(0.8f * tile_glow_gain * glow_alpha_env, 1.0f) * a;
             if (lit_glow) {
                 // Standard 用小号的 light_white（实测半边 1.0），其它样式沿用方形柔光 + 1.6385（6.261 口径）
                 const int gslot = std_style && builtin_sprites_[BS_GLOW_LW].res
@@ -1873,15 +1899,46 @@ c.n_tiles = chart.tiles.size();
                     // 就是贴图原色（红 (182.9,29.8,39.0) vs 贴图 (189.2,27.4,34.9)，且图标区域
                     // 最暗的 2% 像素是 (138,45,49)，压根没有近黑像素），说明那次是真机 outline=off。
                     // 所以默认不画描边，只有 HYPERORBIT_ICONOUTLINE=1 时才叠 svrOutlineSwirl。
-                    static const bool icon_outline = EngineConfig::get().raw("HYPERORBIT_ICONOUTLINE") != nullptr;
+                    // 6.498：改为读关卡设置 miscSettings.floorIconOutlines（LevelData.cs:327 → scnGame.cs:319/645
+                    //   `floor4.outline = tempOutline` → scrFloor.cs:1050 `outlineSprite.enabled = outline`）。
+                    //   以前是 HYPERORBIT_ICONOUTLINE 环境变量，设置面板等于不生效。
+                    //   现有谱面默认写 false（charts\1_midspin.adofai:75），与我方既有观感一致。
+                    static const bool icon_outline_env = EngineConfig::get().raw("HYPERORBIT_ICONOUTLINE") != nullptr;
+                    const bool icon_outline = icon_outline_env || t.icon_outline != 0;
                     // 同一块砖多个事件：并排且互不叠压，整体超宽就等比缩小
-                    float R = 0.40f * isc;                // 图标的视觉半径（直径 0.8 砖，和之前一致）
+                    float R = 0.40f * isc;
                     float istep = 2.0f * R * 1.06f;
+                    float multi_k = 1.0f;
                     if (icnt > 1) {
                         const float span = 1.60f * isc;
                         const float want = istep * static_cast<float>(icnt - 1) + 2.0f * R;
-                        if (want > span) { const float k = span / want; R *= k; istep *= k; }
+                        if (want > span) { multi_k = span / want; R *= multi_k; istep *= multi_k; }
                     }
+                    auto icon_sprite_ppu = [](int bs) -> float {
+                        switch (bs) {
+                        case BS_TWIRL:
+                        case BS_SWIRL_BLUE:
+                        case BS_SWIRL_OUTLINE:            return 340.0f;
+                        case BS_SPEED_UP:
+                        case BS_SPEED_UP_OUTLINE:
+                        case BS_SPEED_DOWN:
+                        case BS_SPEED_DOWN_OUTLINE:       return 256.0f;
+                        case BS_HOLD_ARROW_SHORT:
+                        case BS_HOLD_ARROW_LONG:
+                        case BS_HOLD_RELEASE_SHORT:
+                        case BS_HOLD_RELEASE_LONG:
+                        case BS_HOLD_ARROW_SHORT_OUTLINE:
+                        case BS_HOLD_ARROW_LONG_OUTLINE:
+                        case BS_HOLD_RELEASE_OUTLINE:
+                        case BS_TWO_PLANETS:
+                        case BS_THREE_PLANETS:
+                        case BS_TWO_PLANETS_OUTLINE:
+                        case BS_THREE_PLANETS_OUTLINE:    return 170.0f;
+                        case BS_CHECKPOINT:
+                        case BS_CHECKPOINT_OUTLINE:       return 100.0f;
+                        default:                          return 0.0f;
+                        }
+                    };
                     for (int k = 0; k < icnt && out.size() + 6144 < inst_cap_; ++k) {
                         const double off = (icnt == 1) ? 0.0 : ((k - 0.5 * (icnt - 1)) * istep);
                         const float ix = static_cast<float>(tx + iux * off);
@@ -1889,10 +1946,18 @@ c.n_tiles = chart.tiles.size();
                         const GpuTexture& gt = builtin_sprites_[ilist[k].bs];
                         if (gt.res && (!path_order_ok || icon_draws_.size() < 4096)) {
 c.aspect = (gt.orig_h > 0) ? (static_cast<float>(gt.orig_w) / static_cast<float>(gt.orig_h)) : 1.0f;
-                            // sprite 通道的半边长只有 SDF 的一半，同样的视觉半径要传 R*0.5
-                            float hh = 0.5f * R;
-                            float hw = hh * aspect;
-                            if (hw > 0.5f * R) { const float s2 = (0.5f * R) / hw; hw *= s2; hh *= s2; }
+                            const float ppu = icon_sprite_ppu(ilist[k].bs);
+                            float hw = 0.0f, hh = 0.0f;
+                            if (ppu > 0.0f && gt.orig_w > 0 && gt.orig_h > 0) {
+                                // SRC: scrFloor.cs:1069/1178 _IconScale = scale * (tex.width / ppu)
+                                // 1 砖 = 1.5 Unity 世界单位 ⇒ 半宽 = tex_w * isc / (3 * ppu)
+                                hw = static_cast<float>(gt.orig_w) * isc / (3.0f * ppu) * multi_k;
+                                hh = static_cast<float>(gt.orig_h) * isc / (3.0f * ppu) * multi_k;
+                            } else {
+                                hh = 0.5f * R;
+                                hw = hh * aspect;
+                                if (hw > 0.5f * R) { const float s2 = (0.5f * R) / hw; hw *= s2; hh *= s2; }
+                            }
                             // 原版 SetIconFlipped(isCCW)：镜像在图标自己的局部 X 轴上做（再整体旋转），
                             // 等价于把半宽取负 —— sprite 通道的 local.x 直接取反就是水平镜像。
                             const bool is_swirl = (ilist[k].bs == BS_TWIRL || ilist[k].bs == BS_SWIRL_BLUE);
@@ -1914,28 +1979,45 @@ c.aspect = (gt.orig_h > 0) ? (static_cast<float>(gt.orig_w) / static_cast<float>
                                 else world_sprites_.push_back(sdd);
                             };
                             if (is_cp) {
-                                // 存档点：白色菱形 + 暗色菱形描边（原版 iconSpriteScale 会被描边贴图宽度覆盖，略大一圈）
+                                // 存档点：白色菱形 + 暗色菱形描边（按各自原图尺寸与 PPU 换算）
                                 const GpuTexture& go = builtin_sprites_[BS_CHECKPOINT_OUTLINE];
-                                if (go.res && gt.orig_h > 0) {
-                                    const float osc = 1.18f;
+                                if (go.res && go.orig_w > 0 && go.orig_h > 0) {
+                                    const float ol_ppu = icon_sprite_ppu(BS_CHECKPOINT_OUTLINE);
+                                    const float ohw = static_cast<float>(go.orig_w) * isc / (3.0f * ol_ppu) * multi_k;
+                                    const float ohh = static_cast<float>(go.orig_h) * isc / (3.0f * ol_ppu) * multi_k;
                                     BuiltinSpriteDraw od{static_cast<int>(go.srv_slot), ix, iy,
-                                                         k_hw * osc, hh * osc, k_rot,
+                                                         ohw, ohh, k_rot,
                                                          0.10f, 0.09f, 0.09f, a, 0};
                                     push_icon_sprite(od);
                                 }
                             }
-                            if (is_swirl && icon_outline) {
-                                // 原版 scrFloor.SetIconOutlineSprite(gc.sprOutlineSwirl)：图标下面垫一层
-                                // 白色剪影（swirl_outline.png），染成黑色就是原版那圈描边。
-                                // 原版 iconSpriteScale = texture.width / ppu 会被描边这张（222px）覆盖，
-                                // 所以描边那张的四边形比图标略大：222/212 = 1.047。
-                                const GpuTexture& go = builtin_sprites_[BS_SWIRL_OUTLINE];
-                                if (go.res) {
-                                    const float osc = 1.047f;
-                                    BuiltinSpriteDraw od{static_cast<int>(go.srv_slot), ix, iy,
-                                                         k_hw * osc, hh * osc, k_rot,
-                                                         0.06f, 0.04f, 0.05f, a, 0};
-                                    push_icon_sprite(od);
+                            if (icon_outline && !is_cp) {
+                                int ol_id = -1;
+                                switch (ilist[k].bs) {
+                                case BS_TWIRL:
+                                case BS_SWIRL_BLUE:         ol_id = BS_SWIRL_OUTLINE; break;
+                                case BS_SPEED_UP:           ol_id = BS_SPEED_UP_OUTLINE; break;
+                                case BS_SPEED_DOWN:         ol_id = BS_SPEED_DOWN_OUTLINE; break;
+                                case BS_HOLD_ARROW_SHORT:   ol_id = BS_HOLD_ARROW_SHORT_OUTLINE; break;
+                                case BS_HOLD_ARROW_LONG:    ol_id = BS_HOLD_ARROW_LONG_OUTLINE; break;
+                                case BS_HOLD_RELEASE_SHORT:
+                                case BS_HOLD_RELEASE_LONG:  ol_id = BS_HOLD_RELEASE_OUTLINE; break;
+                                case BS_TWO_PLANETS:        ol_id = BS_TWO_PLANETS_OUTLINE; break;
+                                case BS_THREE_PLANETS:      ol_id = BS_THREE_PLANETS_OUTLINE; break;
+                                default: break;
+                                }
+                                if (ol_id >= 0) {
+                                    const GpuTexture& go = builtin_sprites_[ol_id];
+                                    const float ol_ppu = icon_sprite_ppu(ol_id);
+                                    if (go.res && ol_ppu > 0.0f && go.orig_w > 0 && go.orig_h > 0) {
+                                        float ohw = static_cast<float>(go.orig_w) * isc / (3.0f * ol_ppu) * multi_k;
+                                        const float ohh = static_cast<float>(go.orig_h) * isc / (3.0f * ol_ppu) * multi_k;
+                                        if (is_swirl && ilist[k].flip) ohw = -ohw;
+                                        BuiltinSpriteDraw od{static_cast<int>(go.srv_slot), ix, iy,
+                                                             ohw, ohh, k_rot,
+                                                             a, a, a, a, 0};
+                                        push_icon_sprite(od);
+                                    }
                                 }
                             }
                             BuiltinSpriteDraw sd{static_cast<int>(gt.srv_slot), ix, iy, k_hw, hh, k_rot, cr2, cg2, cb2, a, 0};
@@ -3059,24 +3141,32 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             // 必须走 world_sprites_：overlay 批次会按贴图槽排序，光晕一旦排到本体之上就会把球洗白。
             if (builtin_sprites_[BS_PLANET_GLOW].res) {
                 const GpuTexture& gg = builtin_sprites_[BS_PLANET_GLOW];
-                const float gh = 0.50f * pscale;
+                const float gh = 0.6600f * pscale;   // 2.2 * 0.5 * 0.9 / 1.5 = 0.6600（与 Planet 预制体 / AddObject-Planet 同口径）
                 world_sprites_.push_back({
                     static_cast<int>(gg.srv_slot),
                     static_cast<float>(px), static_cast<float>(py),
                     gh, gh, 0.0f, r, g, b, 0.45f, 1
                 });
             }
-            // 本体：原版贴图，sprite.color = white（EnableDefaultFireAndIceColor 里写死）
+            // 本体：原版 11 帧横排图集（PlanetSprite.cs:84 `_Frame = unscaledTime * 12 % 11`）
             if (tex_bs >= 0 && builtin_sprites_[tex_bs].res) {
                 const GpuTexture& pg = builtin_sprites_[tex_bs];
                 const float hs = 0.253f * pscale;
-                // planet_red_shaded / planet_blue_shaded 贴图自身已预乘 0.70，恒定反补 1/0.70 恢复满亮度
-                const float p_unshade = (tex_bs == BS_PLANET_RED || tex_bs == BS_PLANET_BLUE)
-                                            ? (1.0f / 0.70f) : 1.0f;
+                const bool is_shaded = (tex_bs == BS_PLANET_RED || tex_bs == BS_PLANET_BLUE);
+                const float p_unshade = is_shaded ? (1.0f / 0.70f) : 1.0f;
+                const float pr = (tex_bs == BS_OBJ_PLANET_W) ? r : p_unshade;
+                const float pgc = (tex_bs == BS_OBJ_PLANET_W) ? g : p_unshade;
+                const float pb = (tex_bs == BS_OBJ_PLANET_W) ? b : p_unshade;
+                float tile_u = 1.0f, uv_ox = 0.0f;
+                if (pg.orig_w >= 512) {
+                    const int pframe = static_cast<int>(std::floor(std::fmod(std::max(0.0, hud.time_sec) * 12.0, 11.0)));
+                    tile_u = 93.0f / static_cast<float>(pg.orig_w);
+                    uv_ox = static_cast<float>(pframe) * tile_u;
+                }
                 overlay_sprites_.push_back({
                     static_cast<int>(pg.srv_slot),
                     static_cast<float>(px), static_cast<float>(py),
-                    hs, hs, 0.0f, p_unshade, p_unshade, p_unshade, 1.0f, 0
+                    hs, hs, 0.0f, pr, pgc, pb, 1.0f, 0, tile_u, uv_ox
                 });
                 return;
             }
@@ -3279,10 +3369,10 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
         }
 
         if (!entered_portal) {
-            add_planet(fire_x, fire_y, vfx_.planet_scale[0], 1.00f, 0.00f, 0.00f, BS_PLANET_RED, 0);
-            add_planet(ice_x, ice_y, vfx_.planet_scale[1], 0.00f, 0.00f, 1.00f, BS_PLANET_BLUE, 1);
+            add_planet(fire_x, fire_y, vfx_.planet_scale[0], 1.00f, 0.00f, 0.00f, BS_OBJ_PLANET_R, 0);
+            add_planet(ice_x, ice_y, vfx_.planet_scale[1], 0.00f, 0.00f, 1.00f, BS_OBJ_PLANET_B, 1);
             if (ap.planets == 3) {
-                add_planet(grn_x, grn_y, vfx_.planet_scale[2], 0.10f, 0.90f, 0.15f, -1, 2);
+                add_planet(grn_x, grn_y, vfx_.planet_scale[2], 0.10f, 0.90f, 0.15f, BS_OBJ_PLANET_W, 2);
             }
         }
 
@@ -3327,13 +3417,14 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     popup_x_.push_back(static_cast<float>(jt.x));
                     popup_y_.push_back(static_cast<float>(jt.y));
                     popup_t_.push_back(hud.time_sec);
-                    const uint8_t gr = judge_grade_for(jt, hud.time_sec, &dt_ms);
+                    const double song_pitch = std::max(0.1, static_cast<double>(chart.settings.song_pitch));
+                    const uint8_t gr = judge_grade_for(jt, hud.time_sec, song_pitch, &dt_ms);
                     popup_g_.push_back(gr);
                     if (count_this_frame) {
                         judge_count_[gr]++;
                         // 顶部 Timing Scale 那 9 个计数（TooEarly…Perfect…TooLate）跟判定同源
                         // 原版这里就是 9 个 margin 的直方图；我们之前两边写死 "0"，所以永远"周围 0 计数"。
-                        margin_count_[margin_index(dt_ms, jt)]++;
+                        margin_count_[margin_index(dt_ms, jt, song_pitch)]++;
                     }
                     if (pgdbg) gh[gr]++;
                     if (popup_old) {   // 只为 A/B 参照维护一份 deque，默认不开
@@ -3795,29 +3886,39 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             if (prof) g_prof.h_jpop += prof_now_ms() - t_hC;
         }
 
-        // SetDefaultText / SetText：标题文字（屏幕顶部居中，原版 levelTitleText）
+        // SetDefaultText：常驻关卡名（原版 scrController.txtLevelName）。
+        //   状态由 vfx 帧更新算好（颜色/阴影/anchoredPosition 偏移/文本），这里只画。
+        //   文本为空不画（探针播放取证：原版编辑器播放里同样不画标题）。
         {
             const double t_hD = prof ? prof_now_ms() : 0.0;
-            const int64_t now_ns = static_cast<int64_t>(hud.time_sec * 1e9);
-            for (const auto& he : chart.hud_text_events) {
-                if (he.t_ns > now_ns) break;
-                if (he.dur_ns > 0 && now_ns > he.t_ns + he.dur_ns) continue;
-                if (!he.has_title || he.title.empty()) continue;
-                float a = 1.0f;
-                if (he.dur_ns > 0) {
-                    double u = static_cast<double>(now_ns - he.t_ns) / static_cast<double>(he.dur_ns);
-                    if (u > 0.85) a = static_cast<float>(std::max(0.0, (1.0 - u) / 0.15));
-                }
-                float cr = 1.0f, cg = 1.0f, cb = 1.0f;
-                if (he.has_color) {
-                    cr = ((he.title_color >> 0) & 0xFF) / 255.0f;
-                    cg = ((he.title_color >> 8) & 0xFF) / 255.0f;
-                    cb = ((he.title_color >> 16) & 0xFF) / 255.0f;
-                }
+            const VfxState::HudTitle& ht = vfx_.hud_title;
+            if (!ht.text.empty()) {
+                const float a = ((ht.color >> 24) & 0xFF) / 255.0f;
+                const float cr = ((ht.color >> 0) & 0xFF) / 255.0f;
+                const float cg = ((ht.color >> 8) & 0xFF) / 255.0f;
+                const float cb = ((ht.color >> 16) & 0xFF) / 255.0f;
                 double twx = 0.0, twy = 0.0;
-                px_to_world(static_cast<float>(width_) * 0.5f, static_cast<float>(height_) * 0.12f, twx, twy);
+                // 基准位置：顶部居中像素行 12%（与旧口径一致；prefab 的 anchoredPosition(0,-50)、
+                //   pivot(0.5,1)、height 160 换出来的文本框中心约在此行）。levelTitlePosition 是
+                //   画布像素偏移、UI y 向上 → 屏幕 y 要减。
+                const double tpx = static_cast<double>(width_) * 0.5 + static_cast<double>(ht.off_x);
+                const double tpy = static_cast<double>(height_) * 0.12 - static_cast<double>(ht.off_y);
+                // Text 上的 Unity UI Shadow：effectColor = defaultTextShadowColor，effectDistance 默认 (1,-1)
+                //   （UI y 向上 ⇒ 屏幕上 = 右 1px、下 1px）。原版一直有这层，只是黑底上看不出来。
+                //   SRC: ffxSetDefaultText.cs:112-124（改 shadow.effectColor）
+                const float sa = ((ht.shadow >> 24) & 0xFF) / 255.0f;
+                if (sa > 0.002f && (ht.shadow & 0x00FFFFFFu) != 0u) {
+                    double swx = 0.0, swy = 0.0;
+                    px_to_world(static_cast<float>(tpx + 1.0), static_cast<float>(tpy + 1.0), swx, swy);
+                    emit_text(swx, swy, std::max(12.0f, 44.0f * static_cast<float>(px_per_unit) / 108.0f),
+                              ht.text, static_cast<float>(cam.rot_deg), 1,
+                              ((ht.shadow >> 0) & 0xFF) / 255.0f,
+                              ((ht.shadow >> 8) & 0xFF) / 255.0f,
+                              ((ht.shadow >> 16) & 0xFF) / 255.0f, sa);
+                }
+                px_to_world(static_cast<float>(tpx), static_cast<float>(tpy), twx, twy);
                 emit_text(twx, twy, std::max(12.0f, 44.0f * static_cast<float>(px_per_unit) / 108.0f),
-                          he.title, static_cast<float>(cam.rot_deg), 1, cr, cg, cb, a);
+                          ht.text, static_cast<float>(cam.rot_deg), 1, cr, cg, cb, a);
             }
             if (prof) g_prof.h_title += prof_now_ms() - t_hD;
         }
@@ -3838,6 +3939,105 @@ c.t_hE = prof ? prof_now_ms() : 0.0;
             pi.corner_r = p.size;
             pi.r = p.r; pi.g = p.g; pi.b = p.b; pi.a = p.a;
             instances_.push_back(pi);
+        }
+    }
+    // ---- AddObject-Planet 副本（台账 6.492）----
+    //   SRC scrObjectDecoration.cs:157-168 本体与光晕同 sortingOrder=-depth、同在 Bg 层 ⇒ 都在砖之上；
+    //   两者都进 overlay_sprites_（overlay 批次按贴图槽分段，光晕槽与本体槽不同，
+    //   批内顺序 = 槽序，实测本体压在光晕之上，与 prefab 的 Pivot 在 Glow 之后一致）。
+    if (EngineConfig::get().raw("HYPERORBIT_OBJDBG")) {
+        static bool cnt_once = false;
+        if (!cnt_once) { cnt_once = true; std::fprintf(stderr, "[ObjPlanetCnt] n=%zu\n", vfx_.obj_planets.size()); }
+    }
+    for (const auto& op : vfx_.obj_planets) {
+        if (EngineConfig::get().raw("HYPERORBIT_NOOBJPLANET")) break;   // 调试：整段跳过，用于分离「真实行星/我方装饰」
+        if (op.glow_a > 0.002f && builtin_sprites_[BS_GLOW].res) {
+            // 加色：prefab 的 Glow 子物体材质是 PlanetGlow = Mobile/Particles/Additive
+            // （m_SavedProperties _SrcBlend=1 One、_DstBlend=1 One），不是 alpha 混合。
+            // 尺寸 bottomglow_E2 220px@ppu100 = 2.2 世界单位（含父级 Planet lsc 0.9，
+            // 见 vfx.cpp 里 glow_half 的推导），color.a=0.4×画布色 a。
+            // 6.492 实测：additive 下 tint rgb 与 tint.a 都严格生效
+            // （探针 rgb=1/a=1 → 254、rgb=1/a=.5 → 127、rgb=.5/a=1 → 127）。
+            overlay_sprites_.push_back({static_cast<int>(builtin_sprites_[BS_GLOW].srv_slot),
+                                      op.x, op.y, op.glow_half, op.glow_half, 0.0f,
+                                      op.glow_r, op.glow_g, op.glow_b, op.glow_a, 1});
+        }
+        const int tex_slot = (op.tex == 1) ? static_cast<int>(BS_OBJ_PLANET_R)
+                            : (op.tex == 2) ? static_cast<int>(BS_OBJ_PLANET_B)
+                            : (op.tex == 3) ? static_cast<int>(BS_OBJ_PLANET_G)
+                                            : static_cast<int>(BS_OBJ_PLANET_W);
+        if (builtin_sprites_[tex_slot].res) {
+            const GpuTexture& pg = builtin_sprites_[tex_slot];
+            float tile_u = 1.0f, uv_ox = 0.0f;
+            if (pg.orig_w >= 512) {
+                const int pframe = static_cast<int>(std::floor(std::fmod(std::max(0.0, hud.time_sec) * 12.0, 11.0)));
+                tile_u = 93.0f / static_cast<float>(pg.orig_w);
+                uv_ox = static_cast<float>(pframe) * tile_u;
+            }
+            overlay_sprites_.push_back({static_cast<int>(pg.srv_slot),
+                                        op.x, op.y, op.body_half, op.body_half, op.rot,
+                                        op.r, op.g, op.b, op.a, 0, tile_u, uv_ox});
+        }
+        if (EngineConfig::get().raw("HYPERORBIT_OBJDBG")) {
+            std::fprintf(stderr,
+                         "[ObjPlanet] pos=(%.2f,%.2f) tex=%d body_half=%.4f glow_half=%.4f "
+                         "col=(%.3f,%.3f,%.3f,%.3f) glow=(%.3f,%.3f,%.3f,%.3f) depth=%d\n",
+                         static_cast<double>(op.x), static_cast<double>(op.y),
+                         static_cast<int>(op.tex), static_cast<double>(op.body_half),
+                         static_cast<double>(op.glow_half),
+                         static_cast<double>(op.r), static_cast<double>(op.g),
+                         static_cast<double>(op.b), static_cast<double>(op.a),
+                         static_cast<double>(op.glow_r), static_cast<double>(op.glow_g),
+                         static_cast<double>(op.glow_b), static_cast<double>(op.glow_a),
+                         static_cast<int>(op.depth));
+        }
+    }
+    // ---- AddObject-Floor 副本砖（台账 6.489/6.490）----
+    //   原版是 scrObjectDecoration 的 floor 副本：位置永远在世界 (0,0)（parallax==null，
+    //   scrDecoration.cs:229-234），砖体走 FloorMeshRenderer，顶光是 light_white（lsc 1.28）。
+    //   画在砖段之后（原版 sortingLayer：depth>=0 → "Bg"，6.99 实测 Bg 在 Default 之上），
+    //   走砖实例流（负 shape = 砖 PS），样式/中旋/砖面颜色全部复用现有砖管线。
+    for (const auto& of : vfx_.obj_floors) {
+        if (instances_.size() + 2 >= inst_cap_) break;
+        InstanceData in{};
+        in.x = of.x;
+        in.y = of.y;
+        in.rot_rad = static_cast<float>(of.out_deg * (PI / 180.0));
+        in.in_rot_rad = static_cast<float>(of.in_deg * (PI / 180.0));
+        in.half_w = of.half;
+        in.half_h = of.half;
+        // +32 = "不加内置白罩"：副本有自己的 topGlow 精灵（scrFloor.cs:1342 口径），
+        //   再叠 PS 的 sheen 会白两层。
+        in.shape_type = -static_cast<float>(static_cast<int>(of.style) + (of.midspin ? 16 : 0) + 32);
+        in.corner_r = of.half / 0.95f;
+        in.r = of.r; in.g = of.g; in.b = of.b;
+        in.br = of.r * 0.42f; in.bg = of.g * 0.42f; in.bb = of.b * 0.42f;
+        in.a = of.a; in.ba = of.a;
+        // 原版每个 floor 的 _UV2Offset 是独立 UnityEngine.Random（scrFloor.cs:673-680），
+        //   副本那份相位没有探针真值；位置恒 (0,0)，用固定相位保证稳定。
+        in.uo_x = 0.416f;
+        in.uo_y = 0.733f;
+        instances_.push_back(in);
+        if (of.glow_on && of.glow_a > 0.002f && builtin_sprites_[BS_GLOW_LW].res) {
+            // topGlow：光斑中心与副本同心（探针 CH topGlow wpos=0,0）
+            overlay_sprites_.push_back({static_cast<int>(builtin_sprites_[BS_GLOW_LW].srv_slot),
+                                        of.x, of.y, of.glow_half, of.glow_half, 0.0f,
+                                        of.glow_r, of.glow_g, of.glow_b, of.glow_a, 0});
+        }
+        if (EngineConfig::get().raw("HYPERORBIT_OBJDBG")) {
+            std::fprintf(stderr,
+                         "[ObjFloor] pos=(%.2f,%.2f) in=%.1f out=%.1f style=%d mid=%d half=%.3f "
+                         "col=(%.3f,%.3f,%.3f,%.3f) glow=%d a=%.3f half=%.3f rgb=(%.3f,%.3f,%.3f)\n",
+                         static_cast<double>(of.x), static_cast<double>(of.y),
+                         static_cast<double>(of.in_deg), static_cast<double>(of.out_deg),
+                         static_cast<int>(of.style), static_cast<int>(of.midspin),
+                         static_cast<double>(of.half),
+                         static_cast<double>(of.r), static_cast<double>(of.g),
+                         static_cast<double>(of.b), static_cast<double>(of.a),
+                         static_cast<int>(of.glow_on), static_cast<double>(of.glow_a),
+                         static_cast<double>(of.glow_half),
+                         static_cast<double>(of.glow_r), static_cast<double>(of.glow_g),
+                         static_cast<double>(of.glow_b));
         }
     }
     if (EngineConfig::get().raw("HYPERORBIT_DISCDBG")) {
@@ -3928,6 +4128,22 @@ c.hud_inst_begin = instances_.size();
             InstanceData rc{};
             rc.x = x + w * 0.5f;
             rc.y = y + h * 0.5f;
+            rc.half_w = w * 0.5f;
+            rc.half_h = h * 0.5f;
+            rc.shape_type = 4.0f;
+            rc.corner_r = cr;
+            rc.r = r; rc.g = g; rc.b = b; rc.a = a;
+            rc.br = br; rc.bg = bg; rc.bb = bb; rc.ba = ba;
+            instances_.push_back(rc);
+        };
+        auto draw_rot_rect = [&](float cx_r, float cy_r, float w, float h, float rot_rad, float cr,
+                                 float r, float g, float b, float a,
+                                 float br, float bg, float bb, float ba) {
+            if (instances_.size() + tile_span >= inst_cap_ || w <= 0.0f || h <= 0.0f) return;
+            InstanceData rc{};
+            rc.x = cx_r;
+            rc.y = cy_r;
+            rc.rot_rad = rot_rad;
             rc.half_w = w * 0.5f;
             rc.half_h = h * 0.5f;
             rc.shape_type = 4.0f;
@@ -4305,117 +4521,86 @@ c.hud_inst_begin = instances_.size();
                       0.78f, 0.62f, 1.00f, 1.0f, true);
         }
 
-        // 4) Timing Scale & Precision Hit Error Bar (moves below Combo when KeyViewer > 16 keys)
+        // 4) Timing Scale & Precision Hit Error Dial (T20: semicircle gauge, moves below Combo when KeyViewer > 16 keys)
         {
             float cx = W * 0.5f;
             int kv_nkeys = hud.kv ? hud.kv->active_keys() : 8;
-            float bar_y = (kv_nkeys > 16) ? 128.0f : (H - 54.0f);
-            const float total_bw = 260.0f;
-            const float seg_h = 6.0f;
-            const float bx0 = cx - total_bw * 0.5f;
+            float arc_cy = (kv_nkeys > 16) ? 168.0f : (H - 36.0f);
+            float bar_y = arc_cy - 18.0f;
+            const float arc_r = 46.0f;
+            const float arc_thick = 7.0f;
 
-            double max_abs_err = 0.0;
-            if (hud.kv) {
-                for (const auto& et : hud.kv->error_ticks()) {
-                    max_abs_err = std::max(max_abs_err, std::abs(et.err_ms));
+            double m_total = 0.0, m_wsum = 0.0;
+            {
+                static const double kMW[5] = {1.0, 1.0, 0.75, 0.4, 0.0};
+                for (int i = 0; i < 9; ++i) {
+                    const int d = (i > 4) ? (i - 4) : (4 - i);
+                    m_total += static_cast<double>(margin_count_[i]);
+                    m_wsum += kMW[d] * static_cast<double>(margin_count_[i]);
                 }
             }
-
-            // 有非中心区的命中 ⇒ 不能再显示"放大到 ±15ms 的绿色窄带"，要用原版那 7 段色带。
-            // 60fps 下两侧恒 0 ⇒ 仍然走 precision 分支，逐字节不变。
-            const uint64_t any_side = margin_count_[0] | margin_count_[1] | margin_count_[2] | margin_count_[3] |
-                                      margin_count_[5] | margin_count_[6] | margin_count_[7] | margin_count_[8];
-            const bool precision_mode = (max_abs_err <= 15.0) && (any_side == 0);
-
-            if (precision_mode) {
-                double scale_ms = 15.0;
-                if (max_abs_err <= 0.85) scale_ms = 1.0;
-                else if (max_abs_err <= 2.2) scale_ms = 2.5;
-                else if (max_abs_err <= 4.5) scale_ms = 5.0;
-
-                char top_lbl[64];
-                if (hud.kv && !hud.kv->error_ticks().empty()) {
-                    std::snprintf(top_lbl, sizeof(top_lbl), "Err: %+.2f ms  |  Avg: %.2f ms",
-                                  hud.kv->last_err_ms(), hud.kv->avg_abs_err_ms());
-                } else {
-                    std::snprintf(top_lbl, sizeof(top_lbl), "Err: +0.00 ms  |  Avg: 0.00 ms");
-                }
-                draw_text(cx, bar_y - 24.0f, top_lbl, 8.0f, 11.0f, 9.5f, 0.88f, 0.96f, 0.90f, 0.96f, true);
-
-                // Full-width green bar (red/orange/yellow hidden)
-                draw_rect(bx0, bar_y, total_bw, seg_h, 2.5f,
-                          0.18f, 0.88f, 0.34f, 0.90f,
-                          0.28f, 0.96f, 0.45f, 0.95f);
-
-                // Center 0ms line
-                draw_rect(cx - 1.0f, bar_y - 4.0f, 2.0f, 14.0f, 1.0f,
-                          1.0f, 1.0f, 1.0f, 0.85f,
-                          1.0f, 1.0f, 1.0f, 0.85f);
-
-                // Recent error ticks along the zoomed green bar (4s phosphor-like trail)
-                if (hud.kv) {
-                    const auto& ticks = hud.kv->error_ticks();
-                    for (size_t ti = 0; ti < ticks.size(); ++ti) {
-                        double age = std::max(0.0, hud.time_sec - ticks[ti].time_sec);
-                        double life = std::clamp(1.0 - age / 4.0, 0.0, 1.0);
-                        float alpha = static_cast<float>(std::pow(life, 1.35));
-                        if (alpha <= 0.03f) continue;
-                        bool is_latest = (ti + 1 == ticks.size());
-                        float norm = static_cast<float>(std::clamp(ticks[ti].err_ms / scale_ms, -1.0, 1.0));
-                        float tx = cx + norm * (total_bw * 0.5f - 2.0f);
-                        float th = is_latest ? 18.0f : (9.0f + 7.0f * static_cast<float>(life));
-                        float ty = bar_y + seg_h * 0.5f - th * 0.5f;
-                        float r = 0.65f + 0.35f * static_cast<float>(life);
-                        float b = 0.72f + 0.28f * static_cast<float>(life);
-                        draw_rect(tx - 1.5f, ty, 3.0f, th, 1.0f,
-                                  r, 1.0f, b, alpha,
-                                  1.0f, 1.0f, 1.0f, alpha);
-                    }
-                }
-
-                // Scale labels at left & right edges (clear of bar ends)
-                char l_lbl[16], r_lbl[16];
-                std::snprintf(l_lbl, sizeof(l_lbl), "-%.1fms", scale_ms);
-                std::snprintf(r_lbl, sizeof(r_lbl), "+%.1fms", scale_ms);
-                draw_text(bx0 - 28.0f, bar_y - 2.0f, l_lbl, 6.5f, 9.0f, 7.2f, 0.65f, 0.85f, 0.70f, 0.85f, true);
-                draw_text(bx0 + total_bw + 28.0f, bar_y - 2.0f, r_lbl, 6.5f, 9.0f, 7.2f, 0.65f, 0.85f, 0.70f, 0.85f, true);
+            const double t_acc = (m_total > 0.0) ? (100.0 * m_wsum / m_total) : 100.0;
+            char ts_lbl[64];
+            if (hud.kv && !hud.kv->error_ticks().empty()) {
+                std::snprintf(ts_lbl, sizeof(ts_lbl), "Timing Scale - %.0f%% (%+.1fms)",
+                              t_acc, hud.kv->last_err_ms());
             } else {
-                // Full 7-zone mode when errors > 15ms
-                // 百分比 = 时间准确率（和左侧 XAccuracy 同一套 HitMarginHelper 权重），不是写死的 100%。
-                double m_total = 0.0, m_wsum = 0.0;
-                {
-                    static const double kMW[5] = {1.0, 1.0, 0.75, 0.4, 0.0};   // d=0..4：完美/近完美/Good/Very/Miss
-                    for (int i = 0; i < 9; ++i) {
-                        const int d = (i > 4) ? (i - 4) : (4 - i);
-                        m_total += static_cast<double>(margin_count_[i]);
-                        m_wsum += kMW[d] * static_cast<double>(margin_count_[i]);
-                    }
-                }
-                const double t_acc = (m_total > 0.0) ? (100.0 * m_wsum / m_total) : 100.0;
-                char ts_lbl[64];
                 std::snprintf(ts_lbl, sizeof(ts_lbl), "Timing Scale - %.0f%%", t_acc);
-                draw_text(cx, bar_y - 24.0f, ts_lbl, 8.0f, 11.0f, 9.5f, 0.85f, 0.88f, 0.92f, 0.92f, true);
-                const float seg_w = total_bw / 7.0f;
-                const float seg_cols[7][3] = {
-                    {0.92f, 0.22f, 0.22f}, {0.95f, 0.55f, 0.18f}, {0.96f, 0.86f, 0.22f},
-                    {0.28f, 0.90f, 0.36f},
-                    {0.96f, 0.86f, 0.22f}, {0.95f, 0.55f, 0.18f}, {0.92f, 0.22f, 0.22f},
-                };
-                for (int s = 0; s < 7; ++s) {
-                    draw_rect(bx0 + s * seg_w, bar_y, seg_w, seg_h, 0.0f,
-                              seg_cols[s][0], seg_cols[s][1], seg_cols[s][2], 0.92f,
-                              seg_cols[s][0], seg_cols[s][1], seg_cols[s][2], 0.92f);
+            }
+            draw_text(cx, arc_cy - arc_r - 22.0f, ts_lbl, 8.0f, 11.0f, 9.5f, 0.88f, 0.92f, 0.95f, 0.94f, true);
+
+            // 7 段彩色半圆弧（从左 -PI 到右 0，每段 6 块旋转矩形无缝拼接）
+            static const float seg_cols[7][3] = {
+                {0.92f, 0.22f, 0.22f}, {0.95f, 0.55f, 0.18f}, {0.96f, 0.86f, 0.22f},
+                {0.28f, 0.90f, 0.36f},
+                {0.96f, 0.86f, 0.22f}, {0.95f, 0.55f, 0.18f}, {0.92f, 0.22f, 0.22f},
+            };
+            constexpr int kSub = 6;
+            const float total_seg = static_cast<float>(7 * kSub);
+            const float seg_arc_len = (static_cast<float>(PI) * arc_r) / total_seg + 1.2f;
+            for (int s = 0; s < 7; ++s) {
+                for (int j = 0; j < kSub; ++j) {
+                    const float u = (static_cast<float>(s * kSub + j) + 0.5f) / total_seg;
+                    const float ang = -static_cast<float>(PI) + u * static_cast<float>(PI); // -PI..0
+                    const float px = cx + std::cos(ang) * arc_r;
+                    const float py = arc_cy + std::sin(ang) * arc_r;
+                    draw_rot_rect(px, py, seg_arc_len, arc_thick, ang + static_cast<float>(PI * 0.5), 0.0f,
+                                  seg_cols[s][0], seg_cols[s][1], seg_cols[s][2], 0.92f,
+                                  seg_cols[s][0], seg_cols[s][1], seg_cols[s][2], 0.92f);
                 }
-                draw_rect(cx - 1.5f, bar_y - 4.0f, 3.0f, 14.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.90f, 1.0f, 1.0f, 1.0f, 0.90f);
-                if (hud.kv) {
-                    for (const auto& et : hud.kv->error_ticks()) {
-                        double age = std::max(0.0, hud.time_sec - et.time_sec);
-                        float alpha = std::clamp(1.0f - static_cast<float>(age / 1.5), 0.15f, 1.0f);
-                        float tx = cx + static_cast<float>(std::clamp(et.err_ms / 100.0, -1.0, 1.0)) * (total_bw * 0.5f - 2.0f);
-                        draw_rect(tx - 1.5f, bar_y - 4.0f, 3.0f, 14.0f, 1.0f, 1.0f, 1.0f, 1.0f, alpha, 1.0f, 1.0f, 1.0f, alpha);
+            }
+            // 顶部中心 0ms 刻度
+            draw_rect(cx - 1.0f, arc_cy - arc_r - 6.0f, 2.0f, 12.0f, 0.5f,
+                      1.0f, 1.0f, 1.0f, 0.85f, 1.0f, 1.0f, 1.0f, 0.85f);
+
+            // 历史误差刻度与主指针（-100ms..+100ms 映射 -PI/2..+PI/2）
+            float latest_ang = -static_cast<float>(PI * 0.5);
+            if (hud.kv) {
+                const auto& ticks = hud.kv->error_ticks();
+                for (size_t ti = 0; ti < ticks.size(); ++ti) {
+                    const double age = std::max(0.0, hud.time_sec - ticks[ti].time_sec);
+                    const float life = static_cast<float>(std::clamp(1.0 - age / 2.5, 0.0, 1.0));
+                    if (life <= 0.04f) continue;
+                    const float norm = static_cast<float>(std::clamp(ticks[ti].err_ms / 100.0, -1.0, 1.0));
+                    const float tang = -static_cast<float>(PI * 0.5) + norm * static_cast<float>(PI * 0.46);
+                    if (ti + 1 == ticks.size()) {
+                        latest_ang = tang;
+                    } else {
+                        const float tx = cx + std::cos(tang) * arc_r;
+                        const float ty = arc_cy + std::sin(tang) * arc_r;
+                        draw_rot_rect(tx, ty, 2.0f, 11.0f, tang + static_cast<float>(PI * 0.5), 0.5f,
+                                      1.0f, 1.0f, 1.0f, life * 0.7f,
+                                      1.0f, 1.0f, 1.0f, life * 0.7f);
                     }
                 }
             }
+            const float needle_len = arc_r - 2.0f;
+            draw_rot_rect(cx + std::cos(latest_ang) * (needle_len * 0.5f),
+                          arc_cy + std::sin(latest_ang) * (needle_len * 0.5f),
+                          needle_len, 2.4f, latest_ang, 1.0f,
+                          1.0f, 1.0f, 1.0f, 0.96f, 1.0f, 1.0f, 1.0f, 0.96f);
+            draw_rect(cx - 3.5f, arc_cy - 3.5f, 7.0f, 7.0f, 3.5f,
+                      1.0f, 1.0f, 1.0f, 0.96f, 1.0f, 1.0f, 1.0f, 0.96f);
 
             // 9 个 margin 计数（原版 Timing Scale 下面那排数字）。
             // 之前中心用连击数、两侧直接写死 "0"，所以永远"全完美、周围 0"。
@@ -4603,6 +4788,7 @@ void D3D12Renderer::build_upload(FrameCtx& c, const Chart& chart, const CameraSt
     auto& tile_phys_end = c.tile_phys_end;
     auto& tile_tex_h = c.tile_tex_h;
     auto& tilenone_h = c.tilenone_h;
+    auto& gem_h = c.gem_h;
     auto& units_half_h = c.units_half_h;
     auto& units_half_w = c.units_half_w;
 
@@ -4694,12 +4880,28 @@ c.fc = FrameConstants{};
     fc.px_per_unit = static_cast<float>(height_ / (2.0 * units_half_h));
     fc.inv_w = 1.0f / static_cast<float>(std::max(1, width_));
     fc.inv_h = 1.0f / static_cast<float>(std::max(1, height_));
+    // SRC: scrFloor.cs:1652-1656 `material.SetColor("_ShadowColor", value4)`；条带 PS 的 alpha 剖面
+    //   乘的是 _ShadowColor.a、颜色是 _ShadowColor.rgb。谱面 trackShadowColor 缺键时 vfx 已按风格填好默认。
+    {
+        float sc[4];
+        unpack_rgba(vfx_.floor_shadow_color, sc);
+        fc.shadow_rgba[0] = sc[0];
+        fc.shadow_rgba[1] = sc[1];
+        fc.shadow_rgba[2] = sc[2];
+        fc.shadow_rgba[3] = sc[3];
+    }
     // pad 编码：0=都不启用，1=只有砖面贴图，2=砖面贴图 + perlin 大尺度明暗
     // 装饰层独立投影（台账 6.110）：原版装饰挂在 BGStaticCam/BGMovingCam/OverlayCam（ortho 5.000，
     // 1080p 下 108 px/unit），**不吃游玩 zoom**。旧实现让装饰与砖共用 units_half_w/h，
     // 装饰随主相机正交投影缩放（scrVisualDecoration.cs:336-339 & scrDecoration.cs:178）。
     // HYPERORBIT_DECOFIX=1 可切回旧的固定 zoom=100 投影做 A/B。
 c.dfc = fc;
+    if (EngineConfig::get().raw("HYPERORBIT_CAL")) {
+        std::fprintf(stderr, "[CAL] px_per_unit=%.3f scale=(%.7f,%.7f) cam=(%.2f,%.2f) ortho_our=%.4f\n",
+                     static_cast<double>(dfc.px_per_unit), static_cast<double>(dfc.scale_x),
+                     static_cast<double>(dfc.scale_y), static_cast<double>(dfc.cam_x),
+                     static_cast<double>(dfc.cam_y), static_cast<double>(1.0f / dfc.scale_y));
+    }
     {
         static const bool deco_fixed = [] {
             const char* s = EngineConfig::get().raw("HYPERORBIT_DECOFIX");
@@ -4729,6 +4931,9 @@ c.tile_tex_h = srv_heap_->GetGPUDescriptorHandleForHeapStart();
     // 非 Standard 风格的砖面贴图（tex_floorTileNone → square，2×2 纯白），走独立的 t5 槽
 c.tilenone_h = srv_heap_->GetGPUDescriptorHandleForHeapStart();
     tilenone_h.ptr += static_cast<SIZE_T>(2u + static_cast<UINT>(BS_TILE_CEMENT)) * srv_inc_;
+    // 6.506 Gems 整砖 sprite 贴图（tex_gem → gem_floorMesh.png），独立 t6 槽
+c.gem_h = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+    gem_h.ptr += static_cast<SIZE_T>(2u + static_cast<UINT>(BS_GEM_TEX)) * srv_inc_;
     // ChangeTrack 的 trackTexture：本帧按需把用到的自定义砖面贴图传上显存（最多 32MB 级别）
     if (tex_mode) {
         int tex_budget = static_cast<int>(chart.track_textures.size());
@@ -4737,6 +4942,633 @@ c.tilenone_h = srv_heap_->GetGPUDescriptorHandleForHeapStart();
         }
     }
 
+}
+
+static PostConstants build_pc_impl(
+    const D3D12Renderer::FrameCtx& c, const VfxState& v, float copy_mode_in, bool use_half,
+    const HudStats& hud, const CameraState& cam, const CameraState& pmb, double mb_psize,
+    int width, int height, UINT bloom_tw, UINT bloom_th, ID3D12Resource* bloom_rt, bool mb_prev_valid)
+{
+    const auto& fc = c.fc;
+    PostConstants pc{};
+    pc.time_sec = static_cast<float>(hud.time_sec);
+    pc.inv_w = fc.inv_w;
+    pc.inv_h = fc.inv_h;
+    // 6.62 调试：bloom 强度增益反解开关（默认 1.0，只用于确定原版等效 w）
+    static const float kBloomGain = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_BLOOMGAIN");
+        return s ? std::strtof(s, nullptr) : 1.0f;
+    }();
+    pc.bloom_int = v.bloom_intensity * kBloomGain;
+    pc.bloom_r = v.bloom_color[0];
+    pc.bloom_g = v.bloom_color[1];
+    pc.bloom_b = v.bloom_color[2];
+    pc.tile_x = v.screen_tile_x;
+    pc.tile_y = v.screen_tile_y;
+    pc.grayscale    = v.filter_val[static_cast<size_t>(FilterType::Grayscale)];
+    if (EngineConfig::get().raw("HYPERORBIT_FORCEGRAY")) pc.grayscale = 1.0f;
+    pc.sepia        = v.filter_val[static_cast<size_t>(FilterType::Sepia)];
+    pc.invert       = v.filter_val[static_cast<size_t>(FilterType::Invert)];
+    pc.contrast     = v.filter_val[static_cast<size_t>(FilterType::Contrast)];
+    pc.posterize    = v.filter_val[static_cast<size_t>(FilterType::Posterize)];
+    pc.aberration   = v.filter_val[static_cast<size_t>(FilterType::Aberration)];
+    pc.blur         = v.filter_val[static_cast<size_t>(FilterType::Blur)];
+    // 6.354：Legacy Blur 家族三支各走各的公式（不再共用一个 8+8 点近似）
+    //   Blur_Blurry      : Amount = 2*fIntensity（ffxSetFilterPlus.cs case Filter.Blur）⇒ 采样步长 px
+    //   Blur_GaussianBlur: Size   = fIntensity（组件字段实测 0.000/0.500/1.000）⇒ 像素步长
+    //   Blur_Focus       : IL 真值（bfocus_il.txt:91-102）_Size 上材质前做
+    //                      q = Mathf.Round(_Size/0.2)*0.2（银行家舍入）⇒ taps = q/0.2 = round(5*fI)
+    //                      不是 ceil；I=50 (Mathf.Round(2.5)=2) ⇒ taps=2、位移上限 0.1*(taps-1)
+    pc.blur_amt     = 2.0f * pc.blur;
+    pc.blur_gauss   = v.filter_val[static_cast<size_t>(FilterType::BlurGaussian)];
+    {
+        float fz = v.filter_val[static_cast<size_t>(FilterType::BlurFocus)];
+        int taps = static_cast<int>(std::nearbyint(fz * 5.0f));
+        if (taps < 1) taps = 1;
+        if (taps > 32) taps = 32;
+        pc.focus_n    = static_cast<float>(taps);
+        pc.focus_tmax = 0.1f * static_cast<float>(taps - 1);
+    }
+    // 6.356：Sharpen / Compression（真值 temp\evidence\shaders\{sharpen_sharpen,tv_compressionfx}_1.asm）
+    //   Sharpen 段 _filters.txt 三点：Value 恒 4.000、Value2 = 0.000/0.500/1.000（= fIntensity）
+    pc.sharpen_on  = v.sharpen_on ? 1.0f : 0.0f;
+    pc.sharpen_amt = 4.0f;
+    pc.sharpen_off = v.sharpen_off;
+    pc.comp_on     = v.comp_on ? 1.0f : 0.0f;
+    pc.comp_par    = v.filter_val[static_cast<size_t>(FilterType::Compression)];
+    pc.comp_time   = v.comp_time;
+    // 6.395：legacy 两支（Funk / EightiesTV=TV_80）—— 只有开关 + _TimeX
+    pc.funk_on     = v.funk_on ? 1.0f : 0.0f;
+    pc.funk_time   = v.funk_time;
+    pc.e80_on      = v.e80_on ? 1.0f : 0.0f;
+    pc.e80_time    = v.e80_time;
+    // 6.398：Colors_Brightness（单参数 B）
+    pc.cbright_on  = v.cbright_on ? 1.0f : 0.0f;
+    pc.cbright_val = v.cbright_val;
+    // 6.399：Colors_BleachBypass（单参数 V）
+    pc.cbleach_on  = v.cbleach_on ? 1.0f : 0.0f;
+    pc.cbleach_val = v.cbleach_val;
+    // 6.402：Color_Noise（单参数 _Noise，可负；组件值 = 百分比/100）
+    // 6.405：TV_Artefact
+    pc.tar_on    = v.tar_on ? 1.0f : 0.0f;
+    if (EngineConfig::get().raw("HYPERORBIT_NOTAR")) pc.tar_on = 0.0f;   // 调试：跳过 TV_Artefact（已验证 68s 原版 en=False）
+    pc.tar_fade  = v.tar_fade;
+    pc.tar_color = v.tar_color;
+    pc.tar_para  = v.tar_para;
+    pc.tar_noise = v.tar_noise;
+    pc.tar_time  = v.tar_time;
+    // 6.406：TV_Chromatical
+    pc.ctv_on    = v.ctv_on ? 1.0f : 0.0f;
+    pc.ctv_fade  = v.ctv_fade;
+    pc.ctv_inten = v.ctv_inten;
+    pc.ctv_speed = v.ctv_speed;
+    pc.ctv_time  = v.ctv_time;
+    // 6.407：TV_Distorted
+    pc.tvd_on   = v.tvd_on ? 1.0f : 0.0f;
+    pc.tvd_dist = v.tvd_dist;
+    pc.tvd_rgb  = v.tvd_rgb;
+    pc.tvd_time = v.tvd_time;
+    // 6.408：FX_Glitch2
+    pc.gl2_on  = v.gl2_on ? 1.0f : 0.0f;
+    pc.gl2_amt = v.gl2_amt;
+    // 6.409：Distortion_Dream
+    pc.dd_on   = v.dd_on ? 1.0f : 0.0f;
+    pc.dd_dist = v.dd_dist;
+    pc.dd_time = v.dd_time;
+    // 6.410：TV_VHS（字段前缀 tvh_，与 Real_VHS 的 vhs_ 区分）
+    pc.tvh_on    = v.tvh_on ? 1.0f : 0.0f;
+    pc.tvh_cryp  = v.tvh_cryp;
+    pc.tvh_para  = v.tvh_para;
+    pc.tvh_cali  = v.tvh_cali;
+    pc.tvh_white = v.tvh_white;
+    pc.tvh_time  = v.tvh_time;
+    // 6.413：TV_Noise
+    pc.tvq_on   = v.tvq_on ? 1.0f : 0.0f;
+    pc.tvq_fade = v.tvq_fade;
+    if (const char* fv = std::getenv("HYPERORBIT_TVQ_FADE")) pc.tvq_fade = static_cast<float>(std::atof(fv));
+    pc.tvq_time = v.tvq_time;
+    // 6.412：Dream2
+    pc.dd2_on    = v.dd2_on ? 1.0f : 0.0f;
+    if (EngineConfig::get().raw("HYPERORBIT_NODD2")) pc.dd2_on = 0.0f;   // 调试：跳过 Distortion_Dream2
+    pc.dd2_dist  = v.dd2_dist;
+    pc.dd2_speed = v.dd2_speed;
+    pc.dd2_time  = v.dd2_time;
+    // 6.411：Distortion_Flag
+    pc.dfg_on   = v.dfg_on ? 1.0f : 0.0f;
+    pc.dfg_dist = v.dfg_dist;
+    pc.dfg_time = v.dfg_time;
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Ctvq] t=%.3f on=%.0f fade=%.4f time=%.2f\n",
+                     hud.time_sec, static_cast<double>(pc.tvq_on), static_cast<double>(pc.tvq_fade),
+                     static_cast<double>(pc.tvq_time));
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Cdd2] t=%.3f on=%.0f dist=%.3f speed=%.3f time=%.2f\n",
+                     hud.time_sec, static_cast<double>(pc.dd2_on), static_cast<double>(pc.dd2_dist),
+                     static_cast<double>(pc.dd2_speed), static_cast<double>(pc.dd2_time));
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Cdfg] t=%.3f on=%.0f dist=%.3f time=%.3f\n",
+                     hud.time_sec, static_cast<double>(pc.dfg_on),
+                     static_cast<double>(pc.dfg_dist), static_cast<double>(pc.dfg_time));
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Ctvh] t=%.3f on=%.0f cryp=%.2f para=%.2f cali=%.2f white=%.2f time=%.2f\n",
+                     hud.time_sec, static_cast<double>(pc.tvh_on), static_cast<double>(pc.tvh_cryp),
+                     static_cast<double>(pc.tvh_para), static_cast<double>(pc.tvh_cali),
+                     static_cast<double>(pc.tvh_white), static_cast<double>(pc.tvh_time));
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Cgl2] t=%.3f on=%.0f amt=%.2f\n",
+                     hud.time_sec, static_cast<double>(pc.gl2_on), static_cast<double>(pc.gl2_amt));
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Ctvd] t=%.3f on=%.0f d=%.2f rgb=%.3f tx=%.3f\n",
+                     hud.time_sec, static_cast<double>(pc.tvd_on),
+                     static_cast<double>(pc.tvd_dist), static_cast<double>(pc.tvd_rgb),
+                     static_cast<double>(pc.tvd_time));
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Cctv] t=%.3f on=%.0f fade=%.2f int=%.2f spd=%.2f tx=%.3f\n",
+                     hud.time_sec, static_cast<double>(pc.ctv_on),
+                     static_cast<double>(pc.ctv_fade), static_cast<double>(pc.ctv_inten),
+                     static_cast<double>(pc.ctv_speed), static_cast<double>(pc.ctv_time));
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Carto] t=%.3f on=%.0f fade=%.2f col=%.2f para=%.2f noise=%.2f tx=%.3f\n",
+                     hud.time_sec, static_cast<double>(pc.tar_on),
+                     static_cast<double>(pc.tar_fade), static_cast<double>(pc.tar_color),
+                     static_cast<double>(pc.tar_para), static_cast<double>(pc.tar_noise),
+                     static_cast<double>(pc.tar_time));
+    // 6.404：Blur_Noise
+    pc.bnoise_on    = v.bnoise_on ? 1.0f : 0.0f;
+    pc.bnoise_level = v.bnoise_level;
+    pc.bnoise_lx    = v.bnoise_lx;
+    pc.bnoise_ly    = v.bnoise_ly;
+    pc.bnoise_time  = v.bnoise_time;
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Cbn] t=%.3f on=%.0f lv=%.1f d=(%.1f,%.1f) tx=%.3f\n",
+                     hud.time_sec, static_cast<double>(pc.bnoise_on),
+                     static_cast<double>(pc.bnoise_level),
+                     static_cast<double>(pc.bnoise_lx), static_cast<double>(pc.bnoise_ly),
+                     static_cast<double>(pc.bnoise_time));
+    // 6.403：Blur_Dithering2x2
+    pc.cdith_on    = v.cdith_on ? 1.0f : 0.0f;
+    pc.cdith_level = v.cdith_level;
+    pc.cdith_lx    = v.cdith_lx;
+    pc.cdith_ly    = v.cdith_ly;
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Cdith] t=%.3f on=%.0f lv=%.1f d=(%.1f,%.1f)\n",
+                     hud.time_sec, static_cast<double>(pc.cdith_on),
+                     static_cast<double>(pc.cdith_level),
+                     static_cast<double>(pc.cdith_lx), static_cast<double>(pc.cdith_ly));
+    pc.cnoise_on  = v.cnoise_on ? 1.0f : 0.0f;
+    if (EngineConfig::get().raw("HYPERORBIT_NOCNOISE")) pc.cnoise_on = 0.0f;   // 调试：跳过 Color_Noise
+    pc.cnoise_val = v.cnoise_val;
+    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+        std::fprintf(stderr, "[Cnoise] t=%.3f on=%.0f raw=%.1f v=%.4f\n",
+                     hud.time_sec, static_cast<double>(pc.cnoise_on),
+                     static_cast<double>(v.cnoise_val), static_cast<double>(pc.cnoise_val));
+    pc.neon_on     = v.neon_on ? 1.0f : 0.0f;
+    pc.led_on      = v.led_on ? 1.0f : 0.0f;
+    pc.led_size    = v.led_size;
+    pc.led_time    = v.led_time;
+    // 6.362：Blizzard —— 不看 fIntensity（原版三个字段恒 1.0），只有开关与 _TimeX
+    pc.bliz_on     = v.bliz_on ? 1.0f : 0.0f;
+    pc.bliz_time   = v.bliz_time;
+    pc.bliz_scale  = v.bliz_scale;
+    // 6.364：Rain —— 只有 K 随强度；其余 7 个字段是原版 .ctor 默认值（台账 6.364.4/6.364.5）
+    pc.rain_on        = v.rain_on ? 1.0f : 0.0f;
+    pc.rain_intensity = v.rain_intensity;
+    pc.rain_a         = v.rain_a;
+    // 6.370：Static(Noise_TV)：out = lerp(src, noise(uv + _TimeX*(10,0.5)), _Value=fI)
+    pc.static_on      = v.static_on ? 1.0f : 0.0f;
+    pc.static_fade    = v.filter_val[static_cast<size_t>(FilterType::Static)];
+    pc.static_time    = v.static_time;
+    // 6.372：Real_VHS（live DXBC temp\rdc\vhs_live.asm）。CB 里 cb0[2].x = amt = 0.212 × (intensity/100)
+    //   只在最后一项 (1-uv.y)·amt·tex(VHS2) 上起作用；位移 / 52 格错位 / YIQ 色差都不看 amt
+    //   ⇒ 「强度 0 不是关」是 shader 内生的，不需要额外开关。
+    pc.vhs          = (v.vhs_vintage ? 1.0f : 0.212f) * v.filter_val[static_cast<size_t>(FilterType::VHS)];
+    pc.vh_on        = v.vhs_on ? (v.vhs_vintage ? 2.0f : 1.0f) : 0.0f;
+    // 6.378：Colors_RgbClamp —— 8 个上下限（vfx 侧已 /100）+ 开关
+    pc.rgbc_on = v.rgbc_on ? 1.0f : 0.0f;
+    pc.rgbc_r0 = v.rgbc_r0; pc.rgbc_r1 = v.rgbc_r1;
+    pc.rgbc_g0 = v.rgbc_g0; pc.rgbc_g1 = v.rgbc_g1;
+    pc.rgbc_b0 = v.rgbc_b0; pc.rgbc_b1 = v.rgbc_b1;
+    pc.rgbc_s0 = v.rgbc_s0; pc.rgbc_s1 = v.rgbc_s1;
+    // 6.379：EXTRA_Rotation —— er1.asm 读 cb0[2].y/z/w = (-Rotation, PositionX, PositionY)
+    pc.er_on  = v.er_on ? 1.0f : 0.0f;
+    pc.er_deg = v.er_deg;
+    pc.er_px  = v.er_px;
+    pc.er_py  = v.er_py;
+    pc.er_plane = static_cast<float>(v.er_plane);
+    pc.edge_amp_r = v.edge_amp_r;
+    pc.edge_amp_g = v.edge_amp_g;
+    pc.edge_amp_b = v.edge_amp_b;
+    pc.sc_alpha = v.sc_alpha;
+    // 6.380-6.382
+    pc.diss_on = v.diss_on ? 1.0f : 0.0f;
+    pc.diss_val = v.diss_val;
+    pc.fc_on = v.fc_on ? 1.0f : 0.0f;
+    pc.fc_rr = v.fc_rr; pc.fc_rg = v.fc_rg; pc.fc_rb = v.fc_rb;
+    pc.fc_gr = v.fc_gr; pc.fc_gg = v.fc_gg; pc.fc_gb = v.fc_gb;
+    pc.fc_br = v.fc_br; pc.fc_bg = v.fc_bg; pc.fc_bb = v.fc_bb;
+    pc.fc_cr = v.fc_cr; pc.fc_cg = v.fc_cg; pc.fc_cb = v.fc_cb;
+    pc.eg_on = v.eg_on ? 1.0f : 0.0f;
+    pc.eg_switch = v.eg_switch;
+    pc.eg_fade = v.eg_fade;
+    pc.waves_time = v.waves_time;   // 6.386: Waves 的 _TimeX
+    // 6.393：LightWater（CameraFilterPack_Light_Water2，cb0[2].x=_TimeX / y=Speed / z=Speed_X / w=Speed_Y，
+    //   cb0[3].x=Intensity）。Speed 三兄弟是 .ctor 默认 0.2/0.2/0.3，SetFilter 不写。
+    pc.lw_on = v.lw_on ? 1.0f : 0.0f;
+    pc.lw_inten = v.lw_inten;
+    pc.lwater_time = v.lwater_time;
+    // 6.373：FX_Glitch1 —— glitch 位即 FI（0.25 起，0 不是关；见 vfx.cpp 的 Glitch 分支）
+    pc.glitch       = v.glitch_on ? v.filter_val[static_cast<size_t>(FilterType::Glitch)] : 0.0f;
+    pc.fisheye      = v.filter_val[static_cast<size_t>(FilterType::Fisheye)];
+    pc.waves        = v.filter_val[static_cast<size_t>(FilterType::Waves)];
+    pc.pixelate     = v.filter_val[static_cast<size_t>(FilterType::Pixelate)];
+    pc.grain        = v.filter_val[static_cast<size_t>(FilterType::Grain)];
+    pc.ws_flags     = v.filter_val[static_cast<size_t>(FilterType::WideScreenH)]
+                    + (v.ws_v_on ? 2.0f : 0.0f) + (use_half ? 4.0f : 0.0f)
+                    + (v.sc_on ? 256.0f : 0.0f)   // 6.375：bit8 = AAA_SuperComputer 开关
+                    + (v.edge_edge_on ? 512.0f : 0.0f)   // 6.376：bit9 = Edge_Edge_filter 开关
+                    + (v.cs_on ? (1024.0f + static_cast<float>(v.cs_mode) * 1048576.0f) : 0.0f);   // 6.376：bit10 = Color_Switching 开关，bits20..23 = 模式
+    {
+        // 2026-12-17：高位用 +1 偏移表示「组件启用」——原版 fade=0/dist=0 时画面仍变 (0,0,b)
+        //   （shader 里 0/0=NaN 写 UNORM 归 0），所以不能用 fade>0 当启用判据。
+        uint32_t mf = v.mars_on ? (static_cast<uint32_t>(std::clamp(v.mars_fade, 0.0f, 10.0f) * 1000.0f + 0.5f) + 1u) : 0u;
+        uint32_t md = static_cast<uint32_t>(std::clamp(v.mars_dist, 0.0f, 10.0f) * 1000.0f + 0.5f);
+        uint32_t mp = ((mf & 0xFFFFu) << 16) | (md & 0xFFFFu);
+        std::memcpy(&pc.mars_pack, &mp, sizeof(float));
+    }
+    pc.vignette     = v.filter_val[static_cast<size_t>(FilterType::Vignette)];
+    // HueRotate 的 _TimeX*_Speed 是弧度角，由 CPU 侧乘好（hue_time 从启用时刻累加）
+    pc.hue_rotate   = v.filter_val[static_cast<size_t>(FilterType::HueRotate)] * v.hue_time;
+    // 调试：HYPERORBIT_HUET=<弧度> 直接覆盖角度，用来反解原版某一帧的相位
+    if (const char* ht = EngineConfig::get().raw("HYPERORBIT_HUET")) pc.hue_rotate = static_cast<float>(std::atof(ht));
+    pc.bloom_thresh = v.bloom_threshold;
+    pc.bloom_tex_x = bloom_tw ? (1.0f / static_cast<float>(bloom_tw)) : 0.0f;
+    pc.bloom_tex_y = bloom_th ? (1.0f / static_cast<float>(bloom_th)) : 0.0f;
+    pc.bloom_on = (v.bloom_intensity > 0.02f) && (bloom_rt != nullptr) &&
+                  (bloom_tw > 1 && bloom_th > 1) && !EngineConfig::get().raw("HYPERORBIT_NOBLOOMRT") ? 1.0f : 0.0f;
+    {
+        // Glow（HORB0038）：UV 偏移 = _Amount / _ScreenParams.x
+        //   真值（RenderDoc CB 实测，6.400）：pass3/pass0/pass2 的 `div r1.y, cb0[2].y, cb1[6].x`
+        //   中 cb1[6] = (1920, 1080, 1.00052, 1.00093) = Unity _ScreenParams，**分母是全屏宽**；
+        //   cb0[2].y = 20 / 40（= 谱面 Amount 2000/100，第二轮 SetFloat(_Amount, Amount*2) ⇒ 40）。
+        //   ⇒ off = (amount/100)/屏宽，不是 amount*FastFilter/屏宽（旧式大了 400 倍，靠 clamp 蒙对）。
+        bool use_color = v.glow_color_on;
+        bool use_plain = v.glow_on;
+        float sw = static_cast<float>(width);
+        pc.glow_on = (use_color || use_plain) ? 1.0f : 0.0f;
+        if (EngineConfig::get().raw("HYPERORBIT_NOGLOW")) pc.glow_on = 0.0f;
+        // 6.245：原版 Glow_Glow 与 Glow_Glow_Color 是两个独立组件，各跑一遍自己的 blit 链后**相加**。
+        //   我方 CB 只剩 63 DWORD 预算，开不了第二组常量，所以先用「等半径近似」：
+        //   强度取两者之和（radius 用 color 那组，实测两者的 Amount 在 clamp 后都 >>1 UV，等价于边界色）。
+        // 6.245：试过「Glow_Glow + Glow_Glow_Color 强度相加」，同一帧 86.708 逐字节无变化
+        //   （mask 在该帧几乎为 0，见台账 6.245），先回退到只用 color 那组，等 mask 口径定案再合。
+        float sum_int = (use_color ? v.glow_color_int : 0.0f)
+                      + (use_plain ? std::max(0.0f, v.glow_int) : 0.0f);
+        pc.glow_off = (sw > 1.0f)
+            ? (((use_color ? v.glow_color_amount : v.glow_amount) / 100.0f) / sw)
+            : 0.0f;
+        // 6.401：mask 偏移的分母不同 —— Glow_Glow（无 Color）的 pass3 是
+        //   `div r0.x, cb0[2].y, cb1[6].y`（glowplain_04.asm），分母 = **屏高 1080**；
+        //   Color 版是 `.x`（屏宽）。blur 的 pass0/pass2 两者都是 `.x`。
+        {
+            float sh2 = static_cast<float>(height);
+            float mo = 0.0f;
+            if (use_color) mo = (sw > 1.0f) ? (v.glow_color_amount / 100.0f) / sw : 0.0f;
+            else if (use_plain) mo = (sh2 > 1.0f) ? (v.glow_amount / 100.0f) / sh2 : 0.0f;
+            pc.glow_moff = mo;
+        }
+        pc.glow_thr = (use_color ? v.glow_color_thr : v.glow_thr) / 100.0f;
+        pc.glow_prec = (use_color ? v.glow_color_prec : v.glow_prec) / 100.0f;
+        pc.glow_int = sum_int / 100.0f;
+        pc.glow_r = use_color ? v.glow_color_rgb[0] : 1.0f;
+        pc.glow_g = use_color ? v.glow_color_rgb[1] : 1.0f;
+        pc.glow_b = use_color ? v.glow_color_rgb[2] : 1.0f;
+        if (EngineConfig::get().raw("HYPERORBIT_FDBG")) {
+            std::fprintf(stderr, "[Cglow] t=%.3f on=%.0f col=%d on_c=%d amt=%.1f off=%.6f moff=%.6f thr=%.4f prec=%.4f int=%.4f rgb=%.2f,%.2f,%.2f\n",
+                         hud.time_sec, static_cast<double>(pc.glow_on),
+                         static_cast<int>(use_plain), static_cast<int>(use_color),
+                         static_cast<double>(v.glow_color_amount),
+                         static_cast<double>(pc.glow_off), static_cast<double>(pc.glow_moff),
+                         static_cast<double>(pc.glow_thr),
+                         static_cast<double>(pc.glow_prec), static_cast<double>(pc.glow_int),
+                         static_cast<double>(pc.glow_r), static_cast<double>(pc.glow_g), static_cast<double>(pc.glow_b));
+        }
+    }
+    {
+        pc.arcade_on = v.arcade_on ? 1.0f : 0.0f;
+        // 6.205：实验用缩放（默认 1.0）。实测原版场亮 ≈ 我方的 0.64（中心）/0.35~0.50（边缘），
+    //   先用 HYPERORBIT_ARCSCALE 把整体幅度对齐，再解 cb0[4] 的映射做边缘项。
+    {
+        static const float kArcScale = [] {
+            const char* s = EngineConfig::get().raw("HYPERORBIT_ARCSCALE");
+            // 6.251：默认 1.0。0.56 是 6.243 之前「arcade 跑在线性空间」时代用来压亮度的补偿；
+            //   6.250 定案 gamma 空间后，全额 d 才与原版同亮（86.708 y=150 实测 R=6.8 vs 原版 7）。
+            return s ? std::strtof(s, nullptr) : 1.0f;
+        }();
+        pc.arcade_d = v.arcade_d * kArcScale;
+    }
+        // 组件的 _TimeX 从最近一次开启起累加（原版是组件自己的 age）。
+        // hud.time_sec 是绝对 ns/1e9 的同一时间轴，所以直接用 arcade_t0_ns 换算。
+        double at = hud.time_sec - static_cast<double>(v.arcade_t0_ns) / 1e9;
+        pc.arcade_time = static_cast<float>(at < 0.0 ? 0.0 : at);
+        {
+            float sh = (v.ws_h_size >= 0.0f) ? (v.ws_h_size + 1.0f) : 0.0f;
+            float sv = (v.ws_v_size >= 0.0f) ? (v.ws_v_size + 1.0f) : 0.0f;
+            float smh = (v.ws_h_smooth > 0.0f) ? v.ws_h_smooth : 0.0f;
+            float smv = (v.ws_v_smooth > 0.0f) ? v.ws_v_smooth : 0.0f;
+            pc.ws_h = sh + 1000.0f * smh;
+            pc.ws_v = sv + 1000.0f * smv;
+            if (EngineConfig::get().raw("HYPERORBIT_FDBG")) {
+                std::fprintf(stderr, "[Ws] t=%.3f enH=%.2f size=%.2f smooth=%.2f block=%d pack=%.2f | fonV=%d sizeV=%.2f smoothV=%.2f packV=%.2f flags=%.1f\n",
+                             hud.time_sec,
+                             static_cast<double>(v.filter_val[static_cast<size_t>(FilterType::WideScreenH)]),
+                             static_cast<double>(v.ws_h_size), static_cast<double>(v.ws_h_smooth),
+                             v.ws_h_block ? 1 : 0, static_cast<double>(pc.ws_h),
+                             v.ws_v_on ? 1 : 0, static_cast<double>(v.ws_v_size),
+                             static_cast<double>(v.ws_v_smooth), static_cast<double>(pc.ws_v),
+                             static_cast<double>(pc.ws_flags));
+            }
+        }
+    }
+    {
+        // 数值语义：1=靶×4（旧口径）、2=gScene 直出、4=靶×1、5=scene 中心、6=bloom 中心
+        const char* e = EngineConfig::get().raw("HYPERORBIT_SHOWBLOOM");
+        pc.show_bloom = e ? std::strtof(e, nullptr) : 0.0f;
+    }
+    if (EngineConfig::get().raw("HYPERORBIT_FSUM")) {   // 调试：打印本帧全部滤镜值（非 0 才打）        std::fprintf(stderr, "[Fsum] t=%.3f", hud.time_sec);
+        for (size_t i = 1; i < static_cast<size_t>(FilterType::Count); ++i)
+            if (v.filter_val[i] > 0.0001f || v.filter_val[i] < -0.0001f) std::fprintf(stderr, " %zu=%.3f", i, static_cast<double>(v.filter_val[i]));
+        std::fprintf(stderr, " hue_time=%.3f hue=%.3f sepia=%.3f bl=% .3f th=%.3f\n",
+                     static_cast<double>(v.hue_time), static_cast<double>(pc.hue_rotate),
+                     static_cast<double>(v.filter_val[2]),
+                     static_cast<double>(pc.bloom_int), static_cast<double>(pc.bloom_thresh));
+    }
+    pc.scroll_x = v.scroll_x;
+    pc.scroll_y = v.scroll_y;
+    {
+        uint32_t bp = 0u;
+        if (v.bcs_on) {
+            uint32_t bb = static_cast<uint32_t>(std::clamp(v.bcs_bright, 0.0f, 10.23f) * 100.0f + 0.5f);
+            uint32_t bs = static_cast<uint32_t>(std::clamp(v.bcs_sat, 0.0f, 10.23f) * 100.0f + 0.5f);
+            uint32_t bc = static_cast<uint32_t>(std::clamp(v.bcs_cont, 0.0f, 10.23f) * 100.0f + 0.5f);
+            bp = (1u << 30) | ((bc & 0x3FFu) << 20) | ((bs & 0x3FFu) << 10) | (bb & 0x3FFu);
+        }
+        std::memcpy(&pc.bcs_pack, &bp, sizeof(float));
+    }
+    float blur_mode = v.blur_movie;
+    pc.chroma_on = v.chroma_on ? 1.0f : 0.0f;
+    if (EngineConfig::get().raw("HYPERORBIT_NOCHROMA")) pc.chroma_on = 0.0f;   // 调试：跳过 Chromatical2
+    // 6.235：shader 里的 `_Value` 是 **filter_Aberration / 100**（chromatical2_p1 的 CB 映射，
+    //   见 1315 行注释）；vfx_ 里存的是谱面原值（86.56 原版 DumpFx `Aberration=2.000`）。
+    //   不除 100 的话 off = 0.019*2.0*|q.x-0.5| ≈ 36px，整条砖链被染成黄蓝双影（实测过），
+    //   原版只有 ~0.4px 的细彩边。
+    pc.chroma_a = v.chroma_a * 0.01f;
+    // 6.236 调试口：HYPERORBIT_CHROMASCALE 覆盖 0.01 这个「/100」折算，用同刻 |R-B| 分位数标定。
+    if (const char* cs = EngineConfig::get().raw("HYPERORBIT_CHROMASCALE")) pc.chroma_a = v.chroma_a * static_cast<float>(std::atof(cs));
+    pc.chroma_fade = v.chroma_fade;
+    pc.chroma_zoom = v.chroma_zoom;
+    pc.chroma_speed = v.chroma_speed;
+    // 6.255 探针：HYPERORBIT_NOTV=1 强制关掉 Noise_TV_3（它会把 col 整块重写成 lerp(noise,main,w)+add*main）
+    pc.tvn_on = (v.tvnoise_on && getenv("HYPERORBIT_NOTV") == nullptr) ? 1.0f : 0.0f;
+    pc.tvn_fade = v.tvnoise_fade;
+    pc.tvn_add = v.tvnoise_add;
+    pc.tvn_dist = v.tvnoise_dist;
+    pc.tvn_time = v.tvnoise_time;
+    // 调试：HYPERORBIT_NOMASK=1 时第二段不乘 Arcade 的 m·sc（用来量「未衰减的 bloom 源」）
+    if (copy_mode_in > 6.5) {
+        const char* nm = EngineConfig::get().raw("HYPERORBIT_NOMASK");
+        if (nm != nullptr && std::atoi(nm) != 0) pc.arcade_on = 0.0f;
+    }
+    pc.copy_mode = copy_mode_in;
+    // 调试：HYPERORBIT_NOARCADE=1 直接关掉 Arcade 全部段（量「去掉白底增益后的真实场景」）
+    if (const char* na = EngineConfig::get().raw("HYPERORBIT_NOARCADE")) { if (std::atoi(na) != 0) pc.arcade_on = 0.0f; }
+    pc.blur_tex_x = 0.0f; pc.blur_tex_y = 0.0f; pc.blur_step = 0.0f; pc.blur_gain = 0.0f;
+    if (v.blur_movie > 0.5f && v.blur_radius > 0.0f && !EngineConfig::get().raw("HYPERORBIT_NOBLUR")) {
+        // SRC: CameraFilterPack_Blur_Movie.OnRenderImage（il_all.txt 反汇编，IL_0059-IL_00A1）：
+        //   material.SetFloat("_Radius", Radius / (float)FastFilter);
+        //   material.SetFloat("_Factor", Factor);
+        //   material.SetVector("_ScreenResolution", (Screen.width/ff, Screen.height/ff));
+        // SRC: ps_4_0（temp\ov\sh\blur_movie_ps.dxbc）：
+        //   cb3 = _ScreenResolution = (W/ff, H/ff)        （ps 里 cb3.y 同时当“分辨率高度”用）
+        //   cb4.x = _Radius = Radius/ff ,  cb4.y = _Factor = Factor
+        //   texel = 1/cb3.xy            = (ff/W, ff/H)
+        //   step  = 2 * cb4.x / cb3.y   = 2 * (Radius/ff) / (H/ff) = 2*Radius/H
+        //   gain  = 64 * cb4.y / cb3.y  = 64 * Factor / (H/ff)     = 64*Factor*ff/H
+        //   偏移  = ((i+j), (i-j)) * texel * step，i,j ∈ [-5,5]；权重 w=1+gain*c^3（逐通道），输出 Σ(c·w)/Σw
+        // 注意：vfx 里 blur_radius / blur_factor 存的是 chart 原值 /100（见 vfx.cpp）。
+        const float W = 1.0f / std::max(fc.inv_w, 1e-6f);
+        const float H = 1.0f / std::max(fc.inv_h, 1e-6f);
+        const float ff = std::max(v.blur_fast, 1.0f);
+        // 单位：chart 里 filter_Radius 是“百分之一”为单位（200000 = 2000.00），
+        // 组件字段 Radius 的 .ctor 默认是 150、Factor 默认 200；chart 的 20000 → 200 正好等于 Factor 默认值，
+        // 说明这两个字段都要 /100 后再进 shader（vfx 里已 /100，这里不能再乘回 100）。
+        // 之前乘回 100 让 gain=2370，权重变成“只取最亮的那一个样点”，
+        // intro t=3 才会出现满屏 12 份日期复制的伪影；原版同帧是平滑泥团（权重接近均匀）。
+        static const bool blur_raw = EngineConfig::get().raw("HYPERORBIT_BLURRAW") != nullptr;
+        const float radius = blur_raw ? v.blur_radius * 100.0f : v.blur_radius;
+        const float factor = blur_raw ? v.blur_factor * 100.0f : v.blur_factor;
+        static const int blur_model = [] {
+            const char* s = EngineConfig::get().raw("HYPERORBIT_BLURMODEL");
+            return (s && *s) ? std::atoi(s) : 0;
+        }();
+        if (blur_model == 1) {
+            // 备选解读：cb3 = 采样贴图分辨率(W,H)，cb4 = _ScreenResolution(W/ff,H/ff)
+            pc.blur_tex_x = 1.0f / W;
+            pc.blur_tex_y = 1.0f / H;
+            pc.blur_step = 2.0f * (W / ff) / H;
+            pc.blur_gain = 64.0f / ff;
+        } else {
+            pc.blur_tex_x = ff / W;
+            pc.blur_tex_y = ff / H;
+            // SRC: ps 里 r0.w = cb4.x / cb3.x（除以**宽**，不是高）：
+            //   step = 2*(Radius/ff)/(W/ff) = 2*Radius/W
+            //   off.x = (i+j) * (ff/W) * step = 2*Radius*ff/W^2
+            //   off.y = (i-j) * (ff/H) * step = 2*Radius*ff/(W*H)
+            // 两者换算成像素都是 2*Radius*ff/W，各向同性；之前用 /H 会让 x 方向步长偏大 W/H 倍，
+            // 采样点在屏幕上排成竖条纹/网格（intro t=3 日期周围那圈斜纹就是它）。
+            pc.blur_step = 2.0f * radius / W;
+            pc.blur_gain = 64.0f * factor * ff / H;
+        }
+        if (const char* bs = EngineConfig::get().raw("HYPERORBIT_BLURSTEP")) pc.blur_step = static_cast<float>(std::atof(bs));
+    } else if (std::fabs(v.radial_blur) > 0.0001f && !EngineConfig::get().raw("HYPERORBIT_NOBLUR")) {
+        blur_mode = 2.0f;
+        pc.blur       = v.radial_blur;
+        pc.blur_tex_x = v.radial_mov_x;
+        pc.blur_tex_y = v.radial_mov_y;
+    }
+    pc.ws_flags += 8.0f * blur_mode;
+    pc.bh_on = v.bh_on ? 1.0f : 0.0f;
+    pc.bh_size = v.bh_size;
+    pc.bh_radius = v.bh_radius;
+    pc.bh_spot = v.bh_spot;
+    pc.bh_cx = v.bh_cx;
+    pc.bh_cy = v.bh_cy;
+    pc.bh_alpha = v.bh_alpha;
+    pc.bh_alpha_in = v.bh_alpha_in;
+    pc.om2_on = v.om2_on ? 1.0f : 0.0f;
+    pc.om2_time = v.om2_time;
+    pc.om2_fps = v.om2_fps;
+    pc.om2_contrast = v.om2_contrast;
+    pc.om2_burn = v.om2_burn;
+    pc.om2_scenecut = v.om2_scenecut;
+    pc.om2_fade = v.om2_fade;
+    pc.rad16_int = !EngineConfig::get().raw("HYPERORBIT_NOBLUR") ? v.radial16_blur : 0.0f;
+    pc.rad16_mx = v.radial16_mov_x;
+    pc.rad16_my = v.radial16_mov_y;
+    pc.gtherma_on = v.gtherma_on ? 1.0f : 0.0f;
+    pc.gtherma_switch = v.gtherma_switch;
+    pc.gtherma_fade = v.gtherma_fade;
+    pc.gneon_on = v.gneon_on ? 1.0f : 0.0f;
+    pc.gneon_switch = v.gneon_switch;
+    pc.gneon_fade = v.gneon_fade;
+    pc.g2_on = v.g2_on ? 1.0f : 0.0f;
+    pc.g2_switch = v.g2_switch;
+    pc.g2_fade = v.g2_fade;
+    pc.g2_kind = static_cast<float>(v.g2_kind);
+    // 6.415：Edge 四支（kind 1..4；fade 既是开关也是最终 lerp 权重）
+    pc.edge_fade = v.edge_fade;
+    pc.edge_kind = static_cast<float>(v.edge_kind);
+    pc.edge_gain = v.edge_gain;
+    // 6.416：TV_Old / TV_Rgb
+    pc.tvold_on = v.tvold_on ? 1.0f : 0.0f;
+    pc.tvold_time = v.tvold_time;
+    pc.tvrgb_on = v.tvrgb_on ? 1.0f : 0.0f;
+    pc.tvrgb_dist = v.tvrgb_dist;
+ pc.lap_fade = v.lap_fade;
+        pc.gb_on = v.gb_on ? 1.0f : 0.0f;
+        pc.gb_bright = v.gb_bright;
+        pc.gb_time = v.gb_time;
+        pc.toon_on = v.toon_on ? 1.0f : 0.0f;
+        pc.toon_thr = v.toon_thr;
+        pc.toon_dot = v.toon_dot;
+        pc.comics_on = v.comics_on ? 1.0f : 0.0f;
+        pc.comics_dot = v.comics_dot;
+        pc.dlines_on = v.dlines_on ? 1.0f : 0.0f;
+        pc.dlines_s = v.dlines_s;
+        pc.dlines_p = v.dlines_p;
+        pc.fxgrid_on = v.fxgrid_on ? 1.0f : 0.0f;
+        pc.fxgrid_s = v.fxgrid_s;
+        pc.fxscan_on = v.fxscan_on ? 1.0f : 0.0f;
+        pc.fxscan_size = v.fxscan_size;
+        pc.fxscan_speed = v.fxscan_speed;
+        pc.fxscan_time = v.fxscan_time;
+        pc.cargb_on = v.cargb_on ? 1.0f : 0.0f;
+        pc.cargb_r = v.cargb_r;
+        pc.cargb_g = v.cargb_g;
+        pc.cargb_b = v.cargb_b;
+        pc.cargb_br = v.cargb_br;
+        pc.rgbmul_on = v.rgbmul_on ? 1.0f : 0.0f;
+        pc.rgbmul_r = v.rgbmul_r;
+        pc.rgbmul_g = v.rgbmul_g;
+        pc.rgbmul_b = v.rgbmul_b;
+        pc.mirror_on = v.mirror_on ? 1.0f : 0.0f;
+        pc.dc_on = v.dc_on ? 1.0f : 0.0f;
+        pc.dc_col = v.dc_col;
+        pc.yuv_on = v.yuv_on ? 1.0f : 0.0f;
+        pc.yuv_y = v.yuv_y;
+        pc.yuv_u = v.yuv_u;
+        pc.yuv_v = v.yuv_v;
+        pc.hsv_on = v.hsv_on ? 1.0f : 0.0f;
+        pc.hsv_h = v.hsv_h;
+        pc.hsv_s = v.hsv_s;
+        pc.hsv_v = v.hsv_v;
+        pc.heat_on = v.heat_on ? 1.0f : 0.0f;
+        pc.heat_dis = v.heat_dis;
+        pc.fcp_on = v.fcp_on ? 1.0f : 0.0f;
+        pc.fcp_gamma = v.fcp_gamma;
+        pc.bf_on = v.bf_on ? 1.0f : 0.0f;
+        pc.bf_size = v.bf_size;
+        pc.bf_dis = v.bf_dis;
+        pc.lens_on = v.lens_on ? 1.0f : 0.0f;
+        pc.lens_cx = v.lens_cx;
+        pc.lens_cy = v.lens_cy;
+        pc.lens_dis = v.lens_dis;
+        pc.spot_on = v.spot_on ? 1.0f : 0.0f;
+        pc.spot_r = v.spot_r;
+        pc.tvflip_on = v.tvflip_on ? 1.0f : 0.0f;
+        pc.tvflip_time = v.tvflip_time;
+        pc.flush_on = v.flush_on ? 1.0f : 0.0f;
+        pc.flush_value = v.flush_value;
+        pc.flush_time = v.flush_time;
+        pc.dotc_on = v.dotc_on ? 1.0f : 0.0f;
+        pc.dotc_n = v.dotc_n;
+        pc.fly_on = v.fly_on ? 1.0f : 0.0f;
+        pc.fly_dist = v.fly_dist;
+        pc.fly_fade = v.fly_fade;
+        pc.fly_value4 = v.fly_value4;
+        pc.zebra_on = v.zebra_on ? 1.0f : 0.0f;
+        pc.zebra_value = v.zebra_value;
+        pc.zebra_time = v.zebra_time;
+        pc.thr_on = v.thr_on ? 1.0f : 0.0f;
+        pc.thr_val = v.thr_val;
+        pc.np_on = v.np_on ? 1.0f : 0.0f;
+        pc.np_gamma = v.np_gamma;
+        pc.np_colors = v.np_colors;
+        pc.np_green = v.np_green;
+        pc.vig_on = v.vig_on ? 1.0f : 0.0f;
+        pc.vig_size = v.vig_size;
+        pc.vig_smooth = v.vig_smooth;
+        pc.vig_kind = v.vig_kind;
+        pc.tun_on = v.tun_on ? 1.0f : 0.0f;
+        pc.tun_val = v.tun_val;
+        pc.tun_val2 = v.tun_val2;
+        pc.tun_int = v.tun_int;
+    // 6.374：FX_EarthQuake Speed/X/Y（见 header.inl PostConstants 注释）
+    pc.eq_speed = v.eq_on ? v.eq_speed : 0.0f;
+    pc.eq_x = v.eq_on ? v.eq_x : 0.0f;
+    pc.eq_y = v.eq_on ? v.eq_y : 0.0f;
+    // CameraMotionBlur（UnityStandardAssets filterType=Reconstruction）：
+    //   速度 = 上一帧 vs 当前正交相机的屏幕位移，11-tap 模糊由 shader 按 Shader pass4 复刻。
+    //   prev 缺省 = 当前，速度为 0（只影响首帧，不引入假模糊）。
+    float mb_scale = v.filter_val[static_cast<size_t>(FilterType::MotionBlur)];    pc.mb_on = (mb_scale > 0.0001f && !EngineConfig::get().raw("HYPERORBIT_NOBLUR")) ? 1.0f : 0.0f;
+    pc.mb_scale = mb_scale;
+    pc.mb_max = 8.0f;       // CameraMotionBlur.maxVelocity 默认 8.000
+    pc.mb_soft = 0.005f;    // softZDistance 默认 0.005
+    pc.mb_jitter = 0.05f;   // jitter 默认 0.050
+    const double mb_uhh = c.units_half_h;
+    const double mb_aspect = static_cast<double>(width) / static_cast<double>(std::max(1, height));
+    // 6.368：速度 = **上一渲染帧（t−1/60）** 的相机，与 CameraMotionBlur 的 _ToPrevViewProjCombined 同义。
+    //   旧实现取 mb_prev_* 缓存（跨 snap 时刻会被拉到几秒前，速度虚高后被 _MaxVelocity 截断成 8 px），
+    //   现在统一走 render() 传进来的 prev_cam；缺省 = 当前相机 ⇒ 速度 0（首帧不引入假模糊）。
+    const double mb_cx = c.cam_x;
+    const double mb_cy = c.cam_y;
+    const double mb_crot = c.rot_rad * (180.0 / 3.14159265358979323846);
+    const double mb_px = pmb.world_x + v.shake_dx;
+    const double mb_py = pmb.world_y + v.shake_dy;
+    const double mb_prot = pmb.rot_deg;
+    pc.mb_cx = static_cast<float>(mb_cx);
+    pc.mb_cy = static_cast<float>(mb_cy);
+    pc.mb_crot = static_cast<float>(mb_crot);
+    pc.mb_csize = static_cast<float>(mb_uhh);
+    pc.mb_px = static_cast<float>(mb_px);
+    pc.mb_py = static_cast<float>(mb_py);
+    pc.mb_prot = static_cast<float>(mb_prot);
+    pc.mb_psize = static_cast<float>(mb_psize);
+    pc.mb_aspect = static_cast<float>(mb_aspect);
+    if (EngineConfig::get().raw("HYPERORBIT_MBDBG")) {
+        std::fprintf(stderr, "[MB] on=%.1f scale=%.4f blur=%.3f mode=%.0f cam=(%.2f,%.2f,%.2f,%.3f) prev=(%.2f,%.2f,%.2f,%.3f) valid=%d\n",
+                     static_cast<double>(pc.mb_on), static_cast<double>(pc.mb_scale),
+                     static_cast<double>(pc.blur), static_cast<double>(blur_mode),
+                     mb_cx, mb_cy, mb_crot, mb_uhh,
+                     mb_px, mb_py, mb_prot, mb_psize, mb_prev_valid ? 1 : 0);
+    }
+
+    if (EngineConfig::get().raw("HYPERORBIT_DECOLIST") || (EngineConfig::get().raw("HYPERORBIT_DECODBG") && c.frame_idx < 2)) {
+        std::fprintf(stderr, "[Filt] movie=%.0f radius=%.1f factor=%.1f fast=%.1f step=%.1f gain=%.0f tex=%.5f,%.5f half=%.0f\n",
+                     static_cast<double>(blur_mode), static_cast<double>(v.blur_radius),
+                     static_cast<double>(v.blur_factor), static_cast<double>(v.blur_fast),
+                     static_cast<double>(pc.blur_step), static_cast<double>(pc.blur_gain),
+                     static_cast<double>(pc.blur_tex_x), static_cast<double>(pc.blur_tex_y),
+                     use_half ? 1.0 : 0.0);
+        std::fprintf(stderr, "[Filt2]");
+        for (size_t fi = 0; fi < static_cast<size_t>(FilterType::Count); ++fi) {
+            if (v.filter_val[fi] != 0.0f) std::fprintf(stderr, " %zu=%.3f", fi, v.filter_val[fi]);
+        }
+        std::fprintf(stderr, " | tile=%.2f,%.2f scroll=%.3f,%.3f bloom=%.2f/%.2f\n",
+                     v.screen_tile_x, v.screen_tile_y, v.scroll_x, v.scroll_y,
+                     v.bloom_intensity, v.bloom_threshold);
+    }
+
+    return pc;
 }
 
 // record_world —— 旧 render.inl 4278-5562
@@ -4778,6 +5610,7 @@ void D3D12Renderer::record_world(FrameCtx& c, const Chart& chart, const CameraSt
     auto& tile_phys_end = c.tile_phys_end;
     auto& tile_tex_h = c.tile_tex_h;
     auto& tilenone_h = c.tilenone_h;
+    auto& gem_h = c.gem_h;
     auto& trail_begin = c.trail_begin;
     auto& world_end = c.world_end;
 
@@ -4789,6 +5622,34 @@ void D3D12Renderer::record_world(FrameCtx& c, const Chart& chart, const CameraSt
     // Pass 1: World -> offscreen scene_rt_
 c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     cmd_->SetDescriptorHeaps(1, heaps);
+    if (bgsep && !hom_accum) cmd_->OMSetRenderTargets(1, &bg_rtv, FALSE, nullptr);
+
+    // bgVideo 视频背景层（Unity VideoPlayer CameraFarPlane on BGStaticCam，VideoAspectRatio.FitHorizontally）
+    if (bg_vid_.visible && bg_vid_.has_frame && bg_vid_.tex.res && !hom_accum) {
+        const float vid_aspect = static_cast<float>(bg_vid_.orig_w) /
+                                 static_cast<float>(std::max<UINT>(1u, bg_vid_.orig_h));
+        SpriteConstants sc{};
+        sc.cam_x = 0.0f; sc.cam_y = 0.0f;
+        sc.cam_cos = 1.0f; sc.cam_sin = 0.0f;
+        sc.scale_x = 1.0f; sc.scale_y = 1.0f;
+        sc.sp_x = 0.0f; sc.sp_y = 0.0f;
+        sc.half_w = 1.0f;
+        sc.half_h = static_cast<float>(aspect) / vid_aspect;
+        sc.sp_cos = 1.0f; sc.sp_sin = 0.0f;
+        sc.tile_x = 1.0f; sc.tile_y = 1.0f;
+        sc.rel_to = 1.0f;
+        sc.premul = 0.0f;
+        sc.r = 1.0f; sc.g = 1.0f; sc.b = 1.0f; sc.a = 1.0f;
+
+        set_pso(sprite_pso_alpha_);
+        set_root(sprite_root_sig_);
+        D3D12_GPU_DESCRIPTOR_HANDLE gh = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+        gh.ptr += static_cast<SIZE_T>(BG_VIDEO_SRV_SLOT) * srv_inc_;
+        cmd_->SetGraphicsRootDescriptorTable(1, gh);
+        cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteConstants) / 4, &sc, 0);
+        set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        cmd_->DrawInstanced(4, 1, 0, 0);
+    }
 
     // 6.315：CustomBackground 图像层（画在默认背景之前，占据背景相机那一层）。
     //   真值 scrCustomBackgroundSprite.cs:58-85：FitToScreen 时 `displayedSprite.size =
@@ -4806,27 +5667,71 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                          static_cast<void*>(bgt.res), bgt.srv_slot, bgt.orig_w, bgt.orig_h,
                          c.units_half_w, c.units_half_h);
         }
-        if (bgt.res && vfx_.bg_img_mode == 0 && !EngineConfig::get().raw("HYPERORBIT_BGNODRAW")) {
+        if (bgt.res && !EngineConfig::get().raw("HYPERORBIT_BGNODRAW")) {
             const float fw = static_cast<float>(c.units_half_w);
             const float fh = static_cast<float>(c.units_half_h);
-            if (fw > 1e-6f && fh > 1e-6f) {
+            // 贴图像素 → 世界单位：与装饰同一个 PPU（TextureManager.GetOrAddSprite 同一把尺子，
+            //   见 5503 行 kDecoPpu=150 的取证）。原版 imgSize = rect.size / pixelsPerUnit。
+            static const float kBgPpu = 150.0f;
+            const float iw = static_cast<float>(bgt.orig_w) / kBgPpu;
+            const float ih = static_cast<float>(bgt.orig_h) / kBgPpu;
+            const float scl = vfx_.bg_img_scaling;
+            const int mode = static_cast<int>(vfx_.bg_img_mode);
+            const bool loop = vfx_.bg_img_loop != 0;
+            if (fw > 1e-6f && fh > 1e-6f && iw > 1e-6f && ih > 1e-6f) {
                 SpriteConstants sc{};
-                sc.cam_x = 0.0f;
-                sc.cam_y = 0.0f;
+                float half_w = fw * scl, half_h = fh * scl;   // FitToScreen
+                float tile_x = 1.0f, tile_y = 1.0f;
+                float ux = 2.0f * fw * scl, uy = 2.0f * fh * scl;  // 一个重复单位（世界单位）
+                int cells = 1;                                     // 非平铺循环时的副本网格边长
+                if (mode == 1) {
+                    // Unscaled：size = imgSize（scrCustomBackgroundSprite.cs:80）
+                    half_w = iw * 0.5f * scl;
+                    half_h = ih * 0.5f * scl;
+                    ux = iw * scl;
+                    uy = ih * scl;
+                    // 非平铺 + loopBG：原版另开 8 个 loopSprites，位置 = loopCoords[i]*(imgSize)，
+                    //   即 3×3 邻格（scrCustomBackgroundSprite.cs:245-250 ToggleTiledAndLooping）
+                    cells = loop ? 3 : 1;
+                } else if (mode == 2) {
+                    // Tiled：num = ceil(视口/imgSize)，向上取偶；size = num*imgSize，
+                    //   looping 时 size = 3*vector2（:64-90）
+                    auto even_up = [](float v) { int n = static_cast<int>(std::ceil(v)); if (n % 2) n++; return std::max(1, n); };
+                    const int nx = even_up(2.0f * fw / iw);
+                    const int ny = even_up(2.0f * fh / ih);
+                    const float w = static_cast<float>(nx) * iw;
+                    const float h = static_cast<float>(ny) * ih;
+                    half_w = w * 0.5f * scl;
+                    half_h = h * 0.5f * scl;
+                    tile_x = static_cast<float>(nx) * (loop ? 3.0f : 1.0f);
+                    tile_y = static_cast<float>(ny) * (loop ? 3.0f : 1.0f);
+                    if (loop) { half_w *= 3.0f; half_h *= 3.0f; }
+                }
+                // 循环背景的整格步进：原版 LateUpdate 里相机越过 ±num3/±num4 就把整组 sprite
+                //   平移一个重复单位（并改 parallax.posCamAtStart），视觉上等价于
+                //   「组中心 = round(cam/单位)*单位」。mode 0 图铺满视口，步进看不出差别，直接置 0。
+                const bool lock = vfx_.bg_img_lock_rot != 0;
+                const double orot = cam.rot_deg * (PI / 180.0);
+                const double step_x = (loop && mode != 0) ? static_cast<double>(ux) : 0.0;
+                const double step_y = (loop && mode != 0) ? static_cast<double>(uy) : 0.0;
+                const double cx0 = (step_x > 1e-9) ? std::round(cam_x / step_x) * step_x : 0.0;
+                const double cy0 = (step_y > 1e-9) ? std::round(cam_y / step_y) * step_y : 0.0;
+                sc.cam_x = lock ? 0.0f : static_cast<float>(cam_x);
+                sc.cam_y = lock ? 0.0f : static_cast<float>(cam_y);
                 // lockRot=true 时 sprite 是相机的子物体：世界空间里随相机转，但**屏幕空间里恒正立**。
                 // 我们是把相机旋转烘进 sp 变换的，所以这里必须取 identity，否则转相机时四角出黑边。
-                sc.cam_cos = 1.0f;
-                sc.cam_sin = 0.0f;
+                sc.cam_cos = lock ? 1.0f : static_cast<float>(std::cos(orot));
+                sc.cam_sin = lock ? 0.0f : static_cast<float>(std::sin(orot));
                 sc.scale_x = 1.0f / fw;
                 sc.scale_y = 1.0f / fh;
                 sc.sp_x = 0.0f;
                 sc.sp_y = 0.0f;
-                sc.half_w = fw * vfx_.bg_img_scaling;
-                sc.half_h = fh * vfx_.bg_img_scaling;
+                sc.half_w = half_w;
+                sc.half_h = half_h;
                 sc.sp_cos = 1.0f;
                 sc.sp_sin = 0.0f;
-                sc.tile_x = 1.0f;
-                sc.tile_y = 1.0f;
+                sc.tile_x = tile_x;
+                sc.tile_y = tile_y;
                 sc.rel_to = 0.0f;
                 sc.premul = 0.0f;
                 sc.r = vfx_.bg_img_color[0];
@@ -4834,14 +5739,25 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 sc.b = vfx_.bg_img_color[2];
                 sc.a = vfx_.bg_img_color[3];
 
-                set_pso(sprite_pso_alpha_);
+                // imageSmoothing=false ⇒ 原版 SetPointSamplingVariant(true)：点采样变体
+                set_pso(vfx_.bg_img_smooth ? sprite_pso_alpha_ : sprite_pso_alpha_point_);
                 set_root(sprite_root_sig_);
-                cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteConstants) / 4, &sc, 0);
                 D3D12_GPU_DESCRIPTOR_HANDLE gh = srv_heap_->GetGPUDescriptorHandleForHeapStart();
                 gh.ptr += static_cast<SIZE_T>(bgt.srv_slot) * srv_inc_;
                 cmd_->SetGraphicsRootDescriptorTable(1, gh);
                 set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-                cmd_->DrawInstanced(4, 1, 0, 0);
+                const int half_cells = cells / 2;
+                for (int j = -half_cells; j <= half_cells; ++j) {
+                    for (int i = -half_cells; i <= half_cells; ++i) {
+                        double wx = cx0 + static_cast<double>(i) * ux;
+                        double wy = cy0 + static_cast<double>(j) * uy;
+                        if (lock) { wx -= cam_x; wy -= cam_y; }   // 屏幕空间：sprite 跟着相机走
+                        sc.sp_x = static_cast<float>(wx);
+                        sc.sp_y = static_cast<float>(wy);
+                        cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteConstants) / 4, &sc, 0);
+                        cmd_->DrawInstanced(4, 1, 0, 0);
+                    }
+                }
             }
         }
     }
@@ -4850,10 +5766,104 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     //   1) BGStaticCam (depth=-1.63, orthoSize=5.0 固定不随 zoom 缩放, layer=11): opt_background_tile
     //   2) BGMovingCam (depth=-1.11, scrMatchCameraSize 随 zoom 缩放, layer=10): opt_tutorial_grayscale_a..i
     //   之后才绘 bg_flash (layer=10 Default) -> 装饰/砖块 (主 Camera depth=-1.0) -> PostPS (×0.70)。
+    // ── TutorialBackground 的落砖抽动（DOPunchScale）──────────────────────────
+    // SRC: TutorialBackground.cs:59-80 LateUpdate —— 当 controller.currentFloorID > lastFloorID
+    //   或（state==Countdown && Time.frameCount == conductor.onBeatFrame）时，
+    //   对 elements 里每个元素以 Random.value < 0.3f 概率执行
+    //     element.DOPunchScale(startScales[i] * 0.1f, crotchetAtStart / 2f, 5)   // elasticity 默认 1
+    // 曲线真值 = DOTween.dll IL（DOTween::Punch，dncil 反汇编）：
+    //   elasticity=Clamp01(elasticity)
+    //   mag0=|punch|; n=max(2,(int)(vibrato*duration)); step=mag0/n
+    //   w[0]=punch
+    //   for i>=1 且 i<n-1:  i 偶 -> ClampMagnitude(punch, mag_i)
+    //                       i 奇 -> -ClampMagnitude(punch, mag_i*elasticity)
+    //                       （每次迭代末 mag -= step）
+    //   w[n-1]=0；段时长 durs[i]=duration*(i+1)/n 归一化到总和=duration
+    //   末了 ToArray(...).NoFrom().SetSpecialStartupMode(3) ⇒ 路点是**相对起始值的增量**，
+    //   每段用 DOTween.defaultEaseType（OutQuad）插值。
+    // 触发时刻 = 落到新砖的那一帧；倒计时期间每拍一次。
+    //   随机源原版用 UnityEngine.Random（不可复现），我方按 (拍/砖序号, 元素序号) 哈希取
+    //   uniform[0,1)，同一砖同一元素结果恒定 —— 分布一致、可逐帧复现。
+    const double t_now = hud.time_sec;
+    const double crotchet0 = 60.0 / std::max(1.0, std::abs(chart.settings.bpm));
+    const double punch_dur = crotchet0 * 0.5;
+    const double countdown_s = static_cast<double>(chart.countdown_ns) / 1e9;
+    double punch_t0 = 0.0;
+    int64_t punch_key = 0;
+    if (t_now < countdown_s) {
+        const double k = std::floor(std::max(0.0, t_now) / crotchet0);
+        punch_t0 = k * crotchet0;
+        punch_key = -1 - static_cast<int64_t>(k);
+    } else if (!chart.tiles.empty()) {
+        const size_t cur = static_cast<size_t>(std::min<int64_t>(
+            ap.cur_tile, static_cast<int64_t>(chart.tiles.size()) - 1));
+        punch_t0 = static_cast<double>(chart.tiles[cur].t_ns) / 1e9;
+        punch_key = static_cast<int64_t>(cur) + 1;
+    }
+    const double punch_age = t_now - punch_t0;
+    // HYPERORBIT_PUNCH：仅取证用 —— 未设=按源码 0.3 概率；"0"=关闭；"1"=强制全中
+    static const int punch_mode = [] {
+        const char* e = std::getenv("HYPERORBIT_PUNCH");
+        if (!e || !*e) return -1;
+        return e[0] == '0' ? 0 : 1;
+    }();
+
+    auto punch_wave = [&](int elem) -> double {
+        if (punch_mode == 0) return 0.0;
+        if (punch_age < 0.0 || punch_age >= punch_dur) return 0.0;
+        if (punch_mode < 0) {
+            uint64_t x = static_cast<uint64_t>(punch_key) * 0x9E3779B97F4A7C15ull
+                       + static_cast<uint64_t>(elem) * 0xC2B2AE3D27D4EB4Full;
+            x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ull;
+            x ^= x >> 27; x *= 0x94D049BB133111EBull;
+            x ^= x >> 31;
+            if (static_cast<double>(x >> 11) * (1.0 / 9007199254740992.0) >= 0.3) return 0.0;
+        }
+        constexpr int k_vibrato = 5;
+        constexpr double k_elasticity = 1.0;   // DOPunchScale 未传，DOTween 默认 1
+        int n = static_cast<int>(k_vibrato * punch_dur);
+        if (n < 2) n = 2;
+        // 段时长归一化：raw=(i+1)/n*dur，总和=dur*sum((i+1)/n)
+        double raw_total = 0.0;
+        for (int i = 0; i < n; ++i) raw_total += punch_dur * static_cast<double>(i + 1) / n;
+        const double seg_norm = punch_dur / raw_total;
+        double acc = 0.0;
+        double prev = 0.0;          // 起始增量为 0（NoFrom）
+        double mag = 1.0;           // |punch| 归一化
+        const double step = 1.0 / n;
+        for (int i = 0; i < n; ++i) {
+            double w;
+            if (i == n - 1) w = 0.0;
+            else if (i == 0) w = 1.0;
+            else w = (i % 2 == 0) ? mag : -(mag * k_elasticity);
+            const double d = punch_dur * static_cast<double>(i + 1) / n * seg_norm;
+            if (punch_age < acc + d || i == n - 1) {
+                double u = d > 0.0 ? (punch_age - acc) / d : 1.0;
+                u = u < 0.0 ? 0.0 : (u > 1.0 ? 1.0 : u);
+                const double e = 1.0 - (1.0 - u) * (1.0 - u);   // OutQuad
+                return prev + (w - prev) * e;
+            }
+            acc += d;
+            prev = w;
+            mag -= step;
+        }
+        return 0.0;
+    };
+
     if (vfx_.default_bg_visible && !hom_accum) {
         constexpr float kPi = 3.14159265358979323846f;
         constexpr float kDegToRad = kPi / 180.0f;
         constexpr float kUnitScale = 1.5f;   // 1 HO 单位 = 1.5 Unity 世界单位
+        // HYPERORBIT_PUNCH_DBG=1：把抽动曲线数值打到 stderr（取证用，默认关）
+        static const bool punch_dbg = [] {
+            const char* e = std::getenv("HYPERORBIT_PUNCH_DBG");
+            return e && *e && e[0] != '0';
+        }();
+        if (punch_dbg) {
+            std::fprintf(stderr, "[Punch] t=%.3f key=%lld t0=%.3f age=%.4f dur=%.4f w[h]=%.5f w[a]=%.5f\n",
+                         t_now, static_cast<long long>(punch_key), punch_t0, punch_age, punch_dur,
+                         punch_wave(7), punch_wave(0));
+        }
 
         if (chart.settings.bg_default_tile && builtin_sprites_[BS_BG_SQUARE].res) {
             float tc[4]{};
@@ -4885,7 +5895,8 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             sc.tile_y = kTileSizeY / kTileTexUnits;
             sc.rel_to = 0.0f;
             sc.premul = 0.0f;
-            sc.r = tc[0]; sc.g = tc[1]; sc.b = tc[2]; sc.a = 1.0f;
+            // SetTileColor(levelData.bgDefaultBGTileColor) 是整条 Color，alpha 也吃设置（原来写死 1.0）
+            sc.r = tc[0]; sc.g = tc[1]; sc.b = tc[2]; sc.a = tc[3];
 
             set_pso(sprite_pso_alpha_point_ ? sprite_pso_alpha_point_ : sprite_pso_alpha_);
             set_root(sprite_root_sig_);
@@ -4898,19 +5909,24 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         }
 
         if (chart.settings.bg_default_shape_type != 2 && builtin_sprites_[BS_TILE_CEMENT].res) {
+            // 几何/颜色 = 场景实例真值（level4 = scnGame 里 TutorialBackground1 的子物体，
+            //   UnityPy 读 Transform.localPosition/localScale/rotZ + SpriteRenderer.m_Color），
+            //   元素贴图 = whitesquare（1×1, PPU 1 ⇒ 世界尺寸 = localScale）。
+            //   idx = TutorialBackground.Awake 里 elements 的序号（a,b,c,d,e,f,g,h,i），只用于抽动随机种子。
             struct DefaultShapeSpec {
                 float x, y, rot_deg, sx, sy;
                 float r, g, b, a;
+                int idx;
             };
             static const DefaultShapeSpec kShapes[8] = {
-                {  7.4315f, -4.2120f,  0.0000f,  3.8004f, 1.2447f, 0.2870f, 0.1635f, 0.2725f, 0.5590f }, // a
-                {  9.2560f, -3.6660f,  0.0000f,  3.0019f, 1.0000f, 0.0131f, 0.3710f, 0.2779f, 0.3600f }, // b
-                {  6.5710f,  1.1530f,  7.4898f,  3.3076f, 3.3449f, 0.0359f, 0.0493f, 0.0560f, 0.5970f }, // c
-                { 10.2100f,  2.5800f,  0.0000f,  1.8328f, 1.8233f, 0.1887f, 0.1369f, 0.0000f, 0.6970f }, // d
-                {  8.7290f,  3.0070f,  0.0000f,  1.5438f, 1.5342f, 0.2057f, 0.1263f, 0.2310f, 0.4090f }, // e
-                {  5.9700f,  2.1000f, -6.7256f, 12.2800f, 0.0800f, 0.1290f, 0.2036f, 0.2240f, 0.4840f }, // g
-                {  7.4500f, -2.7290f,  4.1305f, 21.9698f, 0.0685f, 0.1984f, 0.1947f, 0.3220f, 0.7590f }, // h
-                {  6.7428f,  2.4750f,  8.2761f, 11.8401f, 0.0813f, 0.3010f, 0.2037f, 0.2771f, 0.6160f }, // i
+                {  7.4315f, -4.2120f,  0.0000f,  3.8004f, 1.2447f, 0.2870f, 0.1635f, 0.2725f, 0.5590f, 0 }, // a
+                {  9.2560f, -3.6660f,  0.0000f,  3.0019f, 1.0000f, 0.0131f, 0.3710f, 0.2779f, 0.3600f, 1 }, // b
+                {  6.5710f,  1.1530f,  7.4898f,  3.3076f, 3.3449f, 0.0359f, 0.0493f, 0.0560f, 0.5970f, 2 }, // c
+                { 10.2100f,  2.5800f,  0.0000f,  1.8328f, 1.8233f, 0.1887f, 0.1369f, 0.0000f, 0.6970f, 3 }, // d
+                {  8.7290f,  3.0070f,  0.0000f,  1.5438f, 1.5342f, 0.2057f, 0.1263f, 0.2310f, 0.4090f, 4 }, // e
+                {  5.9700f,  2.1000f, -6.7256f, 12.2800f, 0.0800f, 0.1290f, 0.2036f, 0.2240f, 0.4840f, 6 }, // g
+                {  7.4500f, -2.7290f,  4.1305f, 21.9698f, 0.0685f, 0.1984f, 0.1947f, 0.3220f, 0.7590f, 7 }, // h
+                {  6.7428f,  2.4750f,  8.2761f, 11.8401f, 0.0813f, 0.3010f, 0.2037f, 0.2771f, 0.6160f, 8 }, // i
             };
             const bool single_col = (chart.settings.bg_default_shape_type == 1);
             float sh_col[4]{};
@@ -4928,6 +5944,8 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             cmd_->SetGraphicsRootDescriptorTable(1, white_gh);
 
             for (const auto& s : kShapes) {
+                const double pw = punch_wave(s.idx);
+                const float pscale = static_cast<float>(1.0 + 0.1 * pw);   // startScale + startScale*0.1*wave
                 SpriteConstants sc{};
                 sc.cam_x = fc.cam_x;
                 sc.cam_y = fc.cam_y;
@@ -4937,8 +5955,8 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 sc.scale_y = fc.scale_y;
                 sc.sp_x = par_cam_x + s.x / kUnitScale;
                 sc.sp_y = par_cam_y + s.y / kUnitScale;
-                sc.half_w = (s.sx * 0.5f) / kUnitScale;
-                sc.half_h = (s.sy * 0.5f) / kUnitScale;
+                sc.half_w = (s.sx * 0.5f * pscale) / kUnitScale;
+                sc.half_h = (s.sy * 0.5f * pscale) / kUnitScale;
                 const float r_rad = s.rot_deg * kDegToRad;
                 sc.sp_cos = std::cos(r_rad);
                 sc.sp_sin = std::sin(r_rad);
@@ -4966,10 +5984,20 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 sc.cam_sin = fc.sin_r;
                 sc.scale_x = fc.scale_x;
                 sc.scale_y = fc.scale_y;
-                sc.sp_x = par_cam_x + (-3.4030f - 0.654385f) / kUnitScale;
-                sc.sp_y = par_cam_y + (-3.6120f - 0.646865f) / kUnitScale;
-                sc.half_w = 1.487295f / kUnitScale;
-                sc.half_h = 1.575965f / kUnitScale;
+                // 三角形网格 opt_tutorial_grayscale_f：prefab 真值 —— pos(-3.4030,-3.6120)
+                //   rotZ 158.0441（= 场景里 -201.9559）、localScale(1.6036,1.6036,1.7502)、
+                //   Mesh "Plane" 3 顶点 (-0.0065,0,-0.5748)/(-1,0,1)/(1,0,1)。
+                //   材质不是 prefab 里那份 triangleWorld9（灰 0.2941）：scnGame 场景实例把
+                //   m_Materials 覆盖成 pathID 56（资产名 SparksGold / 材质名 triangleWorld1），
+                //   _Color = (0.2940,0.224824,0.0,0.391)，_MainTex 为空 ⇒ 纯色暖褐。
+                //   贴图 tutorial_triangle.png 是这块网格的烘焙，quad 覆盖其包围盒；
+                //   抽动时按**物体原点**缩放（localScale 乘的是网格坐标）。
+                const double pw_tri = punch_wave(5);
+                const float tri_scale = static_cast<float>(1.0 + 0.1 * pw_tri);
+                sc.sp_x = par_cam_x + (-3.4030f + (-0.654385f) * tri_scale) / kUnitScale;
+                sc.sp_y = par_cam_y + (-3.6120f + (-0.646865f) * tri_scale) / kUnitScale;
+                sc.half_w = (1.487295f * tri_scale) / kUnitScale;
+                sc.half_h = (1.575965f * tri_scale) / kUnitScale;
                 sc.sp_cos = 1.0f;
                 sc.sp_sin = 0.0f;
                 sc.tile_x = 1.0f;
@@ -4994,6 +6022,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         cmd_->SetGraphicsRootShaderResourceView(3, ident_slots_->GetGPUVirtualAddress());
         cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_h);
         cmd_->SetGraphicsRootDescriptorTable(6, tilenone_h);
+        cmd_->SetGraphicsRootDescriptorTable(7, gem_h);
         {
             UINT c[4] = { 0u, 0u, 0u, 0u };
             cmd_->SetGraphicsRoot32BitConstants(5, 4, c, 0);
@@ -5001,6 +6030,78 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         }
         set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         cmd_->DrawInstanced(4, static_cast<UINT>(bg_flash_end), 0, 0);
+    }
+    if (bgsep && !hom_accum) {
+        cmd_->OMSetRenderTargets(1, &main_rtv, FALSE, nullptr);
+    } else if (c.bg_filter_active && !hom_accum && !bgsep && scene_rt_ && w1_rt_ &&
+               post_pso_ && post_cb_upload_ && post_cb_mapped_) {
+        D3D12_RESOURCE_BARRIER rb_s2r[2]{};
+        UINT rb_cnt = 0;
+        rb_s2r[rb_cnt].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        rb_s2r[rb_cnt].Transition.pResource = scene_rt_;
+        rb_s2r[rb_cnt].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        rb_s2r[rb_cnt].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        rb_s2r[rb_cnt].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        ++rb_cnt;
+        if (w1_in_srv_) {
+            rb_s2r[rb_cnt].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            rb_s2r[rb_cnt].Transition.pResource = w1_rt_;
+            rb_s2r[rb_cnt].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            rb_s2r[rb_cnt].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            rb_s2r[rb_cnt].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            ++rb_cnt;
+            w1_in_srv_ = false;
+        }
+        cmd_->ResourceBarrier(rb_cnt, rb_s2r);
+
+        D3D12_CPU_DESCRIPTOR_HANDLE w1_rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+        w1_rtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 6) * rtv_inc_;
+        cmd_->OMSetRenderTargets(1, &w1_rtv, FALSE, nullptr);
+        cmd_->RSSetViewports(1, &c.vp);
+        cmd_->RSSetScissorRects(1, &c.scissor);
+
+        const CameraState& pmb = prev_cam_ ? *prev_cam_ : cam;
+        const double mb_psize = ortho_c_base() * (compute_eff_zoom(pmb.zoom, user_zoom) / 100.0);
+        PostConstants bg_pc = build_pc_impl(c, bg_vfx_, 0.0f, false, hud, cam, pmb, mb_psize,
+                                            width_, height_, bloom_tw_, bloom_th_, bloom_rt_, mb_prev_valid_);
+        bg_pc.bloom_int = 0.0f;
+        bg_pc.bloom_on = 0.0f;
+        bg_pc.vignette = 0.0f;
+        bg_pc.er_plane = 1.0f;
+
+        if (c.post_cb_slot < kPostCbSlots) {
+            const size_t off = (static_cast<size_t>(frame_idx) * kPostCbSlots + c.post_cb_slot) * POST_CB_BYTES;
+            ++c.post_cb_slot;
+            std::memcpy(post_cb_mapped_ + off, &bg_pc, sizeof(PostConstants));
+            set_pso(post_pso_);
+            set_root(post_root_sig_);
+            cmd_->SetGraphicsRootConstantBufferView(0, post_cb_upload_->GetGPUVirtualAddress() + off);
+            cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            cmd_->DrawInstanced(3, 1, 0, 0);
+        }
+
+        D3D12_RESOURCE_BARRIER cbar[2]{};
+        cbar[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        cbar[0].Transition.pResource = w1_rt_;
+        cbar[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cbar[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        cbar[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        cbar[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        cbar[1].Transition.pResource = scene_rt_;
+        cbar[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cbar[1].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        cbar[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+        cmd_->ResourceBarrier(2, cbar);
+        cmd_->CopyResource(scene_rt_, w1_rt_);
+        cbar[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        cbar[0].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        cbar[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+        cbar[1].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        cmd_->ResourceBarrier(2, cbar);
+        w1_in_srv_ = true;
+
+        cmd_->OMSetRenderTargets(1, &main_rtv, FALSE, nullptr);
     }
 
     // 2026-12-12（6.165）：贴图预算 12 太小 —— 90.0 s 原版同刻在同一像素上就能命中 54 个
@@ -5490,7 +6591,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 hw *= lock_mul;
                 hh *= lock_mul;
             }
-            if (EngineConfig::get().raw("HYPERORBIT_DECOLIST") || (EngineConfig::get().raw("HYPERORBIT_DECODBG") && frame_idx < 2)) {
+            if (EngineConfig::get().raw("HYPERORBIT_DECOLIST") || (EngineConfig::get().raw("HYPERORBIT_DECODBG") && c.frame_idx < 2)) {
                 const char* nm = (static_cast<size_t>(d.image_id) < chart.image_names.size())
                                      ? chart.image_names[static_cast<size_t>(d.image_id)].c_str() : "?";
                 // 注意：hw/hh 打印在 lock 乘子之后，即**屏上真实半尺寸**（6.461 曾在乘子前打印，读数全废）。
@@ -5589,6 +6690,111 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                              static_cast<double>(d.a), static_cast<double>(d.r),
                              static_cast<void*>(sprite_i_pso_add_), static_cast<void*>(sprite_i_pso_alpha_));
             }
+            const bool has_deco_filt =
+                (d.deco_filter_idx >= 0) &&
+                (static_cast<size_t>(d.deco_filter_idx) < deco_filter_states_.size()) &&
+                w1_rt_ && w2_rt_ && post_pso_ && post_cb_upload_ && post_cb_mapped_;
+            UINT use_srv_slot = gt.srv_slot;
+            if (has_deco_filt) {
+                flush_prog_batch();
+                flush_deco_batch();
+                inst_cb_bound = false;
+
+                if (w1_in_srv_) {
+                    D3D12_RESOURCE_BARRIER rb{};
+                    rb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    rb.Transition.pResource = w1_rt_;
+                    rb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                    rb.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                    rb.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                    cmd_->ResourceBarrier(1, &rb);
+                    w1_in_srv_ = false;
+                }
+                D3D12_CPU_DESCRIPTOR_HANDLE w1_rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+                w1_rtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 6) * rtv_inc_;
+                const float kClearZero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                cmd_->ClearRenderTargetView(w1_rtv, kClearZero, 0, nullptr);
+                cmd_->OMSetRenderTargets(1, &w1_rtv, FALSE, nullptr);
+                cmd_->RSSetViewports(1, &c.vp);
+                cmd_->RSSetScissorRects(1, &c.scissor);
+
+                SpriteConstants fsc{};
+                fsc.cam_cos = 1.0f; fsc.cam_sin = 0.0f;
+                fsc.scale_x = 1.0f; fsc.scale_y = 1.0f;
+                fsc.half_w = 1.0f; fsc.half_h = 1.0f;
+                fsc.sp_cos = 1.0f; fsc.sp_sin = 0.0f;
+                fsc.tile_x = 1.0f; fsc.tile_y = 1.0f;
+                fsc.rel_to = 1.0f;
+                fsc.r = 1.0f; fsc.g = 1.0f; fsc.b = 1.0f; fsc.a = 1.0f;
+                set_pso(sprite_pso_alpha_);
+                set_root(sprite_root_sig_);
+                cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteConstants) / 4, &fsc, 0);
+                D3D12_GPU_DESCRIPTOR_HANDLE raw_gh = spr_hbase;
+                raw_gh.ptr += static_cast<SIZE_T>(gt.srv_slot) * srv_inc_;
+                cmd_->SetGraphicsRootDescriptorTable(1, raw_gh);
+                set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                cmd_->DrawInstanced(4, 1, 0, 0);
+
+                D3D12_RESOURCE_BARRIER b2[2]{};
+                UINT b2_cnt = 0;
+                b2[b2_cnt].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                b2[b2_cnt].Transition.pResource = w1_rt_;
+                b2[b2_cnt].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                b2[b2_cnt].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                b2[b2_cnt].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                ++b2_cnt;
+                w1_in_srv_ = true;
+                if (w2_in_srv_) {
+                    b2[b2_cnt].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    b2[b2_cnt].Transition.pResource = w2_rt_;
+                    b2[b2_cnt].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                    b2[b2_cnt].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                    b2[b2_cnt].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                    ++b2_cnt;
+                    w2_in_srv_ = false;
+                }
+                cmd_->ResourceBarrier(b2_cnt, b2);
+
+                D3D12_CPU_DESCRIPTOR_HANDLE w2_rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+                w2_rtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 7) * rtv_inc_;
+                cmd_->OMSetRenderTargets(1, &w2_rtv, FALSE, nullptr);
+
+                const CameraState& pmb = prev_cam_ ? *prev_cam_ : cam;
+                const double mb_psize = ortho_c_base() * (compute_eff_zoom(pmb.zoom, user_zoom) / 100.0);
+                PostConstants dpc = build_pc_impl(c, deco_filter_states_[static_cast<size_t>(d.deco_filter_idx)],
+                                                  0.25f, false, hud, cam, pmb, mb_psize,
+                                                  width_, height_, bloom_tw_, bloom_th_, bloom_rt_, mb_prev_valid_);
+                dpc.src_mode = 1.0f;
+                dpc.bloom_int = 0.0f;
+                dpc.bloom_on = 0.0f;
+                dpc.vignette = 0.0f;
+                dpc.er_plane = 1.0f;
+
+                if (c.post_cb_slot < kPostCbSlots) {
+                    const size_t off = (static_cast<size_t>(frame_idx) * kPostCbSlots + c.post_cb_slot) * POST_CB_BYTES;
+                    ++c.post_cb_slot;
+                    std::memcpy(post_cb_mapped_ + off, &dpc, sizeof(PostConstants));
+                    set_pso(post_pso_);
+                    set_root(post_root_sig_);
+                    cmd_->SetGraphicsRootConstantBufferView(0, post_cb_upload_->GetGPUVirtualAddress() + off);
+                    cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+                    set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    cmd_->DrawInstanced(3, 1, 0, 0);
+                }
+
+                D3D12_RESOURCE_BARRIER b_w2{};
+                b_w2.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                b_w2.Transition.pResource = w2_rt_;
+                b_w2.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                b_w2.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                b_w2.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                cmd_->ResourceBarrier(1, &b_w2);
+                w2_in_srv_ = true;
+
+                D3D12_CPU_DESCRIPTOR_HANDLE restore_rtv = (bgsep && is_bg_pass) ? bg_rtv : main_rtv;
+                cmd_->OMSetRenderTargets(1, &restore_rtv, FALSE, nullptr);
+                use_srv_slot = WORK2_SRV_SLOT;
+            }
             if (use_prog) {
                 flush_deco_batch();
                 inst_cb_bound = false;
@@ -5612,7 +6818,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                                                + ((kBMGrab && d.blend_mode >= 1) ? 64 : 0));
                 sc.r = pr; sc.g = pg; sc.b = pb; sc.a = pa;
 
-                if (kGrabOpt) {
+                if (kGrabOpt && !has_deco_filt) {
                     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
                     if (!calc_screen_rect(sc.sp_x, sc.sp_y, hw, hh, sp_cos, sp_sin, d.rel_to == 1, x0, y0, x1, y1)) {
                         continue;
@@ -5672,7 +6878,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                     set_root(sprite_blend_root_sig_);
                     cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteConstants) / 4, &sc, 0);
                     D3D12_GPU_DESCRIPTOR_HANDLE gh = spr_hbase;
-                    gh.ptr += static_cast<SIZE_T>(gt.srv_slot) * srv_inc_;
+                    gh.ptr += static_cast<SIZE_T>(use_srv_slot) * srv_inc_;
                     cmd_->SetGraphicsRootDescriptorTable(1, gh);
                     D3D12_GPU_DESCRIPTOR_HANDLE gbh = spr_hbase;
                     gbh.ptr += static_cast<SIZE_T>(GRAB_SRV_SLOT) * srv_inc_;
@@ -5684,7 +6890,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                     cmd_->DrawInstanced(4, 1, 0, 0);
                     if (prof) { ++g_prof.c_spr_draw; ++g_prof.c_pso_set; }
                 }
-            } else if (can_batch && sprite_i_used < sprite_i_cap_) {
+            } else if (can_batch && !has_deco_filt && sprite_i_used < sprite_i_cap_) {
                 flush_prog_batch();
                 if (batch_count > 0 && (gt.srv_slot != batch_slot || d.blend_mode != batch_blend)) {
                     flush_deco_batch();
@@ -5740,7 +6946,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 set_root(sprite_root_sig_);
                 cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteConstants) / 4, &sc, 0);
                 D3D12_GPU_DESCRIPTOR_HANDLE gh = spr_hbase;
-                gh.ptr += static_cast<SIZE_T>(gt.srv_slot) * srv_inc_;
+                gh.ptr += static_cast<SIZE_T>(use_srv_slot) * srv_inc_;
                 cmd_->SetGraphicsRootDescriptorTable(1, gh);
                 set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
                 cmd_->DrawInstanced(4, 1, 0, 0);
@@ -5802,6 +7008,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 cmd_->SetGraphicsRootShaderResourceView(3, ident_slots_->GetGPUVirtualAddress());
                 cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_h);
                 cmd_->SetGraphicsRootDescriptorTable(6, tilenone_h);
+        cmd_->SetGraphicsRootDescriptorTable(7, gem_h);
                 {
                     UINT c[4] = { 0u, 0u, 0u, 0u };
                     cmd_->SetGraphicsRoot32BitConstants(5, 4, c, 0);
@@ -5965,6 +7172,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         cmd_->SetGraphicsRootShaderResourceView(3, ident_slots_->GetGPUVirtualAddress());
         cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_h);
         cmd_->SetGraphicsRootDescriptorTable(6, tilenone_h);
+        cmd_->SetGraphicsRootDescriptorTable(7, gem_h);
         bind_color_lut(false, 0);
         set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         cmd_->DrawInstanced(4, static_cast<UINT>(count), 0, 0);
@@ -5979,6 +7187,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         cmd_->SetGraphicsRootShaderResourceView(1, tile_cache_vram_->GetGPUVirtualAddress());
         cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_h);
         cmd_->SetGraphicsRootDescriptorTable(6, tilenone_h);
+        cmd_->SetGraphicsRootDescriptorTable(7, gem_h);
         set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         const UINT64 slots_base_off =
             static_cast<UINT64>(frame_idx) * tile_slots_cap_ * sizeof(uint32_t);
@@ -6147,7 +7356,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             }
             it.cos_v = last_cos; it.sin_v = last_sin;
             it.r = ws.r; it.g = ws.g; it.b = ws.b; it.a = ws.a;
-            it.tile_x = 1.0f; it.tile_y = 1.0f; it.rel_to = 0.0f; it.pad = 0.0f;
+            it.tile_x = ws.tile_u; it.tile_y = 1.0f; it.rel_to = 0.0f; it.pad = ws.uv_off_x;
             ++n;
         }
         const D3D12_GPU_DESCRIPTOR_HANDLE hbase = spr_hbase;
@@ -6307,9 +7516,20 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     //   已在主谱 65s(Contrast/灰雾/bloom)、105s(撕裂/白带) 强制两段对照，零可见回归、bloom 未塌陷。
     //   其余 B/C 回采段在 #14 逐支推广时纳入此判定。可用 HYPERORBIT_POSTSPLIT=0/1 显式覆盖。
     const char* ps_env = EngineConfig::get().raw("HYPERORBIT_POSTSPLIT");
+    // 该不该切第二段，由 filter_order.h 的回采型名单裁决（别再在这里手写滤镜名）：
+    // Arcade / Chromatical2 / Dream2 只要有一支在跑，就必须两段，B 段才能吃到上游链结果。
+    const bool split_wanted = filter_order::needs_split({
+        {"CameraFilterPack_TV_ARCADE", vfx_.arcade_on},
+        {"CameraFilterPack_TV_Chromatical2", vfx_.chroma_on},
+        {"CameraFilterPack_Distortion_Dream2", vfx_.dd2_on},
+    });
+    const char* sq_env0 = EngineConfig::get().raw("HYPERORBIT_SEQPASS");
+    const bool seq_env = (sq_env0 == nullptr || std::atoi(sq_env0) != 0);
+    // 开了顺序链就不再切两段：回采型（Chromatical2 / Dream2）在链上就是普通一趟，
+    //   它的样本源天然是"上一趟的输出"，不需要再用 gPost 当中转（E043）。
+    //   万一链自己回退（有表外滤镜），旧路径单趟近似仍能画，不会黑屏。
     const bool post_split = (post_rt_ != nullptr) &&
-        (ps_env ? (std::atoi(ps_env) != 0) :
-                  (vfx_.arcade_on || vfx_.chroma_on || vfx_.dd2_on));
+        (ps_env ? (std::atoi(ps_env) != 0) : (split_wanted && !seq_env));
     // 6.453 路径2 分组多段（#14 切片 a）：env 强制开启，默认关 ⇒ 现状两段/单段一字不动。
     //   P1(6.0) gScene→W1 → P2(8.0) W1→W2 → P3(9.0) W2→gPost → P4(7.2) gPost→backbuffer。
     //   HYPERORBIT_PN=1..4 逐 pass 观察（第 N pass 直写 backbuffer，跳过其后 pass），默认 4 全链。
@@ -6331,637 +7551,21 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                      vfx_.chroma_on ? 1 : 0, static_cast<double>(vfx_.chroma_a), static_cast<double>(vfx_.chroma_fade));
     }
 
-    auto build_pc = [&](float copy_mode_in) -> PostConstants {
-    PostConstants pc{};
-    pc.time_sec = static_cast<float>(hud.time_sec);
-    pc.inv_w = fc.inv_w;
-    pc.inv_h = fc.inv_h;
-    // 6.62 调试：bloom 强度增益反解开关（默认 1.0，只用于确定原版等效 w）
-    static const float kBloomGain = [] {
-        const char* s = EngineConfig::get().raw("HYPERORBIT_BLOOMGAIN");
-        return s ? std::strtof(s, nullptr) : 1.0f;
-    }();
-    pc.bloom_int = vfx_.bloom_intensity * kBloomGain;
-    pc.bloom_r = vfx_.bloom_color[0];
-    pc.bloom_g = vfx_.bloom_color[1];
-    pc.bloom_b = vfx_.bloom_color[2];
-    pc.tile_x = vfx_.screen_tile_x;
-    pc.tile_y = vfx_.screen_tile_y;
-    pc.grayscale    = vfx_.filter_val[static_cast<size_t>(FilterType::Grayscale)];
-    if (EngineConfig::get().raw("HYPERORBIT_FORCEGRAY")) pc.grayscale = 1.0f;
-    pc.sepia        = vfx_.filter_val[static_cast<size_t>(FilterType::Sepia)];
-    pc.invert       = vfx_.filter_val[static_cast<size_t>(FilterType::Invert)];
-    pc.contrast     = vfx_.filter_val[static_cast<size_t>(FilterType::Contrast)];
-    pc.posterize    = vfx_.filter_val[static_cast<size_t>(FilterType::Posterize)];
-    pc.aberration   = vfx_.filter_val[static_cast<size_t>(FilterType::Aberration)];
-    pc.blur         = vfx_.filter_val[static_cast<size_t>(FilterType::Blur)];
-    // 6.354：Legacy Blur 家族三支各走各的公式（不再共用一个 8+8 点近似）
-    //   Blur_Blurry      : Amount = 2*fIntensity（ffxSetFilterPlus.cs case Filter.Blur）⇒ 采样步长 px
-    //   Blur_GaussianBlur: Size   = fIntensity（组件字段实测 0.000/0.500/1.000）⇒ 像素步长
-    //   Blur_Focus       : IL 真值（bfocus_il.txt:91-102）_Size 上材质前做
-    //                      q = Mathf.Round(_Size/0.2)*0.2（银行家舍入）⇒ taps = q/0.2 = round(5*fI)
-    //                      不是 ceil；I=50 (Mathf.Round(2.5)=2) ⇒ taps=2、位移上限 0.1*(taps-1)
-    pc.blur_amt     = 2.0f * pc.blur;
-    pc.blur_gauss   = vfx_.filter_val[static_cast<size_t>(FilterType::BlurGaussian)];
-    {
-        float fz = vfx_.filter_val[static_cast<size_t>(FilterType::BlurFocus)];
-        int taps = static_cast<int>(std::nearbyint(fz * 5.0f));
-        if (taps < 1) taps = 1;
-        if (taps > 32) taps = 32;
-        pc.focus_n    = static_cast<float>(taps);
-        pc.focus_tmax = 0.1f * static_cast<float>(taps - 1);
-    }
-    // 6.356：Sharpen / Compression（真值 temp\evidence\shaders\{sharpen_sharpen,tv_compressionfx}_1.asm）
-    //   Sharpen 段 _filters.txt 三点：Value 恒 4.000、Value2 = 0.000/0.500/1.000（= fIntensity）
-    pc.sharpen_on  = vfx_.sharpen_on ? 1.0f : 0.0f;
-    pc.sharpen_amt = 4.0f;
-    pc.sharpen_off = vfx_.sharpen_off;
-    pc.comp_on     = vfx_.comp_on ? 1.0f : 0.0f;
-    pc.comp_par    = vfx_.filter_val[static_cast<size_t>(FilterType::Compression)];
-    pc.comp_time   = vfx_.comp_time;
-    // 6.395：legacy 两支（Funk / EightiesTV=TV_80）—— 只有开关 + _TimeX
-    pc.funk_on     = vfx_.funk_on ? 1.0f : 0.0f;
-    pc.funk_time   = vfx_.funk_time;
-    pc.e80_on      = vfx_.e80_on ? 1.0f : 0.0f;
-    pc.e80_time    = vfx_.e80_time;
-    // 6.398：Colors_Brightness（单参数 B）
-    pc.cbright_on  = vfx_.cbright_on ? 1.0f : 0.0f;
-    pc.cbright_val = vfx_.cbright_val;
-    // 6.399：Colors_BleachBypass（单参数 V）
-    pc.cbleach_on  = vfx_.cbleach_on ? 1.0f : 0.0f;
-    pc.cbleach_val = vfx_.cbleach_val;
-    // 6.402：Color_Noise（单参数 _Noise，可负；组件值 = 百分比/100）
-    // 6.405：TV_Artefact
-    pc.tar_on    = vfx_.tar_on ? 1.0f : 0.0f;
-    if (EngineConfig::get().raw("HYPERORBIT_NOTAR")) pc.tar_on = 0.0f;   // 调试：跳过 TV_Artefact（已验证 68s 原版 en=False）
-    pc.tar_fade  = vfx_.tar_fade;
-    pc.tar_color = vfx_.tar_color;
-    pc.tar_para  = vfx_.tar_para;
-    pc.tar_noise = vfx_.tar_noise;
-    pc.tar_time  = vfx_.tar_time;
-    // 6.406：TV_Chromatical
-    pc.ctv_on    = vfx_.ctv_on ? 1.0f : 0.0f;
-    pc.ctv_fade  = vfx_.ctv_fade;
-    pc.ctv_inten = vfx_.ctv_inten;
-    pc.ctv_speed = vfx_.ctv_speed;
-    pc.ctv_time  = vfx_.ctv_time;
-    // 6.407：TV_Distorted
-    pc.tvd_on   = vfx_.tvd_on ? 1.0f : 0.0f;
-    pc.tvd_dist = vfx_.tvd_dist;
-    pc.tvd_rgb  = vfx_.tvd_rgb;
-    pc.tvd_time = vfx_.tvd_time;
-    // 6.408：FX_Glitch2
-    pc.gl2_on  = vfx_.gl2_on ? 1.0f : 0.0f;
-    pc.gl2_amt = vfx_.gl2_amt;
-    // 6.409：Distortion_Dream
-    pc.dd_on   = vfx_.dd_on ? 1.0f : 0.0f;
-    pc.dd_dist = vfx_.dd_dist;
-    pc.dd_time = vfx_.dd_time;
-    // 6.410：TV_VHS（字段前缀 tvh_，与 Real_VHS 的 vhs_ 区分）
-    pc.tvh_on    = vfx_.tvh_on ? 1.0f : 0.0f;
-    pc.tvh_cryp  = vfx_.tvh_cryp;
-    pc.tvh_para  = vfx_.tvh_para;
-    pc.tvh_cali  = vfx_.tvh_cali;
-    pc.tvh_white = vfx_.tvh_white;
-    pc.tvh_time  = vfx_.tvh_time;
-    // 6.413：TV_Noise
-    pc.tvq_on   = vfx_.tvq_on ? 1.0f : 0.0f;
-    pc.tvq_fade = vfx_.tvq_fade;
-    if (const char* fv = std::getenv("HYPERORBIT_TVQ_FADE")) pc.tvq_fade = static_cast<float>(std::atof(fv));
-    pc.tvq_time = vfx_.tvq_time;
-    // 6.412：Dream2
-    pc.dd2_on    = vfx_.dd2_on ? 1.0f : 0.0f;
-    if (EngineConfig::get().raw("HYPERORBIT_NODD2")) pc.dd2_on = 0.0f;   // 调试：跳过 Distortion_Dream2
-    pc.dd2_dist  = vfx_.dd2_dist;
-    pc.dd2_speed = vfx_.dd2_speed;
-    pc.dd2_time  = vfx_.dd2_time;
-    // 6.411：Distortion_Flag
-    pc.dfg_on   = vfx_.dfg_on ? 1.0f : 0.0f;
-    pc.dfg_dist = vfx_.dfg_dist;
-    pc.dfg_time = vfx_.dfg_time;
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
-        std::fprintf(stderr, "[Ctvq] t=%.3f on=%.0f fade=%.4f time=%.2f\n",
-                     hud.time_sec, static_cast<double>(pc.tvq_on), static_cast<double>(pc.tvq_fade),
-                     static_cast<double>(pc.tvq_time));
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
-        std::fprintf(stderr, "[Cdd2] t=%.3f on=%.0f dist=%.3f speed=%.3f time=%.2f\n",
-                     hud.time_sec, static_cast<double>(pc.dd2_on), static_cast<double>(pc.dd2_dist),
-                     static_cast<double>(pc.dd2_speed), static_cast<double>(pc.dd2_time));
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
-        std::fprintf(stderr, "[Cdfg] t=%.3f on=%.0f dist=%.3f time=%.3f\n",
-                     hud.time_sec, static_cast<double>(pc.dfg_on),
-                     static_cast<double>(pc.dfg_dist), static_cast<double>(pc.dfg_time));
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
-        std::fprintf(stderr, "[Ctvh] t=%.3f on=%.0f cryp=%.2f para=%.2f cali=%.2f white=%.2f time=%.2f\n",
-                     hud.time_sec, static_cast<double>(pc.tvh_on), static_cast<double>(pc.tvh_cryp),
-                     static_cast<double>(pc.tvh_para), static_cast<double>(pc.tvh_cali),
-                     static_cast<double>(pc.tvh_white), static_cast<double>(pc.tvh_time));
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
-        std::fprintf(stderr, "[Cgl2] t=%.3f on=%.0f amt=%.2f\n",
-                     hud.time_sec, static_cast<double>(pc.gl2_on), static_cast<double>(pc.gl2_amt));
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
-        std::fprintf(stderr, "[Ctvd] t=%.3f on=%.0f d=%.2f rgb=%.3f tx=%.3f\n",
-                     hud.time_sec, static_cast<double>(pc.tvd_on),
-                     static_cast<double>(pc.tvd_dist), static_cast<double>(pc.tvd_rgb),
-                     static_cast<double>(pc.tvd_time));
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
-        std::fprintf(stderr, "[Cctv] t=%.3f on=%.0f fade=%.2f int=%.2f spd=%.2f tx=%.3f\n",
-                     hud.time_sec, static_cast<double>(pc.ctv_on),
-                     static_cast<double>(pc.ctv_fade), static_cast<double>(pc.ctv_inten),
-                     static_cast<double>(pc.ctv_speed), static_cast<double>(pc.ctv_time));
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
-        std::fprintf(stderr, "[Carto] t=%.3f on=%.0f fade=%.2f col=%.2f para=%.2f noise=%.2f tx=%.3f\n",
-                     hud.time_sec, static_cast<double>(pc.tar_on),
-                     static_cast<double>(pc.tar_fade), static_cast<double>(pc.tar_color),
-                     static_cast<double>(pc.tar_para), static_cast<double>(pc.tar_noise),
-                     static_cast<double>(pc.tar_time));
-    // 6.404：Blur_Noise
-    pc.bnoise_on    = vfx_.bnoise_on ? 1.0f : 0.0f;
-    pc.bnoise_level = vfx_.bnoise_level;
-    pc.bnoise_lx    = vfx_.bnoise_lx;
-    pc.bnoise_ly    = vfx_.bnoise_ly;
-    pc.bnoise_time  = vfx_.bnoise_time;
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
-        std::fprintf(stderr, "[Cbn] t=%.3f on=%.0f lv=%.1f d=(%.1f,%.1f) tx=%.3f\n",
-                     hud.time_sec, static_cast<double>(pc.bnoise_on),
-                     static_cast<double>(pc.bnoise_level),
-                     static_cast<double>(pc.bnoise_lx), static_cast<double>(pc.bnoise_ly),
-                     static_cast<double>(pc.bnoise_time));
-    // 6.403：Blur_Dithering2x2
-    pc.cdith_on    = vfx_.cdith_on ? 1.0f : 0.0f;
-    pc.cdith_level = vfx_.cdith_level;
-    pc.cdith_lx    = vfx_.cdith_lx;
-    pc.cdith_ly    = vfx_.cdith_ly;
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
-        std::fprintf(stderr, "[Cdith] t=%.3f on=%.0f lv=%.1f d=(%.1f,%.1f)\n",
-                     hud.time_sec, static_cast<double>(pc.cdith_on),
-                     static_cast<double>(pc.cdith_level),
-                     static_cast<double>(pc.cdith_lx), static_cast<double>(pc.cdith_ly));
-    pc.cnoise_on  = vfx_.cnoise_on ? 1.0f : 0.0f;
-    if (EngineConfig::get().raw("HYPERORBIT_NOCNOISE")) pc.cnoise_on = 0.0f;   // 调试：跳过 Color_Noise
-    pc.cnoise_val = vfx_.cnoise_val;
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
-        std::fprintf(stderr, "[Cnoise] t=%.3f on=%.0f raw=%.1f v=%.4f\n",
-                     hud.time_sec, static_cast<double>(pc.cnoise_on),
-                     static_cast<double>(vfx_.cnoise_val), static_cast<double>(pc.cnoise_val));
-    pc.neon_on     = vfx_.neon_on ? 1.0f : 0.0f;
-    pc.led_on      = vfx_.led_on ? 1.0f : 0.0f;
-    pc.led_size    = vfx_.led_size;
-    pc.led_time    = vfx_.led_time;
-    // 6.362：Blizzard —— 不看 fIntensity（原版三个字段恒 1.0），只有开关与 _TimeX
-    pc.bliz_on     = vfx_.bliz_on ? 1.0f : 0.0f;
-    pc.bliz_time   = vfx_.bliz_time;
-    pc.bliz_scale  = vfx_.bliz_scale;
-    // 6.364：Rain —— 只有 K 随强度；其余 7 个字段是原版 .ctor 默认值（台账 6.364.4/6.364.5）
-    pc.rain_on        = vfx_.rain_on ? 1.0f : 0.0f;
-    pc.rain_intensity = vfx_.rain_intensity;
-    pc.rain_a         = vfx_.rain_a;
-    // 6.370：Static(Noise_TV)：out = lerp(src, noise(uv + _TimeX*(10,0.5)), _Value=fI)
-    pc.static_on      = vfx_.static_on ? 1.0f : 0.0f;
-    pc.static_fade    = vfx_.filter_val[static_cast<size_t>(FilterType::Static)];
-    pc.static_time    = vfx_.static_time;
-    // 6.372：Real_VHS（live DXBC temp\rdc\vhs_live.asm）。CB 里 cb0[2].x = amt = 0.212 × (intensity/100)
-    //   只在最后一项 (1-uv.y)·amt·tex(VHS2) 上起作用；位移 / 52 格错位 / YIQ 色差都不看 amt
-    //   ⇒ 「强度 0 不是关」是 shader 内生的，不需要额外开关。
-    pc.vhs          = 0.212f * vfx_.filter_val[static_cast<size_t>(FilterType::VHS)];
-    pc.vh_on        = vfx_.vhs_on ? 1.0f : 0.0f;
-    // 6.378：Colors_RgbClamp —— 8 个上下限（vfx 侧已 /100）+ 开关
-    pc.rgbc_on = vfx_.rgbc_on ? 1.0f : 0.0f;
-    pc.rgbc_r0 = vfx_.rgbc_r0; pc.rgbc_r1 = vfx_.rgbc_r1;
-    pc.rgbc_g0 = vfx_.rgbc_g0; pc.rgbc_g1 = vfx_.rgbc_g1;
-    pc.rgbc_b0 = vfx_.rgbc_b0; pc.rgbc_b1 = vfx_.rgbc_b1;
-    pc.rgbc_s0 = vfx_.rgbc_s0; pc.rgbc_s1 = vfx_.rgbc_s1;
-    // 6.379：EXTRA_Rotation —— er1.asm 读 cb0[2].y/z/w = (-Rotation, PositionX, PositionY)
-    pc.er_on  = vfx_.er_on ? 1.0f : 0.0f;
-    pc.er_deg = vfx_.er_deg;
-    pc.er_px  = vfx_.er_px;
-    pc.er_py  = vfx_.er_py;
-    pc.er_plane = static_cast<float>(vfx_.er_plane);
-    pc.edge_amp_r = vfx_.edge_amp_r;
-    pc.edge_amp_g = vfx_.edge_amp_g;
-    pc.edge_amp_b = vfx_.edge_amp_b;
-    pc.sc_alpha = vfx_.sc_alpha;
-    // 6.380-6.382
-    pc.diss_on = vfx_.diss_on ? 1.0f : 0.0f;
-    pc.diss_val = vfx_.diss_val;
-    pc.fc_on = vfx_.fc_on ? 1.0f : 0.0f;
-    pc.fc_rr = vfx_.fc_rr; pc.fc_rg = vfx_.fc_rg; pc.fc_rb = vfx_.fc_rb;
-    pc.fc_gr = vfx_.fc_gr; pc.fc_gg = vfx_.fc_gg; pc.fc_gb = vfx_.fc_gb;
-    pc.fc_br = vfx_.fc_br; pc.fc_bg = vfx_.fc_bg; pc.fc_bb = vfx_.fc_bb;
-    pc.fc_cr = vfx_.fc_cr; pc.fc_cg = vfx_.fc_cg; pc.fc_cb = vfx_.fc_cb;
-    pc.eg_on = vfx_.eg_on ? 1.0f : 0.0f;
-    pc.eg_switch = vfx_.eg_switch;
-    pc.eg_fade = vfx_.eg_fade;
-    pc.waves_time = vfx_.waves_time;   // 6.386: Waves 的 _TimeX
-    // 6.393：LightWater（CameraFilterPack_Light_Water2，cb0[2].x=_TimeX / y=Speed / z=Speed_X / w=Speed_Y，
-    //   cb0[3].x=Intensity）。Speed 三兄弟是 .ctor 默认 0.2/0.2/0.3，SetFilter 不写。
-    pc.lw_on = vfx_.lw_on ? 1.0f : 0.0f;
-    pc.lw_inten = vfx_.lw_inten;
-    pc.lwater_time = vfx_.lwater_time;
-    // 6.373：FX_Glitch1 —— glitch 位即 FI（0.25 起，0 不是关；见 vfx.cpp 的 Glitch 分支）
-    pc.glitch       = vfx_.glitch_on ? vfx_.filter_val[static_cast<size_t>(FilterType::Glitch)] : 0.0f;
-    pc.fisheye      = vfx_.filter_val[static_cast<size_t>(FilterType::Fisheye)];
-    pc.waves        = vfx_.filter_val[static_cast<size_t>(FilterType::Waves)];
-    pc.pixelate     = vfx_.filter_val[static_cast<size_t>(FilterType::Pixelate)];
-    pc.grain        = vfx_.filter_val[static_cast<size_t>(FilterType::Grain)];
-    pc.ws_flags     = vfx_.filter_val[static_cast<size_t>(FilterType::WideScreenH)]
-                    + (vfx_.ws_v_on ? 2.0f : 0.0f) + (use_half ? 4.0f : 0.0f)
-                    + (vfx_.sc_on ? 256.0f : 0.0f)   // 6.375：bit8 = AAA_SuperComputer 开关
-                    + (vfx_.edge_edge_on ? 512.0f : 0.0f)   // 6.376：bit9 = Edge_Edge_filter 开关
-                    + (vfx_.cs_on ? (1024.0f + static_cast<float>(vfx_.cs_mode) * 1048576.0f) : 0.0f);   // 6.376：bit10 = Color_Switching 开关，bits20..23 = 模式
-    {
-        // 2026-12-17：高位用 +1 偏移表示「组件启用」——原版 fade=0/dist=0 时画面仍变 (0,0,b)
-        //   （shader 里 0/0=NaN 写 UNORM 归 0），所以不能用 fade>0 当启用判据。
-        uint32_t mf = vfx_.mars_on ? (static_cast<uint32_t>(std::clamp(vfx_.mars_fade, 0.0f, 10.0f) * 1000.0f + 0.5f) + 1u) : 0u;
-        uint32_t md = static_cast<uint32_t>(std::clamp(vfx_.mars_dist, 0.0f, 10.0f) * 1000.0f + 0.5f);
-        uint32_t mp = ((mf & 0xFFFFu) << 16) | (md & 0xFFFFu);
-        std::memcpy(&pc.mars_pack, &mp, sizeof(float));
-    }
-    pc.vignette     = vfx_.filter_val[static_cast<size_t>(FilterType::Vignette)];
-    // HueRotate 的 _TimeX*_Speed 是弧度角，由 CPU 侧乘好（hue_time 从启用时刻累加）
-    pc.hue_rotate   = vfx_.filter_val[static_cast<size_t>(FilterType::HueRotate)] * vfx_.hue_time;
-    // 调试：HYPERORBIT_HUET=<弧度> 直接覆盖角度，用来反解原版某一帧的相位
-    if (const char* ht = EngineConfig::get().raw("HYPERORBIT_HUET")) pc.hue_rotate = static_cast<float>(std::atof(ht));
-    pc.bloom_thresh = vfx_.bloom_threshold;
-    pc.bloom_tex_x = bloom_tw_ ? (1.0f / static_cast<float>(bloom_tw_)) : 0.0f;
-    pc.bloom_tex_y = bloom_th_ ? (1.0f / static_cast<float>(bloom_th_)) : 0.0f;
-    pc.bloom_on = (vfx_.bloom_intensity > 0.02f) && (bloom_rt_ != nullptr) &&
-                  (bloom_tw_ > 1 && bloom_th_ > 1) && !EngineConfig::get().raw("HYPERORBIT_NOBLOOMRT") ? 1.0f : 0.0f;
-    {
-        // Glow（HORB0038）：UV 偏移 = _Amount / _ScreenParams.x
-        //   真值（RenderDoc CB 实测，6.400）：pass3/pass0/pass2 的 `div r1.y, cb0[2].y, cb1[6].x`
-        //   中 cb1[6] = (1920, 1080, 1.00052, 1.00093) = Unity _ScreenParams，**分母是全屏宽**；
-        //   cb0[2].y = 20 / 40（= 谱面 Amount 2000/100，第二轮 SetFloat(_Amount, Amount*2) ⇒ 40）。
-        //   ⇒ off = (amount/100)/屏宽，不是 amount*FastFilter/屏宽（旧式大了 400 倍，靠 clamp 蒙对）。
-        bool use_color = vfx_.glow_color_on;
-        bool use_plain = vfx_.glow_on;
-        float sw = static_cast<float>(width_);
-        pc.glow_on = (use_color || use_plain) ? 1.0f : 0.0f;
-        if (EngineConfig::get().raw("HYPERORBIT_NOGLOW")) pc.glow_on = 0.0f;
-        // 6.245：原版 Glow_Glow 与 Glow_Glow_Color 是两个独立组件，各跑一遍自己的 blit 链后**相加**。
-        //   我方 CB 只剩 63 DWORD 预算，开不了第二组常量，所以先用「等半径近似」：
-        //   强度取两者之和（radius 用 color 那组，实测两者的 Amount 在 clamp 后都 >>1 UV，等价于边界色）。
-        // 6.245：试过「Glow_Glow + Glow_Glow_Color 强度相加」，同一帧 86.708 逐字节无变化
-        //   （mask 在该帧几乎为 0，见台账 6.245），先回退到只用 color 那组，等 mask 口径定案再合。
-        float sum_int = (use_color ? vfx_.glow_color_int : 0.0f)
-                      + (use_plain ? std::max(0.0f, vfx_.glow_int) : 0.0f);
-        pc.glow_off = (sw > 1.0f)
-            ? (((use_color ? vfx_.glow_color_amount : vfx_.glow_amount) / 100.0f) / sw)
-            : 0.0f;
-        // 6.401：mask 偏移的分母不同 —— Glow_Glow（无 Color）的 pass3 是
-        //   `div r0.x, cb0[2].y, cb1[6].y`（glowplain_04.asm），分母 = **屏高 1080**；
-        //   Color 版是 `.x`（屏宽）。blur 的 pass0/pass2 两者都是 `.x`。
-        {
-            float sh2 = static_cast<float>(height_);
-            float mo = 0.0f;
-            if (use_color) mo = (sw > 1.0f) ? (vfx_.glow_color_amount / 100.0f) / sw : 0.0f;
-            else if (use_plain) mo = (sh2 > 1.0f) ? (vfx_.glow_amount / 100.0f) / sh2 : 0.0f;
-            pc.glow_moff = mo;
-        }
-        pc.glow_thr = (use_color ? vfx_.glow_color_thr : vfx_.glow_thr) / 100.0f;
-        pc.glow_prec = (use_color ? vfx_.glow_color_prec : vfx_.glow_prec) / 100.0f;
-        pc.glow_int = sum_int / 100.0f;
-        pc.glow_r = use_color ? vfx_.glow_color_rgb[0] : 1.0f;
-        pc.glow_g = use_color ? vfx_.glow_color_rgb[1] : 1.0f;
-        pc.glow_b = use_color ? vfx_.glow_color_rgb[2] : 1.0f;
-        if (EngineConfig::get().raw("HYPERORBIT_FDBG")) {
-            std::fprintf(stderr, "[Cglow] t=%.3f on=%.0f col=%d on_c=%d amt=%.1f off=%.6f moff=%.6f thr=%.4f prec=%.4f int=%.4f rgb=%.2f,%.2f,%.2f\n",
-                         hud.time_sec, static_cast<double>(pc.glow_on),
-                         static_cast<int>(use_plain), static_cast<int>(use_color),
-                         static_cast<double>(vfx_.glow_color_amount),
-                         static_cast<double>(pc.glow_off), static_cast<double>(pc.glow_moff),
-                         static_cast<double>(pc.glow_thr),
-                         static_cast<double>(pc.glow_prec), static_cast<double>(pc.glow_int),
-                         static_cast<double>(pc.glow_r), static_cast<double>(pc.glow_g), static_cast<double>(pc.glow_b));
-        }
-    }
-    {
-        pc.arcade_on = vfx_.arcade_on ? 1.0f : 0.0f;
-        // 6.205：实验用缩放（默认 1.0）。实测原版场亮 ≈ 我方的 0.64（中心）/0.35~0.50（边缘），
-    //   先用 HYPERORBIT_ARCSCALE 把整体幅度对齐，再解 cb0[4] 的映射做边缘项。
-    {
-        static const float kArcScale = [] {
-            const char* s = EngineConfig::get().raw("HYPERORBIT_ARCSCALE");
-            // 6.251：默认 1.0。0.56 是 6.243 之前「arcade 跑在线性空间」时代用来压亮度的补偿；
-            //   6.250 定案 gamma 空间后，全额 d 才与原版同亮（86.708 y=150 实测 R=6.8 vs 原版 7）。
-            return s ? std::strtof(s, nullptr) : 1.0f;
-        }();
-        pc.arcade_d = vfx_.arcade_d * kArcScale;
-    }
-        // 组件的 _TimeX 从最近一次开启起累加（原版是组件自己的 age）。
-        // hud.time_sec 是绝对 ns/1e9 的同一时间轴，所以直接用 arcade_t0_ns 换算。
-        double at = hud.time_sec - static_cast<double>(vfx_.arcade_t0_ns) / 1e9;
-        pc.arcade_time = static_cast<float>(at < 0.0 ? 0.0 : at);
-        {
-            float sh = (vfx_.ws_h_size >= 0.0f) ? (vfx_.ws_h_size + 1.0f) : 0.0f;
-            float sv = (vfx_.ws_v_size >= 0.0f) ? (vfx_.ws_v_size + 1.0f) : 0.0f;
-            float smh = (vfx_.ws_h_smooth > 0.0f) ? vfx_.ws_h_smooth : 0.0f;
-            float smv = (vfx_.ws_v_smooth > 0.0f) ? vfx_.ws_v_smooth : 0.0f;
-            pc.ws_h = sh + 1000.0f * smh;
-            pc.ws_v = sv + 1000.0f * smv;
-            if (EngineConfig::get().raw("HYPERORBIT_FDBG")) {
-                std::fprintf(stderr, "[Ws] t=%.3f enH=%.2f size=%.2f smooth=%.2f block=%d pack=%.2f | fonV=%d sizeV=%.2f smoothV=%.2f packV=%.2f flags=%.1f\n",
-                             hud.time_sec,
-                             static_cast<double>(vfx_.filter_val[static_cast<size_t>(FilterType::WideScreenH)]),
-                             static_cast<double>(vfx_.ws_h_size), static_cast<double>(vfx_.ws_h_smooth),
-                             vfx_.ws_h_block ? 1 : 0, static_cast<double>(pc.ws_h),
-                             vfx_.ws_v_on ? 1 : 0, static_cast<double>(vfx_.ws_v_size),
-                             static_cast<double>(vfx_.ws_v_smooth), static_cast<double>(pc.ws_v),
-                             static_cast<double>(pc.ws_flags));
-            }
-        }
-    }
-    {
-        // 数值语义：1=靶×4（旧口径）、2=gScene 直出、4=靶×1、5=scene 中心、6=bloom 中心
-        const char* e = EngineConfig::get().raw("HYPERORBIT_SHOWBLOOM");
-        pc.show_bloom = e ? std::strtof(e, nullptr) : 0.0f;
-    }
-    if (EngineConfig::get().raw("HYPERORBIT_FSUM")) {   // 调试：打印本帧全部滤镜值（非 0 才打）        std::fprintf(stderr, "[Fsum] t=%.3f", hud.time_sec);
-        for (size_t i = 1; i < static_cast<size_t>(FilterType::Count); ++i)
-            if (vfx_.filter_val[i] > 0.0001f || vfx_.filter_val[i] < -0.0001f) std::fprintf(stderr, " %zu=%.3f", i, static_cast<double>(vfx_.filter_val[i]));
-        std::fprintf(stderr, " hue_time=%.3f hue=%.3f sepia=%.3f bl=% .3f th=%.3f\n",
-                     static_cast<double>(vfx_.hue_time), static_cast<double>(pc.hue_rotate),
-                     static_cast<double>(vfx_.filter_val[2]),
-                     static_cast<double>(pc.bloom_int), static_cast<double>(pc.bloom_thresh));
-    }
-    pc.scroll_x = vfx_.scroll_x;
-    pc.scroll_y = vfx_.scroll_y;
-    {
-        uint32_t bp = 0u;
-        if (vfx_.bcs_on) {
-            uint32_t bb = static_cast<uint32_t>(std::clamp(vfx_.bcs_bright, 0.0f, 10.23f) * 100.0f + 0.5f);
-            uint32_t bs = static_cast<uint32_t>(std::clamp(vfx_.bcs_sat, 0.0f, 10.23f) * 100.0f + 0.5f);
-            uint32_t bc = static_cast<uint32_t>(std::clamp(vfx_.bcs_cont, 0.0f, 10.23f) * 100.0f + 0.5f);
-            bp = (1u << 30) | ((bc & 0x3FFu) << 20) | ((bs & 0x3FFu) << 10) | (bb & 0x3FFu);
-        }
-        std::memcpy(&pc.bcs_pack, &bp, sizeof(float));
-    }
-    float blur_mode = vfx_.blur_movie;
-    pc.chroma_on = vfx_.chroma_on ? 1.0f : 0.0f;
-    if (EngineConfig::get().raw("HYPERORBIT_NOCHROMA")) pc.chroma_on = 0.0f;   // 调试：跳过 Chromatical2
-    // 6.235：shader 里的 `_Value` 是 **filter_Aberration / 100**（chromatical2_p1 的 CB 映射，
-    //   见 1315 行注释）；vfx_ 里存的是谱面原值（86.56 原版 DumpFx `Aberration=2.000`）。
-    //   不除 100 的话 off = 0.019*2.0*|q.x-0.5| ≈ 36px，整条砖链被染成黄蓝双影（实测过），
-    //   原版只有 ~0.4px 的细彩边。
-    pc.chroma_a = vfx_.chroma_a * 0.01f;
-    // 6.236 调试口：HYPERORBIT_CHROMASCALE 覆盖 0.01 这个「/100」折算，用同刻 |R-B| 分位数标定。
-    if (const char* cs = EngineConfig::get().raw("HYPERORBIT_CHROMASCALE")) pc.chroma_a = vfx_.chroma_a * static_cast<float>(std::atof(cs));
-    pc.chroma_fade = vfx_.chroma_fade;
-    pc.chroma_zoom = vfx_.chroma_zoom;
-    pc.chroma_speed = vfx_.chroma_speed;
-    // 6.255 探针：HYPERORBIT_NOTV=1 强制关掉 Noise_TV_3（它会把 col 整块重写成 lerp(noise,main,w)+add*main）
-    pc.tvn_on = (vfx_.tvnoise_on && getenv("HYPERORBIT_NOTV") == nullptr) ? 1.0f : 0.0f;
-    pc.tvn_fade = vfx_.tvnoise_fade;
-    pc.tvn_add = vfx_.tvnoise_add;
-    pc.tvn_dist = vfx_.tvnoise_dist;
-    pc.tvn_time = vfx_.tvnoise_time;
-    // 调试：HYPERORBIT_NOMASK=1 时第二段不乘 Arcade 的 m·sc（用来量「未衰减的 bloom 源」）
-    if (copy_mode_in > 6.5) {
-        const char* nm = EngineConfig::get().raw("HYPERORBIT_NOMASK");
-        if (nm != nullptr && std::atoi(nm) != 0) pc.arcade_on = 0.0f;
-    }
-    pc.copy_mode = copy_mode_in;
-    // 调试：HYPERORBIT_NOARCADE=1 直接关掉 Arcade 全部段（量「去掉白底增益后的真实场景」）
-    if (const char* na = EngineConfig::get().raw("HYPERORBIT_NOARCADE")) { if (std::atoi(na) != 0) pc.arcade_on = 0.0f; }
-    pc.blur_tex_x = 0.0f; pc.blur_tex_y = 0.0f; pc.blur_step = 0.0f; pc.blur_gain = 0.0f;
-    if (vfx_.blur_movie > 0.5f && vfx_.blur_radius > 0.0f && !EngineConfig::get().raw("HYPERORBIT_NOBLUR")) {
-        // SRC: CameraFilterPack_Blur_Movie.OnRenderImage（il_all.txt 反汇编，IL_0059-IL_00A1）：
-        //   material.SetFloat("_Radius", Radius / (float)FastFilter);
-        //   material.SetFloat("_Factor", Factor);
-        //   material.SetVector("_ScreenResolution", (Screen.width/ff, Screen.height/ff));
-        // SRC: ps_4_0（temp\ov\sh\blur_movie_ps.dxbc）：
-        //   cb3 = _ScreenResolution = (W/ff, H/ff)        （ps 里 cb3.y 同时当“分辨率高度”用）
-        //   cb4.x = _Radius = Radius/ff ,  cb4.y = _Factor = Factor
-        //   texel = 1/cb3.xy            = (ff/W, ff/H)
-        //   step  = 2 * cb4.x / cb3.y   = 2 * (Radius/ff) / (H/ff) = 2*Radius/H
-        //   gain  = 64 * cb4.y / cb3.y  = 64 * Factor / (H/ff)     = 64*Factor*ff/H
-        //   偏移  = ((i+j), (i-j)) * texel * step，i,j ∈ [-5,5]；权重 w=1+gain*c^3（逐通道），输出 Σ(c·w)/Σw
-        // 注意：vfx 里 blur_radius / blur_factor 存的是 chart 原值 /100（见 vfx.cpp）。
-        const float W = 1.0f / std::max(fc.inv_w, 1e-6f);
-        const float H = 1.0f / std::max(fc.inv_h, 1e-6f);
-        const float ff = std::max(vfx_.blur_fast, 1.0f);
-        // 单位：chart 里 filter_Radius 是“百分之一”为单位（200000 = 2000.00），
-        // 组件字段 Radius 的 .ctor 默认是 150、Factor 默认 200；chart 的 20000 → 200 正好等于 Factor 默认值，
-        // 说明这两个字段都要 /100 后再进 shader（vfx 里已 /100，这里不能再乘回 100）。
-        // 之前乘回 100 让 gain=2370，权重变成“只取最亮的那一个样点”，
-        // intro t=3 才会出现满屏 12 份日期复制的伪影；原版同帧是平滑泥团（权重接近均匀）。
-        static const bool blur_raw = EngineConfig::get().raw("HYPERORBIT_BLURRAW") != nullptr;
-        const float radius = blur_raw ? vfx_.blur_radius * 100.0f : vfx_.blur_radius;
-        const float factor = blur_raw ? vfx_.blur_factor * 100.0f : vfx_.blur_factor;
-        static const int blur_model = [] {
-            const char* s = EngineConfig::get().raw("HYPERORBIT_BLURMODEL");
-            return (s && *s) ? std::atoi(s) : 0;
-        }();
-        if (blur_model == 1) {
-            // 备选解读：cb3 = 采样贴图分辨率(W,H)，cb4 = _ScreenResolution(W/ff,H/ff)
-            pc.blur_tex_x = 1.0f / W;
-            pc.blur_tex_y = 1.0f / H;
-            pc.blur_step = 2.0f * (W / ff) / H;
-            pc.blur_gain = 64.0f / ff;
-        } else {
-            pc.blur_tex_x = ff / W;
-            pc.blur_tex_y = ff / H;
-            // SRC: ps 里 r0.w = cb4.x / cb3.x（除以**宽**，不是高）：
-            //   step = 2*(Radius/ff)/(W/ff) = 2*Radius/W
-            //   off.x = (i+j) * (ff/W) * step = 2*Radius*ff/W^2
-            //   off.y = (i-j) * (ff/H) * step = 2*Radius*ff/(W*H)
-            // 两者换算成像素都是 2*Radius*ff/W，各向同性；之前用 /H 会让 x 方向步长偏大 W/H 倍，
-            // 采样点在屏幕上排成竖条纹/网格（intro t=3 日期周围那圈斜纹就是它）。
-            pc.blur_step = 2.0f * radius / W;
-            pc.blur_gain = 64.0f * factor * ff / H;
-        }
-        if (const char* bs = EngineConfig::get().raw("HYPERORBIT_BLURSTEP")) pc.blur_step = static_cast<float>(std::atof(bs));
-    } else if (std::fabs(vfx_.radial_blur) > 0.0001f && !EngineConfig::get().raw("HYPERORBIT_NOBLUR")) {
-        blur_mode = 2.0f;
-        pc.blur       = vfx_.radial_blur;
-        pc.blur_tex_x = vfx_.radial_mov_x;
-        pc.blur_tex_y = vfx_.radial_mov_y;
-    }
-    pc.ws_flags += 8.0f * blur_mode;
-    pc.bh_on = vfx_.bh_on ? 1.0f : 0.0f;
-    pc.bh_size = vfx_.bh_size;
-    pc.bh_radius = vfx_.bh_radius;
-    pc.bh_spot = vfx_.bh_spot;
-    pc.bh_cx = vfx_.bh_cx;
-    pc.bh_cy = vfx_.bh_cy;
-    pc.bh_alpha = vfx_.bh_alpha;
-    pc.bh_alpha_in = vfx_.bh_alpha_in;
-    pc.om2_on = vfx_.om2_on ? 1.0f : 0.0f;
-    pc.om2_time = vfx_.om2_time;
-    pc.om2_fps = vfx_.om2_fps;
-    pc.om2_contrast = vfx_.om2_contrast;
-    pc.om2_burn = vfx_.om2_burn;
-    pc.om2_scenecut = vfx_.om2_scenecut;
-    pc.om2_fade = vfx_.om2_fade;
-    pc.rad16_int = !EngineConfig::get().raw("HYPERORBIT_NOBLUR") ? vfx_.radial16_blur : 0.0f;
-    pc.rad16_mx = vfx_.radial16_mov_x;
-    pc.rad16_my = vfx_.radial16_mov_y;
-    pc.gtherma_on = vfx_.gtherma_on ? 1.0f : 0.0f;
-    pc.gtherma_switch = vfx_.gtherma_switch;
-    pc.gtherma_fade = vfx_.gtherma_fade;
-    pc.gneon_on = vfx_.gneon_on ? 1.0f : 0.0f;
-    pc.gneon_switch = vfx_.gneon_switch;
-    pc.gneon_fade = vfx_.gneon_fade;
-    pc.g2_on = vfx_.g2_on ? 1.0f : 0.0f;
-    pc.g2_switch = vfx_.g2_switch;
-    pc.g2_fade = vfx_.g2_fade;
-    pc.g2_kind = static_cast<float>(vfx_.g2_kind);
-    // 6.415：Edge 四支（kind 1..4；fade 既是开关也是最终 lerp 权重）
-    pc.edge_fade = vfx_.edge_fade;
-    pc.edge_kind = static_cast<float>(vfx_.edge_kind);
-    pc.edge_gain = vfx_.edge_gain;
-    // 6.416：TV_Old / TV_Rgb
-    pc.tvold_on = vfx_.tvold_on ? 1.0f : 0.0f;
-    pc.tvold_time = vfx_.tvold_time;
-    pc.tvrgb_on = vfx_.tvrgb_on ? 1.0f : 0.0f;
-    pc.tvrgb_dist = vfx_.tvrgb_dist;
- pc.lap_fade = vfx_.lap_fade;
-        pc.gb_on = vfx_.gb_on ? 1.0f : 0.0f;
-        pc.gb_bright = vfx_.gb_bright;
-        pc.gb_time = vfx_.gb_time;
-        pc.toon_on = vfx_.toon_on ? 1.0f : 0.0f;
-        pc.toon_thr = vfx_.toon_thr;
-        pc.toon_dot = vfx_.toon_dot;
-        pc.comics_on = vfx_.comics_on ? 1.0f : 0.0f;
-        pc.comics_dot = vfx_.comics_dot;
-        pc.dlines_on = vfx_.dlines_on ? 1.0f : 0.0f;
-        pc.dlines_s = vfx_.dlines_s;
-        pc.dlines_p = vfx_.dlines_p;
-        pc.fxgrid_on = vfx_.fxgrid_on ? 1.0f : 0.0f;
-        pc.fxgrid_s = vfx_.fxgrid_s;
-        pc.fxscan_on = vfx_.fxscan_on ? 1.0f : 0.0f;
-        pc.fxscan_size = vfx_.fxscan_size;
-        pc.fxscan_speed = vfx_.fxscan_speed;
-        pc.fxscan_time = vfx_.fxscan_time;
-        pc.cargb_on = vfx_.cargb_on ? 1.0f : 0.0f;
-        pc.cargb_r = vfx_.cargb_r;
-        pc.cargb_g = vfx_.cargb_g;
-        pc.cargb_b = vfx_.cargb_b;
-        pc.cargb_br = vfx_.cargb_br;
-        pc.rgbmul_on = vfx_.rgbmul_on ? 1.0f : 0.0f;
-        pc.rgbmul_r = vfx_.rgbmul_r;
-        pc.rgbmul_g = vfx_.rgbmul_g;
-        pc.rgbmul_b = vfx_.rgbmul_b;
-        pc.mirror_on = vfx_.mirror_on ? 1.0f : 0.0f;
-        pc.dc_on = vfx_.dc_on ? 1.0f : 0.0f;
-        pc.dc_col = vfx_.dc_col;
-        pc.yuv_on = vfx_.yuv_on ? 1.0f : 0.0f;
-        pc.yuv_y = vfx_.yuv_y;
-        pc.yuv_u = vfx_.yuv_u;
-        pc.yuv_v = vfx_.yuv_v;
-        pc.hsv_on = vfx_.hsv_on ? 1.0f : 0.0f;
-        pc.hsv_h = vfx_.hsv_h;
-        pc.hsv_s = vfx_.hsv_s;
-        pc.hsv_v = vfx_.hsv_v;
-        pc.heat_on = vfx_.heat_on ? 1.0f : 0.0f;
-        pc.heat_dis = vfx_.heat_dis;
-        pc.fcp_on = vfx_.fcp_on ? 1.0f : 0.0f;
-        pc.fcp_gamma = vfx_.fcp_gamma;
-        pc.bf_on = vfx_.bf_on ? 1.0f : 0.0f;
-        pc.bf_size = vfx_.bf_size;
-        pc.bf_dis = vfx_.bf_dis;
-        pc.lens_on = vfx_.lens_on ? 1.0f : 0.0f;
-        pc.lens_cx = vfx_.lens_cx;
-        pc.lens_cy = vfx_.lens_cy;
-        pc.lens_dis = vfx_.lens_dis;
-        pc.spot_on = vfx_.spot_on ? 1.0f : 0.0f;
-        pc.spot_r = vfx_.spot_r;
-        pc.tvflip_on = vfx_.tvflip_on ? 1.0f : 0.0f;
-        pc.tvflip_time = vfx_.tvflip_time;
-        pc.flush_on = vfx_.flush_on ? 1.0f : 0.0f;
-        pc.flush_value = vfx_.flush_value;
-        pc.flush_time = vfx_.flush_time;
-        pc.dotc_on = vfx_.dotc_on ? 1.0f : 0.0f;
-        pc.dotc_n = vfx_.dotc_n;
-        pc.fly_on = vfx_.fly_on ? 1.0f : 0.0f;
-        pc.fly_dist = vfx_.fly_dist;
-        pc.fly_fade = vfx_.fly_fade;
-        pc.fly_value4 = vfx_.fly_value4;
-        pc.zebra_on = vfx_.zebra_on ? 1.0f : 0.0f;
-        pc.zebra_value = vfx_.zebra_value;
-        pc.zebra_time = vfx_.zebra_time;
-        pc.thr_on = vfx_.thr_on ? 1.0f : 0.0f;
-        pc.thr_val = vfx_.thr_val;
-        pc.np_on = vfx_.np_on ? 1.0f : 0.0f;
-        pc.np_gamma = vfx_.np_gamma;
-        pc.np_colors = vfx_.np_colors;
-        pc.np_green = vfx_.np_green;
-        pc.vig_on = vfx_.vig_on ? 1.0f : 0.0f;
-        pc.vig_size = vfx_.vig_size;
-        pc.vig_smooth = vfx_.vig_smooth;
-        pc.vig_kind = vfx_.vig_kind;
-        pc.tun_on = vfx_.tun_on ? 1.0f : 0.0f;
-        pc.tun_val = vfx_.tun_val;
-        pc.tun_val2 = vfx_.tun_val2;
-        pc.tun_int = vfx_.tun_int;
-    // 6.374：FX_EarthQuake Speed/X/Y（见 header.inl PostConstants 注释）
-    pc.eq_speed = vfx_.eq_on ? vfx_.eq_speed : 0.0f;
-    pc.eq_x = vfx_.eq_on ? vfx_.eq_x : 0.0f;
-    pc.eq_y = vfx_.eq_on ? vfx_.eq_y : 0.0f;
-    // CameraMotionBlur（UnityStandardAssets filterType=Reconstruction）：
-    //   速度 = 上一帧 vs 当前正交相机的屏幕位移，11-tap 模糊由 shader 按 Shader pass4 复刻。
-    //   prev 缺省 = 当前，速度为 0（只影响首帧，不引入假模糊）。
-    float mb_scale = vfx_.filter_val[static_cast<size_t>(FilterType::MotionBlur)];    pc.mb_on = (mb_scale > 0.0001f && !EngineConfig::get().raw("HYPERORBIT_NOBLUR")) ? 1.0f : 0.0f;
-    pc.mb_scale = mb_scale;
-    pc.mb_max = 8.0f;       // CameraMotionBlur.maxVelocity 默认 8.000
-    pc.mb_soft = 0.005f;    // softZDistance 默认 0.005
-    pc.mb_jitter = 0.05f;   // jitter 默认 0.050
-    const CameraState& pmb = prev_cam_ ? *prev_cam_ : cam;
-    const double mb_uhh = c.units_half_h;
-    const double mb_aspect = static_cast<double>(width_) / static_cast<double>(std::max(1, height_));
-    // 6.368：速度 = **上一渲染帧（t−1/60）** 的相机，与 CameraMotionBlur 的 _ToPrevViewProjCombined 同义。
-    //   旧实现取 mb_prev_* 缓存（跨 snap 时刻会被拉到几秒前，速度虚高后被 _MaxVelocity 截断成 8 px），
-    //   现在统一走 render() 传进来的 prev_cam；缺省 = 当前相机 ⇒ 速度 0（首帧不引入假模糊）。
-    const double mb_cx = c.cam_x;
-    const double mb_cy = c.cam_y;
-    const double mb_crot = c.rot_rad * (180.0 / 3.14159265358979323846);
-    const double mb_px = pmb.world_x + vfx_.shake_dx;
-    const double mb_py = pmb.world_y + vfx_.shake_dy;
-    const double mb_prot = pmb.rot_deg;
-    const double mb_psize = ortho_c_base() * (compute_eff_zoom(pmb.zoom, user_zoom) / 100.0);
-    pc.mb_cx = static_cast<float>(mb_cx);
-    pc.mb_cy = static_cast<float>(mb_cy);
-    pc.mb_crot = static_cast<float>(mb_crot);
-    pc.mb_csize = static_cast<float>(mb_uhh);
-    pc.mb_px = static_cast<float>(mb_px);
-    pc.mb_py = static_cast<float>(mb_py);
-    pc.mb_prot = static_cast<float>(mb_prot);
-    pc.mb_psize = static_cast<float>(mb_psize);
-    pc.mb_aspect = static_cast<float>(mb_aspect);
-    if (EngineConfig::get().raw("HYPERORBIT_MBDBG")) {
-        std::fprintf(stderr, "[MB] on=%.1f scale=%.4f blur=%.3f mode=%.0f cam=(%.2f,%.2f,%.2f,%.3f) prev=(%.2f,%.2f,%.2f,%.3f) valid=%d\n",
-                     static_cast<double>(pc.mb_on), static_cast<double>(pc.mb_scale),
-                     static_cast<double>(pc.blur), static_cast<double>(blur_mode),
-                     mb_cx, mb_cy, mb_crot, mb_uhh,
-                     mb_px, mb_py, mb_prot, mb_psize, mb_prev_valid_ ? 1 : 0);
-    }
-
-    if (EngineConfig::get().raw("HYPERORBIT_DECOLIST") || (EngineConfig::get().raw("HYPERORBIT_DECODBG") && frame_idx < 2)) {
-        std::fprintf(stderr, "[Filt] movie=%.0f radius=%.1f factor=%.1f fast=%.1f step=%.1f gain=%.0f tex=%.5f,%.5f half=%.0f\n",
-                     static_cast<double>(blur_mode), static_cast<double>(vfx_.blur_radius),
-                     static_cast<double>(vfx_.blur_factor), static_cast<double>(vfx_.blur_fast),
-                     static_cast<double>(pc.blur_step), static_cast<double>(pc.blur_gain),
-                     static_cast<double>(pc.blur_tex_x), static_cast<double>(pc.blur_tex_y),
-                     use_half ? 1.0 : 0.0);
-        std::fprintf(stderr, "[Filt2]");
-        for (size_t fi = 0; fi < static_cast<size_t>(FilterType::Count); ++fi) {
-            if (vfx_.filter_val[fi] != 0.0f) std::fprintf(stderr, " %zu=%.3f", fi, vfx_.filter_val[fi]);
-        }
-        std::fprintf(stderr, " | tile=%.2f,%.2f scroll=%.3f,%.3f bloom=%.2f/%.2f\n",
-                     vfx_.screen_tile_x, vfx_.screen_tile_y, vfx_.scroll_x, vfx_.scroll_y,
-                     vfx_.bloom_intensity, vfx_.bloom_threshold);
-    }
-        return pc;
+    auto build_pc = [&](float copy_mode_in, const VfxState& v) -> PostConstants {
+        const CameraState& pmb = prev_cam_ ? *prev_cam_ : cam;
+        const double mb_psize = ortho_c_base() * (compute_eff_zoom(pmb.zoom, user_zoom) / 100.0);
+        return build_pc_impl(c, v, copy_mode_in, use_half, hud, cam, pmb, mb_psize,
+                             width_, height_, bloom_tw_, bloom_th_, bloom_rt_, mb_prev_valid_);
     };
-    uint32_t post_cb_slot = 0;
+    uint32_t& post_cb_slot = c.post_cb_slot;
     auto bind_post_cb = [&](const PostConstants& p) {
-        if (!post_cb_upload_ || !post_cb_mapped_ || post_cb_slot >= 8) {
+        if (!post_cb_upload_ || !post_cb_mapped_ || post_cb_slot >= kPostCbSlots) {
             if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
                 std::fprintf(stderr, "[CBFAIL] slot=%u up=%d map=%d cm=%.2f\n", post_cb_slot,
                              post_cb_upload_ ? 1 : 0, post_cb_mapped_ ? 1 : 0, static_cast<double>(p.copy_mode));
             return;
         }
-        const size_t off = (static_cast<size_t>(frame_idx) * 8u + post_cb_slot) * POST_CB_BYTES;
+        const size_t off = (static_cast<size_t>(frame_idx) * kPostCbSlots + post_cb_slot) * POST_CB_BYTES;
         if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
             std::fprintf(stderr, "[CB] slot=%u off=%zu cm=%.2f gray=%.3f\n", post_cb_slot, off,
                          static_cast<double>(p.copy_mode), static_cast<double>(p.grayscale));
@@ -7048,7 +7652,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             cmd_->RSSetScissorRects(1, &scissor);
             set_pso(post_pso_); set_root(post_root_sig_);
             cmd_->SetDescriptorHeaps(1, heaps);
-            PostConstants pc1 = build_pc(6.0f);
+            PostConstants pc1 = build_pc(6.0f, vfx_);
             bind_post_cb(pc1);
             cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
             set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -7089,7 +7693,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             cmd_->RSSetScissorRects(1, &scissor);
             set_pso(post_pso_); set_root(post_root_sig_);
             cmd_->SetDescriptorHeaps(1, heaps);
-            PostConstants pc2 = build_pc(8.0f);
+            PostConstants pc2 = build_pc(8.0f, vfx_);
             bind_post_cb(pc2);
             cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
             set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -7164,7 +7768,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             cmd_->RSSetScissorRects(1, &scissor);
             set_pso(post_pso_); set_root(post_root_sig_);
             cmd_->SetDescriptorHeaps(1, heaps);
-            PostConstants pc3 = build_pc(9.0f);
+            PostConstants pc3 = build_pc(9.0f, vfx_);
             bind_post_cb(pc3);
             cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
             set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -7202,7 +7806,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         set_pso(post_pso_);
         set_root(post_root_sig_);
         cmd_->SetDescriptorHeaps(1, heaps);
-        PostConstants pa = build_pc(6.0f);
+        PostConstants pa = build_pc(6.0f, vfx_);
         bind_post_cb(pa);
         cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
         set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -7294,9 +7898,592 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     set_root(post_root_sig_);
     cmd_->SetDescriptorHeaps(1, heaps);
 
+    // 6.453 顺序链（照抄原版 OnRenderImage 链）：一支滤镜 = 一次全屏 Blit，输入是上一支的输出。
+    //   开关 HYPERORBIT_SEQPASS=1，默认关 ⇒ 下面旧路径一字不改。
+    //   本支支持范围：纯 legacy 点/邻域滤镜（灰度 / Aberration）；谱面里有别的高级滤镜就回退旧路径并打日志。
+    //   顺序 = filter_order 组件序（灰度 22 → Aberration 33），不在这里另写顺序。
+    bool seq_ran = false;
+    if (seq_env) {
+        const size_t kGrayIdx = static_cast<size_t>(FilterType::Grayscale);
+        const size_t kAbIdx = static_cast<size_t>(FilterType::Aberration);
+        // 6.455/6.456 pass 表：已接入顺序链的滤镜。
+        //   filter_val 驱动的那批 neutral=0；布尔开关驱动的那批 gate 指向各自的 *_on。
+        //   cls 只用来查原版组件 slot（静态段 4..51 在 filter_order.h）；空串 = 高级滤镜（动态段），
+        //   顺序改用 vfx_.filter_rank（= 谱面里第一次出现的先后，等价 AddComponent 顺序）。
+        struct SeqDef { size_t id; const char* cls; bool VfxState::* gate; };
+        static const SeqDef kSeqDefs[] = {
+            // ---- 静态段（预制体组件，slot 固定）----
+            {static_cast<size_t>(FilterType::Funk),        "CameraFilterPackLegacy_FX_Funk", &VfxState::funk_on},
+            {static_cast<size_t>(FilterType::LED),         "CameraFilterPackLegacy_TV_LED", &VfxState::led_on},
+            {static_cast<size_t>(FilterType::Static),      "CameraFilterPackLegacy_Noise_TV", &VfxState::static_on},
+            {static_cast<size_t>(FilterType::VHS),         "CameraFilterPackLegacy_Real_VHS", &VfxState::vhs_on},
+            {static_cast<size_t>(FilterType::Fisheye),     "CameraFilterPackLegacy_Distortion_FishEye", nullptr},
+            {static_cast<size_t>(FilterType::EightiesTV),  "CameraFilterPackLegacy_TV_80", &VfxState::e80_on},
+            {static_cast<size_t>(FilterType::Compression), "CameraFilterPackLegacy_TV_CompressionFX", &VfxState::comp_on},
+            {static_cast<size_t>(FilterType::Glitch),      "CameraFilterPackLegacy_FX_Glitch1", &VfxState::glitch_on},
+            {static_cast<size_t>(FilterType::Waves),       "CameraFilterPackLegacy_Distortion_Wave_Horizontal", nullptr},
+            {static_cast<size_t>(FilterType::Pixelate),    "CameraFilterPackLegacy_Pixel_Pixelisation", nullptr},
+            {static_cast<size_t>(FilterType::Sepia),       "CameraFilterPackLegacy_Color_Sepia", nullptr},
+            {static_cast<size_t>(FilterType::Grayscale),   "CameraFilterPackLegacy_Color_GrayScale", nullptr},
+            {static_cast<size_t>(FilterType::Rain),        "CameraFilterPackLegacy_Atmosphere_Rain", &VfxState::rain_on},
+            {static_cast<size_t>(FilterType::Invert),      "CameraFilterPackLegacy_Color_Invert", nullptr},
+            {static_cast<size_t>(FilterType::Blizzard),    "CameraFilterPackLegacy_Blizzard", &VfxState::bliz_on},
+            {static_cast<size_t>(FilterType::MotionBlur),  "CameraMotionBlur", nullptr},
+            {static_cast<size_t>(FilterType::Neon),        "CameraFilterPackLegacy_Edge_Neon", &VfxState::neon_on},
+            {static_cast<size_t>(FilterType::FX8bitsGb),   "CameraFilterPackLegacy_FX_8bits_gb", &VfxState::gb_on},
+            {static_cast<size_t>(FilterType::Grain),       "CameraFilterPackLegacy_Film_Grain", nullptr},
+            {static_cast<size_t>(FilterType::Aberration),  "CameraFilterPackLegacy_Color_Chromatic_Aberration", nullptr},
+            {static_cast<size_t>(FilterType::Posterize),   "CameraFilterPackLegacy_TV_Posterize", nullptr},
+            {static_cast<size_t>(FilterType::Blur),        "CameraFilterPackLegacy_Blur_Blurry", nullptr},
+            {static_cast<size_t>(FilterType::BlurFocus),   "CameraFilterPackLegacy_Blur_Focus", nullptr},
+            {static_cast<size_t>(FilterType::Sharpen),     "CameraFilterPackLegacy_Sharpen_Sharpen", &VfxState::sharpen_on},
+            {static_cast<size_t>(FilterType::Contrast),    "CameraFilterPackLegacy_Color_Contrast", nullptr},
+            {static_cast<size_t>(FilterType::LightWater),  "CameraFilterPackLegacy_Light_Water2", &VfxState::lw_on},
+            {static_cast<size_t>(FilterType::BlurGaussian),"CameraFilterPackLegacy_Blur_GaussianBlur", nullptr},
+            // ---- 高级滤镜（动态段，按 filter_rank 首现序排列）----
+            {static_cast<size_t>(FilterType::HueRotate),             "", nullptr},
+            {static_cast<size_t>(FilterType::BrightContrastSat),     "", nullptr},
+            {static_cast<size_t>(FilterType::ColorsBrightness),      "", &VfxState::cbright_on},
+            {static_cast<size_t>(FilterType::BleachBypass),          "", &VfxState::cbleach_on},
+            {static_cast<size_t>(FilterType::GradTherma),            "", &VfxState::gtherma_on},
+            {static_cast<size_t>(FilterType::GradNeon),              "", &VfxState::gneon_on},
+            {static_cast<size_t>(FilterType::ElectricGradient),      "", &VfxState::eg_on},
+            {static_cast<size_t>(FilterType::ColorNoise),            "", &VfxState::cnoise_on},
+            {static_cast<size_t>(FilterType::BlurDither2x2),         "", &VfxState::cdith_on},
+            {static_cast<size_t>(FilterType::BlurNoise),             "", &VfxState::bnoise_on},
+            {static_cast<size_t>(FilterType::TVArtefact),            "", &VfxState::tar_on},
+            {static_cast<size_t>(FilterType::TVChromatical),         "", &VfxState::ctv_on},
+            {static_cast<size_t>(FilterType::TVDistorted),           "", &VfxState::tvd_on},
+            {static_cast<size_t>(FilterType::TVNoise),               "", &VfxState::tvq_on},
+            {static_cast<size_t>(FilterType::DistortionDream),       "", &VfxState::dd_on},
+            {static_cast<size_t>(FilterType::DistortionFlag),        "", &VfxState::dfg_on},
+            {static_cast<size_t>(FilterType::Dissipation),           "", &VfxState::diss_on},
+            {static_cast<size_t>(FilterType::BlurHole),              "", &VfxState::bh_on},
+            {static_cast<size_t>(FilterType::OldMovie2),             "", &VfxState::om2_on},
+            {static_cast<size_t>(FilterType::PlanetMars),            "", &VfxState::mars_on},
+            {static_cast<size_t>(FilterType::TVOld),                 "", &VfxState::tvold_on},
+            {static_cast<size_t>(FilterType::TVRgb),                 "", &VfxState::tvrgb_on},
+            {static_cast<size_t>(FilterType::DrawingToon),           "", &VfxState::toon_on},
+            {static_cast<size_t>(FilterType::DrawingComics),         "", &VfxState::comics_on},
+            {static_cast<size_t>(FilterType::DrawingLines),          "", &VfxState::dlines_on},
+            {static_cast<size_t>(FilterType::FXGrid),                "", &VfxState::fxgrid_on},
+            {static_cast<size_t>(FilterType::FXScan),                "", &VfxState::fxscan_on},
+            {static_cast<size_t>(FilterType::VisionTunnel),          "", &VfxState::tun_on},
+            {static_cast<size_t>(FilterType::Arcade),                "", &VfxState::arcade_on},
+            {static_cast<size_t>(FilterType::TVVhs),                 "", &VfxState::tvh_on},
+            {static_cast<size_t>(FilterType::ColorsRgbClamp),        "", &VfxState::rgbc_on},
+            {static_cast<size_t>(FilterType::ColorSwitching),        "", &VfxState::cs_on},
+            {static_cast<size_t>(FilterType::EdgeEdge),              "", &VfxState::edge_edge_on},
+            {static_cast<size_t>(FilterType::FullColors),            "", &VfxState::fc_on},
+            {static_cast<size_t>(FilterType::ColorsThreshold),       "", &VfxState::thr_on},
+            {static_cast<size_t>(FilterType::ColorsNewPosterize),    "", &VfxState::np_on},
+            {static_cast<size_t>(FilterType::ColorsAdjustColorRGB),  "", &VfxState::cargb_on},
+            {static_cast<size_t>(FilterType::ColorRGBMul),           "", &VfxState::rgbmul_on},
+            {static_cast<size_t>(FilterType::ColorsDarkColor),       "", &VfxState::dc_on},
+            {static_cast<size_t>(FilterType::ColorYUV),              "", &VfxState::yuv_on},
+            {static_cast<size_t>(FilterType::ColorsHSV),             "", &VfxState::hsv_on},
+            {static_cast<size_t>(FilterType::FXMirrorFlag),          "", &VfxState::mirror_on},
+            {static_cast<size_t>(FilterType::DistortionHeat),        "", &VfxState::heat_on},
+            {static_cast<size_t>(FilterType::FilmColorPerfection),   "", &VfxState::fcp_on},
+            {static_cast<size_t>(FilterType::DistortionBigFace),     "", &VfxState::bf_on},
+            {static_cast<size_t>(FilterType::DistortionLens),        "", &VfxState::lens_on},
+            {static_cast<size_t>(FilterType::FXSpot),                "", &VfxState::spot_on},
+            {static_cast<size_t>(FilterType::TVVideoflip),           "", &VfxState::tvflip_on},
+            {static_cast<size_t>(FilterType::DistortionFlush),       "", &VfxState::flush_on},
+            {static_cast<size_t>(FilterType::FXDotCircle),           "", &VfxState::dotc_on},
+            {static_cast<size_t>(FilterType::FlyVision),             "", &VfxState::fly_on},
+            {static_cast<size_t>(FilterType::FXZebraColor),          "", &VfxState::zebra_on},
+            {static_cast<size_t>(FilterType::EarthQuake),            "", &VfxState::eq_on},
+            {static_cast<size_t>(FilterType::FXGlitch2),             "", &VfxState::gl2_on},
+            {static_cast<size_t>(FilterType::DistortionDream2),      "CameraFilterPack_Distortion_Dream2", &VfxState::dd2_on},
+            {static_cast<size_t>(FilterType::NoiseTV3),              "", &VfxState::tvnoise_on},
+            {static_cast<size_t>(FilterType::Glow),                  "", &VfxState::glow_on},
+            {static_cast<size_t>(FilterType::GlowColor),             "", &VfxState::glow_color_on},
+            {static_cast<size_t>(FilterType::RadialBlur),            "", nullptr},
+            {static_cast<size_t>(FilterType::RadialBlur16),          "", nullptr},
+            {static_cast<size_t>(FilterType::SuperComputer),         "", &VfxState::sc_on},
+            {static_cast<size_t>(FilterType::DrawingLaplacian),      "", &VfxState::lap_on},
+            {static_cast<size_t>(FilterType::GradAnsi),              "", nullptr},
+            {static_cast<size_t>(FilterType::GradDesert),            "", nullptr},
+            {static_cast<size_t>(FilterType::GradFire),              "", nullptr},
+            {static_cast<size_t>(FilterType::GradHue),               "", nullptr},
+            {static_cast<size_t>(FilterType::GradStripe),            "", nullptr},
+            {static_cast<size_t>(FilterType::GradTech),              "", nullptr},
+            {static_cast<size_t>(FilterType::EdgeBlackLine),         "", nullptr},
+            {static_cast<size_t>(FilterType::EdgeGolden),            "", nullptr},
+            {static_cast<size_t>(FilterType::EdgeSobel),             "", nullptr},
+            {static_cast<size_t>(FilterType::EdgeSigmoid),           "", nullptr},
+        };
+        auto seq_cls = [](size_t id) -> const char* {
+            for (const auto& d : kSeqDefs) if (d.id == id) return d.cls;
+            return nullptr;
+        };
+        auto seq_known = [](size_t id) { for (const auto& d : kSeqDefs) if (d.id == id) return true; return false; };
+        auto seq_gated = [](bool VfxState::* p) {
+            for (const auto& d : kSeqDefs) if (d.gate == p) return true;
+            return false;
+        };
+        bool others = false;
+        for (size_t i = 0; i < static_cast<size_t>(FilterType::Count); ++i) {
+            if (seq_known(i)) continue;
+            // 这两个不是"滤镜趟"，而是**末段**才该做的事：
+            //   ExtraRotation = 采背景层时的 uv 变形（6.379，BGMovingCam 上的组件）
+            //   WideScreenH/V = 上下/左右黑边，原版在 bloom **之后**才裁（6.53-D 录屏实证）
+            //   所以链上各趟一律不带，只在最后一趟合成时按 vfx_ 原值给。
+            if (i == static_cast<size_t>(FilterType::ExtraRotation) ||
+                i == static_cast<size_t>(FilterType::WideScreenH) ||
+                i == static_cast<size_t>(FilterType::WideScreenV) ||
+                i == static_cast<size_t>(FilterType::WideScreenCircle) ||
+                i == static_cast<size_t>(FilterType::WideScreenHV) ||
+                i == static_cast<size_t>(FilterType::Vignette)) continue;
+            // 中性值：Fisheye 恒等 = 0.5、Waves 关闭 = -1（与 need_post 同一口径），其余 0
+            float neutral = 0.0f;
+            if (i == static_cast<size_t>(FilterType::Fisheye)) neutral = 0.5f;
+            else if (i == static_cast<size_t>(FilterType::Waves)) neutral = -1.0f;
+            if (vfx_.filter_val[i] != neutral) {
+                others = true;
+                if (EngineConfig::get().raw("HYPERORBIT_SEQDBG"))
+                    std::fprintf(stderr, "[Seq] others idx=%zu val=%.3f\n", i,
+                                 static_cast<double>(vfx_.filter_val[i]));
+                break;
+            }
+        }
+        if (!others) {
+// 布尔开关：已经在 pass 表里的（seq_gated 命中）不算"表外滤镜"，其余仍然一票回退旧路径
+#define SEQ_ANYB(n) if (!seq_gated(&VfxState::n) && vfx_.n) { if (EngineConfig::get().raw("HYPERORBIT_SEQDBG")) std::fprintf(stderr, "[Seq] on=%s\n", #n); others = true; }
+#define SEQ_ANYON(x) if (vfx_.x) { if (EngineConfig::get().raw("HYPERORBIT_SEQDBG")) std::fprintf(stderr, "[Seq] on=%s\n", #x); others = true; }
+            // chroma_on / dd2_on 已进链（回采型单趟，E043），不再是表外滤镜；Arcade 仍回退
+            SEQ_ANYB(arcade_on)
+            SEQ_ANYB(glow_on) SEQ_ANYB(mars_on)
+            SEQ_ANYB(bh_on) SEQ_ANYB(om2_on) SEQ_ANYB(gtherma_on) SEQ_ANYB(gneon_on)
+            SEQ_ANYB(sharpen_on) SEQ_ANYB(static_on) SEQ_ANYB(comp_on)
+            SEQ_ANYB(neon_on) SEQ_ANYB(led_on) SEQ_ANYB(bliz_on) SEQ_ANYB(rain_on) SEQ_ANYB(vhs_on)
+            SEQ_ANYB(rgbc_on) SEQ_ANYB(diss_on) SEQ_ANYB(fc_on) SEQ_ANYB(eg_on)
+            SEQ_ANYB(funk_on) SEQ_ANYB(e80_on) SEQ_ANYB(cbright_on) SEQ_ANYB(cbleach_on)
+            SEQ_ANYB(cnoise_on) SEQ_ANYB(cdith_on) SEQ_ANYB(bnoise_on) SEQ_ANYB(tar_on) SEQ_ANYB(ctv_on)
+            SEQ_ANYB(tvd_on) SEQ_ANYB(gl2_on) SEQ_ANYB(dd_on) SEQ_ANYB(tvq_on) SEQ_ANYB(dfg_on)
+            SEQ_ANYB(tvh_on) SEQ_ANYB(tvold_on) SEQ_ANYB(tvrgb_on) SEQ_ANYB(gb_on) SEQ_ANYB(toon_on)
+            SEQ_ANYB(comics_on) SEQ_ANYB(dlines_on) SEQ_ANYB(fxgrid_on) SEQ_ANYB(fxscan_on) SEQ_ANYB(cargb_on)
+            SEQ_ANYB(rgbmul_on) SEQ_ANYB(mirror_on) SEQ_ANYB(dc_on) SEQ_ANYB(yuv_on) SEQ_ANYB(hsv_on)
+            SEQ_ANYB(heat_on) SEQ_ANYB(fcp_on) SEQ_ANYB(bf_on) SEQ_ANYB(lens_on) SEQ_ANYB(spot_on)
+            SEQ_ANYB(tvflip_on) SEQ_ANYB(flush_on) SEQ_ANYB(dotc_on) SEQ_ANYB(fly_on) SEQ_ANYB(zebra_on)
+            SEQ_ANYB(thr_on) SEQ_ANYB(np_on) SEQ_ANYB(tun_on)
+            // vig_on（TV_WideScreenCircle/HV 的窗口遮罩）与 WideScreenH/V 同类：原版在最后一步做，
+            //   链上各趟不带，末段合成时按 vfx_ 原值给（render.inl 末段已经这么做了）⇒ 不算表外滤镜。
 
-    if (pn >= 4) {
-    PostConstants pc = build_pc(multi_split ? 7.2f : (post_split ? 7.0f : 0.0f));
+#undef SEQ_ANYB
+#undef SEQ_ANYON
+        }
+        if (EngineConfig::get().raw("HYPERORBIT_SEQDBG")) std::fprintf(stderr, "[Seq] tile=%.3f,%.3f scroll=%.3f,%.3f\n", (double)vfx_.screen_tile_x, (double)vfx_.screen_tile_y, (double)vfx_.scroll_x, (double)vfx_.scroll_y);
+        const bool seq_ok = !others && !post_split && !multi_split &&
+                            (w1_rt_ != nullptr) && (w2_rt_ != nullptr);
+        if (!seq_ok && EngineConfig::get().raw("HYPERORBIT_SEQDBG"))
+            std::fprintf(stderr, "[Seq] skip t=%.3f others=%d split=%d multi=%d\n",
+                         hud.time_sec, others ? 1 : 0, post_split ? 1 : 0, multi_split ? 1 : 0);
+        // 中性 VfxState：全零不等于"无滤镜"——Fisheye 恒等是 0.5、Waves 关闭是 -1（同 need_post 口径）
+        auto neutral_vfx = [&]() -> VfxState {
+            VfxState n{};
+            n.filter_val[static_cast<size_t>(FilterType::Fisheye)] = 0.5f;
+            n.filter_val[static_cast<size_t>(FilterType::Waves)] = -1.0f;
+            return n;
+        };
+        // 单个滤镜的中性值（"这一趟不跑它"时要归到的值，不是 0）
+        auto seq_neutral = [](size_t id) -> float {
+            if (id == static_cast<size_t>(FilterType::Fisheye)) return 0.5f;
+            if (id == static_cast<size_t>(FilterType::Waves)) return -1.0f;
+            return 0.0f;
+        };
+        if (seq_ok) {
+            // 6.457 VideoBloom（slot 32）在链上是个"两趟"条目：先按链上当前图取亮部写 bloom 靶，
+            //   再把 bloom 加回同一张图写下一张 W。哨兵 id 用 Count（不占 FilterType）。
+            const size_t kBloomId = static_cast<size_t>(FilterType::Count);
+            // TV_Chromatical2 在 vfx 里不是 FilterType（借用 Aberration 的 filter_id + cp_chroma），
+            //   所以给它一个伪 id，和 bloom 一样不占 FilterType 空间（E043）。
+            const size_t kChroma2Id = static_cast<size_t>(FilterType::Count) + 1;
+            // Blur_Movie（CameraFilterPack_Blur_Movie）在 vfx 里是 blur_movie 浮点开关 + radius/factor/fast，
+            //   没有 FilterType 可查 slot；同样给伪 id（真值顺序见谱面组件序：Dream2 → Blur_Movie → Chromatical2）。
+            const size_t kBlurMovieId = static_cast<size_t>(FilterType::Count) + 2;
+            const size_t kScreenTileScrollId = static_cast<size_t>(FilterType::Count) + 3;
+            auto g2_kind_of = [](size_t id) -> int {
+                if (id == static_cast<size_t>(FilterType::GradAnsi)) return 1;
+                if (id == static_cast<size_t>(FilterType::GradDesert)) return 2;
+                if (id == static_cast<size_t>(FilterType::GradFire)) return 3;
+                if (id == static_cast<size_t>(FilterType::GradHue)) return 4;
+                if (id == static_cast<size_t>(FilterType::GradStripe)) return 5;
+                if (id == static_cast<size_t>(FilterType::GradTech)) return 6;
+                return 0;
+            };
+            auto edge_kind_of = [](size_t id) -> int {
+                if (id == static_cast<size_t>(FilterType::EdgeBlackLine)) return 1;
+                if (id == static_cast<size_t>(FilterType::EdgeGolden)) return 2;
+                if (id == static_cast<size_t>(FilterType::EdgeSobel)) return 3;
+                if (id == static_cast<size_t>(FilterType::EdgeSigmoid)) return 4;
+                return 0;
+            };
+            std::vector<std::pair<size_t, float>> chain;   // (FilterType 下标, 参数)
+            // 在链上 = 参数非中性 或 自己的布尔开关为真（Edge_Edge / 通道重排那类没有强度字段）
+            for (const auto& d : kSeqDefs) {
+                const float val = vfx_.filter_val[d.id];
+                const float neutral = seq_neutral(d.id);
+                bool on = (std::abs(val - neutral) > 1e-6f) || (d.gate != nullptr && vfx_.*(d.gate));
+                if (d.id == static_cast<size_t>(FilterType::LightWater)) {
+                    on = (vfx_.lw_on && vfx_.lw_inten > 0.0001f);
+                } else if (d.id == static_cast<size_t>(FilterType::RadialBlur)) {
+                    on = (std::fabs(vfx_.radial_blur) > 0.0001f);
+                } else if (d.id == static_cast<size_t>(FilterType::RadialBlur16)) {
+                    on = (std::fabs(vfx_.radial16_blur) > 0.0001f);
+                } else if (int gk = g2_kind_of(d.id); gk != 0) {
+                    on = (vfx_.g2_on && vfx_.g2_kind == gk);
+                } else if (int ek = edge_kind_of(d.id); ek != 0) {
+                    on = (vfx_.edge_on && vfx_.edge_kind == ek);
+                }
+                if (on) chain.emplace_back(d.id, val);
+            }
+            if (vfx_.chroma_on) chain.emplace_back(kChroma2Id, 1.0f);
+            if (vfx_.blur_movie > 0.5f && vfx_.blur_radius > 0.0f)
+                chain.emplace_back(kBlurMovieId, vfx_.blur_radius);
+            if (vfx_.bloom_intensity > 0.02f && bloom_rt_ != nullptr && bloom_tw_ > 1 && bloom_th_ > 1)
+                chain.emplace_back(kBloomId, vfx_.bloom_intensity);
+            if (vfx_.screen_tile_x != 1.0f || vfx_.screen_tile_y != 1.0f ||
+                vfx_.scroll_x != 0.0f || vfx_.scroll_y != 0.0f) {
+                chain.emplace_back(kScreenTileScrollId, 1.0f);
+            }
+            // 顺序 = 原版组件顺序：静态段查 filter_order 的 slot；高级滤镜用 filter_rank（谱面首现序）
+            std::stable_sort(chain.begin(), chain.end(), [&](const auto& a, const auto& b) {
+                auto key = [&](size_t id) -> int {
+                    if (id == static_cast<size_t>(FilterType::Count)) return 32;   // VideoBloom
+                    if (id == kScreenTileScrollId) return 90000;
+                    if (id == kBlurMovieId)  // Blur_Movie 与 legacy Blur_Blurry 共用 FilterType::Blur ⇒ 共用首现序
+                        return 5000 + static_cast<int>(vfx_.filter_rank[static_cast<size_t>(FilterType::Blur)]);
+                    if (id == kChroma2Id)   // chroma2 与 legacy Aberration 共用 filter_id ⇒ 共用首现序
+                        return 5000 + static_cast<int>(
+                            vfx_.filter_rank[static_cast<size_t>(FilterType::Aberration)]);
+                    const char* c = seq_cls(id);
+                    if (c != nullptr && c[0] != '\0') return filter_order::slot_of(filter_order::kPlaneFg, c);
+                    return 5000 + static_cast<int>(vfx_.filter_rank[id]);
+                };
+                return key(a.first) < key(b.first);
+            });
+            int mode = 0;              // 0 = 合成场景（gScene over gSceneBg）
+            if (EngineConfig::get().raw("HYPERORBIT_SEQMODE")) mode = std::atoi(EngineConfig::get().raw("HYPERORBIT_SEQMODE"));   // 调试：强制末段取样源
+            if (EngineConfig::get().raw("HYPERORBIT_SEQDBG")) {
+                std::fprintf(stderr, "[Seq] chain t=%.3f n=%zu:", hud.time_sec, chain.size());
+                for (const auto& it : chain) {
+                    if (it.first == kBloomId) std::fprintf(stderr, " bloom(%.2f)", static_cast<double>(it.second));
+                    else if (it.first == kChroma2Id) std::fprintf(stderr, " chroma2(%.3f)", static_cast<double>(it.second));
+                    else if (it.first == kBlurMovieId) std::fprintf(stderr, " blurmovie(%.4f)", static_cast<double>(it.second));
+                    else std::fprintf(stderr, " %zu(%.3f)", it.first, static_cast<double>(it.second));
+                }
+                std::fprintf(stderr, "\n");
+            }
+            // 6.511：链上资源状态改成**本帧局部记账**。
+            //   原版是一支组件一次 `Graphics.Blit(src, dst)`：src/dst 由 Unity 每步显式给，
+            //   没有"跨路径共享的状态标志"。我方原来复用 w1_in_srv_/w2_in_srv_/bloom_in_srv_，
+            //   旧分段路径和顺序链互相改写这几个 bool ⇒ 同一条链连跑两次能出两个不同结果
+            //   （13.5 s 实测 128.90 vs 174.06，中间只多了一句 lw_on 归零）。
+            //   这里改成：进块时从标志读一次真实状态，之后只动局部变量，出块再写回。
+            auto st_of = [](bool in_srv) {
+                return in_srv ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+                              : D3D12_RESOURCE_STATE_RENDER_TARGET;
+            };
+            D3D12_RESOURCE_STATES st_w1 = st_of(w1_in_srv_);
+            D3D12_RESOURCE_STATES st_w2 = st_of(w2_in_srv_);
+            D3D12_RESOURCE_STATES st_bloom = st_of(bloom_in_srv_);
+            auto to_state = [&](ID3D12Resource* res, D3D12_RESOURCE_STATES& cur,
+                                D3D12_RESOURCE_STATES want) {
+                if (res == nullptr || cur == want) return;
+                D3D12_RESOURCE_BARRIER tb{};
+                tb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                tb.Transition.pResource = res;
+                tb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                tb.Transition.StateBefore = cur;
+                tb.Transition.StateAfter = want;
+                cmd_->ResourceBarrier(1, &tb);
+                cur = want;
+            };
+            int pass = 0;
+            for (const auto& it : chain) {
+                const bool is_bloom = (it.first == kBloomId);
+                // 这一趟只跑目标这一支：其余表内滤镜的 filter_val 归中性、布尔开关关掉；
+                //   辅助参数（cp_*、rgbc 上下限、颜色矩阵…）整份留着——它们只在各自分支里被读。
+                VfxState one = vfx_;
+                if (is_bloom) {
+                    VfxState b = neutral_vfx();
+                    b.bloom_intensity = vfx_.bloom_intensity;
+                    b.bloom_threshold = vfx_.bloom_threshold;
+                    for (int k = 0; k < 3; ++k) b.bloom_color[k] = vfx_.bloom_color[k];
+                    one = b;
+                } else {
+                    for (const auto& d : kSeqDefs) {
+                        if (d.id == it.first) continue;
+                        // 归"中性值"而不是归 0：Fisheye 的中性是 0.5（0 = 强枕形畸变）、Waves 是 -1
+                        //   （0 仍会跑位移分支）。归 0 会让每趟凭空多套一次畸变
+                        //   —— 这是 t_gauss / t_glitch 单滤镜谱"链式暗到 1/3、画面被径向拉伸"的真凶（E041）。
+                        one.filter_val[d.id] = seq_neutral(d.id);
+                        if (d.gate != nullptr) one.*(d.gate) = false;
+                    }
+                    if (it.first == kScreenTileScrollId) {
+                        VfxState st = neutral_vfx();
+                        st.screen_tile_x = vfx_.screen_tile_x;
+                        st.screen_tile_y = vfx_.screen_tile_y;
+                        st.scroll_x = vfx_.scroll_x;
+                        st.scroll_y = vfx_.scroll_y;
+                        one = st;
+                    } else if (it.first == kBlurMovieId) {
+                        // 只开 Blur_Movie 这一趟：其余全中性（半径/Factor/FastFilter 原样带过去）
+                        VfxState m = neutral_vfx();
+                        m.blur_movie = vfx_.blur_movie;
+                        m.blur_radius = vfx_.blur_radius;
+                        m.blur_factor = vfx_.blur_factor;
+                        m.blur_fast = vfx_.blur_fast;
+                        one = m;
+                    } else if (it.first == kChroma2Id) {
+                        // chroma2 不在 kSeqDefs（不是 FilterType），上面那圈归零管不到它：
+                        //   整份换成中性态，只把它自己的 5 个字段带过来
+                        VfxState c = neutral_vfx();
+                        c.chroma_on = vfx_.chroma_on;
+                        c.chroma_a = vfx_.chroma_a;
+                        c.chroma_fade = vfx_.chroma_fade;
+                        c.chroma_zoom = vfx_.chroma_zoom;
+                        c.chroma_speed = vfx_.chroma_speed;
+                        one = c;
+                    } else {
+                        one.filter_val[it.first] = it.second;
+                    }
+                    // 其它各趟都不许跑 chroma2 / Blur_Movie（它们不在归零循环里，vfx_ 原值会漏进来）
+                    if (it.first != kChroma2Id) one.chroma_on = false;
+                    if (it.first != kBlurMovieId) one.blur_movie = 0.0f;
+                    // VideoBloom 是链上独立的一趟：其它各趟都不许再叠泛光，
+                    //   否则「灰度趟 + bloom 趟」会把泛光加两遍（实测 1.84×、p99 221 vs 111）。
+                    one.bloom_intensity = 0.0f;
+                    // 6.510：LightWater 组件常驻（lw_on=true 但强度 0），不在 LightWater 趟时必须清零。
+                    if (it.first != static_cast<size_t>(FilterType::LightWater)) {
+                        one.lw_on = false;
+                        one.lw_inten = 0.0f;
+                    }
+                    if (it.first != static_cast<size_t>(FilterType::RadialBlur)) one.radial_blur = 0.0f;
+                    if (it.first != static_cast<size_t>(FilterType::RadialBlur16)) one.radial16_blur = 0.0f;
+                    if (g2_kind_of(it.first) == 0) { one.g2_on = false; one.g2_fade = 0.0f; }
+                    if (edge_kind_of(it.first) == 0) { one.edge_on = false; one.edge_fade = 0.0f; }
+                    if (it.first != kScreenTileScrollId) {
+                        one.screen_tile_x = 1.0f;
+                        one.screen_tile_y = 1.0f;
+                        one.scroll_x = 0.0f;
+                        one.scroll_y = 0.0f;
+                    }
+                    // EXTRA_Rotation 是"采背景层时的 uv 变形"（6.379，挂 BGMovingCam），
+                    //   只在**第一次采 gScene**的那趟生效；后面各趟的输入已经是含变形的合成图，
+                    //   再套一次等于对整屏二次旋转。
+                    if (pass > 0 || mode != 0) one.er_on = false;
+                    // 黑边（WideScreenH/V）也只在末段裁一次，链上各趟都不带
+                    one.filter_val[static_cast<size_t>(FilterType::WideScreenH)] = 0.0f;
+                    one.filter_val[static_cast<size_t>(FilterType::WideScreenV)] = 0.0f;
+                    one.ws_v_on = false;
+                    // TV_WideScreenCircle / WideScreenHV 走 vig_on+vig_kind（6.450/6.451），
+                    //   同样是"窗口遮罩"，原版在最后一步，链上各趟都不带
+                    one.vig_on = false;
+                    // Blur_Movie 的半分辨率支路是**上游**的事（half_rt_ 从链首降采样），
+                    //   链内每趟不该再触发它，否则模糊核会吃到错误的半分辨率内容
+                    // 6.509 待办③：Blur_Movie 趟必须保留组件自带 FastFilter（原版 ScreenResolution=W/ff，
+                    //   13.5 s 实测 ff=2、960x540）；别的趟照旧清零，避免误触发半分辨率支路
+                    if (it.first != kBlurMovieId && (pass > 0 || mode != 0)) one.blur_fast = 0.0f;
+                }
+                const int wi = pass % 2;
+                ID3D12Resource* dst = (wi == 0) ? w1_rt_ : w2_rt_;
+                D3D12_RESOURCE_STATES& dst_state = (wi == 0) ? st_w1 : st_w2;
+                to_state(dst, dst_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                D3D12_CPU_DESCRIPTOR_HANDLE drtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+                drtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 6 + wi) * rtv_inc_;
+                if (is_bloom) {
+                    // 6.457 亮部 pass：源 = 链上当前那张图（src_mode），2×2 子采样降采样 + 二值门限
+                    to_state(bloom_rt_, st_bloom, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                    D3D12_CPU_DESCRIPTOR_HANDLE brtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+                    brtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 2) * rtv_inc_;
+                    cmd_->OMSetRenderTargets(1, &brtv, FALSE, nullptr);
+                    D3D12_VIEWPORT bvp{0.0f, 0.0f, static_cast<float>(bloom_tw_),
+                                       static_cast<float>(bloom_th_), 0.0f, 1.0f};
+                    D3D12_RECT bsc{0, 0, static_cast<LONG>(bloom_tw_), static_cast<LONG>(bloom_th_)};
+                    cmd_->RSSetViewports(1, &bvp);
+                    cmd_->RSSetScissorRects(1, &bsc);
+                    set_pso(post_pso_);
+                    set_root(post_root_sig_);
+                    PostConstants pb{};
+                    pb.time_sec = static_cast<float>(hud.time_sec);
+                    pb.inv_w = fc.inv_w;
+                    pb.inv_h = fc.inv_h;
+                    pb.copy_mode = 2.0f;
+                    pb.bloom_thresh = vfx_.bloom_threshold;
+                    pb.bloom_tex_x = 1.0f / static_cast<float>(bloom_tw_);
+                    pb.bloom_tex_y = 1.0f / static_cast<float>(bloom_th_);
+                    pb.src_mode = static_cast<float>(mode);
+                    bind_post_cb(pb);
+                    cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+                    set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    cmd_->DrawInstanced(3, 1, 0, 0);
+                    to_state(bloom_rt_, st_bloom, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                }
+                cmd_->OMSetRenderTargets(1, &drtv, FALSE, nullptr);
+                cmd_->RSSetViewports(1, &vp);
+                cmd_->RSSetScissorRects(1, &scissor);
+                set_pso(post_pso_);
+                set_root(post_root_sig_);
+                PostConstants p = build_pc(0.0f, one);
+                p.src_mode = static_cast<float>(mode);
+                // ws_flags bit2（值 4）= "Blur_Movie 从 gBlur（gScene 的 1/ff 副本）取样"。
+                //   链上那一趟的源是**上一趟的输出**，不是 gScene 副本 ⇒ 清掉这一位，走 SceneColAt。
+                if (it.first == kBlurMovieId && use_half) p.ws_flags -= 4.0f;
+                if (EngineConfig::get().raw("HYPERORBIT_SEQDBG"))
+                    std::fprintf(stderr, "[Seq] p%d id=%zu btex=%.4f bstep=%.4f bgain=%.2f bmovie=%.1f brad=%.2f fast=%.1f ws=%.0f src=%.1f\n",
+                                 pass, it.first, static_cast<double>(p.blur_tex_x), static_cast<double>(p.blur_step),
+                                 static_cast<double>(p.blur_gain), static_cast<double>(one.blur_movie),
+                                 static_cast<double>(one.blur_radius), static_cast<double>(one.blur_fast),
+                                 static_cast<double>(p.ws_flags), static_cast<double>(p.src_mode));
+                if (EngineConfig::get().raw("HYPERORBIT_SEQDBG") && pass == 0)
+                    std::fprintf(stderr,
+                                 "[Seq] pass%d pc blur=%.3f blur_amt=%.3f gauss=%.3f focus_tmax=%.3f "
+                                 "focus_n=%.3f invw=%.6f invh=%.6f copy=%.1f src=%.1f\n",
+                                 pass, static_cast<double>(p.blur), static_cast<double>(p.blur_amt),
+                                 static_cast<double>(p.blur_gauss), static_cast<double>(p.focus_tmax),
+                                 static_cast<double>(p.focus_n), static_cast<double>(p.inv_w),
+                                 static_cast<double>(p.inv_h), static_cast<double>(p.copy_mode),
+                                 static_cast<double>(p.src_mode));
+                if (EngineConfig::get().raw("HYPERORBIT_SEQDBG") && pass == 0)
+                    std::fprintf(stderr,
+                                 "[Seq] pass0 uvsrc tile=%.3f/%.3f fish=%.3f waves=%.2f pix=%.2f "
+                                 "scroll=%.4f/%.4f eq=%.4f/%.4f arcade=%.2f/%.3f chroma=%.1f/%.1f\n",
+                                 static_cast<double>(p.tile_x), static_cast<double>(p.tile_y),
+                                 static_cast<double>(p.fisheye), static_cast<double>(p.waves),
+                                 static_cast<double>(p.pixelate), static_cast<double>(p.scroll_x),
+                                 static_cast<double>(p.scroll_y), static_cast<double>(p.eq_x),
+                                 static_cast<double>(p.eq_y), static_cast<double>(p.arcade_on),
+                                 static_cast<double>(p.arcade_d), static_cast<double>(p.chroma_on),
+                                 static_cast<double>(p.chroma_zoom));
+                if (EngineConfig::get().raw("HYPERORBIT_SEQDBG"))
+                    std::fprintf(stderr,
+                                 "[Seq] q%d post=%.2f con=%.3f gray=%.3f sep=%.3f grain=%.3f bloom=%.2f "
+                                 "thr=%.3f copy=%.1f ws=%.0f src=%.1f\n",
+                                 pass, static_cast<double>(p.posterize), static_cast<double>(p.contrast),
+                                 static_cast<double>(p.grayscale), static_cast<double>(p.sepia),
+                                 static_cast<double>(p.grain), static_cast<double>(p.bloom_int),
+                                 static_cast<double>(p.bloom_thresh), static_cast<double>(p.copy_mode),
+                                 static_cast<double>(p.ws_flags), static_cast<double>(p.src_mode));
+                bind_post_cb(p);
+                cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+                set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                cmd_->DrawInstanced(3, 1, 0, 0);
+                to_state(dst, dst_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                mode = wi + 1;          // 下一趟从"刚写好的这张"取样
+                ++pass;
+                // 调试：HYPERORBIT_SEQDUMP=N 只跑到第 N 趟（含）就收尾，用于逐趟看中间图
+                if (const char* sd = EngineConfig::get().raw("HYPERORBIT_SEQDUMP"))
+                    if (std::atoi(sd) == pass) break;
+            }
+            // 末段：把链结果贴到 backbuffer（不带任何滤镜）
+            VfxState none = neutral_vfx();
+            none.er_on = (mode == 0) ? vfx_.er_on : false;   // 只在直采 gScene 时才需要背景层 uv 变形
+            if (none.er_on) {
+                none.er_deg = vfx_.er_deg;
+                none.er_px = vfx_.er_px;
+                none.er_py = vfx_.er_py;
+                none.er_plane = vfx_.er_plane;
+            }
+            // 黑边在 bloom 之后裁（6.53-D）：末段合成才给
+            none.filter_val[static_cast<size_t>(FilterType::WideScreenH)] =
+                vfx_.filter_val[static_cast<size_t>(FilterType::WideScreenH)];
+            none.filter_val[static_cast<size_t>(FilterType::WideScreenV)] =
+                vfx_.filter_val[static_cast<size_t>(FilterType::WideScreenV)];
+            none.ws_v_on = vfx_.ws_v_on;
+            // 6.520：黑边的 Size/Smooth 也必须带过来 —— 只带 filter_val[WideScreenH] 会让
+            //   pc.ws_h 落到 0（ws_h_size=-1 的缺省），shader 里 size_h=-1 ⇒ Xh=0 ⇒ 整幅乘 0/或完全
+            //   不遮，两种都错。原版组件此刻 _Size 来自 floor 3 的 filterProperties(53.45)。
+            none.ws_h_size = vfx_.ws_h_size;
+            none.ws_h_smooth = vfx_.ws_h_smooth;
+            none.ws_v_size = vfx_.ws_v_size;
+            none.ws_v_smooth = vfx_.ws_v_smooth;
+            none.vig_on = vfx_.vig_on;
+            none.vig_size = vfx_.vig_size;
+            none.vig_smooth = vfx_.vig_smooth;   // 6.520：Circle 的 _Value2(0.40) 走这个字段，漏拷会变成缺省过渡
+            none.vig_kind = vfx_.vig_kind;
+            none.filter_val[static_cast<size_t>(FilterType::Vignette)] =
+                vfx_.filter_val[static_cast<size_t>(FilterType::Vignette)];
+            PostConstants pf = build_pc(0.0f, none);
+            pf.src_mode = static_cast<float>(mode);
+            if (EngineConfig::get().raw("HYPERORBIT_SEQDBG"))
+                std::fprintf(stderr, "[Tail] t=%.3f cm=%.2f src=%.0f flags=%.1f ws_h=%.2f vig=%d/%.3f/%.3f\n",
+                             hud.time_sec, static_cast<double>(pf.copy_mode), static_cast<double>(pf.src_mode),
+                             static_cast<double>(pf.ws_flags), static_cast<double>(pf.ws_h),
+                             pf.vig_on > 0.5f ? 1 : 0, static_cast<double>(pf.vig_size),
+                             static_cast<double>(pf.vig_smooth));
+            if (vfx_.vigh_on) {
+                // 6.520：原版 Circle 与 Horizontal 是两个独立组件，各自一次 Blit。
+                //   PostConstants 只有一套 vig_*，这里照原版管线拆两趟：
+                //   ① 黑边(WideScreenH/V) + Circle → 另一张工作图（不能写正在被采样那张）
+                //   ② Horizontal（vig_kind=1，参数换成 vigh_*）→ backbuffer
+                const int wi2 = (mode == 1) ? 1 : 0;
+                ID3D12Resource* mid = (wi2 == 0) ? w1_rt_ : w2_rt_;
+                D3D12_RESOURCE_STATES& mst = (wi2 == 0) ? st_w1 : st_w2;
+                to_state(mid, mst, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                D3D12_CPU_DESCRIPTOR_HANDLE mrtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+                mrtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 6 + wi2) * rtv_inc_;
+                cmd_->OMSetRenderTargets(1, &mrtv, FALSE, nullptr);
+                cmd_->RSSetViewports(1, &vp);
+                cmd_->RSSetScissorRects(1, &scissor);
+                set_pso(post_pso_);
+                set_root(post_root_sig_);
+                bind_post_cb(pf);
+                cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+                set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                cmd_->DrawInstanced(3, 1, 0, 0);
+                to_state(mid, mst, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                VfxState hz = neutral_vfx();
+                hz.vig_on = true;
+                hz.vig_kind = 1.0f;
+                hz.vig_size = vfx_.vigh_size;
+                hz.vig_smooth = vfx_.vigh_smooth;
+                PostConstants ph = build_pc(0.0f, hz);
+                ph.src_mode = static_cast<float>(wi2 + 1);
+                cmd_->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+                cmd_->RSSetViewports(1, &vp);
+                cmd_->RSSetScissorRects(1, &scissor);
+                set_pso(post_pso_);
+                set_root(post_root_sig_);
+                bind_post_cb(ph);
+                cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+                set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                cmd_->DrawInstanced(3, 1, 0, 0);
+            } else {
+            cmd_->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+            cmd_->RSSetViewports(1, &vp);
+            cmd_->RSSetScissorRects(1, &scissor);
+            set_pso(post_pso_);
+            set_root(post_root_sig_);
+            bind_post_cb(pf);
+            cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            cmd_->DrawInstanced(3, 1, 0, 0);
+            }
+            // 6.511：局部状态写回，供下一帧/旧路径读
+            w1_in_srv_ = (st_w1 == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            w2_in_srv_ = (st_w2 == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            bloom_in_srv_ = (st_bloom == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            seq_ran = true;
+            if (EngineConfig::get().raw("HYPERORBIT_SEQDBG"))
+                std::fprintf(stderr, "[Seq] t=%.3f passes=%d mode=%.0f gray=%.1f ab=%.2f"
+                                     " wsH=%.2f/%.3f/%.3f vigh=%d/%.3f/%.3f circ=%d/%.3f/%.3f\n",
+                             hud.time_sec, pass, static_cast<double>(pf.src_mode),
+                             static_cast<double>(vfx_.filter_val[kGrayIdx]),
+                             static_cast<double>(vfx_.filter_val[kAbIdx]),
+                             static_cast<double>(vfx_.filter_val[static_cast<size_t>(FilterType::WideScreenH)]),
+                             static_cast<double>(vfx_.ws_h_size), static_cast<double>(vfx_.ws_h_smooth),
+                             vfx_.vigh_on ? 1 : 0, static_cast<double>(vfx_.vigh_size),
+                             static_cast<double>(vfx_.vigh_smooth),
+                             vfx_.vig_on ? 1 : 0, static_cast<double>(vfx_.vig_size),
+                             static_cast<double>(vfx_.vig_smooth));
+        }
+    }
+
+    if (pn >= 4 && !seq_ran) {
+    PostConstants pc = build_pc(multi_split ? 7.2f : (post_split ? 7.0f : 0.0f), vfx_);
     if (EngineConfig::get().raw("HYPERORBIT_FDBG")) {
 #define ONLIST(X) X(chroma_on) X(tvn_on) X(bloom_on) X(glow_on) X(arcade_on) X(bh_on) X(om2_on) \
     X(gtherma_on) X(gneon_on) X(g2_on) X(mb_on) X(sharpen_on) X(static_on) X(comp_on) X(neon_on) \
@@ -7389,6 +8576,7 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
     auto& tile_phys_end = c.tile_phys_end;
     auto& tile_tex_h = c.tile_tex_h;
     auto& tilenone_h = c.tilenone_h;
+    auto& gem_h = c.gem_h;
 
     // ---- 以下 lambda 与本文件 build_frame 中的定义逐字相同（跨函数调用，复制以保持零行为差异）----
     auto set_topo = [&](D3D12_PRIMITIVE_TOPOLOGY t) { if (t != cur_topo) { cmd_->IASetPrimitiveTopology(t); cur_topo = t; } };
@@ -7432,6 +8620,7 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
         cmd_->SetGraphicsRootShaderResourceView(3, ident_slots_->GetGPUVirtualAddress());
         cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_h);
         cmd_->SetGraphicsRootDescriptorTable(6, tilenone_h);
+        cmd_->SetGraphicsRootDescriptorTable(7, gem_h);
         bind_color_lut(false, 0);
         set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         cmd_->DrawInstanced(4, static_cast<UINT>(count), 0, 0);
@@ -7515,6 +8704,7 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
         cmd_->SetGraphicsRootShaderResourceView(3, ident_slots_->GetGPUVirtualAddress());
         cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_h);
         cmd_->SetGraphicsRootDescriptorTable(6, tilenone_h);
+        cmd_->SetGraphicsRootDescriptorTable(7, gem_h);
         bind_color_lut(false);
         set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         cmd_->DrawInstanced(4, static_cast<UINT>(popup_instances_.size()), 0, 0);
@@ -7826,12 +9016,25 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     }
     build_hud_insts(c, chart, cam, user_zoom, ap, vsync, hud);
     build_upload(c, chart, cam, user_zoom, ap, vsync, hud);
-    record_world(c, chart, cam, user_zoom, ap, vsync, hud);
-    record_post(c, chart, cam, user_zoom, ap, vsync, hud);
-    record_hud_present(c, chart, cam, user_zoom, ap, vsync, hud);
-    mb_prev_x_ = c.cam_x;
-    mb_prev_y_ = c.cam_y;
-    mb_prev_rot_ = c.rot_rad * (180.0 / 3.14159265358979323846);
-    mb_prev_size_ = c.units_half_h;
-    mb_prev_valid_ = true;
+    const bool freeze_scene = hud.skip_scene_render && scene_rt_valid_;
+    if (freeze_scene) {
+        c.heaps[0] = srv_heap_;
+        cmd_->SetDescriptorHeaps(1, c.heaps);
+        const VfxState cur_vfx = vfx_;
+        vfx_ = cached_scene_vfx_;
+        record_post(c, chart, cam, user_zoom, ap, vsync, hud);
+        vfx_ = cur_vfx;
+        record_hud_present(c, chart, cam, user_zoom, ap, vsync, hud);
+    } else {
+        record_world(c, chart, cam, user_zoom, ap, vsync, hud);
+        record_post(c, chart, cam, user_zoom, ap, vsync, hud);
+        record_hud_present(c, chart, cam, user_zoom, ap, vsync, hud);
+        cached_scene_vfx_ = vfx_;
+        scene_rt_valid_ = true;
+        mb_prev_x_ = c.cam_x;
+        mb_prev_y_ = c.cam_y;
+        mb_prev_rot_ = c.rot_rad * (180.0 / 3.14159265358979323846);
+        mb_prev_size_ = c.units_half_h;
+        mb_prev_valid_ = true;
+    }
 }

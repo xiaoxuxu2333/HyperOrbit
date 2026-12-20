@@ -6,11 +6,15 @@
 //   旧实现是 eval_autoplay(chart, t_ns) 按精确时间求状态，判定与帧无关 ⇒ 永远完美，和宏不符。
 //   这里把「按下时刻」钉在帧时刻 hud.time_sec 上，误差 = 帧时刻 − 砖时刻（只会晚），再按窗口分档。
 //
-// 窗口（毫秒，T14 原版实测）：XPerfect ±17 / Perfect ±25 / Great ±30 / Good ±65，超出 = MISS，
-// 可用 HYPERORBIT_JW="17,25,30,65" 覆盖。
+// 窗口（毫秒，T14 原版 scrMisc.cs:230-287）：
+//   Normal 难度下限：XPerfect 1000/60(≈16.67) / Perfect 25 / Great 30 / Good 65，超出 = MISS，
+//   实际窗口 = max(下限, AngleToTime(deg, bpm) / pitch * marginScale)，
+//   其中 deg = 12.5 / 30 / 45 / 60（XPerfect 不受 pitch / marginScale 缩放）。
+//   可用 HYPERORBIT_JW="17,25,30,65" 覆盖。
 // ---------------------------------------------------------------------------
 struct JudgeWindows {
-    double xp = 17.0, p = 25.0, g = 30.0, gd = 65.0;
+    double xp = 1000.0 / 60.0, p = 25.0, g = 30.0, gd = 65.0;
+    bool custom = false;
 };
 static const JudgeWindows& judge_windows() {
     static const JudgeWindows w = [] {
@@ -21,6 +25,7 @@ static const JudgeWindows& judge_windows() {
             if (std::sscanf(s, "%lf,%lf,%lf,%lf", &v[0], &v[1], &v[2], &v[3]) == 4 &&
                 v[0] > 0.0 && v[1] >= v[0] && v[2] >= v[1] && v[3] >= v[2]) {
                 r.xp = v[0]; r.p = v[1]; r.g = v[2]; r.gd = v[3];
+                r.custom = true;
             }
         }
         return r;
@@ -29,26 +34,45 @@ static const JudgeWindows& judge_windows() {
 }
 
 // HORB0077：ScaleMargin（"定时窗口大小"）—— 逐砖判定窗缩放。
-//   SRC: scrMisc.cs:270-290 GetAdjustedTimeBoundaries(..., marginMult)：四个边界都是
-//        AngleToTime(角度) / pitch * marginMult（再取 Max(min, ·)），即随 marginScale 线性放大；
+//   SRC: scrMisc.cs:270-290 GetAdjustedTimeBoundaries(..., marginMult)：
+//        XPerfect = max(1000/60, AngleToTime(12.5°, bpm))
+//        Pure/Perfect/Counted = max(min, AngleToTime(30°/45°/60°, bpm) / pitch * marginMult)
 //        scrController.cs:1370 `double marginScale = listFloors[seqID].marginScale;`
-//   ⇒ 我方四档毫秒直接乘 marginScale（100% = 恒等）。
 static inline double tile_margin_scale(const Tile& tile) {
     const double ms = static_cast<double>(tile.margin_scale);
     return (ms > 0.0) ? ms : 1.0;
 }
 
-// 返回 0..4；误差只会「晚」（按下只能发生在砖时刻之后的第一个渲染帧）
-static uint8_t judge_grade_for(const Tile& tile, double frame_sec, double* dt_ms_out = nullptr) {
+static inline JudgeWindows tile_judge_windows(const Tile& tile, double pitch) {
     const JudgeWindows& w = judge_windows();
     const double ms = tile_margin_scale(tile);
+    if (w.custom) {
+        return { w.xp * ms, w.p * ms, w.g * ms, w.gd * ms, true };
+    }
+    const double bpm = std::max(1.0, tile.bpm);
+    const double p_mul = std::max(0.1, pitch);
+    auto angle_ms = [&](double deg) -> double {
+        return (deg / 180.0) * (60000.0 / bpm);
+    };
+    JudgeWindows out;
+    out.xp = std::max(1000.0 / 60.0, angle_ms(12.5));
+    out.p  = std::max(25.0, angle_ms(30.0) / p_mul * ms);
+    out.g  = std::max(30.0, angle_ms(45.0) / p_mul * ms);
+    out.gd = std::max(65.0, angle_ms(60.0) / p_mul * ms);
+    return out;
+}
+
+// 返回 0..4；误差只会「晚」（按下只能发生在砖时刻之后的第一个渲染帧）
+static uint8_t judge_grade_for(const Tile& tile, double frame_sec, double pitch = 1.0,
+                               double* dt_ms_out = nullptr) {
+    const JudgeWindows w = tile_judge_windows(tile, pitch);
     double dt_ms = (frame_sec - static_cast<double>(tile.t_ns) * 1e-9) * 1000.0;
     if (dt_ms < 0.0) dt_ms = 0.0;   // 提前按不算提前，钳到 0（档位仍是最高的那档）
     if (dt_ms_out) *dt_ms_out = dt_ms;
-    if (dt_ms <= w.xp * ms) return 0;
-    if (dt_ms <= w.p * ms) return 1;
-    if (dt_ms <= w.g * ms) return 2;
-    if (dt_ms <= w.gd * ms) return 3;
+    if (dt_ms <= w.xp) return 0;
+    if (dt_ms <= w.p)  return 1;
+    if (dt_ms <= w.g)  return 2;
+    if (dt_ms <= w.gd) return 3;
     return 4;
 }
 
@@ -57,16 +81,15 @@ static uint8_t judge_grade_for(const Tile& tile, double frame_sec, double* dt_ms
 //   5 SlightlyLate / 6 Late / 7 VeryLate / 8 TooLate
 // 分界就是我们的判定窗口（xp/p/g/gd 毫秒），只是把「早/晚」拆开：
 // 宏语义下按下时刻只能晚于砖时刻，所以早侧永远是 0 计数——这是语义本身，不是没算。
-static int margin_index(double dt_ms, const Tile& tile) {
-    const JudgeWindows& w = judge_windows();
-    const double ms = tile_margin_scale(tile);
+static int margin_index(double dt_ms, const Tile& tile, double pitch = 1.0) {
+    const JudgeWindows w = tile_judge_windows(tile, pitch);
     const bool late = (dt_ms >= 0.0);
     const double a = std::abs(dt_ms);
     int zone = 4;                                  // 0..4，4 = 超出 gd
-    if (a <= w.xp * ms) zone = 0;
-    else if (a <= w.p * ms) zone = 1;
-    else if (a <= w.g * ms) zone = 2;
-    else if (a <= w.gd * ms) zone = 3;
+    if (a <= w.xp) zone = 0;
+    else if (a <= w.p) zone = 1;
+    else if (a <= w.g) zone = 2;
+    else if (a <= w.gd) zone = 3;
     if (zone == 0) return 4;
     return late ? (4 + zone) : (4 - zone);
 }

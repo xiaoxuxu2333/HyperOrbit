@@ -428,7 +428,7 @@ bool D3D12Renderer::init(HWND hwnd, int width, int height) {
     rtv_inc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
     D3D12_DESCRIPTOR_HEAP_DESC srv_hd{};
-    srv_hd.NumDescriptors = WORK2_SRV_SLOT + 1;   // 路径2：堆尾扩到 t13（工作靶乒乓对）
+    srv_hd.NumDescriptors = BG_VIDEO_SRV_SLOT + 1;
     srv_hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     srv_hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(device_->CreateDescriptorHeap(&srv_hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&srv_heap_)))) {
@@ -507,6 +507,7 @@ bool D3D12Renderer::create_scene_rt() {
     w1_in_srv_ = false;
     w2_in_srv_ = false;
     scene_rt_cleared_ = false;
+    scene_rt_valid_ = false;
     feedback_valid_ = false;
 
     D3D12_HEAP_PROPERTIES hp{};
@@ -681,7 +682,7 @@ bool D3D12Renderer::create_scene_rt() {
 }
 
 bool D3D12Renderer::create_pipeline() {
-    D3D12_ROOT_PARAMETER params[7]{};
+    D3D12_ROOT_PARAMETER params[8]{};
     // Param 0: 8 x 32-bit Root Constants at b0
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.ShaderRegister = 0;
@@ -742,6 +743,19 @@ bool D3D12Renderer::create_pipeline() {
     params[6].DescriptorTable.pDescriptorRanges = &tilenone_range;
     params[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
+    // Param 7: t6 —— Gems 轨道风格的整砖 sprite 贴图 gc.tex_gem（gem_floorMesh.png 511×512）
+    // SRC: scrFloor.cs:1608-1613（style==Gems ⇒ _TileTex = tex_gem、_isSprite = 1）
+    D3D12_DESCRIPTOR_RANGE gem_range{};
+    gem_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    gem_range.NumDescriptors = 1;
+    gem_range.BaseShaderRegister = 6;
+    gem_range.RegisterSpace = 0;
+    gem_range.OffsetInDescriptorsFromTableStart = 0;
+    params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[7].DescriptorTable.NumDescriptorRanges = 1;
+    params[7].DescriptorTable.pDescriptorRanges = &gem_range;
+    params[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
     D3D12_STATIC_SAMPLER_DESC tile_samp{};
     tile_samp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     tile_samp.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -759,7 +773,7 @@ bool D3D12Renderer::create_pipeline() {
     D3D12_STATIC_SAMPLER_DESC floor_samps[2] = { tile_samp, tile_samp_pt };
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
-    rsd.NumParameters = 7;
+    rsd.NumParameters = 8;
     rsd.pParameters = params;
     rsd.NumStaticSamplers = 2;
     rsd.pStaticSamplers = floor_samps;
@@ -1007,7 +1021,7 @@ bool D3D12Renderer::create_post_pipeline() {
         hp.Type = D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC rd{};
         rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        rd.Width = static_cast<UINT64>(FRAME_COUNT) * 8 * POST_CB_BYTES;
+        rd.Width = static_cast<UINT64>(FRAME_COUNT) * kPostCbSlots * POST_CB_BYTES;
         rd.Height = 1;
         rd.DepthOrArraySize = 1;
         rd.MipLevels = 1;

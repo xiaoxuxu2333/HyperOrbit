@@ -244,6 +244,7 @@ void AudioEngine::load_or_synth_sfx() {
 
 void AudioEngine::build_hit_frames(const Chart& chart) {
     countdown_frames_ = static_cast<int64_t>((chart.countdown_ns / 1e9) * SAMPLE_RATE);
+    music_start_frames_ = chart.settings.separate_countdown_time ? countdown_frames_ : 0;
     offset_frames_ = static_cast<int64_t>((chart.settings.offset_ms / 1000.0) * SAMPLE_RATE);
 
     ready_frames_.clear();
@@ -270,8 +271,9 @@ void AudioEngine::build_hit_frames(const Chart& chart) {
     banks_.clear();
     hold_cues_.clear();
     // SetHitsound / SetHoldsound：按事件时间表取每一下的采样与音量（真采样，不再靠增益近似音色）
+    const float base_hs_vol = std::clamp(chart.settings.hitsound_volume, 0.0f, 2.0f);
     auto state_at_time = [&](int64_t t_ns, float& g, int8_t& hs) {
-        g = 1.0f;
+        g = base_hs_vol;
         hs = -1;
         for (const auto& he : chart.hitsound_events) {
             if (he.t_ns > t_ns) break;
@@ -407,6 +409,8 @@ bool AudioEngine::init(const Chart& chart) {
     shutdown();
     load_or_synth_sfx();
     build_hit_frames(chart);
+    song_gain_ = 0.85f * std::clamp(chart.settings.song_volume, 0.0f, 2.0f);
+    song_pitch_ = std::clamp(chart.settings.song_pitch, 0.1f, 4.0f);
 
     if (!chart.settings.song_filename.empty()) {
         std::string song_path = chart.settings.chart_dir + "\\" + chart.settings.song_filename;
@@ -622,10 +626,23 @@ void AudioEngine::audio_thread_func() {
             //   听感就是"开局干等好几拍、之后每一击都晚"。
             // offset：`dspTimeSongPosZero = dspTimeSong + addoffset/pitch`（263 行）⇒ 文件位置 offset
             //   对应歌曲时间 0 ⇒ 补 +offset。
-            int64_t mf = f - countdown_frames_ + offset_frames_;
-            if (mf >= 0 && static_cast<size_t>(mf) < music_frames) {
-                l += music_pcm_[static_cast<size_t>(mf) * 2 + 0] * 0.85f;
-                r += music_pcm_[static_cast<size_t>(mf) * 2 + 1] * 0.85f;
+            if (std::abs(song_pitch_ - 1.0f) <= 1e-4f) {
+                int64_t mf = f - music_start_frames_ + offset_frames_;
+                if (mf >= 0 && static_cast<size_t>(mf) < music_frames) {
+                    l += music_pcm_[static_cast<size_t>(mf) * 2 + 0] * song_gain_;
+                    r += music_pcm_[static_cast<size_t>(mf) * 2 + 1] * song_gain_;
+                }
+            } else {
+                const double mf = static_cast<double>(f - music_start_frames_) * static_cast<double>(song_pitch_) +
+                                  static_cast<double>(offset_frames_);
+                if (mf >= 0.0 && mf < static_cast<double>(music_frames - 1)) {
+                    const size_t i0 = static_cast<size_t>(mf);
+                    const float frac = static_cast<float>(mf - static_cast<double>(i0));
+                    const float l0 = music_pcm_[i0 * 2 + 0], l1 = music_pcm_[(i0 + 1) * 2 + 0];
+                    const float r0 = music_pcm_[i0 * 2 + 1], r1 = music_pcm_[(i0 + 1) * 2 + 1];
+                    l += (l0 + (l1 - l0) * frac) * song_gain_;
+                    r += (r0 + (r1 - r0) * frac) * song_gain_;
+                }
             }
 
             if (hs) {
@@ -764,13 +781,29 @@ bool AudioEngine::render_mix_wav(const Chart& chart, const std::string& out_wav_
     std::vector<float> mix(total_out_frames * CHANNELS, 0.0f);
 
     const size_t music_frames = music_pcm_.size() / 2;
+    const float sg = 0.85f * std::clamp(chart.settings.song_volume, 0.0f, 2.0f);
+    const float sp = std::clamp(chart.settings.song_pitch, 0.1f, 4.0f);
+    const int64_t m_start = chart.settings.separate_countdown_time ? countdown_frames_ : 0;
     if (music_frames > 0) {
         for (size_t i = 0; i < total_out_frames; ++i) {
             int64_t f = f_start + static_cast<int64_t>(i);
-            int64_t mf = f - countdown_frames_ + offset_frames_;
-            if (mf >= 0 && static_cast<size_t>(mf) < music_frames) {
-                mix[i * 2 + 0] += music_pcm_[static_cast<size_t>(mf) * 2 + 0] * 0.85f;
-                mix[i * 2 + 1] += music_pcm_[static_cast<size_t>(mf) * 2 + 1] * 0.85f;
+            if (std::abs(sp - 1.0f) <= 1e-4f) {
+                int64_t mf = f - m_start + offset_frames_;
+                if (mf >= 0 && static_cast<size_t>(mf) < music_frames) {
+                    mix[i * 2 + 0] += music_pcm_[static_cast<size_t>(mf) * 2 + 0] * sg;
+                    mix[i * 2 + 1] += music_pcm_[static_cast<size_t>(mf) * 2 + 1] * sg;
+                }
+            } else {
+                const double mf = static_cast<double>(f - m_start) * static_cast<double>(sp) +
+                                  static_cast<double>(offset_frames_);
+                if (mf >= 0.0 && mf < static_cast<double>(music_frames - 1)) {
+                    const size_t i0 = static_cast<size_t>(mf);
+                    const float frac = static_cast<float>(mf - static_cast<double>(i0));
+                    const float l0 = music_pcm_[i0 * 2 + 0], l1 = music_pcm_[(i0 + 1) * 2 + 0];
+                    const float r0 = music_pcm_[i0 * 2 + 1], r1 = music_pcm_[(i0 + 1) * 2 + 1];
+                    mix[i * 2 + 0] += (l0 + (l1 - l0) * frac) * sg;
+                    mix[i * 2 + 1] += (r0 + (r1 - r0) * frac) * sg;
+                }
             }
         }
     }

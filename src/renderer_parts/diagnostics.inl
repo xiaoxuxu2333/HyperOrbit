@@ -65,6 +65,7 @@ void D3D12Renderer::shutdown() {
     for (int i = 0; i < 4; ++i) hud_sys_key_[i] = -2;
     hud_sys_key_[4] = -1;
     wait_for_gpu();
+    release_bg_video();
     release_tile_cache();
     if (quad_ib_) { quad_ib_->Release(); quad_ib_ = nullptr; }
     if (ident_slots_) {
