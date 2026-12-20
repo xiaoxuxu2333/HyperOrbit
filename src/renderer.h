@@ -197,6 +197,23 @@ private:
         BS_HOLD_RELEASE_OUTLINE,
         BS_TWO_PLANETS_OUTLINE,
         BS_THREE_PLANETS_OUTLINE,
+        BS_SPEED_UP_1,
+        BS_SPEED_UP_1_OUTLINE,
+        BS_SPEED_UP_GRAY,
+        BS_SPEED_UP_DBL_0,
+        BS_SPEED_UP_DBL_0_OUTLINE,
+        BS_SPEED_UP_DBL_1,
+        BS_SPEED_UP_DBL_1_OUTLINE,
+        BS_SPEED_UP_DBL_GRAY,
+        BS_SPEED_DOWN_1,
+        BS_SPEED_DOWN_1_OUTLINE,
+        BS_SPEED_DOWN_GRAY,
+        BS_SPEED_DOWN_DBL_0,
+        BS_SPEED_DOWN_DBL_0_OUTLINE,
+        BS_SPEED_DOWN_DBL_1,
+        BS_SPEED_DOWN_DBL_1_OUTLINE,
+        BS_SPEED_DOWN_DBL_GRAY,
+        BS_PORTAL_PARTICLE,
         BS_COUNT
     };
 
@@ -490,6 +507,13 @@ private:
     GpuTexture fly_tex_;     // 6.447：Fly_Vision 的 CameraFilterPack_Fly_VisionFX（FLY_SRV_SLOT，post 的 t11）
     bool builtin_sprites_loaded_ = false;
     std::vector<BuiltinSpriteDraw> world_sprites_;    std::vector<BuiltinSpriteDraw> overlay_sprites_;   // 行星本体：画在拖尾之上
+    struct DepthSpriteDraw {
+        BuiltinSpriteDraw d;
+        int32_t depth = 0;
+        int32_t seq = 0;
+    };
+    std::vector<DepthSpriteDraw> bg_text_draws_;
+    std::vector<DepthSpriteDraw> fg_text_draws_;
     // ---- 绘制顺序管理器（draw_order.h）----
     // 砖实例流按原版 sortingOrder 单调递增发射；需要"插进砖流"的 sprite 不再 push 进
     // world_sprites_（那样永远压在所有砖之上），而是带 order 进 layer_sprites_，绘制时

@@ -221,7 +221,8 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
 
     // Trigger any camera events whose start time <= t_ns
     const auto& evs = chart.camera_events;
-    while (next_ev_idx_ < evs.size() && evs[next_ev_idx_].t_ns <= t_ns) {
+    constexpr int64_t kActionLatencyNs = 16666667;   // 1 帧 @60fps
+    while (next_ev_idx_ < evs.size() && evs[next_ev_idx_].t_ns + kActionLatencyNs <= t_ns) {
         const CameraEvent& ev = evs[next_ev_idx_++];
         const bool legacy_rel = chart.settings.legacy_cam_relative_to && (ev.relative_to == CamRelativeTo::Unset);
         CamRelativeTo rel = legacy_rel ? CamRelativeTo::LastPosition
@@ -237,7 +238,6 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
         //     17 ms ≈ 1 帧 @60fps —— 原版 MoveCamera 走 scrFloor onHit 的下一帧 Update 才建 DOTween。
         //   当前砖号不受影响（86.76 我方 tile=4346、原版 86.762 curFloor=4346），所以这不是全局时钟偏差，
         //   只作用在「动作生效」这一侧。
-        const int64_t kActionLatencyNs = 16666667;   // 1 帧 @60fps
         const int64_t t0_ns = ev.t_ns + kActionLatencyNs;
 
         const double old_ax = (base_rel_ == CamRelativeTo::Player) ? follow_x_ : base_anchor_x_;

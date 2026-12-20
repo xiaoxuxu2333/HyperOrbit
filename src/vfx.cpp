@@ -566,6 +566,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             dst.p_spread = src.p_spread;
             dst.p_shape = src.p_shape;
             dst.p_auto = src.p_auto;
+            dst.p_arc_mode = src.p_arc_mode;
             dst.p_start = src.p_start;
             dst.p_stop = src.p_stop;
         }
@@ -620,8 +621,9 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             const bool rel_used = (md.mask & (1u << 20)) != 0;
             const bool rel_last = rel_used && md.rel_to == 3;
             if (rel_used && md.rel_to < 3) d.rel_to = md.rel_to; // 0=Tile 1=Camera 2=Global 与我方编码一致
-            if (md.mask & (1u << 1)) { const float x0 = d.pos_x; const float bx = rel_last ? x0 : orig.pos_x; d.pos_x = x0 + (bx + md.pos_x - x0) * u; }
-            if (md.mask & (1u << 2)) { const float y0 = d.pos_y; const float by = rel_last ? y0 : orig.pos_y; d.pos_y = y0 + (by + md.pos_y - y0) * u; }
+            const float pos_mul = (d.rel_to == 1) ? chart.settings.tile_size : 1.0f;
+            if (md.mask & (1u << 1)) { const float x0 = d.pos_x; const float bx = rel_last ? x0 : orig.pos_x; d.pos_x = x0 + (bx + md.pos_x * pos_mul - x0) * u; }
+            if (md.mask & (1u << 2)) { const float y0 = d.pos_y; const float by = rel_last ? y0 : orig.pos_y; d.pos_y = y0 + (by + md.pos_y * pos_mul - y0) * u; }
             // 6.515：rotationOffset 是**相对基值的偏移**（名字没骗人）。
             //   SRC: ffxMoveDecorationsPlus.cs:459 `targetRot = evnt.GetFloat("rotationOffset")`
             //        → :286-292 `dec.SetRotation(targetRot)`
@@ -629,7 +631,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             //   即最终角 = 谱面 startRot + rotationOffset，必须叠加。
             //   反证（用了就错）：13.5 s `pxd_ye` 命中 startRot=180 的 deco，rotationOffset=180 ⇒ 原版 360（正字）；
             //   按"绝对角"实现只会得 180，画面上下颠倒 —— 上一轮误判源于拿上下翻转的 raw 当基准。
-            if (md.mask & (1u << 3)) { const float r0 = d.rot_deg; d.rot_deg = r0 + md.rot_deg * u; }
+            if (md.mask & (1u << 3)) { const float r0 = d.rot_deg; const float br = rel_last ? r0 : orig.rot_deg; d.rot_deg = r0 + (br + md.rot_deg - r0) * u; }
             if (md.mask & (1u << 4)) { const float sx0 = d.scale_x; d.scale_x = sx0 + (md.scale_x - sx0) * u; }
             if (md.mask & (1u << 5)) { const float sy0 = d.scale_y; d.scale_y = sy0 + (md.scale_y - sy0) * u; }
             if (md.mask & (1u << 6)) {
@@ -798,6 +800,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         // ---- 文字装饰（AddText / SetText）----
         if (d.kind == 1) {
             if (!d.visible || !d.text_ptr || d.text_ptr->empty() || d.opacity <= 0.1f) continue;
+            if (std::fabs(d.scale_x) < 1e-3f || std::fabs(d.scale_y) < 1e-3f) continue;
             double ax = 0.0, ay = 0.0;
             if (d.rel_to == 0 && n_tiles > 0) {
                 size_t fl = static_cast<size_t>(std::clamp<int32_t>(d.floor, 0, static_cast<int32_t>(n_tiles - 1)));
@@ -832,10 +835,16 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             ti.y = static_cast<float>(ry);
             ti.size_px = d.font_size;
             ti.rot_deg = d.rot_deg;
+            ti.scale_x = d.scale_x / 100.0f;
+            ti.scale_y = d.scale_y / 100.0f;
             ti.r = col[0]; ti.g = col[1]; ti.b = col[2];
             ti.a = col[3] * std::clamp(d.opacity / 100.0f, 0.0f, 1.0f);
             ti.align = d.text_align;
+            ti.rel_to = d.rel_to;
+            ti.lock_rot = d.lock_rot;
+            ti.lock_scale = d.lock_scale;
             ti.depth = d.depth;
+            ti.seq = cur_seq;
             ti.text = *d.text_ptr;
             out.text_items.push_back(std::move(ti));
             continue;
@@ -920,9 +929,12 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             const float sz_big = std::max(d.p_size, d.p_size_end);
             if (sz_big <= 0.002f) continue;   // 直径 <0.2% 砖距 = 亚像素，原版也看不见
             const int kill_limit = 3000;
+            const int max_p = std::max(1, static_cast<int>(tw_at(PF_MAX, dc.p_max, now_sec)));
+            int emitted_this = 0;
             // 单颗粒子的生成：birth 已知，其余参数取 birth 时刻的值
             int seq = 0;
             auto spawn = [&](double birth, uint32_t seed) {
+                if (emitted_this >= max_p) return;
                 if (static_cast<int>(out.particles.size()) > kill_limit) return;
                 const double sim = std::max(0.0, tw_at(PF_SIM, dc.p_sim, birth));
                 const double life = tw_at(PF_LIFE, d.p_life, birth);
@@ -938,28 +950,36 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     return static_cast<double>((v ^ (v >> 16)) & 0xFFFF) / 65535.0;
                 };
                 const double spread = tw_at(PF_SPREAD, d.p_spread, birth);
-                const float tsz = chart.settings.tile_size;
                 double sx = 0.0, sy = 0.0;
+                double radial_vx = 0.0, radial_vy = 0.0;
                 if (d.p_shape == 1) {
-                    // Rectangle：shape.scale = scale/100*tileSize，Unity 里这是矩形**全宽**，
-                    // 所以半宽 = scale/100*tileSize/2（SRC: scrParticleDecoration.cs:169）
-                    const double hx = std::fabs(static_cast<double>(d.scale_x)) / 100.0 * tsz * 0.5;
-                    const double hy = std::fabs(static_cast<double>(d.scale_y)) / 100.0 * tsz * 0.5;
+                    // Rectangle：shape.scale = scale/100 砖宽（rx,ry 已为砖距单位），半宽 = scale/100 * 0.5（SRC: scrParticleDecoration.cs:169）
+                    const double hx = std::fabs(static_cast<double>(d.scale_x)) / 100.0 * 0.5;
+                    const double hy = std::fabs(static_cast<double>(d.scale_y)) / 100.0 * 0.5;
                     sx = (rnd(1) * 2.0 - 1.0) * hx;
                     sy = (rnd(2) * 2.0 - 1.0) * hy;
                 } else {
-                    const double ang = rnd(1) * 6.283185307179586;
+                    const double ang = (d.p_arc_mode == 1) ? 0.0 : (rnd(1) * 6.283185307179586);
                     const double rad = std::sqrt(rnd(5)) * spread;
                     sx = std::cos(ang) * rad;
                     sy = std::sin(ang) * rad;
+                    // Unity ParticleSystem 默认 main.startSpeed = 5.0 世界单位/秒（scrParticleDecoration.cs 未改写）；
+                    // Circle 在 XY 平面沿径向 ang 发射，Rectangle 沿 +Z（2D 中 XY 速度为 0）。
+                    const double r_spd = 5.0 / std::max(0.1, static_cast<double>(chart.settings.tile_size));
+                    radial_vx = std::cos(ang) * r_spd;
+                    radial_vy = std::sin(ang) * r_spd;
                 }
                 const double vxm = tw_at(PF_VX_MEAN, d.p_vx, birth), vxh = tw_at(PF_VX_HALF, d.p_vx2, birth);
                 const double vym = tw_at(PF_VY_MEAN, d.p_vy, birth), vyh = tw_at(PF_VY_HALF, d.p_vy2, birth);
-                const double vx = vxm + (rnd(3) * 2.0 - 1.0) * vxh;
-                const double vy = vym + (rnd(4) * 2.0 - 1.0) * vyh;
+                const double vx = vxm + (rnd(3) * 2.0 - 1.0) * vxh + radial_vx;
+                const double vy = vym + (rnd(4) * 2.0 - 1.0) * vyh + radial_vy;
+                const double pr = static_cast<double>(d.rot_deg) * 0.017453292519943295;
+                const double cs = std::cos(pr), sn = std::sin(pr);
+                const double lx = sx + vx * age + ((d.rel_to == 0) ? static_cast<double>(d.pivot_x) : 0.0);
+                const double ly = sy + vy * age + ((d.rel_to == 0) ? static_cast<double>(d.pivot_y) : 0.0);
                 ParticleItem pi{};
-                pi.x = static_cast<float>(rx + sx + vx * age);
-                pi.y = static_cast<float>(ry + sy + vy * age + 0.5 * d.p_gravity * age * age);
+                pi.x = static_cast<float>(rx + cs * lx - sn * ly);
+                pi.y = static_cast<float>(ry + sn * lx + cs * ly + 0.5 * d.p_gravity * age * age);
                 const float u = static_cast<float>(age / life);
                 // SRC: scrParticleDecoration.cs:160 + 186 —— startSize 是**世界单位直径**，
                 //   sizeOverLifetime 曲线按 u 线性插值，实际直径 = startSize * curve(u)。
@@ -1002,6 +1022,9 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     if (*skip && static_cast<size_t>(d.image_id) < chart.image_names.size() &&
                         chart.image_names[static_cast<size_t>(d.image_id)].find(skip) != std::string::npos) return;
                 }
+                pi.depth = d.depth;
+                pi.seq = cur_seq;
+                ++emitted_this;
                 out.particles.push_back(pi);
             };
             // ---- 连续发射（rate），只在「开」的时间窗内出生 ----
@@ -1606,6 +1629,12 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     };
     std::stable_sort(out.bg_decos.begin(), out.bg_decos.end(), cmp_depth);
     std::stable_sort(out.fg_decos.begin(), out.fg_decos.end(), cmp_depth);
+    std::stable_sort(out.text_items.begin(), out.text_items.end(), [](const TextItem& a, const TextItem& b) {
+        return (a.depth != b.depth) ? (a.depth > b.depth) : (a.seq < b.seq);
+    });
+    std::stable_sort(out.particles.begin(), out.particles.end(), [](const ParticleItem& a, const ParticleItem& b) {
+        return (a.depth != b.depth) ? (a.depth > b.depth) : (a.seq < b.seq);
+    });
 
     // 调试：HYPERORBIT_DECODBG=1 打印本帧“大面积不透明”的装饰，用来排查整屏泛白是哪个装饰造成的
     if (EngineConfig::get().decodbg) {
@@ -1842,7 +1871,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             out.filter_rank[fe.filter_id] == 0) {
             out.filter_rank[fe.filter_id] = static_cast<uint16_t>(++out.filter_rank_next);
         }
-        if (fe.disable_others) {
+        if (fe.disable_others && (target_plane >= 0 || fe.plane == 1)) {
             for (size_t i = 0; i < static_cast<size_t>(FilterType::Count); ++i) {
                 // 6.276：重置方向必须朝"恒等值"而不是 0（Fisheye 的恒等值是 0.5，见上面 init 注释）。
                 // 6.352：Waves 的"关"是 -1（wave_1.asm 里 W=0 仍产生 0.005*sin 位移，见 init 注释），
@@ -1857,8 +1886,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 //   _Value=0.5345（来自 floor 3 的 True 事件），而谱面 floor 3/87 有多条
                 //   disableOthers=true（含 advanced 的 AAA_SuperComputer false）。旧代码把这支一起
                 //   归零 ⇒ 上下黑边（约 23% 高）整段丢失，画面因此比原版亮一大截。
-                if (i != fe.filter_id && i != static_cast<size_t>(FilterType::WideScreenH) &&
-                    filter_from_adv[i] == fe.advanced)
+                if (i != fe.filter_id && filter_from_adv[i] == fe.advanced)
                     out.filter_val[i] = n + (out.filter_val[i] - n) * (1.0f - u);
             }
             // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 ——
@@ -1913,20 +1941,28 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             //   且画面上下带确实全黑（TM/BM patch = 0,3,5 / 1,3,4）。
             //   ⇒ disableOthers 不会关掉 WideScreenHorizontal，H 只跟随自己的 enabled 事件。
             out.ws_h_block = false;
-            if (fe.advanced) out.ws_v_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::WideScreenV)) out.ws_v_on = false;
             // 6.356：Sharpen / Compression 只注册在 legacy 的 filterToComp（scrVfxPlus.cs:122-149），
             //   所以只有 legacy 的 disableOthers 会关掉它们。
             if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Sharpen)) out.sharpen_on = false;
             if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Compression)) out.comp_on = false;
             if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Neon)) out.neon_on = false;
             if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::LED)) out.led_on = false;
-        if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Blizzard)) out.bliz_on = false;
-            if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Rain)) out.rain_on = false;
-            // 6.383：本批 7 支全部由 advanced 模块注册（ffxSetFilterAdvancedPlus.cs:401 ResetFilters 遍历
-            //   usedFilters 把所有用过的滤镜 enabled=false）⇒ disableOthers 必须一并关掉它们。
-            //   运行时证据：原版 SUPERMIX t=268 的 Colors_RgbClamp en=False（谱面最后一条 enable 之后
-            //   有 22 条 disableOthers）。参数值按既有惯例保留（原版 ResetFilters(resetAll:false) 另会
-            //   调 ResetFilterValues 回默认，此处只关开关，差异仅在"关了再开且未给参数"时可见）。
+            if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Blizzard)) out.bliz_on = false;
+            if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Static)) out.static_on = false;
+            if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::LightWater)) out.lw_on = false;
+            if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Funk)) out.funk_on = false;
+            if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::EightiesTV)) out.e80_on = false;
+            if (filter_from_adv[static_cast<size_t>(FilterType::Rain)] == fe.advanced &&
+                fe.filter_id != static_cast<uint8_t>(FilterType::Rain)) out.rain_on = false;
+            if (filter_from_adv[static_cast<size_t>(FilterType::VHS)] == fe.advanced &&
+                fe.filter_id != static_cast<uint8_t>(FilterType::VHS)) {
+                out.vhs_on = false;
+                out.vhs_vintage = false;
+            }
+            if (filter_from_adv[static_cast<size_t>(FilterType::Glitch)] == fe.advanced &&
+                fe.filter_id != static_cast<uint8_t>(FilterType::Glitch)) out.glitch_on = false;
+            // 6.383 + 补全：advanced 模块注册的所有滤镜，disableOthers=true 时一并清零
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::EdgeEdge)) out.edge_edge_on = false;
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ColorSwitching)) out.cs_on = false;
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ColorsRgbClamp)) out.rgbc_on = false;
@@ -1935,6 +1971,79 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::FullColors)) out.fc_on = false;
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ElectricGradient)) out.eg_on = false;
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::VisionTunnel)) out.tun_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::EarthQuake)) out.eq_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::SuperComputer)) out.sc_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ColorsBrightness)) out.cbright_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::BleachBypass)) out.cbleach_on = false;
+            if (fe.advanced &&
+                fe.filter_id != static_cast<uint8_t>(FilterType::EdgeBlackLine) &&
+                fe.filter_id != static_cast<uint8_t>(FilterType::EdgeGolden) &&
+                fe.filter_id != static_cast<uint8_t>(FilterType::EdgeSobel) &&
+                fe.filter_id != static_cast<uint8_t>(FilterType::EdgeSigmoid)) {
+                out.edge_on = false;
+                out.edge_fade = 0.0f;
+            }
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::TVOld)) out.tvold_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::TVRgb)) out.tvrgb_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DrawingLaplacian)) {
+                out.lap_on = false;
+                out.lap_fade = 0.0f;
+            }
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::FX8bitsGb)) out.gb_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DrawingToon)) out.toon_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DrawingComics)) out.comics_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DrawingLines)) out.dlines_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::FXGrid)) out.fxgrid_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::FXScan)) out.fxscan_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ColorsThreshold)) out.thr_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ColorsAdjustColorRGB)) out.cargb_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ColorRGBMul)) out.rgbmul_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::FXMirrorFlag)) out.mirror_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ColorsDarkColor)) out.dc_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ColorYUV)) out.yuv_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ColorsHSV)) out.hsv_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DistortionHeat)) out.heat_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::FilmColorPerfection)) out.fcp_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DistortionBigFace)) out.bf_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DistortionLens)) out.lens_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::FXSpot)) out.spot_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::TVVideoflip)) out.tvflip_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DistortionFlush)) out.flush_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::FXDotCircle)) out.dotc_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::FlyVision)) out.fly_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::FXZebraColor)) out.zebra_on = false;
+            if (fe.advanced &&
+                fe.filter_id != static_cast<uint8_t>(FilterType::WideScreenCircle) &&
+                fe.filter_id != static_cast<uint8_t>(FilterType::WideScreenHV)) {
+                out.vig_on = false;
+            }
+            if (fe.advanced) out.vigh_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ColorsNewPosterize)) out.np_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ColorNoise)) out.cnoise_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::BlurDither2x2)) out.cdith_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::BlurNoise)) out.bnoise_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::TVArtefact)) out.tar_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::TVChromatical)) out.ctv_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::TVDistorted)) out.tvd_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::TVNoise)) out.tvq_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DistortionDream2)) out.dd2_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DistortionFlag)) out.dfg_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::TVVhs)) {
+                out.tvh_on = false;
+                tvh_on_t = -1;
+            }
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DistortionDream)) out.dd_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::FXGlitch2)) out.gl2_on = false;
+            if (fe.advanced &&
+                fe.filter_id != static_cast<uint8_t>(FilterType::GradAnsi) &&
+                fe.filter_id != static_cast<uint8_t>(FilterType::GradDesert) &&
+                fe.filter_id != static_cast<uint8_t>(FilterType::GradFire) &&
+                fe.filter_id != static_cast<uint8_t>(FilterType::GradHue) &&
+                fe.filter_id != static_cast<uint8_t>(FilterType::GradStripe) &&
+                fe.filter_id != static_cast<uint8_t>(FilterType::GradTech)) {
+                out.g2_on = false;
+                out.g2_fade = 0.0f;
+            }
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::OldMovie2)) {
             if (fe.enabled) {
@@ -2856,12 +2965,23 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             if (fe.enabled) {
                 if (rain_on_t < 0) rain_on_t = fe.t_ns;
                 out.rain_on = true;
-                out.rain_intensity = 0.5f * (fe.intensity / 100.0f);   // _Value2 = 0.5·fI
-                out.rain_fade = 1.0f;
-                out.rain_dirx = 0.12f;
-                out.rain_size = 1.5f;
-                out.rain_dist = 0.05f;
-                out.rain_sflash = 1.0f;
+                if (fe.advanced) {
+                    // CameraFilterPack_Atmosphere_Rain_Pro（atmosphere_rain_pro_1.dxbc）：
+                    //   Intensity 乘子为 0.25（Legacy 为 0.50），且支持 Fade / DirectionX / Size / Speed
+                    out.rain_fade = (fe.cp_fade >= 0.0f) ? (fe.cp_fade / 100.0f) : 1.0f;
+                    out.rain_intensity = 0.25f * (fe.intensity / 100.0f);
+                    out.rain_dirx = (std::fabs(fe.cp_smooth + 1.0f) > 1e-4f) ? (fe.cp_smooth / 100.0f) : 0.12f;
+                    out.rain_size = (fe.cp_radius > 0.0f) ? (fe.cp_radius / 100.0f) : 1.5f;
+                    out.rain_dist = 0.05f;
+                    out.rain_sflash = 0.0f;
+                } else {
+                    out.rain_intensity = 0.5f * (fe.intensity / 100.0f);   // _Value2 = 0.5·fI
+                    out.rain_fade = 1.0f;
+                    out.rain_dirx = 0.12f;
+                    out.rain_size = 1.5f;
+                    out.rain_dist = 0.05f;
+                    out.rain_sflash = 1.0f;
+                }
                 // rain_a（= _TimeX·Speed）在下方时间块算完 _TimeX 后赋值，见 6.367
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {

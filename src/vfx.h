@@ -58,9 +58,14 @@ struct TextItem {
     float x = 0.0f, y = 0.0f;
     float size_px = 32.0f;
     float rot_deg = 0.0f;
+    float scale_x = 1.0f, scale_y = 1.0f;
     float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;
     uint8_t align = 0;
+    uint8_t rel_to = 0;
+    uint8_t lock_rot = 0;
+    uint8_t lock_scale = 0;
     int depth = 0;
+    int32_t seq = 0;
     std::string text;
 };
 
@@ -69,6 +74,8 @@ struct ParticleItem {
     float size = 8.0f;
     float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;
     int32_t image_id = -1;   // 粒子贴图（decorationImage）；<0 表示原版默认白点
+    int32_t depth = 0;
+    int32_t seq = 0;
 };
 
 // ---- AddObject 对象装饰（kind==3）· Floor 副本 ----
@@ -619,6 +626,7 @@ float np_green = 1.0f;
         float p_spread = 1.0f;
         uint8_t p_shape = 0;
         uint8_t p_auto = 0;
+        uint8_t p_arc_mode = 0;
         float p_start = 0.0f;
         float p_stop = 1.0e9f;
     };

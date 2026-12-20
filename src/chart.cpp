@@ -96,6 +96,51 @@ inline uint32_t parse_hex_color(const char* s, size_t len, uint32_t fallback) {
     return (a << 24) | (b << 16) | (g << 8) | r; // ABGR for D3D11 R8G8B8A8_UNORM
 }
 
+struct GradAlphaKey {
+    double t;
+    double a;
+};
+
+struct GradColorKey {
+    double t;
+    double r, g, b;
+};
+
+inline double integrate_alpha_keys(std::vector<GradAlphaKey>& keys) {
+    if (keys.empty()) return -1.0;
+    for (auto& k : keys) k.t = std::clamp(k.t, 0.0, 1.0);
+    std::stable_sort(keys.begin(), keys.end(), [](const GradAlphaKey& x, const GradAlphaKey& y) { return x.t < y.t; });
+    double sum = keys.front().a * keys.front().t;
+    for (size_t i = 1; i < keys.size(); ++i) {
+        sum += 0.5 * (keys[i - 1].a + keys[i].a) * (keys[i].t - keys[i - 1].t);
+    }
+    sum += keys.back().a * (1.0 - keys.back().t);
+    return std::clamp(sum, 0.0, 1.0);
+}
+
+inline void integrate_color_keys(std::vector<GradColorKey>& keys, uint32_t& col_inout) {
+    if (keys.empty()) return;
+    for (auto& k : keys) k.t = std::clamp(k.t, 0.0, 1.0);
+    std::stable_sort(keys.begin(), keys.end(), [](const GradColorKey& x, const GradColorKey& y) { return x.t < y.t; });
+    double sr = keys.front().r * keys.front().t;
+    double sg = keys.front().g * keys.front().t;
+    double sb = keys.front().b * keys.front().t;
+    for (size_t i = 1; i < keys.size(); ++i) {
+        const double dt = keys[i].t - keys[i - 1].t;
+        sr += 0.5 * (keys[i - 1].r + keys[i].r) * dt;
+        sg += 0.5 * (keys[i - 1].g + keys[i].g) * dt;
+        sb += 0.5 * (keys[i - 1].b + keys[i].b) * dt;
+    }
+    const double tail = 1.0 - keys.back().t;
+    sr += keys.back().r * tail;
+    sg += keys.back().g * tail;
+    sb += keys.back().b * tail;
+    uint32_t r8 = static_cast<uint32_t>(std::clamp<long>(std::lround(sr), 0, 255));
+    uint32_t g8 = static_cast<uint32_t>(std::clamp<long>(std::lround(sg), 0, 255));
+    uint32_t b8 = static_cast<uint32_t>(std::clamp<long>(std::lround(sb), 0, 255));
+    col_inout = (col_inout & 0xFF000000u) | (b8 << 16) | (g8 << 8) | r8;
+}
+
 inline CamRelativeTo parse_rel_to(std::string_view s) {
     if (s == "Player") return CamRelativeTo::Player;
     if (s == "Tile") return CamRelativeTo::Tile;
@@ -1115,17 +1160,21 @@ inline int hit_sound_index(const std::string& s) {
 }
 constexpr int HITSOUND_COUNT = 28;
 
-inline uint8_t parse_floor_icon(const std::string& s) {    if (s == "Checkpoint") return FI_CHECKPOINT;
+inline uint8_t parse_floor_icon(const std::string& s) {
+    if (s == "Checkpoint") return FI_CHECKPOINT;
     if (s == "Twirl") return FI_TWIRL;
     if (s == "Swirl") return FI_SWIRL;
-    if (s == "SpeedUp") return FI_SPEED_UP;
-    if (s == "SpeedDown") return FI_SPEED_DOWN;
-    if (s == "TwoPlanets") return FI_TWO_PLANETS;
-    if (s == "ThreePlanets") return FI_THREE_PLANETS;
+    if (s == "SpeedUp" || s == "Rabbit") return FI_SPEED_UP;
+    if (s == "DoubleRabbit") return FI_DOUBLE_SPEED_UP;
+    if (s == "SpeedDown" || s == "Snail") return FI_SPEED_DOWN;
+    if (s == "DoubleSnail") return FI_DOUBLE_SPEED_DOWN;
+    if (s == "TwoPlanets" || s == "MultiPlanetTwo") return FI_TWO_PLANETS;
+    if (s == "ThreePlanets" || s == "MultiPlanetThreeMore") return FI_THREE_PLANETS;
     if (s == "Camera") return FI_CAMERA;
     if (s == "Pause") return FI_PAUSE;
     if (s == "Hold") return FI_HOLD;
     if (s == "Multitap") return FI_MULTITAP;
+    if (s == "Portal") return FI_PORTAL;
     return FI_OTHER;
 }
 
@@ -1815,8 +1864,8 @@ std::vector<HoldEv> holds;
                         sc.skip_ws_only();
                         if (sc.peek() != '{') { sc.skip_value(); return false; }
                         sc.next();
-                        double acc_a = 0.0; int na = 0;
-                        double cr = 0, cg = 0, cb = 0; int nc = 0;
+                        std::vector<GradAlphaKey> akeys;
+                        std::vector<GradColorKey> ckeys;
                         std::function<void()> read_key_arrays;
                         read_key_arrays = [&]() {
                             // 已在 '[' 之前
@@ -1830,6 +1879,7 @@ std::vector<HoldEv> holds;
                                 if (c2 == ',') { sc.next(); continue; }
                                 if (c2 != '{') { sc.skip_value(); continue; }
                                 sc.next();
+                                double kt = 0.0;
                                 double av = -1.0; std::string cv;
                                 while (true) {
                                     sc.skip_ws();
@@ -1842,14 +1892,15 @@ std::vector<HoldEv> holds;
                                     sc.skip_ws();
                                     if (sc.peek() == ':') sc.next();
                                     sc.skip_ws();
-                                    if (k3 == "alpha") av = sc.read_number();
+                                    if (k3 == "time") kt = sc.read_number();
+                                    else if (k3 == "alpha") av = sc.read_number();
                                     else if (k3 == "color") { if (sc.peek() == '"') sc.read_string(cv); else sc.skip_value(); }
                                     else sc.skip_value();
                                 }
-                                if (av >= 0.0) { acc_a += av; ++na; }
+                                if (av >= 0.0) akeys.push_back({kt, av});
                                 if (!cv.empty()) {
                                     uint32_t c8 = parse_hex_color(cv.data(), cv.size(), 0xFFFFFFFFu);
-                                    cr += (c8 & 0xFF); cg += ((c8 >> 8) & 0xFF); cb += ((c8 >> 16) & 0xFF); ++nc;
+                                    ckeys.push_back({kt, static_cast<double>(c8 & 0xFF), static_cast<double>((c8 >> 8) & 0xFF), static_cast<double>((c8 >> 16) & 0xFF)});
                                 }
                             }
                         };
@@ -1885,13 +1936,8 @@ std::vector<HoldEv> holds;
                             else if ((k2 == "alphaKeys" || k2 == "colorKeys") && sc.peek() == '[') read_key_arrays();
                             else sc.skip_value();
                         }
-                        if (nc > 0) {
-                            uint32_t r8 = static_cast<uint32_t>(std::lround(cr / nc));
-                            uint32_t g8 = static_cast<uint32_t>(std::lround(cg / nc));
-                            uint32_t b8 = static_cast<uint32_t>(std::lround(cb / nc));
-                            col_out = (col_out & 0xFF000000u) | (b8 << 16) | (g8 << 8) | r8;
-                        }
-                        if (na > 0) alpha_out = static_cast<float>(acc_a / na);
+                        integrate_color_keys(ckeys, col_out);
+                        if (!akeys.empty()) alpha_out = static_cast<float>(integrate_alpha_keys(akeys));
                         return true;
                     };
 
@@ -2552,6 +2598,18 @@ std::vector<HoldEv> holds;
                                 if (dx > -1e8) fp_radius = dx;              // 复用：Distance.x（→ cp_radius，像素）
                                 if (dy > -1e8) fp_factor = dy;              // 复用：Distance.y（→ cp_factor，像素）
                             }
+                            if (f_type == FilterType::Rain) {
+                                double rf = grab_signed("filter_Fade");
+                                if (rf > -1e8) cp_fade = rf;
+                                double ri = grab_signed("filter_Intensity");
+                                if (ri > -1e8) { ev_int = ri; has_ev_int = true; }
+                                double rd = grab_signed("filter_DirectionX");
+                                if (rd > -1e8) fp_smooth = rd;
+                                double rs = grab_signed("filter_Size");
+                                if (rs > -1e8) fp_radius = rs;
+                                double rsp = grab_signed("filter_Speed");
+                                if (rsp > -1e8) fp_factor = rsp;
+                            }
                             // Glow 家族（HORB0038）：Amount 是像素量（不 /100），其余是 %
                             if (f_type == FilterType::Glow || f_type == FilterType::GlowColor) {
                                 gp_amount = grab("filter_Amount");
@@ -2728,6 +2786,7 @@ std::vector<HoldEv> holds;
                         else sc.skip_value();
                     }
 
+                    if (!ev_active) continue;
                     if (et == "Twirl") {
                         twirl_floors.push_back(floor);
                     } else if (et == "SetSpeed") {
@@ -3419,6 +3478,10 @@ std::vector<HoldEv> holds;
                             if (sc.peek() == '"') { sc.read_string(val_str); d.p_shape = (val_str == "Rectangle") ? 1 : 0; }
                             else sc.skip_value();
                         }
+                        else if (key == "arcMode") {
+                            if (sc.peek() == '"') { sc.read_string(val_str); d.p_arc_mode = (val_str == "BurstSpread") ? 1 : 0; }
+                            else sc.skip_value();
+                        }
                         else if (key == "sizeOverLifetime") {
                             double a = 100.0, b = 100.0;
                             if (sc.peek() == '[') {
@@ -3440,10 +3503,10 @@ std::vector<HoldEv> holds;
                                 d.color = parse_hex_color(val_str.data(), val_str.size(), d.color);
                             } else if (sc.peek() == '{') {
                                 // 原版 color 是 Unity MinMaxGradient：{"mode","color1","gradient1":{"alphaKeys":[...],"colorKeys":[...]}}
-                                // 这里取平均 alpha 与颜色，避免整颗粒子被当成不透明纯白
+                                // 按 time 梯形积分求平均 alpha 与颜色（对齐 Unity Gradient）
                                 auto read_key_arrays = [&]() {
-                                    double acc_a = 0.0; int na = 0;
-                                    double cr = 0, cg = 0, cb = 0; int nc = 0;
+                                    std::vector<GradAlphaKey> akeys;
+                                    std::vector<GradColorKey> ckeys;
                                     while (true) {
                                         sc.skip_ws();
                                         int ch = sc.peek();
@@ -3465,6 +3528,7 @@ std::vector<HoldEv> holds;
                                                 if (c2 == ',') { sc.next(); continue; }
                                                 if (c2 != '{') { sc.skip_value(); continue; }
                                                 sc.next();
+                                                double kt = 0.0;
                                                 double av = -1.0; std::string cv;
                                                 while (true) {
                                                     sc.skip_ws();
@@ -3477,14 +3541,15 @@ std::vector<HoldEv> holds;
                                                     sc.skip_ws();
                                                     if (sc.peek() == ':') sc.next();
                                                     sc.skip_ws();
-                                                    if (k3 == "alpha") av = sc.read_number();
+                                                    if (k3 == "time") kt = sc.read_number();
+                                                    else if (k3 == "alpha") av = sc.read_number();
                                                     else if (k3 == "color") { if (sc.peek() == '"') sc.read_string(cv); else sc.skip_value(); }
                                                     else sc.skip_value();
                                                 }
-                                                if (av >= 0.0) { acc_a += av; ++na; }
+                                                if (av >= 0.0) akeys.push_back({kt, av});
                                                 if (!cv.empty()) {
                                                     uint32_t c8 = parse_hex_color(cv.data(), cv.size(), 0xFFFFFFFFu);
-                                                    cr += (c8 & 0xFF); cg += ((c8 >> 8) & 0xFF); cb += ((c8 >> 16) & 0xFF); ++nc;
+                                                    ckeys.push_back({kt, static_cast<double>(c8 & 0xFF), static_cast<double>((c8 >> 8) & 0xFF), static_cast<double>((c8 >> 16) & 0xFF)});
                                                 }
                                             }
                                         } else if (k2 == "color1" && sc.peek() == '"') {
@@ -3492,13 +3557,8 @@ std::vector<HoldEv> holds;
                                             d.color = parse_hex_color(v.data(), v.size(), d.color);
                                         } else sc.skip_value();
                                     }
-                                    if (nc > 0) {
-                                        uint32_t r8 = static_cast<uint32_t>(std::lround(cr / nc));
-                                        uint32_t g8 = static_cast<uint32_t>(std::lround(cg / nc));
-                                        uint32_t b8 = static_cast<uint32_t>(std::lround(cb / nc));
-                                        d.color = (d.color & 0xFF000000u) | (b8 << 16) | (g8 << 8) | r8;
-                                    }
-                                    if (na > 0) par_alpha = static_cast<float>(acc_a / na);
+                                    integrate_color_keys(ckeys, d.color);
+                                    if (!akeys.empty()) par_alpha = static_cast<float>(integrate_alpha_keys(akeys));
                                 };
                                 sc.next(); // '{'
                                 while (true) {
@@ -3733,9 +3793,18 @@ std::vector<HoldEv> holds;
             had_speed = true;
             sp_i++;
         }
-        if (had_speed) {
-            if (bpm > old_bpm * 1.0001) icons |= ICON_SPEED_UP;
-            else if (bpm < old_bpm * 0.9999) icons |= ICON_SPEED_DOWN;
+        if (had_speed && old_bpm > 1e-6) {
+            const double rel = (bpm - old_bpm) / old_bpm;
+            const double abs_rel = std::fabs(rel);
+            if (abs_rel > 0.05) {
+                if (rel > 0.0) {
+                    icons |= ICON_SPEED_UP;
+                    if (abs_rel >= 1.05) icons |= ICON_SPEED_DOUBLE;
+                } else {
+                    icons |= ICON_SPEED_DOWN;
+                    if (1.0 - abs_rel <= 0.45) icons |= ICON_SPEED_DOUBLE;
+                }
+            }
         }
         while (mp_i < multiplanets.size() && multiplanets[mp_i].floor == fl) {
             planets = multiplanets[mp_i].planets;
@@ -4309,13 +4378,8 @@ std::vector<HoldEv> holds;
         };
         for (auto& d : out.decorations) {
             if (d.kind != 2) continue;
-            // ---- 单位换算（只在接线块做一次；此处设置一定已解析完）----
-            // SRC: scrParticleDecoration.cs:168,177-178 —— shape.radius 与 velocity 在 ResetParticle 里
-            //   乘 tileSize；而 ffxSetParticlePlus.cs:208,178 的补间目标**不乘** tileSize（原版自身不一致）。
-            //   这里 base 乘 tileSize、补间目标保持原值，如实复刻这个差异。
-            const float tsz = out.settings.tile_size;
-            d.p_spread *= tsz;
-            d.p_vx *= tsz; d.p_vx2 *= tsz; d.p_vy *= tsz; d.p_vy2 *= tsz;
+            // ---- 单位换算（vfx.cpp 粒子位置 rx,ry 为砖距单位，1 砖 = 1.0；p_spread/velocity 直接以砖距为单位）----
+            // SRC: scrParticleDecoration.cs:168,177-178 乘 tileSize 仅因 Unity 世界坐标为 1 砖 = tileSize 单位。
             // 谱面里 62 个 AddParticle 全部是 autoPlay:false（实测），原版默认也是 false。
             // 无论 autoPlay 与否，Stop/Clear 都必须生效（之前 autoPlay 分支直接 continue，导致 p_stop 永远无效）。
             float first_start = -1.0f, stop = 1.0e9f;

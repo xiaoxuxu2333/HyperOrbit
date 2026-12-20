@@ -2308,7 +2308,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     // 负半轴在这里被截掉 ⇒ 整幅被抬出一层正偏置底（实测原版 83.0 暗区 p50=19，我们 3.3）。
     // 我们的链路是单 pass 最后才钳，负值会一路抵消 bloom，必须在 Grain 处就钳。
     // 顺序：Grain 在 Posterize 之前（打散光滑渐变再量化，消除 80/90s 同心色阶环）。
-    if (grain > 0.001) {
+    if (abs(grain) > 0.001) {
         col = saturate(col + filmGrain(uv));
     }
 

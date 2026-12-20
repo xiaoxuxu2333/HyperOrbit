@@ -1188,7 +1188,10 @@ public class Probe : MonoBehaviour
                 nm.IndexOf("BPM", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 nm.IndexOf("TimingScale", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 nm.IndexOf("Attempt", StringComparison.OrdinalIgnoreCase) >= 0;
-            if (isUmm || isModHud || isGameHud)
+            bool isDecoImg =
+                nm.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+                nm.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase);
+            if (isUmm || isModHud || (isGameHud && !isDecoImg))
             {
                 if (go.activeSelf)
                 {
@@ -2091,7 +2094,7 @@ public class Probe : MonoBehaviour
         if (rotTrace) TraceRot();
         if (dumpPortalTime > 0f && !portalLiveDumped) { try { DumpPortalLive(); } catch (Exception e) { Log("DumpPortalLive FAILED: " + e); } }
         if (nohud && !hudApplied) ApplyHud();
-        if (frameN % 90 == 0 && !didPlay) { try { HideUmm(); } catch { } }
+        if (frameN % 30 == 0) { try { HideUmm(); } catch { } }
 
         string scene = SceneManager.GetActiveScene().name;
 
@@ -2346,6 +2349,7 @@ public class Probe : MonoBehaviour
 
     IEnumerator CaptureAt(int i, double tNow)
     {
+        try { HideUmm(); } catch { }
         yield return new WaitForEndOfFrame();
         try { HideUmm(); } catch { }
 

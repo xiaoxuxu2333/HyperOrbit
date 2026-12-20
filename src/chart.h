@@ -234,6 +234,7 @@ enum TileIconFlags : uint8_t {
     ICON_TWO_PLANETS   = 1 << 4,
     ICON_CAMERA        = 1 << 5,
     ICON_PAUSE         = 1 << 6,
+    ICON_SPEED_DOUBLE  = 1 << 7,
 };
 
 // Compact POD struct for cache-friendly & mmap-friendly storage (~48 bytes/tile)
@@ -623,13 +624,16 @@ enum FloorIconId : uint8_t {
     FI_TWIRL,
     FI_SWIRL,
     FI_SPEED_UP,
+    FI_DOUBLE_SPEED_UP,
     FI_SPEED_DOWN,
+    FI_DOUBLE_SPEED_DOWN,
     FI_TWO_PLANETS,
     FI_THREE_PLANETS,
     FI_CAMERA,
     FI_PAUSE,
     FI_HOLD,
     FI_MULTITAP,
+    FI_PORTAL,
     FI_OTHER,
 };
 
@@ -908,7 +912,8 @@ struct Decoration {
     float p_spread = 1.0f;     // 形状半径（世界单位）
     uint8_t p_shape = 0;       // 0 圆 1 矩形
     uint8_t p_auto = 0;        // autoPlay：原版默认 false（本谱 62 个 AddParticle 全是 false）
-    uint8_t pad4[2]{};
+    uint8_t p_arc_mode = 0;    // 0 Random/Loop/PingPong, 1 BurstSpread (连续 rateOverTime 沿 ang=0 发射)
+    uint8_t pad4[1]{};
     float p_start = 0.0f;      // 实际开始发射的时刻（秒）：由 SetParticle targetMode=Start 解析出
     float p_stop = 1.0e9f;     // 停止发射的时刻（秒）：由 SetParticle targetMode=Stop/Clear 解析出
     // ---- HORB0078：粒子系统的完整参数（AddParticle 初值 + SetParticle 补间）----

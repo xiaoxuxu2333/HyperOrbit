@@ -511,7 +511,24 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
         L"outline_hold_arrowlong.png",
         L"outline_hold_release.png",
         L"outline_multiplanet_two.png",
-        L"outline_multiplanet_three.png"
+        L"outline_multiplanet_three.png",
+        L"tile_rabbit_light_new1.png",
+        L"tile_rabbit_light_new1_outline.png",
+        L"tile_rabbit_light_gray.png",
+        L"tile_rabbit_double_light_new0.png",
+        L"tile_rabbit_double_light_new0_outline.png",
+        L"tile_rabbit_double_light_new1.png",
+        L"tile_rabbit_double_light_new1_outline.png",
+        L"tile_rabbit_double_light_gray.png",
+        L"tile_snail_light_new1.png",
+        L"tile_snail_light_new1_outlines.png",
+        L"tile_snail_light_gray.png",
+        L"tile_snail_double_light_new0.png",
+        L"tile_snail_double_light_new0_outline.png",
+        L"tile_snail_double_light_new1.png",
+        L"tile_snail_double_light_new1_outline.png",
+        L"tile_snail_double_light_gray.png",
+        L"..\\textures\\portal_particle_2.png"
     };
     int loaded = 0;
     for (int i = 0; i < BS_COUNT; ++i) {
