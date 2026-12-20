@@ -4,6 +4,11 @@
 #   .\build.ps1 -Clean     永久删除 build\obj\<preset>（Test-Path 复核）后全量构建
 #   .\build.ps1 -NoCache   绕过 ccache，直连 clang（排查"缓存引起的怪问题"用）
 #   .\build.ps1 -Jobs N    并行编译进程数，默认 物理核数-1
+#   .\build.ps1 -NoEmbed   跳过 assets.pak 嵌入（无素材/无 ffmpeg 的临时调试用；产物不含贴图与音频解码器）
+#
+# 嵌入包前置：assets\ 里有内置贴图/命中音/Translations.json（tools\extract_adofai_assets.py 导出），
+# 且 build\ffmpeg_min.exe、build\ffprobe_min.exe 存在（tools\build_ffmpeg.ps1 生成）。
+# 缺任何一项默认直接失败，避免悄悄产出"没贴图、没声音"的 exe。
 #
 # 编译缓存（ccache 4.x）：
 #   目录   D:\HyperOrbit\temp\ccache      （可用 HYPERORBIT_CCACHE_DIR 覆盖）
@@ -15,6 +20,7 @@ param(
     [switch]$Clean,     # 先删 build\obj\<preset> 与 build\pch\<preset>（永久删除并复核），再全量构建
     [switch]$NoCache,   # 绕过 ccache
     [switch]$NoPch,     # 绕过 PCH（排查"PCH 引起的怪问题"用）
+    [switch]$NoEmbed,   # 不做 assets.pak 嵌入（无素材调试用）
     [int]$Jobs = 0      # 并行编译进程数；默认 物理核数-1
 )
 
@@ -109,14 +115,15 @@ if (Test-Path $embed) {
 $packPy = Join-Path $root 'tools\pack_assets.py'
 $pakDir = Join-Path $root 'build\pak'
 $pakFile = Join-Path $pakDir 'assets.pak'
-if (Test-Path $packPy) {
+if ((Test-Path $packPy) -and (-not $NoEmbed)) {
     $py = Get-Command python -ErrorAction SilentlyContinue
-    if ($py) {
-        & python $packPy
-        if ($LASTEXITCODE -ne 0) { Write-Host "警告：assets.pak 打包失败，按无嵌入包继续" }
-    } else {
-        Write-Host "警告：未找到 python，跳过 assets.pak 打包（exe 将不含嵌入素材）"
+    if (-not $py) { throw "未找到 python：无法生成 assets.pak（exe 会没有贴图/命中音）。装 python 或加 -NoEmbed 调试构建" }
+    & python $packPy
+    if ($LASTEXITCODE -ne 0) {
+        throw "assets.pak 打包失败（exit $LASTEXITCODE）。素材缺失见上方提示：tools\extract_adofai_assets.py 导出 assets\，缺 ffmpeg 时先跑 tools\build_ffmpeg.ps1；仅调试可加 -NoEmbed"
     }
+} elseif ($NoEmbed) {
+    Write-Host "  -NoEmbed：跳过 assets.pak（产物不含嵌入贴图/命中音/ffmpeg）"
 }
 
 # ---------------------------------------------------------------- 资源
@@ -319,5 +326,13 @@ if ($usePch) { Write-Host ("pch: {0}" -f $(if ($pchSec -gt 0) { "rebuilt {0:N2}s
 if ($ccachePath) {
     $st = (& $ccachePath -s 2>&1 | Select-Object -First 3) -join ' | '
     Write-Host ("ccache totals: {0}" -f ($st -replace '\s+', ' '))
+}
+# 嵌入包自检：带嵌入的产物不可能只有几 MB；小了说明 pak 没进链接（例如 rc 编译被跳过）
+if ((-not $NoEmbed) -and (Test-Path $outExe)) {
+    $mb = (Get-Item -LiteralPath $outExe).Length / 1MB
+    if ($mb -lt 20) {
+        throw ("产物只有 {0:N2} MB，说明 assets.pak 没嵌进去（预期 >=20 MB）。检查 build\pak\assets.pak 与 assets_res.o" -f $mb)
+    }
+    Write-Host ("embedded pak: yes ({0:N2} MB exe)" -f $mb)
 }
 Write-Host "Built successfully: $outExe"

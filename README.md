@@ -52,8 +52,17 @@ python .\scripts\extract_assets.py --game-dir "D:\SteamLibrary\steamapps\common\
 
 ## Build
 ```powershell
+# once: generate build\ffmpeg_min.exe + build\ffprobe_min.exe (LGPL minimal build, ~5 min)
+pwsh .\tools\build_ffmpeg.ps1
+
+# and make sure assets\ exists (see "Assets" above)
 .\build.ps1
 ```
+
+`build.ps1` runs `tools\pack_assets.py` and links the resulting `assets.pak` (sprites, textures, hitsounds,
+`Translations.json`, embedded ffmpeg/ffprobe) into the exe as `RCDATA`. It **fails on purpose** when the asset
+set or `build\ffmpeg_min.exe` is missing, so a build can never silently ship without tiles or audio; a debug
+build without the embedded payload is `.\build.ps1 -NoEmbed`.
 
 ## Usage
 ```powershell
