@@ -448,6 +448,9 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
     std::wstring exe_dir = exe_buf;
     size_t sl = exe_dir.find_last_of(L"\\/");
     if (sl != std::wstring::npos) exe_dir = exe_dir.substr(0, sl);
+    // 嵌入包已释放时，把查找根切到释放目录：它下面同样有 assets\sprites、assets\textures，
+    // 因此下面那几条 exe_dir 相对的候选路径无需改动即可命中。
+    if (!assets::runtime_dir().empty()) exe_dir = assets::runtime_dir();
 
     std::wstring cands[3] = {
         exe_dir + L"\\..\\assets\\sprites",

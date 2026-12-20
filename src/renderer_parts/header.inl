@@ -1,5 +1,6 @@
 // renderer_parts/header.inl — 头文件、匿名 namespace、FrameProf/FrameConstants、shader 变量声明、字节表与字形、Post/Hold/Sprite 常量结构（来源 renderer.cpp 原 1-330 行）
 #include "../renderer.h"
+#include "../assets.h"
 #include "../config.h"
 #include "../hud_font.h"
 

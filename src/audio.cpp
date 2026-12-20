@@ -1,5 +1,6 @@
 #include "audio.h"
 
+#include "assets.h"
 #include "config.h"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -26,8 +27,8 @@ std::wstring utf8_to_wide(const std::string& s) {
     return w;
 }
 
-bool load_wav_pcm(const std::string& path, std::vector<float>& out) {
-    FILE* f = std::fopen(path.c_str(), "rb");
+bool load_wav_pcm_w(const std::wstring& wpath, std::vector<float>& out) {
+    FILE* f = _wfopen(wpath.c_str(), L"rb");
     if (!f) return false;
 
     uint8_t hdr[12]{};
@@ -99,6 +100,15 @@ bool load_wav_pcm(const std::string& path, std::vector<float>& out) {
     return false;
 }
 
+bool load_wav_pcm(const std::string& path, std::vector<float>& out) {
+    return load_wav_pcm_w(utf8_to_wide(path), out);
+}
+
+// 按 assets 查找根取命中音（嵌入包释放目录 → exe 旁 → D:\HyperOrbit）。
+bool load_wav_asset(const std::string& rel_utf8, std::vector<float>& out) {    std::wstring w = assets::find_rel(utf8_to_wide(rel_utf8).c_str());
+    return !w.empty() && load_wav_pcm_w(w, out);
+}
+
 void synth_click(std::vector<float>& out, double freq, double dur_sec, float amp) {
     size_t frames = static_cast<size_t>(SAMPLE_RATE * dur_sec);
     out.resize(frames * 2);
@@ -118,19 +128,7 @@ AudioEngine::~AudioEngine() {
 }
 
 bool AudioEngine::decode_song_ffmpeg(const std::string& song_path) {
-    const wchar_t* ffmpegs[] = {
-        L"D:\\ffmpeg-2025-08-20-git-4d7c609be3-full_build\\bin\\ffmpeg.exe",
-        L"D:\\A Dance of Python and C++\\ffmpeg.exe",
-        L"ffmpeg.exe"
-    };
-    std::wstring exe = L"ffmpeg.exe";
-    for (const wchar_t* cand : ffmpegs) {
-        DWORD attr = GetFileAttributesW(cand);
-        if (attr != INVALID_FILE_ATTRIBUTES) {
-            exe = cand;
-            break;
-        }
-    }
+    std::wstring exe = assets::find_tool(L"ffmpeg.exe");
 
     std::wstring song_w = utf8_to_wide(song_path);
     std::wstring cmdline = L"\"" + exe + L"\" -v quiet -i \"" + song_w + L"\" -f f32le -ac 2 -ar 48000 -";
@@ -192,9 +190,7 @@ bool AudioEngine::decode_song_ffmpeg(const std::string& song_path) {
 }
 
 void AudioEngine::load_or_synth_sfx() {
-    if (!load_wav_pcm("assets\\hitsounds\\Kick.wav", hit_pcm_) &&
-        !load_wav_pcm("..\\assets\\hitsounds\\Kick.wav", hit_pcm_) &&
-        !load_wav_pcm("D:\\HyperOrbit\\assets\\hitsounds\\Kick.wav", hit_pcm_) &&
+    if (!load_wav_asset("hitsounds\\Kick.wav", hit_pcm_) &&
         !load_wav_pcm("D:\\A Dance of Python and C++\\sounds\\hit.wav", hit_pcm_) &&
         !load_wav_pcm("sounds\\hit.wav", hit_pcm_)) {
         synth_click(hit_pcm_, 1200.0, 0.06, 0.55f);
@@ -218,9 +214,7 @@ void AudioEngine::load_or_synth_sfx() {
         if (std::strcmp(kHsNames[i], "None") == 0) continue;   // None = 静音
         const std::string name = kHsNames[i];
         std::vector<float> pcm;
-        if (load_wav_pcm("assets\\hitsounds\\" + name + ".wav", pcm) ||
-            load_wav_pcm("..\\assets\\hitsounds\\" + name + ".wav", pcm) ||
-            load_wav_pcm("D:\\HyperOrbit\\assets\\hitsounds\\" + name + ".wav", pcm)) {
+        if (load_wav_asset("hitsounds\\" + name + ".wav", pcm)) {
             hs_samples_[i] = std::move(pcm);
             ++loaded;
         }
@@ -234,10 +228,8 @@ void AudioEngine::load_or_synth_sfx() {
     for (int i = 0; i < 5; ++i) {
         hold_sfx_[i].clear();
         const std::string name = kHoldSfxNames[i];
-        if (!load_wav_pcm("assets\\hitsounds\\" + name + ".wav", hold_sfx_[i])) {
-            if (!load_wav_pcm("..\\assets\\hitsounds\\" + name + ".wav", hold_sfx_[i])) {
-                load_wav_pcm("D:\\HyperOrbit\\assets\\hitsounds\\" + name + ".wav", hold_sfx_[i]);
-            }
+        if (!load_wav_asset("hitsounds\\" + name + ".wav", hold_sfx_[i])) {
+            load_wav_pcm("D:\\HyperOrbit\\assets\\hitsounds\\" + name + ".wav", hold_sfx_[i]);
         }
     }
 }

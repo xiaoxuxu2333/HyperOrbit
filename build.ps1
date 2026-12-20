@@ -78,7 +78,7 @@ if ($Fast) {
 $linkFlags = $compileFlags
 $libs = @('-ld3d12', '-ldxgi', '-ld3dcompiler', '-lole32', '-lcomdlg32', '-luuid', '-lgdi32', '-luser32',
     '-lshell32', '-lwindowscodecs', '-lwinmm', '-lpdh', '-lpsapi')
-$srcs = @('main', 'chart', 'camera', 'audio', 'keyviewer', 'vfx', 'renderer', 'sysmon')
+$srcs = @('main', 'chart', 'camera', 'audio', 'keyviewer', 'vfx', 'renderer', 'sysmon', 'assets')
 
 Write-Host "HyperOrbit build | preset=$preset | jobs=$jobs | compiler=$clang"
 if ($ccachePath) { Write-Host "ccache: $ccachePath  (dir=$cacheDir, max=5G, depend=1)" } else { Write-Host "ccache: OFF" }
@@ -104,6 +104,21 @@ if (Test-Path $embed) {
     }
 }
 
+# ---------------------------------------------------------------- 嵌入素材包（assets.pak）
+# 内置精灵/贴图/命中音/本地化表 + 最小 ffmpeg 打进 build\pak\assets.pak，构建期以 RCDATA 嵌入 exe。
+$packPy = Join-Path $root 'tools\pack_assets.py'
+$pakDir = Join-Path $root 'build\pak'
+$pakFile = Join-Path $pakDir 'assets.pak'
+if (Test-Path $packPy) {
+    $py = Get-Command python -ErrorAction SilentlyContinue
+    if ($py) {
+        & python $packPy
+        if ($LASTEXITCODE -ne 0) { Write-Host "警告：assets.pak 打包失败，按无嵌入包继续" }
+    } else {
+        Write-Host "警告：未找到 python，跳过 assets.pak 打包（exe 将不含嵌入素材）"
+    }
+}
+
 # ---------------------------------------------------------------- 资源
 $rcFile = Join-Path $root 'src\hyperorbit.rc'
 $windres = Join-Path (Split-Path -Parent $clang) 'llvm-windres.exe'
@@ -113,6 +128,17 @@ if ((Test-Path $rcFile) -and (Test-Path $windres)) {
     if ($needRes) {
         & $windres -O coff $rcFile $resObj
         if ($LASTEXITCODE -ne 0) { throw "Resource compile failed with exit code $LASTEXITCODE" }
+    }
+}
+
+$pakObj = Join-Path $objDir 'assets_res.o'
+if ((Test-Path $pakFile) -and (Test-Path $windres)) {
+    $pakRc = Join-Path $pakDir 'assets_res.rc'
+    Set-Content -LiteralPath $pakRc -Value 'ASSETPAK RCDATA "assets.pak"' -Encoding ascii
+    $needPak = (-not (Test-Path $pakObj)) -or ((Get-Item $pakFile -Force).LastWriteTimeUtc -gt (Get-Item $pakObj -Force).LastWriteTimeUtc)
+    if ($needPak) {
+        & $windres -I $pakDir -O coff $pakRc $pakObj
+        if ($LASTEXITCODE -ne 0) { throw "assets.pak 资源编译失败（exit $LASTEXITCODE）" }
     }
 }
 
@@ -258,6 +284,7 @@ if ($failed) { throw "Build failed" }
 $objs = @()
 foreach ($name in $srcs) { $objs += (Join-Path $objDir "$name.o") }
 if (Test-Path $resObj) { $objs += $resObj }
+if (Test-Path $pakObj) { $objs += $pakObj }
 
 $needLink = $true
 if ((Test-Path $outExe) -and ($compiled.Count -eq 0) -and ($need.Count -eq 0)) {

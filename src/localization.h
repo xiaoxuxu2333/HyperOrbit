@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -26,6 +27,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
+
+#include "assets.h"
 
 namespace ho {
 
@@ -115,15 +118,10 @@ struct RdTable {
     void load() {
         if (attempted) return;
         attempted = true;
-        static const char* kCandidates[] = {
-            "assets\\lang\\Translations.json",
-            "..\\assets\\lang\\Translations.json",
-            "D:\\HyperOrbit\\assets\\lang\\Translations.json",
-        };
         std::ifstream f;
-        for (const char* p : kCandidates) {
-            f.open(p, std::ios::binary);
-            if (f) break;
+        {
+            std::wstring wp = assets::find_rel(L"lang\\Translations.json");
+            if (!wp.empty()) f.open(std::filesystem::path(wp), std::ios::binary);
         }
         if (!f) {
             std::fprintf(stderr, "[RDString] Translations.json 未找到，[[key]] 保持原文\n");

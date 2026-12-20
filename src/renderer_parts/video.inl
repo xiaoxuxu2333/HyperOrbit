@@ -10,11 +10,7 @@ static std::wstring bgv_utf8_to_wide(const std::string& s) {
 }
 
 static std::wstring bgv_find_tool(const wchar_t* exe_name) {
-    std::wstring cand1 = std::wstring(L"D:\\ffmpeg-2025-08-20-git-4d7c609be3-full_build\\bin\\") + exe_name;
-    if (GetFileAttributesW(cand1.c_str()) != INVALID_FILE_ATTRIBUTES) return cand1;
-    std::wstring cand2 = std::wstring(L"D:\\A Dance of Python and C++\\") + exe_name;
-    if (GetFileAttributesW(cand2.c_str()) != INVALID_FILE_ATTRIBUTES) return cand2;
-    return std::wstring(exe_name);
+    return assets::find_tool(exe_name);
 }
 
 static bool bgv_probe_video(const std::wstring& full_path, UINT& out_w, UINT& out_h,

@@ -19,12 +19,23 @@ High-performance ADOFAI chart player & offline renderer written in **C++20 + Dir
 ## Prerequisites
 - Windows 10 / 11 (x64, Direct3D 12)
 - [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw) (`clang++` with UCRT)
-- `ffmpeg` in `PATH` (for BGM decoding and `--render` video/audio muxing)
 - Python 3.10+ with `UnityPy` and `Pillow` (optional, only for extracting assets from your own ADOFAI installation)
 
+`ffmpeg`/`ffprobe` are **not** required for the shipped release: a minimal LGPL build is embedded in
+`HyperOrbit.exe` and extracted to `%LOCALAPPDATA%\HyperOrbit\runtime\<pak-hash>\tools\` on first run.
+If a full `ffmpeg` build sits next to the exe (or the embedded one lacks `libx264`), `--render` falls back
+to the `mpeg4` encoder automatically.
+
 ## Assets (Important)
-This repository does **not** redistribute copyrighted textures or audio from *A Dance of Fire and Ice*.  
-If you own the game on Steam, you can extract the required sprites, textures, and hitsounds locally into `assets/` using the included script:
+This repository does **not** commit copyrighted textures or audio from *A Dance of Fire and Ice*.
+Public pre-releases, however, embed a **required subset** (built-in sprites, shader textures, 32 hitsound
+samples, `Translations.json`) inside `HyperOrbit.exe` as `assets.pak`, so a release binary shows correct
+tiles/text without any local `assets/` folder. Assets are extracted to
+`%LOCALAPPDATA%\HyperOrbit\runtime\<pak-hash>\assets\` at startup; chart-local decorations are still read
+from the chart's own folder.
+
+If you own the game on Steam, you can extract the full asset set locally into `assets/` using the included script
+(useful for development and for assets not in the embedded subset):
 
 ```powershell
 pip install UnityPy pillow

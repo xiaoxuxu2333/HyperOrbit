@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "audio.h"
+#include "assets.h"
 #include "config.h"
 #include "camera.h"
 #include "chart.h"
@@ -426,6 +427,39 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
     return 0;
 }
 
+// 询问 ffmpeg 是否带某个视频编码器（自带最小构建只有 mpeg4，本机 full_build 有 libx264）。
+bool ffmpeg_has_encoder(const std::wstring& exe, const char* enc) {
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return false;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    std::wstring cmd = L"\"" + exe + L"\" -hide_banner -encoders";
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(0);
+
+    PROCESS_INFORMATION pi{};
+    bool ok = CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+                             nullptr, nullptr, &si, &pi) != 0;
+    CloseHandle(wr);
+    std::string out;
+    if (ok) {
+        char tmp[4096];
+        DWORD got = 0;
+        while (ReadFile(rd, tmp, sizeof(tmp), &got, nullptr) && got > 0) out.append(tmp, got);
+        WaitForSingleObject(pi.hProcess, 5000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    CloseHandle(rd);
+    return out.find(enc) != std::string::npos;
+}
+
 int run_render(const std::string& chart_path, const std::string& out_mp4, double max_sec) {
     Chart chart;
     if (!load_or_build_chart(chart_path, chart)) {
@@ -469,19 +503,21 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
     AudioEngine offline_audio;
     const bool has_audio = offline_audio.render_mix_wav(chart, tmp_wav, start_sec, end_sec);
 
-    const char* ffmpeg_exe = "D:\\ffmpeg-2025-08-20-git-4d7c609be3-full_build\\bin\\ffmpeg.exe";
-    if (GetFileAttributesA(ffmpeg_exe) == INVALID_FILE_ATTRIBUTES) ffmpeg_exe = "ffmpeg.exe";
+    const std::wstring ffmpeg_exe = assets::find_tool(L"ffmpeg.exe");
+    const wchar_t* venc = ffmpeg_has_encoder(ffmpeg_exe, "libx264")
+                              ? L"-c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p"
+                              : L"-c:v mpeg4 -q:v 2 -pix_fmt yuv420p";
 
-    char cmd_buf[2048];
+    wchar_t cmd_buf[4096];
     if (has_audio) {
-        std::snprintf(cmd_buf, sizeof(cmd_buf),
-            "\"%s\" -y -f rawvideo -pix_fmt rgba -s %dx%d -r %d -i - -i \"%s\" "
-            "-c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p -c:a aac -b:a 192k -shortest \"%s\"",
-            ffmpeg_exe, W, H, FPS, tmp_wav.c_str(), out_mp4.c_str());
+        std::swprintf(cmd_buf, std::size(cmd_buf),
+            L"\"%ls\" -y -f rawvideo -pix_fmt rgba -s %dx%d -r %d -i pipe:0 -i \"%hs\" "
+            L"%ls -c:a aac -b:a 192k -shortest \"%hs\"",
+            ffmpeg_exe.c_str(), W, H, FPS, tmp_wav.c_str(), venc, out_mp4.c_str());
     } else {
-        std::snprintf(cmd_buf, sizeof(cmd_buf),
-            "\"%s\" -y -f rawvideo -pix_fmt rgba -s %dx%d -r %d -i - -c:v libx264 -preset fast -crf 20 -pix_fmt yuv420p \"%s\"",
-            ffmpeg_exe, W, H, FPS, out_mp4.c_str());
+        std::swprintf(cmd_buf, std::size(cmd_buf),
+            L"\"%ls\" -y -f rawvideo -pix_fmt rgba -s %dx%d -r %d -i pipe:0 %ls \"%hs\"",
+            ffmpeg_exe.c_str(), W, H, FPS, venc, out_mp4.c_str());
     }
 
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -489,7 +525,7 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
     CreatePipe(&pipe_r, &pipe_w, &sa, 4 * 1024 * 1024);
     SetHandleInformation(pipe_w, HANDLE_FLAG_INHERIT, 0);
 
-    STARTUPINFOA si{};
+    STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdInput = pipe_r;
@@ -497,7 +533,7 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
     si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
 
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessA(nullptr, cmd_buf, nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    if (!CreateProcessW(nullptr, cmd_buf, nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         CloseHandle(pipe_r); CloseHandle(pipe_w);
         if (has_audio) DeleteFileA(tmp_wav.c_str());
         renderer.shutdown();
@@ -587,6 +623,7 @@ extern "C" __declspec(dllimport) unsigned int __stdcall timeEndPeriod(unsigned i
 int main() {
     SetProcessDPIAware();
     timeBeginPeriod(1);
+    assets::init();   // 释放嵌入的 assets.pak（没有嵌入包时是空操作）
     // 源码里的日志是 UTF-8：把控制台代码页切到 UTF-8，否则中文在 GBK 控制台里就是乱码。
     // 退出时还原，免得把用户自己的 cmd 会话留在 65001 上。
     struct ConsoleCpGuard {
