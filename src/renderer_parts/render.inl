@@ -645,6 +645,8 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
         //   必须落在这两个中性值上，否则取「干净源图」时会被畸变污染（本轮源图偏差的根因）。
         vfx_.filter_val[static_cast<size_t>(FilterType::Fisheye)] = 0.5f;
         vfx_.filter_val[static_cast<size_t>(FilterType::Waves)] = -1.0f;
+        // 6.523：LightWater 的关闭值同样是 -1（组件默认 disabled，见 vfx.cpp init 注释）
+        vfx_.filter_val[static_cast<size_t>(FilterType::LightWater)] = -1.0f;
         vfx_.mars_on = false;
         vfx_.mars_fade = 0.0f;
         vfx_.bcs_on = false;
@@ -695,9 +697,11 @@ c.t_vfx = prof ? prof_now_ms() : 0.0;
             // 6.276：Fisheye 的恒等值是 0.5（见 vfx.cpp init 注释），不能用 !=0 判"有滤镜"，
             //   否则无滤镜帧也会走 post 通道，像素结果可能因合成路径不同而与基线不再逐字节相同。
             // 6.351：Waves 的关闭值是 -1（W=0 仍会形变，见 init 注释）。
+            // 6.523：LightWater 的关闭值也是 -1（组件默认 disabled，见 vfx.cpp init 注释）。
             float neutral = 0.0f;
             if (fi == static_cast<size_t>(FilterType::Fisheye)) neutral = 0.5f;
             else if (fi == static_cast<size_t>(FilterType::Waves)) neutral = -1.0f;
+            else if (fi == static_cast<size_t>(FilterType::LightWater)) neutral = -1.0f;
             if (vfx_.filter_val[fi] != neutral) { need_post = true; break; }
         }
     }
@@ -8055,10 +8059,11 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                 i == static_cast<size_t>(FilterType::WideScreenCircle) ||
                 i == static_cast<size_t>(FilterType::WideScreenHV) ||
                 i == static_cast<size_t>(FilterType::Vignette)) continue;
-            // 中性值：Fisheye 恒等 = 0.5、Waves 关闭 = -1（与 need_post 同一口径），其余 0
+            // 中性值：Fisheye 恒等 = 0.5、Waves 关闭 = -1、LightWater 关闭 = -1（与 need_post 同一口径），其余 0
             float neutral = 0.0f;
             if (i == static_cast<size_t>(FilterType::Fisheye)) neutral = 0.5f;
             else if (i == static_cast<size_t>(FilterType::Waves)) neutral = -1.0f;
+            else if (i == static_cast<size_t>(FilterType::LightWater)) neutral = -1.0f;
             if (vfx_.filter_val[i] != neutral) {
                 others = true;
                 if (EngineConfig::get().raw("HYPERORBIT_SEQDBG"))
@@ -8099,17 +8104,19 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         if (!seq_ok && EngineConfig::get().raw("HYPERORBIT_SEQDBG"))
             std::fprintf(stderr, "[Seq] skip t=%.3f others=%d split=%d multi=%d\n",
                          hud.time_sec, others ? 1 : 0, post_split ? 1 : 0, multi_split ? 1 : 0);
-        // 中性 VfxState：全零不等于"无滤镜"——Fisheye 恒等是 0.5、Waves 关闭是 -1（同 need_post 口径）
+        // 中性 VfxState：全零不等于"无滤镜"——Fisheye 恒等是 0.5、Waves/LightWater 关闭是 -1（同 need_post 口径）
         auto neutral_vfx = [&]() -> VfxState {
             VfxState n{};
             n.filter_val[static_cast<size_t>(FilterType::Fisheye)] = 0.5f;
             n.filter_val[static_cast<size_t>(FilterType::Waves)] = -1.0f;
+            n.filter_val[static_cast<size_t>(FilterType::LightWater)] = -1.0f;
             return n;
         };
         // 单个滤镜的中性值（"这一趟不跑它"时要归到的值，不是 0）
         auto seq_neutral = [](size_t id) -> float {
             if (id == static_cast<size_t>(FilterType::Fisheye)) return 0.5f;
             if (id == static_cast<size_t>(FilterType::Waves)) return -1.0f;
+            if (id == static_cast<size_t>(FilterType::LightWater)) return -1.0f;
             return 0.0f;
         };
         if (seq_ok) {

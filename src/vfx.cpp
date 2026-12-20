@@ -1738,9 +1738,16 @@ static void eval_filters_from_list(const std::vector<FilterEvent>& events, int64
         //   ⇒ 关闭态必须回到 0.5，否则"关滤镜"会变成"上滤镜"。
         // 6.351：Waves 同理——wave_1.asm 里 W=WaveIntensity 直接进 sin/cos 相位，
         //   W=0 仍产生 0.005*cos(-10*(0.10tx+v)) 的位移（原版 I=0 段 meanabs=4.93），所以用 -1 表示关闭。
+        // 6.523：LightWater 同理，但真值来源是**组件开关**而不是强度——Light_Water2.OnRenderImage
+        //   （temp\evidence\lightwater_il.txt）没有任何强度哨兵，只有 `SCShader != null` 就无条件 Blit；
+        //   ffxSetFilterPlus.SetFilter 是 `monoBehaviour.enabled = fEnable; if (!fEnable) return;`
+        //   ⇒ 原版 LightWater 的开关态完全由 **enabled** 决定、关态**不写** Intensity（残留旧值）。
+        //   组件默认 disabled（172 s 运行时 dump：LightWater=1.110 但 en=False）⇒ 从未被事件碰过时
+        //   必须视为关闭。用 -1 表示关闭（与 Waves 同款）。
         float nv = 0.0f;
         if (i == static_cast<size_t>(FilterType::Fisheye)) nv = 0.5f;
         else if (i == static_cast<size_t>(FilterType::Waves)) nv = -1.0f;
+        else if (i == static_cast<size_t>(FilterType::LightWater)) nv = -1.0f;
         out.filter_val[i] = nv;
     }
     out.blur_movie = 0.0f;
@@ -1840,8 +1847,10 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 // 6.276：重置方向必须朝"恒等值"而不是 0（Fisheye 的恒等值是 0.5，见上面 init 注释）。
                 // 6.352：Waves 的"关"是 -1（wave_1.asm 里 W=0 仍产生 0.005*sin 位移，见 init 注释），
                 //   重置到 0 会让 Waves 在从未启用过的时段被当成"已启用、强度 0"整屏抖动 ±0.014 UV。
+                // 6.523：LightWater 的"关"也是 -1（组件 disabled 即关闭，见 init 注释）。
                 float n = (i == static_cast<size_t>(FilterType::Fisheye)) ? 0.5f
                         : (i == static_cast<size_t>(FilterType::Waves)) ? -1.0f
+                        : (i == static_cast<size_t>(FilterType::LightWater)) ? -1.0f
                         : 0.0f;
                 // 6.520：WideScreenHorizontal 不受 disableOthers 波及。
                 //   真值：13.62 s（≈floor 43）原版 CameraFilterPack_TV_WideScreenHorizontal 仍 en=True、
@@ -3350,6 +3359,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             // 6.276：默认目标值是"关闭值"，Fisheye 关闭值是中性 0.5（不是 0），见上面 init 注释。
             float target = (fe.filter_id == static_cast<uint8_t>(FilterType::Fisheye)) ? 0.5f : 0.0f;
             if (fe.filter_id == static_cast<uint8_t>(FilterType::Waves)) target = -1.0f;   // 关闭值见 init 注释
+            if (fe.filter_id == static_cast<uint8_t>(FilterType::LightWater)) target = -1.0f;   // 6.523：同 Waves
             if (fe.enabled) {
                 if (fe.filter_id == static_cast<uint8_t>(FilterType::Fisheye)) {
                     // EXACT：ffxSetFilterPlus.cs case Filter.Fisheye:
@@ -3823,6 +3833,7 @@ bool has_active_filters(const VfxState& v) {
         float neutral = 0.0f;
         if (fi == static_cast<size_t>(FilterType::Fisheye)) neutral = 0.5f;
         else if (fi == static_cast<size_t>(FilterType::Waves)) neutral = -1.0f;
+        else if (fi == static_cast<size_t>(FilterType::LightWater)) neutral = -1.0f;
         if (v.filter_val[fi] != neutral) return true;
     }
     return false;
