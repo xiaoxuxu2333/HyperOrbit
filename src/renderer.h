@@ -71,6 +71,9 @@ struct HudStats {
     uint64_t seek_epoch = 0;
     const AutoPlayKeyViewer* kv = nullptr;
     bool skip_scene_render = false;
+    // 谱面 SetFrameRate 事件当前生效值（0 = 无事件）。>0 时渲染端要在「没走后处理」的帧上
+    // 把场景原样存一份快照（frozen_rt_），冻结帧才能把上一帧画面拷回后备缓冲（T18）。
+    double fps_event_cap = 0.0;
 };
 
 struct InstanceData {
@@ -451,6 +454,13 @@ private:
     size_t lut_len_ = 0;                          // 本帧色波表条数（0 = 不用表）
     bool scene_rt_cleared_ = false;
     bool scene_rt_valid_ = false;
+    // SetFrameRate 冻结帧（T18）的逐字节快照靶：格式固定 R8G8B8A8_UNORM = 后备缓冲格式，
+    // 只走 CopyResource（不采样，零像素偏差）。无后处理时场景直画后备缓冲，冻结帧没有
+    // scene_rt_ 可复用，只能靠这张快照把上一帧画面拷回去（否则就是清屏色 = 闪黑屏）。
+    ID3D12Resource* frozen_rt_ = nullptr;
+    bool frozen_valid_ = false;
+    bool frozen_in_src_ = false;   // frozen_rt_ 当前是否在 COPY_SOURCE 态
+    double last_event_cap_ = 0.0;  // 上一帧的 SetFrameRate 事件值：变了就作废两种快照
     VfxState cached_scene_vfx_{};
     ID3D12Resource* readback_buf_ = nullptr;
     UINT64 readback_size_ = 0;

@@ -494,6 +494,10 @@ void D3D12Renderer::create_rtvs() {
 
 bool D3D12Renderer::create_scene_rt() {
     if (scene_rt_) { scene_rt_->Release(); scene_rt_ = nullptr; }
+    if (frozen_rt_) { frozen_rt_->Release(); frozen_rt_ = nullptr; }
+    frozen_valid_ = false;
+    frozen_in_src_ = false;
+    last_event_cap_ = 0.0;
     if (feedback_rt_) { feedback_rt_->Release(); feedback_rt_ = nullptr; }
     if (half_rt_) { half_rt_->Release(); half_rt_ = nullptr; }
     if (bloom_rt_) { bloom_rt_->Release(); bloom_rt_ = nullptr; }
@@ -540,6 +544,20 @@ bool D3D12Renderer::create_scene_rt() {
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
     rtv.ptr += static_cast<SIZE_T>(FRAME_COUNT) * rtv_inc_;
     device_->CreateRenderTargetView(scene_rt_, nullptr, rtv);
+
+    // SetFrameRate 冻结帧快照靶（T18）：尺寸/格式必须与后备缓冲完全一致，CopyResource 才合法
+    {
+        D3D12_RESOURCE_DESC frd = rd;
+        frd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        frd.Flags = D3D12_RESOURCE_FLAG_NONE;
+        if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &frd,
+                D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                __uuidof(ID3D12Resource), reinterpret_cast<void**>(&frozen_rt_)))) {
+            return false;
+        }
+        frozen_in_src_ = false;
+        frozen_valid_ = false;
+    }
 
     // 1/FastFilter 分辨率的中间靶（Blur_Movie 的 pass 真的在低分辨率上跑，见 IL）
     D3D12_RESOURCE_DESC hrd = rd;

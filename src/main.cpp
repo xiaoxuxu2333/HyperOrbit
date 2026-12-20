@@ -938,6 +938,7 @@ int main() {
         hud.seek_epoch = audio.seek_epoch();   // 方向键/R 重播会让它变，渲染端据此不把跳转算判定
         hud.kv = &kv;
         hud.skip_scene_render = skip_scene_rt;
+        hud.fps_event_cap = fps_ev;   // 渲染端据此为「没走后处理」的帧存冻结快照
 
         renderer.render(chart, cam.state(), cam.user_zoom(), ap, app.vsync, hud, &cam.prev_state());
 

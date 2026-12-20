@@ -701,12 +701,26 @@ c.t_vfx = prof ? prof_now_ms() : 0.0;
             if (vfx_.filter_val[fi] != neutral) { need_post = true; break; }
         }
     }
+    // 调试隔离开关：强制走「场景直画后备缓冲」的快路径（不跑任何全屏后处理）。
+    //   用来对拍/排查 post 通道本身；也可验证 SetFrameRate 冻结帧的快照拷贝分支。
+    if (EngineConfig::get().raw("HYPERORBIT_NOPOST")) need_post = false;
     (void)need_post;
 
 c.main_rtv = need_post ? scene_rtv : rtv;
     if (EngineConfig::get().raw("HYPERORBIT_FDBG")) {
-        std::fprintf(stderr, "[NP] t=%.3f need_post=%d main_scene=%d\n", hud.time_sec,
-                     need_post ? 1 : 0, (c.main_rtv.ptr == scene_rtv.ptr) ? 1 : 0);
+        std::fprintf(stderr, "[NP] t=%.3f need_post=%d main_scene=%d dim=%.3f bgf=%d hom=%d bcs=%d bh=%d om2=%d mars=%d bloom=%.4f rb=%.4f rb16=%.4f gt=%d gn=%d comp=%d sh=%d neon=%d led=%d lw=%d funk=%d e80=%d st=%.3f,%.3f sc=%.3f,%.3f\n",
+                     hud.time_sec,
+                     need_post ? 1 : 0, (c.main_rtv.ptr == scene_rtv.ptr) ? 1 : 0,
+                     static_cast<double>(kDisplayDim), c.bg_filter_active ? 1 : 0,
+                     vfx_.hall_of_mirrors ? 1 : 0, vfx_.bcs_on ? 1 : 0, vfx_.bh_on ? 1 : 0,
+                     vfx_.om2_on ? 1 : 0, vfx_.mars_on ? 1 : 0,
+                     static_cast<double>(vfx_.bloom_intensity),
+                     static_cast<double>(vfx_.radial_blur), static_cast<double>(vfx_.radial16_blur),
+                     vfx_.gtherma_on ? 1 : 0, vfx_.gneon_on ? 1 : 0, vfx_.comp_on ? 1 : 0,
+                     vfx_.sharpen_on ? 1 : 0, vfx_.neon_on ? 1 : 0, vfx_.led_on ? 1 : 0,
+                     vfx_.lw_on ? 1 : 0, vfx_.funk_on ? 1 : 0, vfx_.e80_on ? 1 : 0,
+                     static_cast<double>(vfx_.screen_tile_x), static_cast<double>(vfx_.screen_tile_y),
+                     static_cast<double>(vfx_.scroll_x), static_cast<double>(vfx_.scroll_y));
     }
     // 6.89（实验开关）：把背景装饰拆到自己一层，scene 只留前景。
     // 目的：VideoBloom 的亮部提取只吃前景（docs\原版对齐台账.md 6.88）。
@@ -736,6 +750,9 @@ c.bg_rtv = D3D12_CPU_DESCRIPTOR_HANDLE{};
         cmd_->ResourceBarrier(1, &rb);
         bg_in_srv_ = false;
     }
+    // SetFrameRate 冻结帧（T18）：这一帧不跑 record_world，画面整帧沿用上一帧场景。
+    //   ⇒ 绝不能清 main_rtv / bg_rt_：清了就只剩清屏色，冻结帧直接是黑屏（2026-12-20「限帧闪黑」根因）。
+    const bool freeze_hold = hud.skip_scene_render && (need_post ? scene_rt_valid_ : frozen_valid_);
     if (bg_rt_ != nullptr) {
         bg_rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
         bg_rtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 3) * rtv_inc_;
@@ -745,7 +762,9 @@ c.bg_rtv = D3D12_CPU_DESCRIPTOR_HANDLE{};
         static const bool kBlueBg = EngineConfig::get().raw("HYPERORBIT_BGSEP_BLUE") != nullptr;
         const float clear_blue[4] = {0.0f, 0.0f, 1.0f, 1.0f};
         // 6.210：HOM 期间不清背景层颜色 —— 这就是原版「无限走廊」的物理来源（clearFlags=Depth）。
-        if (kBlueBg) {
+        if (freeze_hold) {
+            // 冻结帧：背景层同样保留上一帧内容
+        } else if (kBlueBg) {
             // 调试哨兵优先：蓝底能一眼看出背景层到底有没有进最终画面
             cmd_->ClearRenderTargetView(bg_rtv, clear_blue, 0, nullptr);
         } else if (hom_accum && bg_valid_) {
@@ -757,7 +776,7 @@ c.bg_rtv = D3D12_CPU_DESCRIPTOR_HANDLE{};
     }
     // 6.210：HOM 只让**背景层**累积。前景层（砖 + 白闪）每帧照常清屏 —— 原版主相机
     // 的 clearFlags 始终是 Color，累积只发生在 Bgcamstatic 那一层（见台账 6.209）。
-    if (!(need_post && vfx_.hall_of_mirrors && feedback_valid_ && !hom_accum)) {
+    if (!freeze_hold && !(need_post && vfx_.hall_of_mirrors && feedback_valid_ && !hom_accum)) {
         if (bgsep) {
             const float clear_fg[4] = {0.0f, 0.0f, 0.0f, 0.0f};
             cmd_->ClearRenderTargetView(main_rtv, clear_fg, 0, nullptr);
@@ -9008,6 +9027,13 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     if (!swapchain_ || !cmd_) return;
 
     prev_cam_ = prev_cam;
+    // SetFrameRate 事件值变了（起/停/换档）⇒ 两种快照全部作废，下一帧强制整帧重画。
+    //   必须放在 build_frame 之前：build_frame 的 freeze_hold（跳过清屏）要读同一套有效性。
+    if (hud.fps_event_cap != last_event_cap_) {
+        last_event_cap_ = hud.fps_event_cap;
+        scene_rt_valid_ = false;
+        frozen_valid_ = false;
+    }
     FrameCtx c{};
     build_frame(c, chart, cam, user_zoom, ap, vsync, hud);
     if (c.N > 0) {
@@ -9016,21 +9042,83 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     }
     build_hud_insts(c, chart, cam, user_zoom, ap, vsync, hud);
     build_upload(c, chart, cam, user_zoom, ap, vsync, hud);
-    const bool freeze_scene = hud.skip_scene_render && scene_rt_valid_;
+    // SetFrameRate 事件值变了（起/停/换档）⇒ 两种快照全部作废，下一帧强制整帧重画。
+    const bool freeze_scene = hud.skip_scene_render &&
+                              (c.need_post ? scene_rt_valid_ : frozen_valid_);
+    if (EngineConfig::get().raw("HYPERORBIT_FPSDBG")) {
+        std::fprintf(stderr, "[Freeze] t=%.3f skip=%d need_post=%d scene_ok=%d frozen_ok=%d freeze=%d cap=%d\n",
+                     static_cast<double>(hud.time_sec), hud.skip_scene_render ? 1 : 0, c.need_post ? 1 : 0,
+                     scene_rt_valid_ ? 1 : 0, frozen_valid_ ? 1 : 0, freeze_scene ? 1 : 0,
+                     capture_dst_ ? 1 : 0);
+    }
     if (freeze_scene) {
         c.heaps[0] = srv_heap_;
         cmd_->SetDescriptorHeaps(1, c.heaps);
-        const VfxState cur_vfx = vfx_;
-        vfx_ = cached_scene_vfx_;
-        record_post(c, chart, cam, user_zoom, ap, vsync, hud);
-        vfx_ = cur_vfx;
+        if (c.need_post) {
+            const VfxState cur_vfx = vfx_;
+            vfx_ = cached_scene_vfx_;
+            record_post(c, chart, cam, user_zoom, ap, vsync, hud);
+            vfx_ = cur_vfx;
+        } else {
+            // 无后处理：场景本来就直画后备缓冲，冻结帧把上一帧快照逐字节拷回去。
+            // build_frame 已在本帧跳过清屏，这里再覆盖一次，保证画面 == 上一次真渲染。
+            D3D12_RESOURCE_BARRIER b[2]{};
+            int bn = 0;
+            b[bn].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b[bn].Transition.pResource = backbuffers_[c.frame_idx];
+            b[bn].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            b[bn].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            b[bn].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+            ++bn;
+            if (!frozen_in_src_) {
+                b[bn].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                b[bn].Transition.pResource = frozen_rt_;
+                b[bn].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                b[bn].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+                b[bn].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                ++bn;
+                frozen_in_src_ = true;
+            }
+            cmd_->ResourceBarrier(bn, b);
+            cmd_->CopyResource(backbuffers_[c.frame_idx], frozen_rt_);
+            b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+            b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            cmd_->ResourceBarrier(1, &b[0]);
+        }
         record_hud_present(c, chart, cam, user_zoom, ap, vsync, hud);
     } else {
         record_world(c, chart, cam, user_zoom, ap, vsync, hud);
+        // 有限帧事件的帧：场景若没走后处理，就在叠 HUD 前把整屏原样存进 frozen_rt_，
+        // 供后续冻结帧拷回（CopyResource：同格式同尺寸，逐字节一致，不经过采样）。
+        if (hud.fps_event_cap > 0.0 && !c.need_post && frozen_rt_) {
+            D3D12_RESOURCE_BARRIER b[2]{};
+            int bn = 0;
+            b[bn].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b[bn].Transition.pResource = backbuffers_[c.frame_idx];
+            b[bn].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            b[bn].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            b[bn].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            ++bn;
+            if (frozen_in_src_) {
+                b[bn].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                b[bn].Transition.pResource = frozen_rt_;
+                b[bn].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                b[bn].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                b[bn].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+                ++bn;
+                frozen_in_src_ = false;
+            }
+            cmd_->ResourceBarrier(bn, b);
+            cmd_->CopyResource(frozen_rt_, backbuffers_[c.frame_idx]);
+            b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            cmd_->ResourceBarrier(1, &b[0]);
+            frozen_valid_ = true;
+        }
         record_post(c, chart, cam, user_zoom, ap, vsync, hud);
         record_hud_present(c, chart, cam, user_zoom, ap, vsync, hud);
         cached_scene_vfx_ = vfx_;
-        scene_rt_valid_ = true;
+        scene_rt_valid_ = c.need_post;   // 直画后备缓冲的帧，scene_rt_ 里是旧内容，不可当冻结源
         mb_prev_x_ = c.cam_x;
         mb_prev_y_ = c.cam_y;
         mb_prev_rot_ = c.rot_rad * (180.0 / 3.14159265358979323846);

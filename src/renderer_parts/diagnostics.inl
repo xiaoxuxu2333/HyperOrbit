@@ -162,6 +162,7 @@ void D3D12Renderer::shutdown() {
         text_gdi_dc_ = nullptr;
     }
     if (scene_rt_) { scene_rt_->Release(); scene_rt_ = nullptr; }
+    if (frozen_rt_) { frozen_rt_->Release(); frozen_rt_ = nullptr; frozen_valid_ = false; }
     if (grab_rt_) { grab_rt_->Release(); grab_rt_ = nullptr; }
     if (mask_rt_) { mask_rt_->Release(); mask_rt_ = nullptr; }
     if (feedback_rt_) { feedback_rt_->Release(); feedback_rt_ = nullptr; feedback_valid_ = false; }
