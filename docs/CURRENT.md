@@ -3,13 +3,14 @@
 
 ## 当前状态
 
-- **基线 6.551**：MoveTrack 四条语义一致化（6.547）+ RepeatEvents 步长修正（6.548）+ 7 砖闭环几何全等（6.549）+
-  **逐帧 60 fps 对拍 143/143 帧、max|dp| 0.013~0.017 砖**（6.550/6.552；帧数每轮抖 2 帧，别写死）。一条命令复跑：`tools\repro_60fps.ps1`
+- **基线 6.555**：MoveTrack 四条语义一致化（6.547）+ RepeatEvents 步长修正（6.548）+ 7 砖闭环几何全等（6.549）+
+  **逐帧 60 fps 对拍 143/143 帧、max|dp| 0.0184 砖**（6.550/6.552；帧数每轮抖 2 帧，别写死）。一条命令复跑：`tools\repro_60fps.ps1`
   （默认 60 fps + 带像素 + 逐帧 PNG，见 6.552）。
-- **当前最大已知画面差（6.551，已定位未修）**：动画层的散开位移**没被 MoveTrack 覆盖** —— `N_intro_1loop` 我方 7 砖全程带
-  ±4 世界单位 + 75° 永存偏移（`render_tiles.inl:365` 的 `startD` 被 `beatsBehind:-100` 推到极过去 ⇒ `u≡1`）；原版那层是同一
-  `transform` 上的 tween，被后续 MoveTrack `Kill` 掉。对照开关 `HYPERORBIT_NOANIM=1`（关掉整层动画）。
-- **遗留尺寸差（另立，非 MoveTrack）**：关掉动画层后画面仍比真值大 1.35–1.5×，量级 = `tileSize`（Long=1.5），未立项。
+- **动画层与 MoveTrack 一致（6.554/6.555，已修，画面级）**：散开位移曾是**叠加层**、`beatsBehind:-100` 把 `startD` 推到极过去 ⇒
+  整层永存。现在两条：① 砖被 MoveTrack 起跑后按 `own_w=1-u` 递减吃掉散开、结算后归零（`render_tiles.inl` `type_disp`）；
+  ② `type_disp` 窗口在开播前就整段结束（`startD+dur<=0`）一律不施加 —— 真值 675 帧里 tile0..6 `rot≡0`、位置全在基准格。
+  逐帧串图 `temp\Nintro1_60p\sheet.png`；数值闸门看不见这层（`[TilePos]` 打在动画前）。
+- **遗留画面差（另立，非 MoveTrack）**：行星 + 蓝/红环明显比真值大、真值该区间几乎看不到环，量级 = `tileSize`（Long=1.5）。
 - **`[TilePos]` 是半盲探针**：打在动画层之前，只覆盖 MoveTrack 位置；动画/散开必须看像素（6.551 的教训）。原版散开用
   `Random.Range`、我方用 `anim_hash01` 复现 ⇒ 该层 mid-flight 天生不可逐值对拍。
 - **验收口径**：刺激图目检 + 参数真值（细则 `docs\工程记忆.md` §59）。`tools\check.ps1`、`verify4.ps1` 已停用，

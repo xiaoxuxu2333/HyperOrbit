@@ -276,8 +276,13 @@ c.n_tiles = chart.tiles.size();
             return static_cast<double>(h) * (1.0 / 4294967296.0);
         };
         // 直接改 tx/ty/sc/a/drot；返回 false 表示这块砖这一帧不该画
+        // own_w：6.554 —— 本砖已被 MoveTrack 接管时的剩余权重（1-u），<0 表示没有 MoveTrack 落过这块砖。
+        //   原版 MoveTrack 起跑即对同一 transform 的 position 挂新 tween 并 Kill(complete:true)
+        //   （ffxMoveFloorPlus.cs:98-148），先前 AnimateTrack 的位移被"补到终点后当作新 tween 起点"吃掉，
+        //   所以这里把位移算到 u=1（完整量），再乘以 (1-u_move)：起跑瞬间权重 1、位移等于完整散开量，
+        //   随 MoveTrack 推进线性归零 —— 砖最后落在 MoveTrack 的绝对目标上，不会永久带着散开偏移。
         auto apply_tile_anim = [&](size_t idx, double& x, double& y, float& sc, float& a,
-                                   double& drot) -> bool {
+                                   double& drot, double own_w) -> bool {
             const AnimSeg* s = anim_seg_of(idx);
             if (!s) return true;
             const Tile& t = chart.tiles[idx];
@@ -364,9 +369,17 @@ c.n_tiles = chart.tiles.size();
                 if (nb < chart.tiles.size()) {
                     const double startD = static_cast<double>(chart.tiles[nb].t_ns) +
                                           static_cast<double>(s->beats_behind) * beat_ev;
+                    // 6.555：窗口在开播前（t<=0）就整段结束时，原版不留任何痕迹 —— N_intro 的
+                    // AnimateTrack(Scatter, beatsBehind:-100) 因此整体不生效（真值 675 帧里 tile0..6
+                    // rota≡0、位置全在基准格；仅 MoveTrack 把它们推走）。若照旧套 u=1 的终态，
+                    // 没被 MoveTrack 接管的砖会永久停在 ±4 格的散开位相上（6.554 残留的两块游离砖）。
+                    if (startD + dur_norm > 0.0) {
                     double u = (dur_norm > 0.0) ? (now - startD) / dur_norm : 1.0;
                     u = std::clamp(u, 0.0, 1.0);
-                    if (u > 0.0) {
+                    const bool owned = (own_w >= 0.0);
+                    if (owned) u = 1.0;                    // Kill(complete:true)：位移先补到终点值
+                    const double w = owned ? std::clamp(own_w, 0.0, 1.0) : 1.0;
+                    if (u > 0.0 && w > 0.0) {
                         switch (s->type_disp) {
                         case 6:   // Fade
                             a *= static_cast<float>(1.0 - u);
@@ -380,15 +393,15 @@ c.n_tiles = chart.tiles.size();
                             break;
                         }
                         case 3: { // Retract：收进下一块
-                            const double e = ease_out_sine(u);
-                            sc *= static_cast<float>(1.0 - e);
-                            x += (chart.tiles[nb].x - t.x) * e;
-                            y += (chart.tiles[nb].y - t.y) * e;
+                            const double eu = ease_out_sine(u);
+                            sc *= static_cast<float>(1.0 - eu);
+                            x += (chart.tiles[nb].x - t.x) * eu * w;
+                            y += (chart.tiles[nb].y - t.y) * eu * w;
                             break;
                         }
                         case 1:   // Scatter
                         case 2: { // Scatter_Far
-                            const double e = ease_out_sine(u);
+                            const double e = ease_out_sine(u) * w;
                             const double r = ((s->type_disp == 1) ? 4.0 : 8.0) * kWorldToHO;
                             const uint32_t k = static_cast<uint32_t>(idx);
                             x += (anim_hash01(k, 41u) * 2.0 - 1.0) * r * e;
@@ -398,6 +411,7 @@ c.n_tiles = chart.tiles.size();
                         }
                         default: break;
                         }
+                    }
                     }
                 }
             }
@@ -425,13 +439,15 @@ c.n_tiles = chart.tiles.size();
                 auto tile_visible = [&](size_t i) -> bool {
                     double x = chart.tiles[i].x, y = chart.tiles[i].y, dr = 0.0;
                     float s3 = chart.tiles[i].scale, a3 = chart.tiles[i].opacity;
+                    float own_w = -1.0f;
                     if (tile_vfx_active && static_cast<int32_t>(i) >= vfx_.move_min_floor &&
                         static_cast<int32_t>(i) <= vfx_.move_max_floor) {
                         uint32_t dc = chart.tiles[i].track_color;
                         uint8_t ds = chart.tiles[i].track_style;
-                        apply_tile_vfx(vfx_, static_cast<int32_t>(i), x, y, s3, a3, dc, ds);
+                        apply_tile_vfx(vfx_, static_cast<int32_t>(i), x, y, s3, a3, dc, ds,
+                                       nullptr, nullptr, nullptr, nullptr, 0, &own_w);
                     }
-                    apply_tile_anim(i, x, y, s3, a3, dr);
+                    apply_tile_anim(i, x, y, s3, a3, dr, static_cast<double>(own_w));
                     return s3 > 0.001f && a3 > 0.001f;
                 };
                 const size_t n_t = chart.tiles.size();
@@ -618,6 +634,7 @@ c.n_tiles = chart.tiles.size();
             }
             bool vfx_recolored = false;
             float move_drot = 0.0f;
+            float move_own_w = -1.0f;   // 6.554：MoveTrack 接管权重（1-u），<0 = 本砖没有 MoveTrack
             if (tile_vfx_active) {
                 if (cseg && static_cast<int32_t>(idx) >= vfx_.recolor_min_floor &&
                     static_cast<int32_t>(idx) <= vfx_.recolor_max_floor) {
@@ -627,7 +644,7 @@ c.n_tiles = chart.tiles.size();
                     tile_col_u32 = (q8(sc0[0]) << 24) | (q8(sc0[1]) << 16) | (q8(sc0[2]) << 8) | q8(sc0[3]);
                 }
                 const uint16_t prev_seg = tile_seg;
-                apply_tile_vfx(vfx_, static_cast<int32_t>(idx), tx, ty, sc, a, tile_col_u32, tile_style, &tile_glow_gain, &vfx_recolored, &move_drot, &tile_seg, anim_now_ns);
+                apply_tile_vfx(vfx_, static_cast<int32_t>(idx), tx, ty, sc, a, tile_col_u32, tile_style, &tile_glow_gain, &vfx_recolored, &move_drot, &tile_seg, anim_now_ns, &move_own_w);
                 if (tile_seg != prev_seg) {
                     cseg = (tile_seg > 0 && static_cast<size_t>(tile_seg) <= chart.color_segs.size())
                         ? &chart.color_segs[static_cast<size_t>(tile_seg - 1)] : nullptr;
@@ -643,7 +660,7 @@ c.n_tiles = chart.tiles.size();
                              t.is_midspin ? 1 : 0);
 
             double anim_drot = 0.0;
-            if (anim_on && !force_gen) apply_tile_anim(idx, tx, ty, sc, a, anim_drot);
+            if (anim_on && !force_gen) apply_tile_anim(idx, tx, ty, sc, a, anim_drot, static_cast<double>(move_own_w));
 
             if (sc <= 0.001f || a <= 0.001f) return;
             // Hold 砖本体常常在视口外（它自己的锚点在起点），但它的长条会伸进画面，

@@ -613,6 +613,7 @@ struct VfxState : VfxPostScalars {
         double dx = 0.0, dy = 0.0, drot_deg = 0.0;
         float scale = 1.0f, opacity = 1.0f;
         uint8_t has_scale = 0, has_opacity = 0;
+        uint8_t has_move = 0;   // 至少有一条 MoveTrack 落过这块砖（已结算 ⇒ 位置已到绝对目标）
     };
     std::vector<SettledTileMove> settled_tile_moves;
     size_t settled_move_track_idx = 0;
@@ -769,4 +770,9 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     float& scale, float& opacity, uint32_t& color, uint8_t& style,
                     float* glow_gain_io = nullptr, bool* recolored_out = nullptr,
                     float* rot_deg_io = nullptr, uint16_t* color_seg_io = nullptr,
-                    int64_t dbg_now_ns = 0);   // 仅 HYPERORBIT_TILEPOS 打印用：本帧时刻
+                    int64_t dbg_now_ns = 0,   // 仅 HYPERORBIT_TILEPOS 打印用：本帧时刻
+                    // 6.554：本砖的 MoveTrack 接管权重 —— 原版 MoveTrack 起跑时对同一 transform
+                    //   的 position/rotation 挂新 tween 并 Kill(complete:true)（ffxMoveFloorPlus.cs:98-148），
+                    //   先前那些 AnimateTrack 位移（Scatter/Assemble）就此作废、只作为新 tween 的起点被吃掉。
+                    //   输出 w = 1 - (最晚一条已起跑 MoveTrack 的进度)；没有 MoveTrack 落过这块砖则不写。
+                    float* move_own_w_out = nullptr);

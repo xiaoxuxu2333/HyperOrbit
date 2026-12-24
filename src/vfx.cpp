@@ -475,6 +475,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     for (int32_t f = f0; f <= f1; ++f) {
                         if (!move_hits_floor(f, mv.start_floor, mv.end_floor, mv.gap_length)) continue;
                         auto& s = out.settled_tile_moves[static_cast<size_t>(f)];
+                        s.has_move = 1;
                         if (mv.has_dx) s.dx = static_cast<double>(mv.dx);
                         if (mv.has_dy) s.dy = static_cast<double>(mv.dy);
                         if (mv.has_rot) s.drot_deg = static_cast<double>(mv.rot_deg);
@@ -484,6 +485,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 } else {
                     for (int32_t f = f0; f <= f1; ++f) {
                         auto& s = out.settled_tile_moves[static_cast<size_t>(f)];
+                        s.has_move = 1;
                         if (mv.has_dx) s.dx = static_cast<double>(mv.dx);
                         if (mv.has_dy) s.dy = static_cast<double>(mv.dy);
                         if (mv.has_rot) s.drot_deg = static_cast<double>(mv.rot_deg);
@@ -2132,7 +2134,7 @@ TileMoveEval eval_tile_move_vfx(const VfxState& vfx, int32_t floor,
 void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     float& scale, float& opacity, uint32_t& color, uint8_t& style,
                     float* glow_gain_io, bool* recolored_out, float* rot_deg_io,
-                    uint16_t* color_seg_io, int64_t dbg_now_ns) {
+                    uint16_t* color_seg_io, int64_t dbg_now_ns, float* move_own_w_out) {
     const bool check_mv = (floor >= vfx.move_min_floor && floor <= vfx.move_max_floor);
     const bool check_rc = (floor >= vfx.recolor_min_floor && floor <= vfx.recolor_max_floor);
     if (!check_mv && !check_rc) return;
@@ -2154,6 +2156,7 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
         scale = tgt_scale;
         opacity = tgt_op;
         double dx = tgt_dx, dy = tgt_dy, drot = tgt_rot;
+        float own_w = -1.0f;   // 6.554：最晚一条落在本砖上的 MoveTrack ⇒ 1-u
         for (const auto& mv : vfx.active_moves) {
             if (!move_hits_floor(floor, mv.start_floor, mv.end_floor, mv.gap_length)) continue;
             if (mv.has_dx) { dx = tgt_dx + (static_cast<double>(mv.dx) - tgt_dx) * mv.t; tgt_dx = mv.dx; }
@@ -2161,7 +2164,16 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
             if (mv.has_rot) { drot = tgt_rot + (static_cast<double>(mv.rot_deg) - tgt_rot) * mv.t; tgt_rot = mv.rot_deg; }
             if (mv.has_scale) { scale = tgt_scale + (mv.scale - tgt_scale) * mv.t; tgt_scale = mv.scale; }
             if (mv.has_opacity) { opacity = tgt_op + (mv.opacity - tgt_op) * mv.t; tgt_op = mv.opacity; }
+            own_w = 1.0f - mv.t;
         }
+        if (own_w < 0.0f) {
+            // 没有在飞的 MoveTrack：若这块砖的移动已结算（跑完且位置就是绝对目标），动画位移同样不该再叠上去
+            const bool settled_here = vfx.has_settled_tile_moves && floor >= 0 &&
+                static_cast<size_t>(floor) < vfx.settled_tile_moves.size() &&
+                vfx.settled_tile_moves[static_cast<size_t>(floor)].has_move;
+            own_w = settled_here ? 0.0f : -1.0f;
+        }
+        if (move_own_w_out) *move_own_w_out = own_w;
         x += dx;
         y += dy;
         if (rot_deg_io) *rot_deg_io += static_cast<float>(drot);
