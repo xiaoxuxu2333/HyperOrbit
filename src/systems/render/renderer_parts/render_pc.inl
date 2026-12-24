@@ -57,6 +57,10 @@ static PostConstants build_pc_impl(
     pc.funk_time   = v.funk_time;
     pc.e80_on      = v.e80_on ? 1.0f : 0.0f;
     pc.e80_time    = v.e80_time;
+    // 6.576：FiftiesTV（TV_50）
+    pc.f50_on      = v.f50_on ? 1.0f : 0.0f;
+    pc.f50_time    = v.f50_time;
+    pc.f50_fade    = v.f50_fade;
     // 6.398：Colors_Brightness（单参数 B）
     pc.cbright_on  = v.cbright_on ? 1.0f : 0.0f;
     pc.cbright_val = v.cbright_val;

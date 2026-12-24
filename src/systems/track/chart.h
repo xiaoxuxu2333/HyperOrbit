@@ -222,6 +222,11 @@ enum class FilterType : uint8_t {
     WideScreenHV,
     // 6.452：Vision_Tunnel（vig_tunnel_1.asm）：极坐标隧道扭曲 + 角度条纹重复双采样混合
     VisionTunnel,
+    // 6.576：legacy SetFilter "FiftiesTV" → CameraFilterPackLegacy_TV_50（TV_50_1.asm），与
+    //   EightiesTV(TV_80) 同族。**必须放在 GenFirst 之前**：GenFirst..Count-1 整段由 eval.cpp
+    //   L609 的通用批量通道接管（`filter_id >= GenFirst` 直接 continue），追加在尾部会被它吞掉，
+    //   派发分支永远进不去（6.576 踩过：画面有 TV 效果但 _TimeX 恒 1）。
+    FiftiesTV,
     // ---- 批量通用通道（GenFirst..Count-1 统一走 VfxState::gen[] + PostConstants::gp[]）----
     GenFirst,
     DistortionAspiration,

@@ -332,6 +332,12 @@ struct VfxPostScalars {
     float funk_time = 1.0f;
     bool  e80_on = false;
     float e80_time = 1.0f;
+    // 6.576：legacy "FiftiesTV" → CameraFilterPack_TV_50（IL temp\evidence\il_tv50_cut1.txt）
+    //   字段只有 TimeX / Fade（.ctor 都 1.0），SetFilter 落在 `break` ⇒ 强度无效、恒满强度。
+    //   _TimeX 与 TV_80 同口径（1 + Σ启用时长，>100 归零）；shader 还读 _ScreenResolution.y。
+    bool  f50_on = false;
+    float f50_time = 1.0f;
+    float f50_fade = 1.0f;
     bool mars_on = false;
     float mars_fade = 0.0f;
     float mars_dist = 1.0f;

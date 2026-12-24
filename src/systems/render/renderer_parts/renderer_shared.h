@@ -568,6 +568,12 @@ float lap_fade;
     float bloom_frac_cur;     // 当前趟分数混合权重（vb2 的 cb0[5].x）
     float bloom_spread_x, bloom_spread_y, bloom_spread_z, bloom_spread_w;   // 当前趟核尺度（UV 偏移，vb0 的 cb0[3]）
     float bloom_src_sel;      // 0 = A(t3) / 1 = 乒乓 A(t28) / 2 = 乒乓 B(t29)
+    // 6.576：FiftiesTV（legacy SetFilter "FiftiesTV" → CameraFilterPack_TV_50）
+    //   IL temp\evidence\il_tv50_cut1.txt：字段只有 TimeX(.ctor 1.0，每帧 += deltaTime，>100 归零)
+    //   与 Fade(.ctor 1.0)，SetFilter 的 switch 里 FiftiesTV 落在 `break` ⇒ intensity 不影响任何字段。
+    float f50_on;
+    float f50_time;           // _TimeX（1 + Σ启用时长）
+    float f50_fade;           // _Fade（恒 1.0）
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).

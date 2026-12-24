@@ -41,6 +41,8 @@ struct FilterTemps {
     int64_t& dfg_on_t;
     int64_t& e80_acc_ns;
     int64_t& e80_on_t;
+    int64_t& f50_acc_ns;
+    int64_t& f50_on_t;
     uint8_t (&filter_from_adv)[static_cast<size_t>(FilterType::Count)];
     int64_t& flush_acc_ns;
     int64_t& flush_on_t;
@@ -160,5 +162,6 @@ void apply_FullColors(FilterTemps&);
 void apply_ElectricGradient(FilterTemps&);
 void apply_Funk(FilterTemps&);
 void apply_EightiesTV(FilterTemps&);
+void apply_FiftiesTV(FilterTemps&);
 
 }  // namespace ho::filters

@@ -357,6 +357,11 @@ float bloom_lrg_w;        // 0.5*Master*LargeAmount；IL 默认 LargeAmount=0 �
 float bloom_frac_cur;     // 当前趟分数混合权重（vb2 的 cb0[5].x）
 float bloom_spread_x, bloom_spread_y, bloom_spread_z, bloom_spread_w;   // 当前趟核尺度（vb0 的 cb0[3]）
 float bloom_src_sel;      // 0 = A(t3) / 1 = 乒乓 A(t28) / 2 = 乒乓 B(t29)
+// 6.576：FiftiesTV（legacy SetFilter "FiftiesTV" → CameraFilterPack_TV_50）
+//   顺序必须与 C++ PostConstants 尾部一致：f50_on / f50_time / f50_fade
+float f50_on;
+float f50_time;
+float f50_fade;
 };
 
 Texture2D gScene : register(t0);
@@ -2170,6 +2175,52 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         ec *= eGain;
         bool eOut = (evx < 0.0 || evy < 0.0 || evx > 1.0 || evy > 1.0);
         col = eOut ? float3(0.0, 0.0, 0.0) : ec;
+    }
+
+    // 6.576：CameraFilterPackLegacy_TV_50（legacy SetFilter "FiftiesTV"）
+    //   EXACT 转写 temp\evidence\shaders\CameraFilterPack_TV_50_1.asm（ps_4_0），
+    //   常量归属由 asm 用法反推：cb0[2].x=_TimeX、cb0[2].z=_Fade、cb0[3].y=_ScreenResolution.y(=屏高)、
+    //   cb0[4]=(1,1,0,0)（_MainTex_ST，恒等）。IL 真值 temp\evidence\il_tv50_cut1.txt。
+    //   与 TV_80（上面 e80 段）同族，差别只有两处：① 取样前先做一段坐标非线性扭曲（asm 19-30 行）；
+    //   ② 结尾把三通道压成同一亮度值（asm 92-93 行 `lerp(p1, lum*gain, _Fade)`，灰度化）。
+    if (f50_on > 0.5) {
+        float fT = f50_time;
+        float fF = f50_fade;
+        // 21-30：p = (v-0.5)*2.2 → 先按 |p.y| 压 x、再按 |p.x| 压 y（两次 0.2/0.25 平方项）
+        float2 fw = (float2(uv.x, 1.0 - uv.y) - 0.5) * 2.2;
+        float fk = abs(fw.y) * 0.2; fk = fk * fk + 1.0;
+        fw.x = fk * fw.x;
+        fk = abs(fw.x) * 0.25; fk = fk * fk + 1.0;
+        fw.y = fk * fw.y;
+        float2 fv = saturate((fw * 0.5 + 0.5) * 0.92 + 0.04);   // q
+        // 31-38：sin(q.y*31 + 0.33T + 0.3) · sin(0.3T + 21q.y) · sin(0.7T + 29q.y)
+        float fn = sin(fv.y * 31.0 + (fT * 0.33 + 0.3))
+                 * sin(fv.y * 21.0 + fT * 0.3) * sin(fv.y * 29.0 + fT * 0.7);
+        // 39-45：两个取样点（与 TV_80 的 p1/p2 同构，只是 v 换成扭曲后的 q）
+        float2 fp1 = float2(fn * 0.0017 + fv.x + 0.001, fv.y + 0.001);
+        float2 fp2 = float2((fn * 0.0017 + 0.025) * 0.75 + fv.x + 0.001, fv.y - 0.014);
+        float3 fS0 = SceneColAt(clamp(float2(fp1.x, 1.0 - fp1.y), 0.0, 1.0));
+        float3 fS1 = SceneColAt(clamp(float2(fp2.x, 1.0 - fp2.y), 0.0, 1.0));
+        // 49-53：c = sat(0.6c0 + 0.4c0²)，c0 = S0 + 0.05 + S1·(0.08,0.05,0.08)
+        float3 fc0 = fS0 + 0.05 + fS1 * float3(0.08, 0.05, 0.08);
+        float3 fc  = saturate(fc0 * 0.6 + fc0 * fc0 * 0.4);
+        // 54-63：幂律暗角 + 通道增益
+        fc *= pow(saturate(16.0 * fv.x * fv.y * (1.0 - fv.x) * (1.0 - fv.y)), 0.3);
+        fc *= float3(3.66, 2.94, 2.66);
+        // 64-73：扫描线（cb0[3].y = 屏高 = 1/inv_h）
+        fc *= pow(saturate(sin(fv.y * (1.0 / inv_h) * 1.5 + fT * 3.5) * 0.35 + 0.35), 1.7) * 0.7 + 0.4;
+        // 74：亮度（原版 (0.222, 0.707, 0.071)）
+        float flum = dot(fc, float3(0.222, 0.707, 0.071));
+        // 75-83：胶片噪点 —— hash(round(q*250)*T*0.001)，frac(sin(dot(·, (12.9898,78.233)))*43758.546875)
+        float frnd = frac(sin(dot(float2(round(fv.y * 250.0) * fT * 0.001,
+                                        round(fv.x * 250.0) * fT * 0.001),
+                                 float2(12.9898, 78.233))) * 43758.546875) + 0.25;
+        // 84-91：闪烁增益 = min(round(sin(6q.y+2.6T)+1.95),1.1)·min(noise,1) + (1 + 0.01·sin(110T))
+        float fgain = min(round(sin(fv.y * 6.0 + fT * 2.6) + 1.95), 1.1) * min(frnd, 1.0)
+                    + (sin(fT * 110.0) * 0.01 + 1.0);
+        // 92-93：out = lerp(p1, lum*gain, _Fade) —— 三通道同值 ⇒ 灰度；_Fade 恒 1
+        float3 fgrey = float3(flum * fgain, flum * fgain, flum * fgain);
+        col = lerp(float3(fp1, uv.y), fgrey, fF);
     }
 
     // 6.362：CameraFilterPackLegacy_Blizzard —— EXACT 结构，逐行翻译 temp\evidence\shaders\blizzard_1.asm
