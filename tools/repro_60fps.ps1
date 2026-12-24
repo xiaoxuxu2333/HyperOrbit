@@ -29,9 +29,22 @@ param(
     [switch]$NoCompare
 )
 $ErrorActionPreference = 'Stop'
+# 目录参数规范化（台账 6.592）：相对路径一律落到 temp\ 下，已带 temp\ 前缀的幂等不重复加。
+# 起因：$Ours 原来原样传给 exe，传 "px_ours" 就写到仓库根 D:\HyperOrbit\px_ours，
+#   而 temp\px_ours 留着上一轮的旧帧 ⇒ 边界不动、连破坏性探针都"看不出变化"，误判 shader 没生效。
+#   $Truth 侧原来硬 Join-Path 'temp'，传 "temp\px_truth" 会拼成 temp\temp\px_truth 报错；这里一并幂等。
+function Resolve-TempDir([string]$p) {
+    if ([System.IO.Path]::IsPathRooted($p)) { return $p }
+    $q = $p -replace '^[.][\\/]+', ''
+    if ($q -match '^temp([\\/]|$)') { return $q }
+    return (Join-Path 'temp' $q)
+}
+$Truth = Resolve-TempDir $Truth
+$Ours  = Resolve-TempDir $Ours
+$Log   = Resolve-TempDir $Log
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
-    $tdir = Join-Path 'temp' $Truth
+    $tdir = $Truth
 
     if (-not $SkipTruth) {
         # 逐帧落盘：framedump=1 按 rFps 自适应 dt 门限（0.4…2.5 / rFps），所以 60 Hz 的 1/60 步进不会被丢；
@@ -94,8 +107,16 @@ try {
     $timesCsv = Join-Path $Ours 'times.csv'
     Set-Content -LiteralPath $timesCsv -Value $ts -Encoding utf8 -NoNewline
     # 两个流都收进日志：cmp14 要 stderr 的 [TilePos]，每帧的 t 在 stdout 的 Captured/snap 行
+    $tRun = Get-Date
     & .\build\HyperOrbit_fast.exe --snap $Chart $ts $Ours *> $Log
-    "我方渲染: ${w}x${h}, 目标帧数 $(($ts -split ',').Count), 输出 $Ours"
+    # 门禁（台账 6.592）：这次必须真的写出新帧。防两类静默失败——
+    #   ① -Ours 落错目录（写出去了但不在这里，读的是旧帧）；② exe 中途失败但日志只写了一半。
+    $written = @(Get-ChildItem $Ours -Filter 'snap_*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -ge $tRun.AddSeconds(-2) })
+    if ($written.Count -eq 0) {
+        throw "门禁失败：$Ours 下没有本轮新写的 snap_*（渲染输出没落到这个目录）。检查 -Ours=[$Ours] 与 exe 日志 $Log"
+    }
+    "我方渲染: ${w}x${h}, 目标帧数 $(($ts -split ',').Count), 输出 $Ours（本轮新写 $($written.Count) 帧）"
 
     if (-not $NoCompare) {
         # 按 log 里的 t 同刻配对（--snap 会在 target 之间继续步进，块序号不可用）
