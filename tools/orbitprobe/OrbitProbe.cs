@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
@@ -29,9 +29,28 @@ public class Probe : MonoBehaviour
     static List<string> ablate = new List<string>();
     static string chart = "";
     static double startTime = 0.0;
+    static bool uiDump = false;
+    static bool uiDumped = false;
+    // 倒计时真值：song_t<0 时 -Shots 抓不到帧（只爱 hasSongStarted 之后），
+    // 所以单独一条路径：盯 txtCountdown 的 text，每换一个新字符串就抓一张 pre_<text>.png
+    static bool preCap = false;
+    // 手打模式（RDC.auto=false + floor0 + checkpointNum=0）：scnGame.cs:1629 的
+    // forceNoCountdown = (RDC.auto && seqID==0)，auto 一开就不进 Countdown 状态，所以抓倒计时必须手打
+    static bool manualPlay = false;
+    // 行星死亡即退出：这台机器上没有 0Harmony（游戏 Managed 里没有 Harmony DLL），
+    // 所以不挂 Harmony patch，改成每帧轮询 scrController.state == States.Fail/Fail2（延迟 ≤1 帧）
+    static bool failQuit = false;
+    static bool failQuitStarted = false;
+    static HashSet<string> preSeen = new HashSet<string>();
     static bool nohud = true;
     // 6.363：setprop 实验面（黑盒定位 CB 槽语义；FrameDriver 每帧重申）
     internal static readonly System.Collections.Generic.List<string[]> SetProps = new System.Collections.Generic.List<string[]>();
+
+    // 7.0：settex —— 把合成贴图塞进材质，用来「读出」uv 映射（网格/斜坡），不改游戏逻辑
+    internal static readonly System.Collections.Generic.List<string[]> SetTexes = new System.Collections.Generic.List<string[]>();
+    static readonly System.Collections.Generic.Dictionary<string, Texture2D> texCache = new System.Collections.Generic.Dictionary<string, Texture2D>();
+    static readonly System.Collections.Generic.List<Material> texMats = new System.Collections.Generic.List<Material>();
+    static double nextTexScan = 0.0;
 
     // 6.363：setprop 应用侧（Probe 静态；Probe.Update 与 FrameDriver.Update 都会调）
     static System.Collections.Generic.List<Material> propMats = new System.Collections.Generic.List<Material>();
@@ -132,6 +151,70 @@ public class Probe : MonoBehaviour
             if (!propLogged) { Log("SETPROP apply frag=" + sp[0] + " " + sp[1] + "=" + sp[2] + " mats=" + hit + " back=" + back); propLogged = true; }
         }
     }
+    static Texture2D MakeProbeTex(string mode)
+    {
+        Texture2D cached;
+        if (texCache.TryGetValue(mode, out cached) && cached != null) return cached;
+        int S = 256;
+        Texture2D t = new Texture2D(S, S, TextureFormat.RGBA32, false, true);
+        Color[] px = new Color[S * S];
+        for (int y = 0; y < S; y++)
+        {
+            for (int x = 0; x < S; x++)
+            {
+                float r = 0.06f, g = 0.06f, bl = 0.06f;
+                if (mode == "grid") { if (x % 32 == 0 || y % 32 == 0) { r = g = bl = 1f; } }
+                else if (mode == "grid8") { if (x % 8 == 0 || y % 8 == 0) { r = g = bl = 1f; } }
+                else if (mode == "uramp") { r = x / (float)(S - 1); g = 0.5f; bl = 0.5f; }
+                else if (mode == "vramp") { g = y / (float)(S - 1); r = 0.5f; bl = 0.5f; }
+                px[y * S + x] = new Color(r, g, bl, 1f);
+            }
+        }
+        t.SetPixels(px);
+        t.wrapMode = TextureWrapMode.Repeat;
+        t.filterMode = FilterMode.Bilinear;
+        t.anisoLevel = 0;
+        t.Apply(true, true);
+        texCache[mode] = t;
+        Log("SETTEX built " + mode + " " + S + "x" + S);
+        return t;
+    }
+
+    internal static void ApplySetTex()
+    {
+        if (SetTexes.Count == 0) return;
+        double now = Time.realtimeSinceStartup;
+        if (now > nextTexScan)
+        {
+            nextTexScan = now + 0.5;
+            texMats.Clear();
+            UnityEngine.Object[] ms = Resources.FindObjectsOfTypeAll(typeof(Material));
+            for (int i = 0; i < ms.Length; i++)
+            {
+                Material mm = ms[i] as Material;
+                if (mm != null && mm.shader != null) texMats.Add(mm);
+            }
+            Log("SETTEX scan mats=" + texMats.Count);
+        }
+        for (int i = 0; i < SetTexes.Count; i++)
+        {
+            string[] st = SetTexes[i];
+            Texture2D tex = MakeProbeTex(st[2]);
+            int hit = 0;
+            for (int j = 0; j < texMats.Count; j++)
+            {
+                Material mm = texMats[j];
+                if (mm == null || mm.shader == null) continue;
+                if (mm.shader.name.IndexOf(st[0], StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (!mm.HasProperty(st[1])) continue;
+                try { mm.SetTexture(st[1], tex); hit++; } catch { }
+            }
+            if (!texLogged) { texLogged = true; Log("SETTEX apply " + st[0] + " " + st[1] + "=" + st[2] + " mats=" + hit); }
+        }
+    }
+
+    static bool texLogged = false;
+
     bool loggedHudNames = false;
     static bool autoRun = false;
     static bool dumpdeco = true;
@@ -226,6 +309,17 @@ public class Probe : MonoBehaviour
     static int recIdx = 0;
     // 全量砖时刻导出（与原版 floors[].entryTime 对表用）
     static bool dumpTimes = false;
+    // 行星逐帧真值（planets=1）：每帧落盘当前砖 numPlanets、chosen 下标、每颗球的
+    // 世界坐标 x/y 与私有字段 swirlTween（reflection 读，scrPlanet.cs:93）。
+    static bool dumpPlanets = false;
+    static double plFps = 120.0;
+    static double plNext = -1e9;
+    static StreamWriter plW = null;
+    static System.Reflection.FieldInfo fiSwirlTween = null;
+    static System.Reflection.FieldInfo fiDummy = null;
+    static System.Reflection.FieldInfo fiPlanetIndex = null;
+    static System.Reflection.FieldInfo fiCosmeticAngle = null;
+    static System.Reflection.FieldInfo fiMovingToNext = null;
     static bool dumpPortal = false;
     static float dumpPortalTime = -1f;   // >0：跑到这个 songposition 时现场抓一次门的状态
     static bool portalLiveDumped = false;
@@ -303,6 +397,9 @@ public class Probe : MonoBehaviour
     }
 
     static string F(double v) { return v.ToString("F3", CultureInfo.InvariantCulture); }
+    // 6.49：只给 _UV2Offset 用。那张表必须给满 float 精度 —— %.3f 的量化在 _TileScale=10 + 2048² 贴图上
+    // 就是 ±1.02 texel（docs/TRUTH.md §18.4），而它是 UnityEngine.Random.value 造的，源码推不回来。
+    static string F6(double v) { return v.ToString("F6", CultureInfo.InvariantCulture); }
     static string C(Color c) { return c.r.ToString("F3", CultureInfo.InvariantCulture) + "," + c.g.ToString("F3", CultureInfo.InvariantCulture) + "," + c.b.ToString("F3", CultureInfo.InvariantCulture) + "," + c.a.ToString("F3", CultureInfo.InvariantCulture); }
 
     // 把材质颜色打出来之前，先把 sprite 纹理中心的**真实像素**读回来：
@@ -348,6 +445,20 @@ public class Probe : MonoBehaviour
                 }
             }
             return s.Length == 0 ? "<no-color-prop>" : s;
+        }
+        catch { return "err"; }
+    }
+
+    // 混合模式真值：SrcBlend/DstBlend 枚举值（判是否 Sprites/Default 的 SrcAlpha/OneMinusSrcAlpha）
+    static string BlendStr(Material m)
+    {
+        if (m == null) return "-";
+        try
+        {
+            string s = "";
+            if (m.HasProperty("_SrcBlend")) s += "Src=" + m.GetInt("_SrcBlend").ToString();
+            if (m.HasProperty("_DstBlend")) s += (s.Length > 0 ? " " : "") + "Dst=" + m.GetInt("_DstBlend").ToString();
+            return s.Length == 0 ? "<no-blend-prop>" : s;
         }
         catch { return "err"; }
     }
@@ -465,6 +576,11 @@ public class Probe : MonoBehaviour
             string v = ln.Substring(eq + 1).Trim();
             if (k == "outdir") outdir = v;
             else if (k == "chart") chart = v;
+            else if (k == "precap") preCap = (v == "1");
+            else if (k == "manual") manualPlay = (v == "1");
+            else if (k == "failquit") failQuit = (v == "1");
+            else if (k == "planets") dumpPlanets = (v == "1");
+            else if (k == "plfps") double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out plFps);
             else if (k == "start")
             {
                 double d; if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) startTime = d;
@@ -508,6 +624,7 @@ public class Probe : MonoBehaviour
             else if (k == "nopart") noPart = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "ablateexact") ablateExact = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "nohud") nohud = (v == "1" || v.ToLowerInvariant() == "true");
+            else if (k == "uidump") uiDump = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "auto") autoRun = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "dumpdeco") dumpdeco = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "dumpbg") dumpbg = (v == "1" || v.ToLowerInvariant() == "true");
@@ -630,6 +747,16 @@ public class Probe : MonoBehaviour
                         Probe.SetProps.Add(new string[] { sp[0].Trim(), sp[1].Trim(), sv.ToString("R", CultureInfo.InvariantCulture) });
                         Log("SETPROP parsed " + sp[0].Trim() + " " + sp[1].Trim() + "=" + sp[2].Trim() + " n=" + Probe.SetProps.Count);
                     }
+                }
+            }
+            else if (k == "settex")
+            {
+                // 7.0：settex=ShaderFragment:PropName:mode(grid|grid8|uramp|vramp)
+                string[] st = v.Split(':');
+                if (st.Length >= 3)
+                {
+                    Probe.SetTexes.Add(new string[] { st[0].Trim(), st[1].Trim(), st[2].Trim() });
+                    Log("SETTEX parsed " + st[0].Trim() + " " + st[1].Trim() + "=" + st[2].Trim());
                 }
             }
             else if (k == "nobloom") nobloom = (v == "1" || v.ToLowerInvariant() == "true");
@@ -1704,6 +1831,57 @@ public class Probe : MonoBehaviour
         File.WriteAllText(path, sb.ToString());
     }
 
+    // uidump=1：把场景里所有 UI Text 的字体/字号/颜色/矩形 dump 出来。
+    // 倒计时文字（scrCountdown）是 UnityEngine.UI.Text，不是场景物体；cam.txt 只 dump Image，
+    // 所以字号/字体/RectTransform 从这里取（不许按「看起来差不多」猜）。
+    void DumpUIText()
+    {
+        StringBuilder sb = new StringBuilder();
+        sb.Append("# ui text dump  screen=").Append(Screen.width).Append('x').Append(Screen.height).Append('\n');
+        UnityEngine.UI.Text[] ts = Resources.FindObjectsOfTypeAll<UnityEngine.UI.Text>();
+        sb.Append("# n=").Append(ts.Length).Append('\n');
+        for (int i = 0; i < ts.Length; i++)
+        {
+            UnityEngine.UI.Text x = ts[i];
+            if (x == null || x.gameObject == null) continue;
+            string path = x.gameObject.name;
+            Transform p = x.transform.parent;
+            while (p != null) { path = p.name + "/" + path; p = p.parent; }
+            string s = x.text == null ? "" : x.text.Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t");
+            Canvas cv = x.canvas;
+            RectTransform rt = x.rectTransform;
+            sb.Append("TXT\t").Append(x.gameObject.activeInHierarchy ? "1" : "0")
+              .Append('\t').Append(x.gameObject.name)
+              .Append('\t').Append(path)
+              .Append("\ttext=\"").Append(s).Append('"')
+              .Append("\tfont=").Append(x.font != null ? x.font.name : "-")
+              .Append("\tfontSize=").Append(x.fontSize)
+              .Append("\tstyle=").Append(x.fontStyle.ToString())
+              .Append("\tcolor=").Append(F(x.color.r)).Append(',').Append(F(x.color.g)).Append(',').Append(F(x.color.b)).Append(',').Append(F(x.color.a))
+              .Append("\talign=").Append(x.alignment.ToString())
+              .Append("\tlineSpacing=").Append(F(x.lineSpacing))
+              .Append("\trich=").Append(x.supportRichText ? "1" : "0")
+              .Append("\tbestFit=").Append(x.resizeTextForBestFit ? "1" : "0")
+              .Append("\tenabled=").Append(x.enabled ? "1" : "0");
+            if (rt != null)
+            {
+                Vector3[] wc = new Vector3[4];
+                rt.GetWorldCorners(wc);
+                sb.Append("\tanchPos=").Append(F(rt.anchoredPosition.x)).Append(',').Append(F(rt.anchoredPosition.y))
+                  .Append("\tsizeDelta=").Append(F(rt.sizeDelta.x)).Append(',').Append(F(rt.sizeDelta.y))
+                  .Append("\tpivot=").Append(F(rt.pivot.x)).Append(',').Append(F(rt.pivot.y))
+                  .Append("\tanchorMin=").Append(F(rt.anchorMin.x)).Append(',').Append(F(rt.anchorMin.y))
+                  .Append("\tanchorMax=").Append(F(rt.anchorMax.x)).Append(',').Append(F(rt.anchorMax.y))
+                  .Append("\tlossyScale=").Append(F(rt.lossyScale.x)).Append(',').Append(F(rt.lossyScale.y))
+                  .Append("\tworld=").Append(F(wc[0].x)).Append(',').Append(F(wc[0].y)).Append(',').Append(F(wc[2].x)).Append(',').Append(F(wc[2].y));
+            }
+            if (cv != null) sb.Append("\tcanvas=").Append(cv.name).Append("\tscaleFactor=").Append(F(cv.scaleFactor)).Append("\tmode=").Append(cv.renderMode.ToString());
+            sb.Append('\n');
+        }
+        File.WriteAllText(Path.Combine(outdir, "uidump.txt"), sb.ToString(), new UTF8Encoding(false));
+        Log("dumped ui text -> " + Path.Combine(outdir, "uidump.txt"));
+    }
+
     // 逐帧记录相机轨迹（rottrace=1）：单帧截图只能看相位，运镜对不对必须看连续轨迹
     void TraceRot()
     {
@@ -2080,6 +2258,7 @@ public class Probe : MonoBehaviour
     void Update()
     {
         ApplySetProps();
+        ApplySetTex();
         if (refWhite > 0f)
         {
             if (refWhiteGo == null) { try { MakeRefWhite(); } catch (Exception e) { Log("refwhite FAILED " + e.Message); } }
@@ -2277,6 +2456,16 @@ public class Probe : MonoBehaviour
                         ed.Play();
                         RDC.auto = false;
                     }
+                    else if (manualPlay)
+                    {
+                        ed.selectedFloors.Clear();
+                        ed.selectedFloors.Add(ed.floors[0]);
+                        ed.SelectFloor(ed.floors[0], false);
+                        GCS.checkpointNum = 0;
+                        RDC.auto = false;
+                        Log("phase2(MANUAL): floor0 + checkpointNum=0 + auto=false -> 应进 States.Countdown");
+                        ed.Play();
+                    }
                     else
                     {
                         RDC.auto = true;
@@ -2295,6 +2484,38 @@ public class Probe : MonoBehaviour
         // 播放中：到点截图
         scrConductor c = scrConductor.instance;
         if (c == null) return;
+        if (failQuit && !failQuitStarted)
+        {
+            scrController ctl = scrController.instance;
+            if (ctl != null && (ctl.state == States.Fail || ctl.state == States.Fail2))
+            {
+                failQuitStarted = true;
+                Log("FAIL hook: planet died, state=" + ctl.state + " song_t=" + F(c.songposition_minusi) + " -> quit");
+                StartCoroutine(QuitAfter(0.6f));
+            }
+        }
+        if (uiDump && !uiDumped) { uiDumped = true; try { DumpUIText(); } catch (Exception e) { Log("uidump FAILED: " + e); } }
+        if (preCap && !c.hasSongStarted)
+        {
+            try
+            {
+                UnityEngine.UI.Text tc = null;
+                UnityEngine.UI.Text[] ts1 = Resources.FindObjectsOfTypeAll<UnityEngine.UI.Text>();
+                for (int i = 0; i < ts1.Length; i++)
+                {
+                    if (ts1[i] != null && ts1[i].gameObject != null && ts1[i].gameObject.name == "txtCountdown") { tc = ts1[i]; break; }
+                }
+                string txt = (tc != null && tc.text != null) ? tc.text : "";
+                if (txt.Length > 0 && !preSeen.Contains(txt))
+                {
+                    preSeen.Add(txt);
+                    Log("precap see '" + txt + "' at song_t=" + F(c.songposition_minusi) + " seen=" + preSeen.Count);
+                    StartCoroutine(PreCapAt(txt, c.songposition_minusi, tc.fontSize, tc.color, tc.rectTransform));
+                    if (preSeen.Count >= 5 || txt == RDString.Get("status.go")) StartCoroutine(QuitAfter(1.6f));
+                }
+            }
+            catch (Exception e) { Log("precap FAILED: " + e.Message); }
+        }
         if (!c.hasSongStarted) return;
 
         double t = c.songposition_minusi;
@@ -2338,6 +2559,13 @@ public class Probe : MonoBehaviour
             }
         }
 
+        if (dumpPlanets && t >= plNext)
+        {
+            DumpPlanetFrame(scrController.instance, t);
+            plNext = t + 1.0 / Math.Max(1.0, plFps);
+            if (plNext <= t) plNext = t + 1.0 / Math.Max(1.0, plFps);
+        }
+
         if (!renderMode && shotIdx < shots.Count && t >= shots[shotIdx] && !capturing)
         {
             int i = shotIdx;
@@ -2345,6 +2573,251 @@ public class Probe : MonoBehaviour
             capturing = true;
             StartCoroutine(CaptureAt(i, t));
         }
+    }
+
+    // 行星逐帧真值（planets=1）：一张谱里 3 颗 → swirl → 回 2 颗的全过程都落盘。
+    // 说明：
+    //   · 坐标是 Unity 世界坐标，与我方 planet.cpp / PLANET.md 同一空间（Y 向上，单位=tileSize）。
+    //   · swirlTween 是 scrPlanet.cs:93 的私有字段，只能反射读；原版在 scrPlanet.cs:1063/1075
+    //     起手（foolSwirl ? 1 : 0.5），1069-1080 用 DOTween 把它推到 0/1，位置靠 Lerp(actual, opposite, swirlTween)。
+    //   · numPlanets 取的是**当前砖**的累计值（scnGame.cs:625 每砖都写 floor4.numPlanets = num7），
+    //     所以表里 numPlanets 从 2 变 3 的那一帧，就是 MultiPlanet 起效的砖。
+    void DumpPlanetFrame(scrController ctl, double t)
+    {
+        try
+        {
+            if (ctl == null) return;
+            var ps = ctl.planetarySystem;
+            if (ps == null || ps.allPlanets == null) return;
+            if (plW == null)
+            {
+                string p = Path.Combine(outdir, "planets.txt");
+                plW = new StreamWriter(p, false);
+                plW.AutoFlush = true;
+                plW.WriteLine("# song_t,floor,numPlanets,chosen,isCW,speed,n,cx,cy,p0x,p0y,p1x,p1y,p2x,p2y,sw0,sw1,sw2,a0,sla0,a1,sla1,a2,sla2,ic0,ic1,ic2,phase,lh,crot,dm0,dm1,dm2,dd0,dd1,dd2,srot,pp0,pp1,pp2,st,ca0,ca1,ca2,pi0,pi1,pi2,ac0,ac1,ac2,av0,av1,av2,plh0,plh1,plh2,mn0,mn1,mn2,fent,fbeat,fea,fxa,fal,fsw,fnx,fpnp,fentp,fnxtp,swmn");
+                Log("planets dump -> " + p);
+            }
+            if (fiSwirlTween == null)
+                fiSwirlTween = typeof(scrPlanet).GetField("swirlTween",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
+            List<scrPlanet> list = ps.allPlanets;
+            int n = Math.Min(list.Count, 3);
+            StringBuilder sb = new StringBuilder();
+            sb.Append(t.ToString("F4", CultureInfo.InvariantCulture)).Append(',');
+            scrFloor cf = ctl.currFloor;
+            sb.Append(cf != null ? cf.seqID.ToString(CultureInfo.InvariantCulture) : "-1").Append(',');
+            sb.Append(cf != null ? cf.numPlanets.ToString(CultureInfo.InvariantCulture) : "-1").Append(',');
+            sb.Append(list.IndexOf(ps.chosenPlanet).ToString(CultureInfo.InvariantCulture)).Append(',');
+            sb.Append(ps.isCW ? 1 : 0).Append(',');
+            sb.Append(ps.speed.ToString("F4", CultureInfo.InvariantCulture)).Append(',');
+            sb.Append(n.ToString(CultureInfo.InvariantCulture));
+            // 当前砖的世界坐标（砖心）：判据用——2 颗时球绕砖心转，3 颗时球绕「砖心 + 0.5×方向」那颗枢轴转
+            Vector3 cpos = cf != null ? cf.transform.position : Vector3.zero;
+            sb.Append(',').Append(cpos.x.ToString("F4", CultureInfo.InvariantCulture));
+            sb.Append(',').Append(cpos.y.ToString("F4", CultureInfo.InvariantCulture));
+            for (int i = 0; i < 3; i++)
+            {
+                if (i < n)
+                {
+                    Vector3 v = list[i].transform.position;
+                    sb.Append(',').Append(v.x.ToString("F4", CultureInfo.InvariantCulture));
+                    sb.Append(',').Append(v.y.ToString("F4", CultureInfo.InvariantCulture));
+                }
+                else sb.Append(",,");
+            }
+            for (int i = 0; i < 3; i++)
+            {
+                if (i < n && fiSwirlTween != null)
+                {
+                    object o = fiSwirlTween.GetValue(list[i]);
+                    sb.Append(',').Append(Convert.ToSingle(o).ToString("F4", CultureInfo.InvariantCulture));
+                }
+                else sb.Append(',');
+            }
+            // 每颗球自己的 angle / snappedLastAngle（scrPlanet.cs:37 公有字段、:161 只读属性）。
+            // 这两列是「旋向速率」的直接真值，不用再从坐标反推。
+            for (int i = 0; i < 3; i++)
+            {
+                if (i < n)
+                {
+                    double ang = list[i].angle * 180.0 / Math.PI;
+                    double sla = list[i].snappedLastAngle * 180.0 / Math.PI;
+                    sb.Append(',').Append(ang.ToString("F2", CultureInfo.InvariantCulture));
+                    sb.Append(',').Append(sla.ToString("F2", CultureInfo.InvariantCulture));
+                }
+                else sb.Append(",,");
+            }
+            // 每颗球自己的 isChosen（scrPlanet.cs:173 公有属性）。判据：ps.chosenPlanet 是系统里那个指针，
+            // scrPlanet.isChosen 是 Update_RefreshAngles 的门（:377 `!isChosen` 直接 return）—— 两者若不
+            // 同源，就会出现「chosen 列指着某颗、但它的 angle 整砖不动」的现象（mp3E 砖 3/10 就是这样）。
+            for (int i = 0; i < 3; i++)
+            {
+                if (i < n) sb.Append(',').Append(list[i].isChosen ? 1 : 0);
+                else sb.Append(',');
+            }
+            // phase = num7（本砖内进度 0..1），用于反解 num / num4
+            double phase = 0.0;
+            if (cf != null && cf.nextfloor != null && cf.nextfloor.entryTime - cf.entryTime > 0.0)
+                phase = (t - cf.entryTime) / (cf.nextfloor.entryTime - cf.entryTime);
+            sb.Append(',').Append(phase.ToString("F5", CultureInfo.InvariantCulture));
+            // lastHit 与 crotchetAtStart：scrPlanet.cs:383 的闭式 angle = sla + (songpos-lastHit)/crotchet*pi*speed*dir
+            // 里除 speed 外还有这两个因子；砖 8 实测每拍只有 118.8° 而 speed 列写的是 1.0，必须直接看这两个。
+            double lh = 0.0, crot = 0.0;
+            try { if (ps.chosenPlanet != null && ps.chosenPlanet.player != null) lh = ps.chosenPlanet.player.lastHit; } catch { }
+            try { if (scrConductor.instance != null) crot = scrConductor.instance.crotchetAtStart; } catch { }
+            sb.Append(',').Append(lh.ToString("F5", CultureInfo.InvariantCulture));
+            sb.Append(',').Append(crot.ToString("F5", CultureInfo.InvariantCulture));
+            // dummyPlanets / dead / GCS.d_stationary：这三个是「chosen 的 angle 为什么整砖不动」的三个分支。
+            //   :237 dummyPlanets → Update() 直接 return（连 :262 都不执行）
+            //   :381 !GCS.d_stationary 才走闭式，否则只认方向键（角度冻住）
+            //   dead 的球原版不跟新砖
+            if (fiDummy == null)
+                fiDummy = typeof(scrPlanet).GetField("dummyPlanets",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+            for (int i = 0; i < 3; i++)
+            {
+                if (i < n && fiDummy != null)
+                    sb.Append(',').Append(Convert.ToBoolean(fiDummy.GetValue(list[i])) ? 1 : 0);
+                else sb.Append(',');
+            }
+            for (int i = 0; i < 3; i++)
+            {
+                if (i < n) sb.Append(',').Append(list[i].dead ? 1 : 0);
+                else sb.Append(',');
+            }
+            // 整个行星系统的旋转：mp3I 砖 3 里两颗球在半径 1.5 上平滑绕砖心转、而它们各自的 angle 25 帧不变，
+            // 唯一自洽的解释是「三角整体在转」。这里读 ps.transform 与每颗球 parent 的 eulerAngles.z。
+            try
+            {
+                Transform syst = ps.transform;
+                sb.Append(',').Append((syst != null ? syst.eulerAngles.z : 0f).ToString("F2", CultureInfo.InvariantCulture));
+            }
+            catch { sb.Append(','); }
+            for (int i = 0; i < 3; i++)
+            {
+                try
+                {
+                    Transform par = (i < n && list[i].transform.parent != null) ? list[i].transform.parent : null;
+                    sb.Append(',').Append((par != null ? par.eulerAngles.z : 0f).ToString("F2", CultureInfo.InvariantCulture));
+                }
+                catch { sb.Append(','); }
+            }
+            sb.Append(',').Append(GCS.d_stationary ? 1 : 0);
+            // cosmeticAngle（scrPlanet 的字段）：:401 num = angle + cosmeticAngle，:2853 TweenCosmeticAngle。
+            // 动机：mp3H 里 chosen 的 angle 整砖不动，但它的两颗搭档照样扫了 2.96 个单位 —— 说明驱动位移的
+            // 是 num = angle + cosmeticAngle 里的另一半。这一列直接验它。
+            if (fiCosmeticAngle == null)
+                fiCosmeticAngle = typeof(scrPlanet).GetField("cosmeticAngle",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+            for (int i = 0; i < 3; i++)
+            {
+                if (i < n && fiCosmeticAngle != null)
+                {
+                    double ca = Convert.ToSingle(fiCosmeticAngle.GetValue(list[i])) * 180.0 / Math.PI;
+                    sb.Append(',').Append(ca.ToString("F2", CultureInfo.InvariantCulture));
+                }
+                else sb.Append(',');
+            }
+            // planetIndex / activeInHierarchy / availablePlanets.Contains：
+            //   :537 GetMultiPlanet(planetIndex, i) 说明每颗球自带 planetIndex
+            //   Update() 只在物体 active 时才被 Unity 调用 —— 停用槽位的 angle 会永远冻结
+            //   availablePlanets（PlanetarySystem.cs:43-49）是「停在外面的备胎」，被放进去的球不参与逻辑
+            if (fiPlanetIndex == null)
+                fiPlanetIndex = typeof(scrPlanet).GetField("planetIndex",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+            for (int i = 0; i < 3; i++)
+            {
+                if (i < n && fiPlanetIndex != null)
+                    sb.Append(',').Append(Convert.ToInt32(fiPlanetIndex.GetValue(list[i])).ToString(CultureInfo.InvariantCulture));
+                else sb.Append(',');
+            }
+            for (int i = 0; i < 3; i++)
+            {
+                if (i < n && list[i].gameObject != null) sb.Append(',').Append(list[i].gameObject.activeInHierarchy ? 1 : 0);
+                else sb.Append(',');
+            }
+            for (int i = 0; i < 3; i++)
+            {
+                bool av = false;
+                try { if (i < n && ps.availablePlanets != null) av = ps.availablePlanets.Contains(list[i]); } catch { }
+                if (i < n) sb.Append(',').Append(av ? 1 : 0);
+                else sb.Append(',');
+            }
+            // 每颗球自己的 lastHit（scrPlayer.cs:31 `public double lastHit`，:251 命中时写 scrFloor2.entryTime）
+            // 与 movingToNext 身份（scrPlanet.cs:153 `private scrPlanet movingToNext`）：
+            //   :383 angle = snappedLastAngle + (songpos - lastHit)/crotchet*pi*dir
+            // 里三个输入量若都在走而 angle 冻结，只可能是 Update_RefreshAngles 根本没被调用（dummy/停用），
+            // 或者位置压根不是由 angle 驱动的（:514 由「另一颗」写 movingToNext 的位置）。
+            for (int i = 0; i < 3; i++)
+            {
+                double plh = 0.0;
+                try { if (i < n && list[i].player != null) plh = list[i].player.lastHit; } catch { }
+                sb.Append(',').Append(plh.ToString("F5", CultureInfo.InvariantCulture));
+            }
+            if (fiMovingToNext == null)
+                fiMovingToNext = typeof(scrPlanet).GetField("movingToNext",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+            for (int i = 0; i < 3; i++)
+            {
+                int mn = -1;
+                try
+                {
+                    if (i < n && fiMovingToNext != null)
+                    {
+                        object o = fiMovingToNext.GetValue(list[i]);
+                        scrPlanet spIn = o as scrPlanet;
+                        if (spIn != null) mn = list.IndexOf(spIn);
+                    }
+                }
+                catch { mn = -2; }
+                sb.Append(',').Append(mn.ToString(CultureInfo.InvariantCulture));
+            }
+            // 本砖的时间/角度真值（scrFloor.cs:112-120）：判「我方谱面模型是否与原版同一条时间轴」。
+            // 之前发现真值砖 2 只跨 0.069 s 而砖 3 跨 0.571 s，我方 ent/len 却是 0.25/0.75 —— 差在砖模型本身，
+            // 不是行星公式。这 5 列直接给原版每块砖的 entryTime / beatTime / entryangle / exitangle / angleLength。
+            try
+            {
+                if (cf != null)
+                {
+                    sb.Append(',').Append(cf.entryTime.ToString("F4", CultureInfo.InvariantCulture));
+                    sb.Append(',').Append((cf.entryTimeAfterExtraBeats - cf.entryTime).ToString("F4", CultureInfo.InvariantCulture));
+                    sb.Append(',').Append((cf.entryangle * 180.0 / Math.PI).ToString("F2", CultureInfo.InvariantCulture));
+                    sb.Append(',').Append((cf.exitangle * 180.0 / Math.PI).ToString("F2", CultureInfo.InvariantCulture));
+                    sb.Append(',').Append((cf.angleLength * 180.0 / Math.PI).ToString("F2", CultureInfo.InvariantCulture));
+                }
+                else sb.Append(",,,,,");
+            }
+            catch { sb.Append(",,,,,"); }
+            // swirl 起手参数（scrPlanet.cs:1061-1081）：
+            //   条件 3 条要看 floor.isSwirl / floor.nextfloor 是否为空 / 本砖与前砖 numPlanets；
+            //   时长 num = nextfloor.entryTimePitchAdj - floor.entryTimePitchAdj（:1067），若为 0 则 DOTween 时长 0。
+            //   还要看 movingToNext 到底是哪颗（:1063 写的是它，不是我方读数那颗）。
+            try
+            {
+                if (cf != null)
+                {
+                    sb.Append(',').Append(cf.isSwirl ? 1 : 0);
+                    sb.Append(',').Append(cf.nextfloor != null ? 1 : 0);
+                    sb.Append(',').Append(cf.prevfloor != null ? cf.prevfloor.numPlanets.ToString(CultureInfo.InvariantCulture) : "-1");
+                    sb.Append(',').Append(cf.entryTimePitchAdj.ToString("F4", CultureInfo.InvariantCulture));
+                    sb.Append(',').Append(cf.nextfloor != null ? cf.nextfloor.entryTimePitchAdj.ToString("F4", CultureInfo.InvariantCulture) : "-1");
+                    float swMn = -1f;
+                    try
+                    {
+                        object oMn = fiMovingToNext.GetValue(ps.chosenPlanet);
+                        scrPlanet cmn = oMn as scrPlanet;
+                        if (cmn != null && fiSwirlTween != null) swMn = Convert.ToSingle(fiSwirlTween.GetValue(cmn));
+                    }
+                    catch { }
+                    sb.Append(',').Append(swMn.ToString("F4", CultureInfo.InvariantCulture));
+                }
+                else sb.Append(",,,,,,");
+            }
+            catch { sb.Append(",,,,,,"); }
+            plW.WriteLine(sb.ToString());
+        }
+        catch (Exception e) { Log("planets dump fail: " + e.Message); }
     }
 
     IEnumerator CaptureAt(int i, double tNow)
@@ -2416,9 +2889,59 @@ public class Probe : MonoBehaviour
         }
     }
 
+    // 倒计时前截帧：只在 txtCountdown.text 变化时抓一张，附带字号/颜色/矩形，供文字子系统对拍
+    IEnumerator PreCapAt(string label, double tNow, int fontSize, Color color, RectTransform rt)
+    {
+        yield return new WaitForEndOfFrame();
+        string safe = label.Replace("!", "_").Replace(" ", "_");
+        if (safe.Length > 12) safe = safe.Substring(0, 12);
+        string basePath = Path.Combine(outdir, "pre_" + safe);
+        try
+        {
+            string info = "# precap label=" + label + "  song_t=" + F(tNow) + "  fontsize=" + fontSize
+                + "  color=" + F(color.r) + "," + F(color.g) + "," + F(color.b) + "," + F(color.a)
+                + "  screen=" + Screen.width + "x" + Screen.height;
+            if (rt != null)
+            {
+                Vector3[] wc = new Vector3[4]; rt.GetWorldCorners(wc);
+                info += "  world=" + F(wc[0].x) + "," + F(wc[0].y) + "," + F(wc[2].x) + "," + F(wc[2].y)
+                      + "  sizeDelta=" + F(rt.sizeDelta.x) + "," + F(rt.sizeDelta.y)
+                      + "  lossyScale=" + F(rt.lossyScale.x) + "," + F(rt.lossyScale.y);
+            }
+            File.AppendAllText(Path.Combine(outdir, "precap.txt"), info + "\n");
+        }
+        catch (Exception e) { Log("precap info fail " + e.Message); }
+        int w = Screen.width, h = Screen.height;
+        Texture2D tex = new Texture2D(w, h, TextureFormat.RGB24, false);
+        try
+        {
+            tex.ReadPixels(new Rect(0f, 0f, (float)w, (float)h), 0, 0);
+            tex.Apply();
+            if (srgbEncode)
+            {
+                Color32[] px = tex.GetPixels32();
+                for (int k = 0; k < px.Length; k++) { px[k].r = Enc8(px[k].r); px[k].g = Enc8(px[k].g); px[k].b = Enc8(px[k].b); }
+                tex.SetPixels32(px); tex.Apply();
+            }
+            byte[] png = tex.EncodeToPNG();
+            File.WriteAllBytes(basePath + ".png", png);
+            Log("precap '" + label + "' -> " + basePath + ".png  w=" + w + " h=" + h + " bytes=" + png.Length);
+        }
+        catch (Exception e) { Log("precap capture FAILED: " + e.Message); }
+        UnityEngine.Object.Destroy(tex);
+    }
+
     IEnumerator QuitSoon()
     {
+        Log("QuitSoon: 某条退出路径触发（0.5s 后 Quit）");
         yield return new WaitForSeconds(0.5f);
+        Application.Quit();
+    }
+
+    IEnumerator QuitAfter(float sec)
+    {
+        yield return new WaitForSeconds(sec);
+        Log("precap done -> quit");
         Application.Quit();
     }
 
@@ -2534,8 +3057,8 @@ public class Probe : MonoBehaviour
                 {
                     Vector4 v = list[i];
                     sb.Append("O ").Append(i)
-                      .Append(' ').Append(F(v.x)).Append(' ').Append(F(v.y))
-                      .Append(' ').Append(F(v.z)).Append(' ').Append(F(v.w)).Append('\n');
+                      .Append(' ').Append(F6(v.x)).Append(' ').Append(F6(v.y))
+                      .Append(' ').Append(F6(v.z)).Append(' ').Append(F6(v.w)).Append('\n');
                 }
         }
         catch (Exception e) { sb.Append("# randomOffsets fail ").Append(e.Message).Append('\n'); }
@@ -2693,7 +3216,7 @@ public class Probe : MonoBehaviour
             if (mesh == null) { sb.Append("  verts=-none-\n"); continue; }
             Vector3[] vs = mesh.vertices;
             sb.Append("  nv=").Append(vs.Length).Append(" nt=").Append(mesh.triangles.Length / 3).Append(" verts=");
-            int lim = Math.Min(vs.Length, 40);
+            int lim = Math.Min(vs.Length, 512);   // 6.500：折角砖裙边圆弧有 60+ 点，40 会截断
             for (int k = 0; k < lim; k++)
             {
                 if (k > 0) sb.Append(';');
@@ -3343,12 +3866,18 @@ public class Probe : MonoBehaviour
             if (d0 < bd) { bd = d0; best = i; }
         }
         int n = 0;
-        for (int k = Math.Max(0, best - 1); k <= Math.Min(lm.listFloors.Count - 1, best + 1); k++)
+        for (int k = 0; k < lm.listFloors.Count; k++)
         {
             var fl = lm.listFloors[k];
             if (fl == null) continue;
             sb.Append("# FLOOR idx=").Append(k).Append(" pos=").Append(F(fl.transform.position.x)).Append(',').Append(F(fl.transform.position.y))
               .Append(" scale=").Append(F(fl.transform.localScale.x)).Append(',').Append(F(fl.transform.localScale.y)).Append('\n');
+            try
+            {
+                var pr0 = fl.floorRenderer != null ? fl.floorRenderer.renderer : null;
+                if (pr0 != null) sb.Append("# parent order=").Append(pr0.sortingOrder).Append(" layer=").Append(pr0.sortingLayerName).Append('\n');
+            }
+            catch { }
             foreach (Transform ch in fl.transform)
             {
                 if (ch == null) continue;
@@ -3356,14 +3885,24 @@ public class Probe : MonoBehaviour
                 if (sr == null) continue;
                 Sprite sp = sr.sprite;
                 Vector3 ls = sr.transform.lossyScale;
+                Material sm = sr.sharedMaterial;
                 sb.Append("SR\t").Append(ch.name).Append('\t')
                   .Append(sp != null ? sp.name : "-").Append('\t')
                   .Append(sp != null && sp.texture != null ? (sp.texture.name + " " + sp.texture.width + "x" + sp.texture.height + " ppu=" + F(sp.pixelsPerUnit)) : "-").Append('\t')
+                  .Append("rect=").Append(sp != null ? F(sp.rect.x) + "," + F(sp.rect.y) + "," + F(sp.rect.width) + "," + F(sp.rect.height) : "-").Append('\t')
                   .Append(sr.enabled ? "en=1" : "en=0").Append('\t')
+                  .Append("actSelf=").Append(sr.gameObject.activeSelf ? "1" : "0").Append('\t')
+                  .Append("actHier=").Append(sr.gameObject.activeInHierarchy ? "1" : "0").Append('\t')
                   .Append("col=").Append(F(sr.color.r)).Append('/').Append(F(sr.color.g)).Append('/').Append(F(sr.color.b)).Append('/').Append(F(sr.color.a)).Append('\t')
-                  .Append("worldScale=").Append(F(ls.x)).Append(',').Append(F(ls.y)).Append('\t')
+                  .Append("lossy=").Append(F(ls.x)).Append(',').Append(F(ls.y)).Append('\t')
                   .Append("bounds=").Append(F(sr.bounds.size.x)).Append('x').Append(F(sr.bounds.size.y)).Append('\t')
-                  .Append("order=").Append(sr.sortingOrder).Append('\n');
+                  .Append("localPos=").Append(F(sr.transform.localPosition.x)).Append(',').Append(F(sr.transform.localPosition.y)).Append('\t')
+                  .Append("worldPos=").Append(F(sr.transform.position.x)).Append(',').Append(F(sr.transform.position.y)).Append(',').Append(F(sr.transform.position.z)).Append('\t')
+                  .Append("mat=").Append(sm != null ? sm.name : "-").Append('\t')
+                  .Append("shader=").Append(sm != null && sm.shader != null ? sm.shader.name : "-").Append('\t')
+                  .Append("blend=").Append(BlendStr(sm)).Append('\t')
+                  .Append("matcol=").Append(MaterialColorStr(sm)).Append('\t')
+                  .Append("layer=").Append(sr.sortingLayerName).Append(" order=").Append(sr.sortingOrder).Append('\n');
                 if (sp != null && sp.texture != null)
                 {
                     try
@@ -3796,6 +4335,7 @@ public class FrameDriver : MonoBehaviour
     {
         if (finished) return;
         Probe.ApplySetProps();
+        Probe.ApplySetTex();
         scrConductor c = scrConductor.instance;
         if (c == null || c.song == null) return;
 

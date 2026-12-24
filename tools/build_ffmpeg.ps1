@@ -1,4 +1,4 @@
-# 构建最小 ffmpeg/ffprobe 到 build\ffmpeg_min.exe / build\ffprobe_min.exe（供 build.ps1 嵌入 exe）
+﻿# 构建最小 ffmpeg/ffprobe 到 build\ffmpeg_min.exe / build\ffprobe_min.exe（供 build.ps1 嵌入 exe）
 #
 #   pwsh tools\build_ffmpeg.ps1            首次构建（约 5 分钟，8 路并行）
 #   pwsh tools\build_ffmpeg.ps1 -Force     强制重建
@@ -30,6 +30,15 @@ if ((-not $Force) -and (Test-Path $outFfmpeg) -and (Test-Path $outFfprobe)) {
     return
 }
 
+function ConvertTo-MsysPath {
+    param([string]$WinPath)
+    $p = $WinPath -replace '\\', '/'
+    if ($p -match '^([A-Za-z]):/(.*)$') {
+        return "/$($Matches[1].ToLower())/$($Matches[2])"
+    }
+    return $p
+}
+
 # ---------------------------------------------------------------- 工具链定位
 $clang = $null
 $wingetDir = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
@@ -40,7 +49,8 @@ if (Test-Path $wingetDir) {
 if (-not $clang) { throw "找不到 llvm-mingw 的 clang++（winget install MartinStorsjo.LLVM-MinGW）" }
 $llvmBin = $clang.DirectoryName
 
-$nasm = Join-Path $env:LOCALAPPDATA 'bin\NASM\nasm.exe'
+$nasm = (Get-Command nasm.exe -ErrorAction SilentlyContinue).Source
+if (-not $nasm) { $nasm = Join-Path $env:LOCALAPPDATA 'bin\NASM\nasm.exe' }
 if (-not (Test-Path $nasm)) { throw "找不到 nasm：$nasm（winget install NASM.NASM 后会落在这里）" }
 
 $bash = 'D:\Program Files\Git\bin\bash.exe'
@@ -75,25 +85,35 @@ if ($needDownload) {
     }
 }
 
+$workMsys = ConvertTo-MsysPath $work
+$srcMsys = ConvertTo-MsysPath $srcDir
+$gitUsrBinMsys = ConvertTo-MsysPath $gitUsrBin
+$nasmDirMsys = ConvertTo-MsysPath (Split-Path -Parent $nasm)
+$nasmMsys = ConvertTo-MsysPath $nasm
+$llvmBinMsys = ConvertTo-MsysPath $llvmBin
+$bashMsys = ConvertTo-MsysPath $bash
+
 if (-not (Test-Path (Join-Path $srcDir 'configure'))) {
     Write-Host "解包 ..."
-    & $bash -lc "cd '/d/HyperOrbit/temp/ffbuild' && tar xf 'ffmpeg-$ffVersion.tar.xz'"
+    & $bash -lc "cd '$workMsys' && tar xf 'ffmpeg-$ffVersion.tar.xz'"
     if ($LASTEXITCODE -ne 0) { throw "解包失败（tar exit $LASTEXITCODE）" }
 }
 
 # ---------------------------------------------------------------- configure / make 脚本
 $cfgSh = Join-Path $work 'cfg.sh'
 $buildSh = Join-Path $work 'build.sh'
+$cfgShMsys = ConvertTo-MsysPath $cfgSh
+$buildShMsys = ConvertTo-MsysPath $buildSh
 $cfgBody = @"
 #!/bin/bash
 set -e
-export PATH="$($gitUsrBin -replace '\\','/'):$(Split-Path -Parent $nasm -replace '\\','/'):$($llvmBin -replace '\\','/'):`$PATH"
-cd '$($srcDir -replace '\\','/')'
+export PATH="${gitUsrBinMsys}:${nasmDirMsys}:${llvmBinMsys}:`$PATH"
+cd '$srcMsys'
 ./configure \
   --target-os=mingw32 --arch=x86_64 \
   --cc=clang --cxx=clang++ --ar=llvm-ar --ranlib=llvm-ranlib --strip=llvm-strip --windres=llvm-windres --nm=llvm-nm \
-  --enable-cross-compile --cross-prefix= --x86asmexe='$($nasm -replace '\\','/')' \
-  --prefix='$($work -replace '\\','/')/out' \
+  --enable-cross-compile --cross-prefix= --x86asmexe='$nasmMsys' \
+  --prefix='$workMsys/out' \
   --disable-shared --enable-static --disable-doc --disable-debug --enable-small \
   --disable-network --disable-autodetect --disable-iconv --disable-sdl2 --disable-xlib \
   --disable-everything \
@@ -106,7 +126,7 @@ cd '$($srcDir -replace '\\','/')'
   --enable-muxer=mp4,mov,wav,matroska,null,rawvideo,pcm_f32le,pcm_s16le \
   --enable-filter=scale,crop,format,fps,setpts,trim,atrim,aresample,anull,null,pad,hflip,vflip,transpose \
   --enable-swscale --enable-swresample --enable-avfilter \
-  --extra-cflags="-O2" --extra-ldflags="-static -s" > '$($work -replace '\\','/')/configure.log' 2>&1
+  --extra-cflags="-O2" --extra-ldflags="-static -s" > '$workMsys/configure.log' 2>&1
 # configure 会把 llvm-ar 当 MSVC lib.exe：-nologo / -out:<lib> 都会让 llvm-ar 报 unknown option
 sed -i 's/^ARFLAGS=-nologo/ARFLAGS=rcs/' ffbuild/config.mak
 sed -i 's|^AR_O=-out:\$@|AR_O=\$@|' ffbuild/config.mak
@@ -116,20 +136,20 @@ echo CFG_OK
 $buildBody = @"
 #!/bin/bash
 set -e
-export PATH="$($gitUsrBin -replace '\\','/'):$(Split-Path -Parent $nasm -replace '\\','/'):$($llvmBin -replace '\\','/'):`$PATH"
-cd '$($srcDir -replace '\\','/')'
-mingw32-make -j$Jobs SHELL='$($bash -replace '\\','/')' > '$($work -replace '\\','/')/make.log' 2>&1
+export PATH="${gitUsrBinMsys}:${nasmDirMsys}:${llvmBinMsys}:`$PATH"
+cd '$srcMsys'
+mingw32-make -j$Jobs SHELL='$bashMsys' > '$workMsys/make.log' 2>&1
 echo MAKE_OK
 "@
 [IO.File]::WriteAllText($cfgSh, $cfgBody.Replace("`r`n", "`n"), (New-Object System.Text.UTF8Encoding($false)))
 [IO.File]::WriteAllText($buildSh, $buildBody.Replace("`r`n", "`n"), (New-Object System.Text.UTF8Encoding($false)))
 
 Write-Host "configure ..."
-& $bash -lc "bash '$($cfgSh -replace '\\','/')'"
+& $bash -lc "bash '$cfgShMsys'"
 if ($LASTEXITCODE -ne 0) { throw "configure 失败，见 $work\configure.log" }
 
 Write-Host "make -j$Jobs ..."
-& $bash -lc "bash '$($buildSh -replace '\\','/')'"
+& $bash -lc "bash '$buildShMsys'"
 if ($LASTEXITCODE -ne 0) { throw "make 失败，见 $work\make.log" }
 
 # ---------------------------------------------------------------- 收产物

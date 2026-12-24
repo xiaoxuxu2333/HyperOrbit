@@ -11,11 +11,13 @@
 
 输出：build/pak/assets.pak
 格式：
-  magic  "HORBPAK1" (8B)
+  magic  "HORBPAK2" (8B)
+  u64    hash64 (sha256 前 8 字节，供运行时 O(1) 定目录名)
   u32    count
   记录 * count : u16 name_len | name(utf8, '/') | u64 offset | u32 size
   data blob
 """
+import hashlib
 import os
 import re
 import struct
@@ -56,7 +58,7 @@ def builtin_entries():
 
 def filter_textures():
     text = read(os.path.join(SRC, "renderer_parts", "textures.inl"))
-    names = sorted(set(re.findall(r"assets\\\\textures\\\\([A-Za-z0-9_\-\. ]+\.png)", text)))
+    names = sorted(set(re.findall(r'L"textures\\\\([A-Za-z0-9_\-\. ]+\.png)"', text)))
     return [("textures/" + n, "textures\\" + n) for n in names]
 
 
@@ -124,20 +126,33 @@ def write_pak(items):
     os.makedirs(OUT_DIR, exist_ok=True)
     blobs = []
     names = []
+    h = hashlib.sha256()
     for name, path in items:
         with open(path, "rb") as f:
-            blobs.append(f.read())
-        names.append(name.encode("utf-8"))
+            data = f.read()
+        nb = name.encode("utf-8")
+        blobs.append(data)
+        names.append(nb)
+        h.update(nb)
+        h.update(struct.pack("<Q", len(data)))
+        h.update(data)
 
-    header_len = 8 + 4 + sum(2 + len(nb) + 12 for nb in names)
+    hash64 = struct.unpack("<Q", h.digest()[:8])[0]
+    header_len = 8 + 8 + 4 + sum(2 + len(nb) + 12 for nb in names)
     offset = header_len
     records = []
     for nb, data in zip(names, blobs):
         records.append((nb, offset, len(data)))
         offset += len(data)
 
+    magic_hdr = b"HORBPAK2" + struct.pack("<Q", hash64)
+    if os.path.isfile(OUT) and os.path.getsize(OUT) == offset:
+        with open(OUT, "rb") as f:
+            if f.read(16) == magic_hdr:
+                return offset - header_len, False
+
     with open(OUT, "wb") as f:
-        f.write(b"HORBPAK1")
+        f.write(magic_hdr)
         f.write(struct.pack("<I", len(records)))
         for nb, off, size in records:
             f.write(struct.pack("<H", len(nb)))
@@ -145,15 +160,18 @@ def write_pak(items):
             f.write(struct.pack("<QI", off, size))
         for data in blobs:
             f.write(data)
-    return offset - header_len
+    return offset - header_len, True
 
 
 def main():
     strict_assets = "--allow-partial" not in sys.argv
     need_tools = "--no-tools" not in sys.argv
     items = collect(strict_assets=strict_assets, need_tools=need_tools)
-    total = write_pak(items)
-    print("packed %d files, %d bytes data -> %s" % (len(items), total, OUT))
+    total, wrote = write_pak(items)
+    if wrote:
+        print("packed %d files, %d bytes data -> %s" % (len(items), total, OUT))
+    else:
+        print("assets.pak up-to-date (%d files, %d bytes data) -> %s" % (len(items), total, OUT))
     print("pak size: %.1f MB" % (os.path.getsize(OUT) / 1048576.0))
     if not strict_assets or not need_tools:
         print("  [warn] 本次为部分/无工具包：exe 将缺少对应内容")
