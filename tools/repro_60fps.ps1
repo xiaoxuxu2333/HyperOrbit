@@ -42,6 +42,9 @@ function Resolve-TempDir([string]$p) {
 $Truth = Resolve-TempDir $Truth
 $Ours  = Resolve-TempDir $Ours
 $Log   = Resolve-TempDir $Log
+# run_probe.ps1 内部自己会 Join-Path 'temp' $OutDir，所以传给它时必须剥掉 temp\ 前缀，
+# 否则拼成 temp\temp\<name>（台账 6.593 实测踩过：出帧进了 temp\temp\waves_truth，脚本回头找不到）。
+$TruthArg = $Truth -replace '^temp[\\/]+', ''
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     $tdir = $Truth
@@ -51,7 +54,7 @@ try {
         # nodisk=1 = 只推时钟不读像素（只要数字时用）。
         $extra = @("rfps=$Fps", 'framedump=1', "rfrom=$From", "rto=$To", 'coarse=0')
         if ($NoPixels) { $extra += 'nodisk=1' }
-        & .\tools\orbitprobe\run_probe.ps1 -Chart $Chart -OutDir $Truth -Start 0 -Shots '' -DumpAll 1 `
+        & .\tools\orbitprobe\run_probe.ps1 -Chart $Chart -OutDir $TruthArg -Start 0 -Shots '' -DumpAll 1 `
             -TimeoutSec 300 -Extra $extra
 
         # 探针返回时 dump 往往还在落盘（实测返回后 frames.csv/r_* 还会继续长），等文件稳定再往下走，
