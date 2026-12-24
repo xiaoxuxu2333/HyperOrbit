@@ -56,12 +56,17 @@ bool D3D12Renderer::create_instance_upload_buffer() {
 
 // 恒等槽位表：iid → iid。所有走旧上传堆（inst_upload_）的绘制都用它，
 // 保证 "实例号 = 槽位号"，和加间接层之前完全等价。
+void D3D12Renderer::retire_upload(ID3D12Resource*& res) {
+    if (!res) return;
+    res->Unmap(0, nullptr);
+    upload_trash_[cur_frame_idx_].push_back(res);
+    res = nullptr;
+}
+
 bool D3D12Renderer::ensure_identity_slots(size_t cap) {
     if (ident_slots_ && ident_slots_cap_ >= cap) return true;
     if (ident_slots_) {
-        ident_slots_->Unmap(0, nullptr);
-        ident_slots_->Release();
-        ident_slots_ = nullptr;
+        retire_upload(ident_slots_);
         ident_slots_mapped_ = nullptr;
     }
     D3D12_HEAP_PROPERTIES hp{};
@@ -91,9 +96,7 @@ bool D3D12Renderer::ensure_color_lut(size_t entries) {
     const size_t need = entries * 2;   // [0,P) 主色 + [P,2P) 暗部色
     if (col_lut_up_ && col_lut_cap_ >= need) return true;
     if (col_lut_up_) {
-        col_lut_up_->Unmap(0, nullptr);
-        col_lut_up_->Release();
-        col_lut_up_ = nullptr;
+        retire_upload(col_lut_up_);
         col_lut_mapped_ = nullptr;
         col_lut_cap_ = 0;
     }
@@ -289,6 +292,7 @@ bool D3D12Renderer::ensure_quad_ib() {
 }
 
 void D3D12Renderer::release_tile_cache() {
+    if (tile_cache_vram_ || tile_slots_up_ || blk_stage_) wait_for_gpu();
     tile_cache_ready_ = false;
     tile_cache_n_ = 0;
     if (tile_cache_vram_) { tile_cache_vram_->Release(); tile_cache_vram_ = nullptr; }
@@ -318,11 +322,8 @@ bool D3D12Renderer::ensure_inst_capacity(size_t need) {    if (need <= inst_cap_
     size_t cap = (need + 4095u) & ~static_cast<size_t>(4095u);
     if (cap > MAX_INSTANCES_HARD) cap = MAX_INSTANCES_HARD;
     if (cap <= inst_cap_) return false;
-    wait_for_gpu();
     if (inst_upload_) {
-        inst_upload_->Unmap(0, nullptr);
-        inst_upload_->Release();
-        inst_upload_ = nullptr;
+        retire_upload(inst_upload_);
         inst_mapped_ = nullptr;
     }
     inst_cap_ = cap;
@@ -343,11 +344,8 @@ bool D3D12Renderer::ensure_popup_capacity(size_t need) {
     size_t cap = (need + 4095u) & ~static_cast<size_t>(4095u);
     if (cap > POPUP_MAX_HARD) cap = POPUP_MAX_HARD;
     if (cap <= popup_cap_) return false;
-    wait_for_gpu();
     if (popup_upload_) {
-        popup_upload_->Unmap(0, nullptr);
-        popup_upload_->Release();
-        popup_upload_ = nullptr;
+        retire_upload(popup_upload_);
         popup_mapped_ = nullptr;
     }
     popup_cap_ = cap;
@@ -386,6 +384,7 @@ void D3D12Renderer::resize(int width, int height) {
     width_ = width;
     height_ = height;
     UINT flags = allow_tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+    if (swapchain_waitable_) flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
     swapchain_->ResizeBuffers(FRAME_COUNT, width_, height_, DXGI_FORMAT_R8G8B8A8_UNORM, flags);
     create_rtvs();
     create_scene_rt();

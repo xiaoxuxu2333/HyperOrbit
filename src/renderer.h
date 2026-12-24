@@ -37,6 +37,7 @@ struct AutoPlayState {
     double bpm = 100.0;
     uint8_t planets = 2;
     uint8_t pivot_parity = 0;
+    float orbit_radius = 1.0f;
 };
 
 // Evaluated per frame in O(log N)
@@ -138,8 +139,8 @@ private:
     bool wcb_bench_done_ = false;
     size_t last_tile_need_ = 0;   // 上一帧实测需要多少实例（判断预算够不够，别被 est 骗）
     bool ensure_inst_capacity(size_t need);
-    static constexpr UINT MAX_DECO_TEXTURES = 512;
-    static constexpr UINT MAX_TEXT_TEXTURES = 192;   // AddText/SetText 的真字形纹理缓存条目数
+    static constexpr UINT MAX_DECO_TEXTURES = 8192;
+    static constexpr UINT MAX_TEXT_TEXTURES = 512;   // AddText/SetText 的真字形纹理缓存条目数
 
     enum BuiltinSprite {
         BS_TWIRL = 0,     // 原版 sprIconSwirlRed（num < π）
@@ -265,6 +266,16 @@ private:
     static constexpr UINT WORK1_SRV_SLOT = FLY_SRV_SLOT + 1;
     static constexpr UINT WORK2_SRV_SLOT = WORK1_SRV_SLOT + 1;
     static constexpr UINT BG_VIDEO_SRV_SLOT = WORK2_SRV_SLOT + 1;
+    static constexpr UINT GEN_TEX_SRV_BASE = BG_VIDEO_SRV_SLOT + 1;
+    static constexpr UINT GEN_TEX_COUNT = 12;
+    // 6.532：VideoBloom 三级合流（vb5_full/vb6_full，t0=src / t1=MediumBloom / t2=LargeBloom）
+    //   + 模糊乒乓链（vb1_full 5-tap / vb2_full 分数复合）。接在批量滤镜贴图（t14..t25）之后，
+    //   **不前移任何既有槽位**。B/D 与 A 同为 w×h，差在核半径（IL 已证，不是半分辨率金字塔）。
+    static constexpr UINT BLOOM_MED_SRV_SLOT = GEN_TEX_SRV_BASE + GEN_TEX_COUNT;   // t26 = B
+    static constexpr UINT BLOOM_LRG_SRV_SLOT = BLOOM_MED_SRV_SLOT + 1;             // t27 = D
+    static constexpr UINT BLOOM_PING_SRV_SLOT = BLOOM_LRG_SRV_SLOT + 1;            // t28 = P/Q 乒乓 A
+    static constexpr UINT BLOOM_PONG_SRV_SLOT = BLOOM_PING_SRV_SLOT + 1;           // t29 = P/Q 乒乓 B
+    static constexpr UINT BLOOM_CHAIN_SRV_EXTRA = 4;
     // 判定弹字独立实例缓冲（不跟砖块抢）：起步 262144 个实例，弹字更多时按需扩容
     static constexpr size_t POPUP_MAX = 262144;
     static constexpr size_t POPUP_MAX_HARD = 4194304;   // 最后一道显存保险（4M 实例 = 128MB/帧）
@@ -285,6 +296,7 @@ private:
         UINT orig_h = 0;
         UINT srv_slot = 0;
         bool tried = false;
+        uint64_t last_used_frame = 0;
     };
     // gen_mips=true 时按 2×2 盒式生成完整 mip 链（原版 Unity 贴图默认开 mipmap；
     // 砖面 2048² 贴在 163 px 的砖上缩到 1/125，没有 mip 就必然走样成噪点）。
@@ -334,6 +346,26 @@ private:
     ID3D12Resource* bloom_rt_ = nullptr;
     UINT bloom_tw_ = 0, bloom_th_ = 0;
     bool bloom_in_srv_ = false;
+    // 6.532：VideoBloom 多级合流 + 模糊乒乓链（全部 R16G16B16A16_FLOAT）
+    //   bloom_med_rt_ = B（MediumBloom，w×h）、bloom_lrg_rt_ = D（LargeBloom，w×h，
+    //   LargeAmount=0 时 dormant）、bloom_ping_rt_/bloom_pong_rt_ = P/Q。
+    //   6.539：P/Q 按半分辨率建（W/2 × H/2）——泛光本身低通模糊，半分辨率双线性合流
+    //   视觉不可察，采样量降到 1/4；合流在 AddBloom 用 SampleLevel 双线性，靶尺寸与 UV 无关。
+    ID3D12Resource* bloom_med_rt_ = nullptr;
+    ID3D12Resource* bloom_lrg_rt_ = nullptr;
+    ID3D12Resource* bloom_ping_rt_ = nullptr;
+    ID3D12Resource* bloom_pong_rt_ = nullptr;
+    UINT bloom_pw_ = 0, bloom_ph_ = 0;   // P/Q 乒乓靶尺寸（半分辨率）
+    // 四张 6.532 靶在 bloom 段内一起用，状态共享一个标志（段首转 RT，段尾转回 SRV）
+    bool bloom_mid_in_srv_ = false;
+    // 6.532：bloom 链 PSO（RTV 格式 R16G16B16A16_FLOAT；post_pso_ 是 UNORM，不能通用）
+    ID3D12PipelineState* post_pso_half_ = nullptr;
+    ID3D12PipelineState* post_bloom_blur_pso_ = nullptr;
+    ID3D12PipelineState* post_bloom_bright_pso_ = nullptr;
+    ID3D12PipelineState* post_bloom_combine_pso_ = nullptr;
+    ID3D12PipelineState* post_mb_pso_ = nullptr;
+    ID3D12PipelineState* post_single_pso_ = nullptr;
+    ID3D12PipelineState* post_fast_tail_pso_ = nullptr;
     // 6.89：背景装饰层（含背景色清屏）。bg_rt_ 是最终画面的底，scene_rt_ 只放前景，
     // 这样 bloom 的 bright-pass 取 scene_rt_ 时不带云层，post 里再按 alpha 合成回 bg。
     ID3D12Resource* bg_rt_ = nullptr;
@@ -407,9 +439,12 @@ private:
         float x, y, half_w, half_h, cos_v, sin_v;
         float r, g, b, a;
         float tile_x, tile_y, rel_to, pad;
+        float uv_off_y;
+        uint32_t tex_idx;
     };
     ID3D12RootSignature* sprite_i_root_sig_ = nullptr;
     ID3D12PipelineState* sprite_i_pso_alpha_ = nullptr;
+    ID3D12PipelineState* sprite_i_pso_premul_ = nullptr;
     ID3D12PipelineState* sprite_i_pso_add_ = nullptr;
     ID3D12PipelineState* sprite_i_pso_screen_ = nullptr;
     ID3D12PipelineState* sprite_i_pso_mul_ = nullptr;
@@ -417,6 +452,10 @@ private:
     ID3D12Resource* sprite_i_upload_ = nullptr;
     SpriteInst* sprite_i_mapped_ = nullptr;
     size_t sprite_i_cap_ = 0;
+    ID3D12Resource* tex_trim_buf_ = nullptr;
+    float* tex_trim_mapped_ = nullptr;
+    UINT tex_trim_cap_ = 0;
+    void set_tex_trim(UINT srv_slot, float u0, float v0, float u1, float v1);
     bool sprite_i_ready_ = false;
     bool sprite_batch_off_ = false;
     bool create_sprite_inst_pipeline();
@@ -445,6 +484,7 @@ private:
     size_t blk_stage_cap_ = 0;
     std::vector<uint8_t> blk_up_;                 // 每 4096 砖 1 字节：该块是否已上传
     size_t blk_up_chart_ = 0;                     // blk_up_ 对应的谱面砖数（换谱时重置）
+    const Chart* blk_up_chart_ptr_ = nullptr;     // blk_up_ 对应的 Chart 指针（同砖数换谱时重置）
     // 紧凑剔除数组（槽位表那一步只做剔除，用不着 72 字节的完整 Tile）：
     // x/y 保持 double 原值（逐位一致，剔除判定不会因精度改变），标志位压成 1 字节。
     bool ensure_compact_tiles(const Chart& chart);
@@ -478,7 +518,9 @@ private:
     bool frozen_valid_ = false;
     bool frozen_in_src_ = false;   // frozen_rt_ 当前是否在 COPY_SOURCE 态
     double last_event_cap_ = 0.0;  // 上一帧的 SetFrameRate 事件值：变了就作废两种快照
-    VfxState cached_scene_vfx_{};
+    VfxPostScalars cached_scene_vfx_{};
+    UINT cur_frame_idx_ = 0;
+    void retire_upload(ID3D12Resource*& res);
     ID3D12Resource* readback_buf_ = nullptr;
     UINT64 readback_size_ = 0;
     UINT readback_row_pitch_ = 0;
@@ -505,6 +547,7 @@ private:
     GpuTexture vhs1_tex_;    // 6.372：Real_VHS 的胶片格贴图 1（VHS1_SRV_SLOT，post 的 t9）
     GpuTexture vhs2_tex_;    // 6.372：Real_VHS 的胶片格贴图 2（VHS2_SRV_SLOT，post 的 t10）
     GpuTexture fly_tex_;     // 6.447：Fly_Vision 的 CameraFilterPack_Fly_VisionFX（FLY_SRV_SLOT，post 的 t11）
+    GpuTexture gen_tex_[GEN_TEX_COUNT]{}; // 批量 Group B 滤镜贴图（GEN_TEX_SRV_BASE..+11，post 的 t14[0..11]）
     bool builtin_sprites_loaded_ = false;
     std::vector<BuiltinSpriteDraw> world_sprites_;    std::vector<BuiltinSpriteDraw> overlay_sprites_;   // 行星本体：画在拖尾之上
     struct DepthSpriteDraw {
@@ -545,6 +588,7 @@ private:
     size_t twirl_n_ = 0;
     uint64_t twirl_sig_ = 0;
     std::vector<GpuTexture> deco_textures_;
+    std::vector<std::pair<uint32_t, uint32_t>> deco_img_dims_;
     std::vector<GpuTexture> track_textures_;
     enum class DecoDecodeState : uint8_t { Idle = 0, Queued, Decoding, Ready, Failed, Uploaded };
     struct DecodedImage {
@@ -557,6 +601,12 @@ private:
         size_t total_bytes = 0;
         DecoDecodeState state = DecoDecodeState::Idle;
         bool prioritized = false;
+        float trim[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+        bool has_trim = false;
+        ID3D12Resource* gpu_res = nullptr;
+        ID3D12Resource* up_buf = nullptr;
+        std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> fps;
+        UINT mip_count = 0;
     };
     struct DecoPreloader {
         std::vector<DecodedImage> items;
@@ -583,24 +633,95 @@ private:
     void pump_deco_uploads(const Chart& chart, UINT frame_idx, double budget_ms);
     bool upload_decoded_deco(int32_t image_id, UINT frame_idx, UINT orig_w, UINT orig_h,
                              UINT gpu_w, UINT gpu_h, const uint8_t* rgba,
-                             const std::vector<std::vector<uint8_t>>* mips, GpuTexture& gt);
+                             const std::vector<std::vector<uint8_t>>* mips, GpuTexture& gt,
+                             std::vector<D3D12_RESOURCE_BARRIER>* batch_barriers = nullptr,
+                             const float* pre_trim = nullptr);
+    bool upload_prepared_deco(int32_t image_id, UINT frame_idx, UINT orig_w, UINT orig_h,
+                              UINT gpu_w, UINT gpu_h, ID3D12Resource* gpu_res, ID3D12Resource* up_buf,
+                              const std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>& fps, UINT mip_count,
+                              GpuTexture& gt, std::vector<D3D12_RESOURCE_BARRIER>* batch_barriers = nullptr,
+                              const float* pre_trim = nullptr);
+    std::vector<D3D12_RESOURCE_BARRIER> deco_upload_barriers_;
     // 真字形文字纹理缓存（GDI 光栅化 UTF-16 → RGBA8）
     struct TextTex {
         std::wstring text;
         int px = 0;
+        uint8_t font_id = 0;
+        uint8_t align = 0;
         GpuTexture tex;
         UINT w = 0, h = 0;
+        uint64_t last_used_frame = 0;
+        uint64_t cache_key = 0;
     };
     std::vector<TextTex> text_textures_;
-    // ensure_text_texture 的哈希索引：key = "<px>|<utf8>"，value = text_textures_ 下标。
-    // 每帧上万次调用，线性扫描 192 项曾是 hud 段最大单项（2.8ms）。
     std::unordered_map<uint64_t, int> text_tex_idx_;
     HDC text_gdi_dc_ = nullptr;
-    std::unordered_map<int, HFONT> text_gdi_fonts_;
+    std::unordered_map<uint64_t, HFONT> text_gdi_fonts_;
     std::vector<uint8_t> text_rgba_scratch_;
+    HBITMAP text_dib_ = nullptr;
+    void* text_dib_bits_ = nullptr;
+    int text_dib_w_ = 0;
+    int text_dib_h_ = 0;
+    static constexpr UINT64 TEX_UP_RING_SIZE = 64ull * 1024ull * 1024ull;
+    ID3D12Resource* tex_up_ring_ = nullptr;
+    uint8_t* tex_up_mapped_ = nullptr;
+    UINT64 tex_up_head_ = 0;
+    UINT64 tex_up_tail_ = 0;
+    UINT64 tex_up_frame_end_[FRAME_COUNT] = {};
+    bool alloc_tex_ring(UINT64 size_bytes, UINT64& out_offset);
+    static void compute_alpha_trim(const uint8_t* rgba, UINT w, UINT h, float out[4]) {
+        if (!rgba || w < 64u || h < 64u) {
+            out[0] = 0.0f; out[1] = 0.0f; out[2] = 1.0f; out[3] = 1.0f;
+            return;
+        }
+        UINT min_x = w, min_y = h, max_x = 0, max_y = 0;
+        bool any_vis = false;
+        for (UINT y = 0; y < h; ++y) {
+            const uint8_t* row = rgba + static_cast<size_t>(y) * w * 4;
+            for (UINT x = 0; x < w; ++x) {
+                if (row[x * 4 + 3] > 0) {
+                    any_vis = true;
+                    if (x < min_x) min_x = x;
+                    if (x > max_x) max_x = x;
+                    if (y < min_y) min_y = y;
+                    if (y > max_y) max_y = y;
+                }
+            }
+        }
+        if (!any_vis) {
+            out[0] = 0.0f; out[1] = 0.0f; out[2] = 0.0f; out[3] = 0.0f;
+            return;
+        }
+        const UINT pad_px = std::max(16u, std::min(std::min(w, h) / 8u, 64u));
+        const UINT px0 = (min_x > pad_px) ? (min_x - pad_px) : 0u;
+        const UINT py0 = (min_y > pad_px) ? (min_y - pad_px) : 0u;
+        const UINT px1 = std::min(w - 1u, max_x + pad_px);
+        const UINT py1 = std::min(h - 1u, max_y + pad_px);
+        const uint64_t trim_area = static_cast<uint64_t>(px1 - px0 + 1u) * (py1 - py0 + 1u);
+        const uint64_t full_area = static_cast<uint64_t>(w) * h;
+        if (trim_area * 4ull < full_area * 3ull) {
+            const float fw = static_cast<float>(w);
+            const float fh = static_cast<float>(h);
+            out[0] = static_cast<float>(px0) / fw;
+            out[1] = static_cast<float>(py0) / fh;
+            out[2] = static_cast<float>(px1 + 1u) / fw;
+            out[3] = static_cast<float>(py1 + 1u) / fh;
+        } else {
+            out[0] = 0.0f; out[1] = 0.0f; out[2] = 1.0f; out[3] = 1.0f;
+        }
+    }
     bool upload_rgba_texture(const uint8_t* rgba, UINT w, UINT h, UINT srv_slot, UINT frame_idx,
-                             GpuTexture& gt, const std::vector<std::vector<uint8_t>>* mips = nullptr);
-    int ensure_text_texture(const std::string& utf8, int px, UINT frame_idx, UINT* out_w, UINT* out_h);
+                             GpuTexture& gt, const std::vector<std::vector<uint8_t>>* mips = nullptr,
+                             std::vector<D3D12_RESOURCE_BARRIER>* batch_barriers = nullptr,
+                             DXGI_FORMAT fmt = DXGI_FORMAT_R8G8B8A8_UNORM,
+                             const float* pre_trim = nullptr);
+    int ensure_text_texture(const std::string& utf8, int px, UINT frame_idx, UINT* out_w, UINT* out_h,
+                            uint8_t font_id = 0, uint8_t align = 0);
+    std::vector<int32_t> deco_slot_owner_;
+    uint64_t tex_frame_counter_ = 0;
+    std::vector<ID3D12Resource*> retired_tex_res_[FRAME_COUNT];
+    UINT alloc_deco_srv_slot(UINT frame_idx, int32_t owner_id);
+    void flush_retired_textures(UINT frame_idx);
     // 本帧的砖面贴图 run（只在谱面真的用了 trackTexture 时非空）：
     // {实例槽位起点, 终点, tex_index}，槽位按发射顺序连续，相邻同贴图的 run 合并。
     struct TileTexRun { uint32_t b; uint32_t e; int32_t tex; float scale; };
@@ -645,6 +766,7 @@ private:
     int width_ = 1600;
     int height_ = 900;
     bool allow_tearing_ = false;
+    HANDLE swapchain_waitable_ = nullptr;
     char adapter_name_[128] = "D3D12 GPU";
     std::vector<InstanceData> instances_;
     std::vector<InstanceData> popup_instances_;
@@ -667,10 +789,18 @@ private:
     std::atomic<bool> pool_quit_{false};
     std::mutex pool_mu_;
     std::condition_variable pool_cv_;
-    std::function<void(unsigned)> pool_job_;
+    void (*pool_fn_)(void*, unsigned) = nullptr;
+    void* pool_ctx_ = nullptr;
     void pool_worker(unsigned idx, uint32_t seen);
     void pool_ensure(unsigned nworkers);
-    void run_parallel(unsigned n, const std::function<void(unsigned)>& fn);
+    void run_parallel_raw(unsigned n, void (*fn)(void*, unsigned), void* ctx);
+    template <typename F>
+    void run_parallel(unsigned n, F&& fn) {
+        if (n <= 1) { fn(0); return; }
+        using FnT = std::decay_t<F>;
+        FnT* p = const_cast<FnT*>(&fn);
+        run_parallel_raw(n, [](void* ctx, unsigned t) { (*static_cast<FnT*>(ctx))(t); }, p);
+    }
     void pool_stop();
     bool dbg_ov_ = false;       // 本帧是否启用了概览底图
     ID3D12Resource* popup_upload_ = nullptr;

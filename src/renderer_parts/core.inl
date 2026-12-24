@@ -97,7 +97,7 @@ void D3D12Renderer::pool_worker(unsigned idx, uint32_t seen) {
         seen = pool_gen_.load(std::memory_order_acquire);
         if (pool_quit_.load(std::memory_order_relaxed)) return;
         if (idx > pool_active_.load(std::memory_order_relaxed)) continue;
-        pool_job_(idx);
+        pool_fn_(pool_ctx_, idx);
         pool_done_.fetch_add(1, std::memory_order_release);
     }
 }
@@ -129,18 +129,19 @@ void D3D12Renderer::pool_ensure(unsigned nworkers) {
     }
 }
 
-void D3D12Renderer::run_parallel(unsigned n, const std::function<void(unsigned)>& fn) {
-    if (n <= 1) { fn(0); return; }
+void D3D12Renderer::run_parallel_raw(unsigned n, void (*fn)(void*, unsigned), void* ctx) {
+    if (n <= 1) { fn(ctx, 0); return; }
     pool_ensure(n - 1);
     pool_active_.store(n - 1, std::memory_order_relaxed);
-    pool_job_ = fn;
+    pool_fn_ = fn;
+    pool_ctx_ = ctx;
     pool_done_.store(0, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lk(pool_mu_);
         pool_gen_.fetch_add(1, std::memory_order_release);
     }
     pool_cv_.notify_all();
-    fn(0);                                  // 主线程自己也干一段
+    fn(ctx, 0);                                  // 主线程自己也干一段
     // 兜底看门狗：正常几毫秒就等到，这里只是万一线程池出问题时别把主循环焊死。
     long long spins = 0;
     while (pool_done_.load(std::memory_order_acquire) < n - 1) {
@@ -152,10 +153,9 @@ void D3D12Renderer::run_parallel(unsigned n, const std::function<void(unsigned)>
     }
 }
 
-static double wrap360(double a) { a = std::fmod(a, 360.0); return a < 0.0 ? a + 360.0 : a; }
-
+// wrap360 已外提至 renderer_shared.h
 // 残差：从 start 扫 signed_sweep 之后离 target 还差多少（mod 360 最小夹角）
-static double sweep_residual(double start_deg, double target_deg, double signed_sweep) {
+[[maybe_unused]] static double sweep_residual(double start_deg, double target_deg, double signed_sweep) {
     const double d = std::abs(wrap360(start_deg + signed_sweep - target_deg));
     return std::min(d, 360.0 - d);
 }
@@ -167,7 +167,7 @@ static double sweep_residual(double start_deg, double target_deg, double signed_
 //   同一条谱里旋向在每块砖之间来回翻 —— 用户看到的就是"全是顺时针/方向反了"。
 //   现在：旋向由手性给（chir 为 +1=CW / -1=CCW，取反即为我方 y-up 世界里的数学角方向；不再乘 bpm 符号以免双重取反抵消），
 //   端点只做**保护性校验**：若手性那一侧在数学上到不了出口（极少数畸形步长），才回退。
-static double pick_dir(double start_deg, double target_deg, double sweep_deg, double pref) {
+[[maybe_unused]] static double pick_dir(double start_deg, double target_deg, double sweep_deg, double pref) {
     if (sweep_deg <= 1e-9) return pref;
     const double e_pref = sweep_residual(start_deg, target_deg, pref * sweep_deg);
     const double e_other = sweep_residual(start_deg, target_deg, -pref * sweep_deg);
@@ -188,6 +188,7 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
         ap.pivot_y = tiles[0].y;
         ap.bpm = tiles[0].bpm;
         ap.planets = tiles[0].planets;
+        ap.orbit_radius = tiles[0].radius_scale;
         double rem_s = static_cast<double>(chart.countdown_ns - t_ns) / 1e9;
         double total_s = static_cast<double>(chart.countdown_ns) / 1e9;
         double deg_per_s = (std::abs(tiles[0].bpm) / 60.0) * 180.0;
@@ -199,6 +200,12 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
         //   SRC: scrPlanet.cs:383 的 angle 是随 songposition 单调累加的，到第一下命中时
         //   angle = countdown_ticks*π（0deg 谱 3 拍 ⇒ 540°≡180° = tiles[1].start_deg），与进行中分支连续。
         ap.orbit_deg = tiles[0].angle_deg + dir * (total_s - rem_s) * deg_per_s;
+        if (tiles[0].stick_to_floor) {
+            const TileMoveEval m0 = eval_tile_move_at(chart, 0, t_ns);
+            ap.pivot_x += m0.dx;
+            ap.pivot_y += m0.dy;
+            ap.orbit_deg += m0.drot_deg;
+        }
         ap.orbit_cx = ap.pivot_x;
         ap.orbit_cy = ap.pivot_y;
         return ap;
@@ -213,11 +220,10 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
         ap.cur_tile = PLAY - 1;
         ap.pivot_x = last.x;
         ap.pivot_y = last.y;
-        ap.orbit_cx = last.x;
-        ap.orbit_cy = last.y;
         ap.bpm = last.bpm;
         ap.planets = last.planets;
         ap.pivot_parity = last.pivot_parity;
+        ap.orbit_radius = last.radius_scale;
 
         const double after_s = (t_ns > last.t_ns)
             ? static_cast<double>(t_ns - last.t_ns) / 1e9 : 0.0;
@@ -230,6 +236,14 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
             ? std::atan2(dy, dx) * (180.0 / PI)
             : static_cast<double>(last.angle_deg) + 180.0;
         ap.orbit_deg = start_post_deg + dir * after_s * deg_per_s;
+        if (last.stick_to_floor) {
+            const TileMoveEval ml = eval_tile_move_at(chart, static_cast<int32_t>(PLAY - 1), t_ns);
+            ap.pivot_x += ml.dx;
+            ap.pivot_y += ml.dy;
+            ap.orbit_deg += ml.drot_deg;
+        }
+        ap.orbit_cx = ap.pivot_x;
+        ap.orbit_cy = ap.pivot_y;
         return ap;
     }
 
@@ -300,13 +314,26 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
         u_eased = (part_deg * static_cast<double>(loops) + part_seg) / total_sweep;
     }
     ap.orbit_deg = start_deg + dir_chir * total_sweep * u_eased;
+    ap.orbit_radius = prev.radius_scale + (nxt.radius_scale - prev.radius_scale) * static_cast<float>(u_eased);
 
     if (prev.hold_length >= 0) {
         const double exit_rad = static_cast<double>(prev.angle_deg) * (PI / 180.0);
-        const double target_x = nxt.x - std::cos(exit_rad);
-        const double target_y = nxt.y - std::sin(exit_rad);
-        ap.hold_off_x = u * (target_x - prev.x);
-        ap.hold_off_y = u * (target_y - prev.y);
+        const double next_r = static_cast<double>(nxt.radius_scale);
+        if (nxt.stick_to_floor) {
+            const TileMoveEval mp = eval_tile_move_at(chart, static_cast<int32_t>(prev_idx), t_ns);
+            const TileMoveEval mn = eval_tile_move_at(chart, static_cast<int32_t>(land_idx), t_ns);
+            const double cur_px = prev.x + mp.dx;
+            const double cur_py = prev.y + mp.dy;
+            const double target_x = (nxt.x + mn.dx) - next_r * std::cos(exit_rad);
+            const double target_y = (nxt.y + mn.dy) - next_r * std::sin(exit_rad);
+            ap.hold_off_x = u_eased * (target_x - cur_px) + mp.dx;
+            ap.hold_off_y = u_eased * (target_y - cur_py) + mp.dy;
+        } else {
+            const double target_x = nxt.x - next_r * std::cos(exit_rad);
+            const double target_y = nxt.y - next_r * std::sin(exit_rad);
+            ap.hold_off_x = u_eased * (target_x - prev.x);
+            ap.hold_off_y = u_eased * (target_y - prev.y);
+        }
         const double bob = (prev.hold_tiles > 0.0f)
             ? (0.1 * std::sin((static_cast<double>(prev.angle_deg) - ap.orbit_deg) * (PI / 180.0)))
             : 0.0;
@@ -314,6 +341,17 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
         ap.pivot_y = prev.y + ap.hold_off_y + bob;
         ap.orbit_cx = ap.pivot_x;
         ap.orbit_cy = ap.pivot_y;
+        if (prev.stick_to_floor) {
+            const TileMoveEval mp_rot = eval_tile_move_at(chart, static_cast<int32_t>(prev_idx), t_ns);
+            ap.orbit_deg += mp_rot.drot_deg;
+        }
+    } else if (prev.stick_to_floor) {
+        const TileMoveEval mp = eval_tile_move_at(chart, static_cast<int32_t>(prev_idx), t_ns);
+        ap.pivot_x = prev.x + mp.dx;
+        ap.pivot_y = prev.y + mp.dy;
+        ap.orbit_cx = ap.pivot_x;
+        ap.orbit_cy = ap.pivot_y;
+        ap.orbit_deg += mp.drot_deg;
     }
     return ap;
 }
@@ -408,19 +446,29 @@ bool D3D12Renderer::init(HWND hwnd, int width, int height) {
     scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     scd.BufferCount = FRAME_COUNT;
     scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    scd.Flags = allow_tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+    const UINT base_flags = allow_tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
+    scd.Flags = base_flags | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
     IDXGISwapChain1* sc1 = nullptr;
     HRESULT hr = factory4->CreateSwapChainForHwnd(queue_, hwnd, &scd, nullptr, nullptr, &sc1);
+    bool use_waitable = SUCCEEDED(hr);
+    if (!use_waitable) {
+        scd.Flags = base_flags;
+        hr = factory4->CreateSwapChainForHwnd(queue_, hwnd, &scd, nullptr, nullptr, &sc1);
+    }
     factory4->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
     factory4->Release();
     if (FAILED(hr)) { std::fprintf(stderr, "[Init] CreateSwapChainForHwnd failed hr=0x%08lX\n", static_cast<unsigned long>(hr)); return false; }
 
     sc1->QueryInterface(__uuidof(IDXGISwapChain3), reinterpret_cast<void**>(&swapchain_));
     sc1->Release();
+    if (use_waitable && swapchain_) {
+        swapchain_->SetMaximumFrameLatency(FRAME_COUNT);
+        swapchain_waitable_ = swapchain_->GetFrameLatencyWaitableObject();
+    }
 
     D3D12_DESCRIPTOR_HEAP_DESC rtv_hd{};
-    rtv_hd.NumDescriptors = FRAME_COUNT + 8;   // +1 half / +2 bloom / +3 bg / +4 post / +5 mask / +6 w1 / +7 w2
+    rtv_hd.NumDescriptors = FRAME_COUNT + 12;   // +1 half / +2 bloom / +3 bg / +4 post / +5 mask / +6 w1 / +7 w2 / +8..+11 bloom 多级(B/D/P/Q)
     rtv_hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     if (FAILED(device_->CreateDescriptorHeap(&rtv_hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&rtv_heap_)))) {
         return false;
@@ -428,7 +476,7 @@ bool D3D12Renderer::init(HWND hwnd, int width, int height) {
     rtv_inc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
     D3D12_DESCRIPTOR_HEAP_DESC srv_hd{};
-    srv_hd.NumDescriptors = BG_VIDEO_SRV_SLOT + 1;
+    srv_hd.NumDescriptors = GEN_TEX_SRV_BASE + GEN_TEX_COUNT + BLOOM_CHAIN_SRV_EXTRA;   // 6.532: t26..t29
     srv_hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     srv_hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(device_->CreateDescriptorHeap(&srv_hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&srv_heap_)))) {
@@ -501,6 +549,11 @@ bool D3D12Renderer::create_scene_rt() {
     if (feedback_rt_) { feedback_rt_->Release(); feedback_rt_ = nullptr; }
     if (half_rt_) { half_rt_->Release(); half_rt_ = nullptr; }
     if (bloom_rt_) { bloom_rt_->Release(); bloom_rt_ = nullptr; }
+    if (bloom_med_rt_) { bloom_med_rt_->Release(); bloom_med_rt_ = nullptr; }
+    if (bloom_lrg_rt_) { bloom_lrg_rt_->Release(); bloom_lrg_rt_ = nullptr; }
+    if (bloom_ping_rt_) { bloom_ping_rt_->Release(); bloom_ping_rt_ = nullptr; }
+    if (bloom_pong_rt_) { bloom_pong_rt_->Release(); bloom_pong_rt_ = nullptr; }
+    bloom_mid_in_srv_ = false;
     if (post_rt_) { post_rt_->Release(); post_rt_ = nullptr; }
     if (grab_rt_) { grab_rt_->Release(); grab_rt_ = nullptr; }
     if (mask_rt_) { mask_rt_->Release(); mask_rt_ = nullptr; }
@@ -508,6 +561,7 @@ bool D3D12Renderer::create_scene_rt() {
     if (w2_rt_) { w2_rt_->Release(); w2_rt_ = nullptr; }
     post_in_srv_ = false;
     half_in_srv_ = false;
+    bloom_in_srv_ = false;
     w1_in_srv_ = false;
     w2_in_srv_ = false;
     scene_rt_cleared_ = false;
@@ -597,7 +651,11 @@ bool D3D12Renderer::create_scene_rt() {
     D3D12_RESOURCE_DESC brd = rd;
     brd.Width = bloom_tw_;
     brd.Height = bloom_th_;
-    brd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;   // bright-pass 由 post PSO 写，同格式要求
+    // 6.533：A 靶（亮部靶）改 ARGBHalf。真值：VideoBloom.cs 七处 GetTemporary 全传
+    //   RenderTextureFormat.ARGBHalf（L123/135/158/196/197/210/221）⇒ DepthBufferBits=0/Bilinear/Clamp，
+    //   即原版 A/B/D/C 与模糊靶同格式。我方旧的 R8G8B8A8_UNORM 是「决策项」（详见台账 D1），本轮升真值。
+    //   写 A 的趟必须改用 post_pso_half_（post_pso_ 的 RTVFormats[0] 是 UNORM8，格式不匹配会丢 PSO）。
+    brd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &brd,
             D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr,
             __uuidof(ID3D12Resource), reinterpret_cast<void**>(&bloom_rt_)))) {
@@ -608,7 +666,54 @@ bool D3D12Renderer::create_scene_rt() {
     device_->CreateRenderTargetView(bloom_rt_, nullptr, brtv);
     D3D12_CPU_DESCRIPTOR_HANDLE bsrv = srv_heap_->GetCPUDescriptorHandleForHeapStart();
     bsrv.ptr += static_cast<SIZE_T>(BLOOM_SRV_SLOT) * srv_inc_;
-    device_->CreateShaderResourceView(bloom_rt_, &srvd, bsrv);
+    D3D12_SHADER_RESOURCE_VIEW_DESC srvd_a = srvd;
+    srvd_a.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    device_->CreateShaderResourceView(bloom_rt_, &srvd_a, bsrv);
+
+    // 6.532：VideoBloom 多级合流（B=MediumBloom / D=LargeBloom，均为 w×h）+ 模糊乒乓 P/Q（source W×H）。
+    //   6.533：A（bloom_rt_）随真值一并升 R16G16B16A16_FLOAT，至此 A/B/D/P/Q 五张靶格式统一。
+    //   1080p 实测增量：B/D 各 352·198·8 B≈0.53 MiB，P/Q 各 1920·1080·8 B≈15.82 MiB ⇒ 合计 ≈32.7 MiB。
+    {
+        struct BloomChainTarget {
+            ID3D12Resource** rt;
+            UINT rtv_off;
+            UINT srv_slot;
+            UINT w, h;
+        };
+        bloom_pw_ = static_cast<UINT>(std::max(1, width_ / 2));
+        bloom_ph_ = static_cast<UINT>(std::max(1, height_ / 2));
+        const BloomChainTarget chain[4] = {
+            {&bloom_med_rt_,  static_cast<UINT>(FRAME_COUNT + 8),  BLOOM_MED_SRV_SLOT,  bloom_tw_, bloom_th_},
+            {&bloom_lrg_rt_,  static_cast<UINT>(FRAME_COUNT + 9),  BLOOM_LRG_SRV_SLOT,  bloom_tw_, bloom_th_},
+            {&bloom_ping_rt_, static_cast<UINT>(FRAME_COUNT + 10), BLOOM_PING_SRV_SLOT, bloom_pw_, bloom_ph_},
+            {&bloom_pong_rt_, static_cast<UINT>(FRAME_COUNT + 11), BLOOM_PONG_SRV_SLOT, bloom_pw_, bloom_ph_},
+        };
+        D3D12_SHADER_RESOURCE_VIEW_DESC bsrvd{};
+        bsrvd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        bsrvd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        bsrvd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        bsrvd.Texture2D.MipLevels = 1;
+        for (const BloomChainTarget& t : chain) {
+            D3D12_RESOURCE_DESC crd = rd;
+            crd.Width = t.w;
+            crd.Height = t.h;
+            crd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            crd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &crd,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+                    __uuidof(ID3D12Resource), reinterpret_cast<void**>(t.rt)))) {
+                return false;
+            }
+            D3D12_CPU_DESCRIPTOR_HANDLE crtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+            crtv.ptr += static_cast<SIZE_T>(t.rtv_off) * rtv_inc_;
+            device_->CreateRenderTargetView(*t.rt, nullptr, crtv);
+            D3D12_CPU_DESCRIPTOR_HANDLE csrv = srv_heap_->GetCPUDescriptorHandleForHeapStart();
+            csrv.ptr += static_cast<SIZE_T>(t.srv_slot) * srv_inc_;
+            device_->CreateShaderResourceView(*t.rt, &bsrvd, csrv);
+        }
+        // 初始即 SRV 态（与创建状态一致），链内用 bloom_mid_in_srv_ 统一记账
+        bloom_mid_in_srv_ = true;
+    }
 
     // 背景装饰层（全分辨率，格式同 scene），post 的 t4
     if (bg_rt_) { bg_rt_->Release(); bg_rt_ = nullptr; }
@@ -875,7 +980,7 @@ bool D3D12Renderer::create_pipeline() {
 bool D3D12Renderer::create_post_pipeline() {
     // 四个 SRV：t0 = scene，t1 = Blur_Movie 低分辨率靶，t2 = Noise_TV_3 的噪点贴图，
     // t3 = VideoBloom 亮部靶（352×198）
-    D3D12_DESCRIPTOR_RANGE ranges[14]{};
+    D3D12_DESCRIPTOR_RANGE ranges[19]{};
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[0].NumDescriptors = 1;
     ranges[0].BaseShaderRegister = 0;      // t0 = scene
@@ -959,6 +1064,34 @@ bool D3D12Renderer::create_post_pipeline() {
     ranges[13].BaseShaderRegister = 13;
     ranges[13].RegisterSpace = 0;
     ranges[13].OffsetInDescriptorsFromTableStart = WORK2_SRV_SLOT;
+    ranges[14].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[14].NumDescriptors = GEN_TEX_COUNT;
+    ranges[14].BaseShaderRegister = 14;
+    ranges[14].RegisterSpace = 0;
+    ranges[14].OffsetInDescriptorsFromTableStart = GEN_TEX_SRV_BASE;
+
+    // 6.532：t26..t29 = VideoBloom 多级合流的三源合流靶 + 模糊乒乓对。
+    //   全部单槽 range、各自带堆内偏移，既有 t0..t25 的 range 一字不动。
+    ranges[15].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[15].NumDescriptors = 1;
+    ranges[15].BaseShaderRegister = 26;    // t26 = B（MediumBloom，w×h）
+    ranges[15].RegisterSpace = 0;
+    ranges[15].OffsetInDescriptorsFromTableStart = BLOOM_MED_SRV_SLOT;
+    ranges[16].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[16].NumDescriptors = 1;
+    ranges[16].BaseShaderRegister = 27;    // t27 = D（LargeBloom，w×h）
+    ranges[16].RegisterSpace = 0;
+    ranges[16].OffsetInDescriptorsFromTableStart = BLOOM_LRG_SRV_SLOT;
+    ranges[17].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[17].NumDescriptors = 1;
+    ranges[17].BaseShaderRegister = 28;    // t28 = 乒乓 A
+    ranges[17].RegisterSpace = 0;
+    ranges[17].OffsetInDescriptorsFromTableStart = BLOOM_PING_SRV_SLOT;
+    ranges[18].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[18].NumDescriptors = 1;
+    ranges[18].BaseShaderRegister = 29;    // t29 = 乒乓 B
+    ranges[18].RegisterSpace = 0;
+    ranges[18].OffsetInDescriptorsFromTableStart = BLOOM_PONG_SRV_SLOT;
 
     D3D12_ROOT_PARAMETER params[2]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
@@ -967,7 +1100,7 @@ bool D3D12Renderer::create_post_pipeline() {
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[1].DescriptorTable.NumDescriptorRanges = 14;
+    params[1].DescriptorTable.NumDescriptorRanges = 19;
     params[1].DescriptorTable.pDescriptorRanges = ranges;
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
@@ -1029,8 +1162,66 @@ bool D3D12Renderer::create_post_pipeline() {
     pso_desc.SampleDesc.Count = 1;
 
     hr = device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_pso_));
+    if (FAILED(hr)) { vs_blob->Release(); return false; }
+
+    // 6.532：bloom 模糊链专用 PSO —— 与 post_pso_ 同根签名/shader/光栅状态，只有 RTV 格式不同
+    //   （B/D/P/Q 都是 R16G16B16A16_FLOAT，post_pso_ 的 RTV 是 UNORM，不能通用）。
+    //   ⚠ 必须在 vs_blob->Release() **之前**建：pso_desc.VS 用的是 blob 内存指针，
+    //   释放后再用就是悬垂指针（实测表现 = 随机 E_FAIL 0x80004005，约 50% 概率）。
+    pso_desc.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    hr = device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_pso_half_));
+    if (FAILED(hr)) {
+        vs_blob->Release();
+        std::fprintf(stderr, "[Init] bloom chain PSO(half) failed hr=0x%08lX\n", static_cast<unsigned long>(hr));
+        return false;
+    }
+    {
+        static constexpr UINT kPostOptFlags = (1u << 15) | (1u << 1); // D3DCOMPILE_OPTIMIZATION_LEVEL3 | IEEE_STRICTNESS
+        static constexpr UINT kPostExactFlags = (1u << 2) | (1u << 1); // D3DCOMPILE_SKIP_OPTIMIZATION | IEEE_STRICTNESS
+        ID3DBlob* pb = nullptr; ID3DBlob* eb = nullptr;
+        if (SUCCEEDED(compile_shader_cached("post_bloom_blur", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostBloomBlurPS", "ps_5_1", nullptr, kPostOptFlags, &pb, &eb))) {
+            pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
+            pso_desc.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_bloom_blur_pso_));
+            pb->Release();
+        } else if (eb) { eb->Release(); }
+        pb = nullptr; eb = nullptr;
+        if (SUCCEEDED(compile_shader_cached("post_fast_tail", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostFastTailPS", "ps_5_1", nullptr, kPostOptFlags, &pb, &eb))) {
+            pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
+            pso_desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+            device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_fast_tail_pso_));
+            pb->Release();
+        } else if (eb) { eb->Release(); }
+        pb = nullptr; eb = nullptr;
+        if (SUCCEEDED(compile_shader_cached("post_bloom_bright", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostBloomBrightPS", "ps_5_1", nullptr, kPostExactFlags, &pb, &eb))) {
+            pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
+            pso_desc.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_bloom_bright_pso_));
+            pb->Release();
+        } else if (eb) { eb->Release(); }
+        pb = nullptr; eb = nullptr;
+        if (SUCCEEDED(compile_shader_cached("post_bloom_combine", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostBloomCombinePS", "ps_5_1", nullptr, kPostExactFlags, &pb, &eb))) {
+            pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
+            pso_desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+            device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_bloom_combine_pso_));
+            pb->Release();
+        } else if (eb) { eb->Release(); }
+        pb = nullptr; eb = nullptr;
+        if (SUCCEEDED(compile_shader_cached("post_mb", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostMotionBlurPS", "ps_5_1", nullptr, kPostExactFlags, &pb, &eb))) {
+            pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
+            pso_desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+            device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_mb_pso_));
+            pb->Release();
+        } else if (eb) { eb->Release(); }
+        pb = nullptr; eb = nullptr;
+        if (SUCCEEDED(compile_shader_cached("post_single", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostSingleFilterPS", "ps_5_1", nullptr, kPostExactFlags, &pb, &eb))) {
+            pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
+            pso_desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+            device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_single_pso_));
+            pb->Release();
+        } else if (eb) { eb->Release(); }
+    }
     vs_blob->Release();
-    if (FAILED(hr)) return false;
 
     // 6.378：RgbClamp 的 9 个 float 越过旧 512 B 槽 ⇒ 步长放宽到 1024 B（uint 常量见 POST_CB_BYTES）
     static_assert(sizeof(PostConstants) <= POST_CB_BYTES, "PostConstants exceeds CBV slot");
@@ -1387,11 +1578,8 @@ bool D3D12Renderer::create_hold_pipeline() {
 
 bool D3D12Renderer::ensure_hold_vb_capacity(size_t need_bytes) {
     if (need_bytes <= hold_vb_cap_ && hold_vb_upload_) return true;
-    wait_for_gpu();
     if (hold_vb_upload_) {
-        hold_vb_upload_->Unmap(0, nullptr);
-        hold_vb_upload_->Release();
-        hold_vb_upload_ = nullptr;
+        retire_upload(hold_vb_upload_);
         hold_vb_mapped_ = nullptr;
     }
     size_t cap = std::max<size_t>(need_bytes, 256u * 1024u);
@@ -1428,10 +1616,11 @@ bool D3D12Renderer::create_sprite_inst_pipeline() {
     if (sprite_batch_off_) return true;
     D3D12_DESCRIPTOR_RANGE range{};
     range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    range.NumDescriptors = 1;
+    range.NumDescriptors = UINT_MAX;
     range.BaseShaderRegister = 0;
+    range.RegisterSpace = 1;
 
-    D3D12_ROOT_PARAMETER params[3]{};
+    D3D12_ROOT_PARAMETER params[4]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.ShaderRegister = 0;
     params[0].Constants.Num32BitValues = sizeof(SpriteInstCB) / 4;
@@ -1446,6 +1635,11 @@ bool D3D12Renderer::create_sprite_inst_pipeline() {
     params[2].Descriptor.ShaderRegister = 1;
     params[2].Descriptor.RegisterSpace = 0;
     params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+
+    params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[3].Descriptor.ShaderRegister = 2;
+    params[3].Descriptor.RegisterSpace = 0;
+    params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
 
     D3D12_STATIC_SAMPLER_DESC samp{};
     const bool use_mip = is_deco_mip_on();
@@ -1465,7 +1659,7 @@ bool D3D12Renderer::create_sprite_inst_pipeline() {
     };
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
-    rsd.NumParameters = 3;
+    rsd.NumParameters = 4;
     rsd.pParameters = params;
     rsd.NumStaticSamplers = 1;
     rsd.pStaticSamplers = &samp;
@@ -1484,11 +1678,12 @@ bool D3D12Renderer::create_sprite_inst_pipeline() {
 
     ID3DBlob* vs_blob = nullptr;
     ID3DBlob* ps_blob = nullptr;
-    if (FAILED(compile_shader_cached("sprite_inst", SPRITE_INST_SHADER_SRC, std::strlen(SPRITE_INST_SHADER_SRC), "SpriteVS", "vs_5_1", spr_macros, 0, &vs_blob, &err_blob))) {
+    static constexpr UINT kD3DCompileUnbounded = (1u << 20);
+    if (FAILED(compile_shader_cached("sprite_inst", SPRITE_INST_SHADER_SRC, std::strlen(SPRITE_INST_SHADER_SRC), "SpriteVS", "vs_5_1", spr_macros, kD3DCompileUnbounded, &vs_blob, &err_blob))) {
         if (err_blob) { std::fprintf(stderr, "SpriteInstVS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }
         return false;
     }
-    if (FAILED(compile_shader_cached("sprite_inst", SPRITE_INST_SHADER_SRC, std::strlen(SPRITE_INST_SHADER_SRC), "SpritePS", "ps_5_1", spr_macros, 0, &ps_blob, &err_blob))) {
+    if (FAILED(compile_shader_cached("sprite_inst", SPRITE_INST_SHADER_SRC, std::strlen(SPRITE_INST_SHADER_SRC), "SpritePS", "ps_5_1", spr_macros, kD3DCompileUnbounded, &ps_blob, &err_blob))) {
         if (err_blob) { std::fprintf(stderr, "SpriteInstPS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer())); err_blob->Release(); }
         vs_blob->Release();
         return false;
@@ -1517,6 +1712,12 @@ bool D3D12Renderer::create_sprite_inst_pipeline() {
     hr = device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&sprite_i_pso_alpha_));
     if (SUCCEEDED(hr)) {
         pso_desc.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
+        pso_desc.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+        pso_desc.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
+        hr = device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&sprite_i_pso_premul_));
+    }
+    if (SUCCEEDED(hr)) {
+        pso_desc.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
         pso_desc.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_ONE;
         pso_desc.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
         hr = device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&sprite_i_pso_add_));
@@ -1541,18 +1742,44 @@ bool D3D12Renderer::create_sprite_inst_pipeline() {
     }
     vs_blob->Release();
     ps_blob->Release();
-    sprite_i_ready_ = SUCCEEDED(hr);
+    if (SUCCEEDED(hr) && !tex_trim_buf_) {
+        tex_trim_cap_ = GEN_TEX_SRV_BASE + GEN_TEX_COUNT + BLOOM_CHAIN_SRV_EXTRA;
+        D3D12_HEAP_PROPERTIES hp{};
+        hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC rd{};
+        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        rd.Width = static_cast<UINT64>(tex_trim_cap_) * 16ull;
+        rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1; rd.SampleDesc.Count = 1;
+        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (SUCCEEDED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource),
+                reinterpret_cast<void**>(&tex_trim_buf_)))) {
+            D3D12_RANGE rr{0, 0};
+            if (SUCCEEDED(tex_trim_buf_->Map(0, &rr, reinterpret_cast<void**>(&tex_trim_mapped_)))) {
+                for (UINT k = 0; k < tex_trim_cap_; ++k) {
+                    tex_trim_mapped_[k * 4 + 0] = 0.0f;
+                    tex_trim_mapped_[k * 4 + 1] = 0.0f;
+                    tex_trim_mapped_[k * 4 + 2] = 1.0f;
+                    tex_trim_mapped_[k * 4 + 3] = 1.0f;
+                }
+            }
+        }
+    }
+    sprite_i_ready_ = SUCCEEDED(hr) && tex_trim_buf_ != nullptr;
     return sprite_i_ready_;
+}
+
+void D3D12Renderer::set_tex_trim(UINT srv_slot, float u0, float v0, float u1, float v1) {
+    if (!tex_trim_mapped_ || srv_slot >= tex_trim_cap_) return;
+    float* p = tex_trim_mapped_ + static_cast<size_t>(srv_slot) * 4;
+    p[0] = u0; p[1] = v0; p[2] = u1; p[3] = v1;
 }
 
 bool D3D12Renderer::ensure_sprite_inst_capacity(size_t need) {
     if (need <= sprite_i_cap_) return true;
     size_t cap = (need + 8191u) & ~static_cast<size_t>(8191u);
     if (sprite_i_upload_) {
-        wait_for_gpu();
-        sprite_i_upload_->Unmap(0, nullptr);
-        sprite_i_upload_->Release();
-        sprite_i_upload_ = nullptr;
+        retire_upload(sprite_i_upload_);
         sprite_i_mapped_ = nullptr;
     }
     sprite_i_cap_ = cap;

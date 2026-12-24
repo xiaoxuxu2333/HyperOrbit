@@ -1,4 +1,6 @@
-// renderer_parts/header.inl — 头文件、匿名 namespace、FrameProf/FrameConstants、shader 变量声明、字节表与字形、Post/Hold/Sprite 常量结构（来源 renderer.cpp 原 1-330 行）
+// renderer_parts/renderer_shared.h — 渲染 3-TU 共享头（不含任何 shaders/gen/*.h）
+#pragma once
+
 #include "../renderer.h"
 #include "../assets.h"
 #include "../config.h"
@@ -14,12 +16,13 @@
 #include <cstring>
 #include <thread>
 
+
 // 砖块并行发射的 worker 标记（并行时跳过共享的性能计数器，避免缓存行争用）
-static thread_local bool g_par_worker = false;
+inline thread_local bool g_par_worker = false;
 
-namespace {
+inline constexpr double PI = 3.14159265358979323846;
 
-constexpr double PI = 3.14159265358979323846;
+inline double wrap360(double a) { a = std::fmod(a, 360.0); return a < 0.0 ? a + 360.0 : a; }
 
 // ---- optional per-stage frame profiling: HYPERORBIT_PROF=1 ----
 inline double prof_now_ms() {
@@ -130,7 +133,8 @@ struct FrameProf {
         vfx_slow = build_slow = 0;
         frames = 0;
     }
-} g_prof;
+};
+inline FrameProf g_prof;
 
 struct FrameConstants {
     float cam_x;
@@ -153,10 +157,6 @@ struct FrameConstants {
     float shadow_rgba[4];     // 48..63
 };
 
-const char* SHADER_SRC =
-#include "../shaders/gen/floor_src.h"
-;
-
 // 0..255 → 0..1 的查表。和 `v/255.0f` 逐位相同（编译器按 IEEE 正确舍入算常量），
 // 但省掉每块砖 8 次浮点除法（几十万块砖时这是实打实的几十个周期/砖）。
 struct ByteToUnit { float v[256]; };
@@ -165,7 +165,7 @@ constexpr ByteToUnit make_byte_to_unit() {
     for (int i = 0; i < 256; ++i) b.v[i] = static_cast<float>(i) / 255.0f;
     return b;
 }
-constexpr ByteToUnit kByteToUnit = make_byte_to_unit();
+inline constexpr ByteToUnit kByteToUnit = make_byte_to_unit();
 
 inline void unpack_rgba(uint32_t abgr, float out[4]) {
     out[0] = kByteToUnit.v[(abgr >> 0) & 0xFF];
@@ -174,11 +174,11 @@ inline void unpack_rgba(uint32_t abgr, float out[4]) {
     out[3] = kByteToUnit.v[(abgr >> 24) & 0xFF];
 }
 
-constexpr uint16_t kGlyphWan[16] = {
+inline constexpr uint16_t kGlyphWan[16] = {
     0x00C0, 0x0180, 0xFFFE, 0xC006, 0x6003, 0x1FF8, 0x0000, 0x0000,
     0x7FFE, 0x0660, 0x0660, 0x0660, 0x6630, 0x6630, 0x6618, 0x7C0E
 };
-constexpr uint16_t kGlyphMei[16] = {
+inline constexpr uint16_t kGlyphMei[16] = {
     0x0C30, 0x0660, 0x7FFE, 0x0180, 0x0180, 0x3FFC, 0x0180, 0x0180,
     0xFFFF, 0x0180, 0x0180, 0x7FFE, 0x03C0, 0x0660, 0x1C38, 0xF00F
 };
@@ -554,22 +554,31 @@ float lap_fade;
     //   0 = 现口径（gScene 合成 gSceneBg，再套 ER）；1 = gWork1 链上结果；2 = gWork2 链上结果。
     //   原版每支滤镜都是独立 Blit，输入就是上一次 Blit 的输出，这里用它把"上一支的结果"喂进 PS。
     float src_mode;
+    // 批量通用滤镜（GenFirst..Count-1）：1 个对齐填充 + 5 个 float4（84 B），总计 1344 <= 1536
+    float gen_align_pad;
+    float gen_kind, gen_time, gen_tex, gen_pad;
+    float gp0, gp1, gp2, gp3;
+    float gp4, gp5, gp6, gp7;
+    float gc0_r, gc0_g, gc0_b, gc0_a;
+    float gc1_r, gc1_g, gc1_b, gc1_a;
+    // 6.532：VideoBloom 多级合流（vb5/vb6）+ 模糊乒乓链（vb1/vb2）—— 尾部追加，禁重排
+    float bloom_legacy;       // 1 = 旧单靶近似（HYPERORBIT_BLOOM_LEGACY=1）
+    float bloom_blend_mode;   // 0 = Add（vb5/pass3）/ 1 = Screen（vb6/pass4）
+    float bloom_lrg_w;        // 0.5*Master*LargeAmount（IL 默认 0 ⇒ D 链 dormant）
+    float bloom_frac_cur;     // 当前趟分数混合权重（vb2 的 cb0[5].x）
+    float bloom_spread_x, bloom_spread_y, bloom_spread_z, bloom_spread_w;   // 当前趟核尺度（UV 偏移，vb0 的 cb0[3]）
+    float bloom_src_sel;      // 0 = A(t3) / 1 = 乒乓 A(t28) / 2 = 乒乓 B(t29)
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).
 // 6.431: Colors_Adjust_ColorRGB 的 5 个 float 越过 1024 B ⇒ 步长放宽到 1280 B
-static constexpr UINT POST_CB_BYTES = 1280;
+// 6.526: 批量通用滤镜通道再扩 84 B ⇒ 1536 B（256 B 对齐）
+inline constexpr UINT POST_CB_BYTES = 1536;
+static_assert(sizeof(PostConstants) <= POST_CB_BYTES, "PostConstants exceeds POST_CB_BYTES");
 // 6.520：每帧 post CB 环的槽数。原来写死 8，顺序链跑 8 趟 + bloom/half/末段后
 //   末段的 bind_post_cb 会撞 `slot>=8` 直接 return（[CBFAIL]），于是末段那一趟
 //   用的是上一趟的 CB —— 黑边/暗角参数根本没送达 shader（wsH 从 0→1 画面零变化）。
-static constexpr UINT kPostCbSlots = 64;
-
-const char* POST_SHADER_SRC =
-#include "../shaders/gen/post_src.h"
-;
-
-// PostPS 预编译 dxbc（fxc /Od，构建期离线生成）；运行时跳过 D3DCompile，免现场编译耗时。
-#include "../shaders/gen/post_ps_dxbc.h"
+inline constexpr UINT kPostCbSlots = 64;
 
 struct HoldConstants {
     float cam_x, cam_y;
@@ -581,10 +590,6 @@ struct HoldConstants {
     float time_sec;
     float pad0, pad1, pad2;
 };
-
-const char* HOLD_SHADER_SRC =
-#include "../shaders/gen/hold_src.h"
-;
 
 struct SpriteConstants {
     float cam_x, cam_y;
@@ -598,10 +603,6 @@ struct SpriteConstants {
     float r, g, b, a;
 };
 
-const char* SPRITE_SHADER_SRC =
-#include "../shaders/gen/sprite_src.h"
-;
-
 // ---------------- 精灵实例化（批量）----------------
 // 每组常量只含“整组相同”的量：相机、premul；逐精灵的量（含 tileUV/rel_to）走实例缓冲。
 // PS 逐字复制 SPRITE_SHADER_SRC 的 4-tap 盒式平均，保证缩小采样逐像素一致。
@@ -612,8 +613,108 @@ struct SpriteInstCB {
     float premul;
 };
 
-const char* SPRITE_INST_SHADER_SRC =
-#include "../shaders/gen/sprite_inst_src.h"
-;
+// ---- 编译期常量：原 render() 内的 constexpr，提升到文件作用域（无副作用）----
+inline constexpr unsigned NT_MAX = 8;
 
-} // namespace
+struct D3D12Renderer::FrameCtx {
+    // ---- 跨 Pass 状态（原 render() 局部变量）----
+    bool prof;   // 旧 render.inl:6
+    double t_begin;   // 旧 render.inl:7
+    UINT frame_idx;   // 旧 render.inl:51
+    double t_fence;   // 旧 render.inl:56
+    bool overview_on;   // 旧 render.inl:104
+    double t_seg_tiles;   // 旧 render.inl:107
+    double t_seg_bodies;   // 旧 render.inl:107
+    double t_seg_hud;   // 旧 render.inl:107
+    double t_reset;   // 旧 render.inl:108
+    double t_prevfx;   // 旧 render.inl:108
+    D3D12_PRIMITIVE_TOPOLOGY cur_topo;   // 旧 render.inl:118
+    ID3D12PipelineState* cur_pso;   // 旧 render.inl:122
+    ID3D12RootSignature* cur_root;   // 旧 render.inl:123
+    D3D12_RESOURCE_BARRIER barrier;   // 旧 render.inl:128
+    double t_bar;   // 旧 render.inl:135
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv;   // 旧 render.inl:137
+    double t_c1;   // 旧 render.inl:143
+    size_t trail_begin;   // 旧 render.inl:158
+    size_t tile_base;   // 旧 render.inl:162
+    size_t tile_extra;   // 旧 render.inl:163
+    size_t tile_parts_used;   // 旧 render.inl:164
+    size_t tile_cnt[NT_MAX];   // 旧 render.inl:167
+    size_t tile_cum[NT_MAX + 1];   // 旧 render.inl:168
+    size_t tile_phys[NT_MAX];   // 旧 render.inl:169
+    size_t tile_phys_end;   // 旧 render.inl:170
+    bool tile_direct;   // 旧 render.inl:171
+    size_t tile_span;   // 旧 render.inl:174
+    size_t cache_slot_phys[NT_MAX];   // 旧 render.inl:176
+    size_t cache_slot_cnt[NT_MAX];   // 旧 render.inl:177
+    size_t cache_slot_end;   // 旧 render.inl:178
+    size_t cache_total;   // 旧 render.inl:179
+    size_t tex_tiles_end;   // 旧 render.inl:181
+    bool tex_mode;   // 旧 render.inl:182
+    unsigned cache_parts;   // 旧 render.inl:183
+    bool cache_used;   // 旧 render.inl:184
+    std::vector<uint32_t> cache_pending;   // 旧 render.inl:185
+    double t_scan;   // 旧 render.inl:186
+    double t_sort;   // 旧 render.inl:187
+    double t_c2;   // 旧 render.inl:188
+    double t_clears;   // 旧 render.inl:189
+    double eff_zoom;   // 旧 render.inl:192
+    double units_half_h;   // 旧 render.inl:206
+    double aspect;   // 旧 render.inl:207
+    double units_half_w;   // 旧 render.inl:208
+    double px_per_unit;   // 旧 render.inl:209
+    double cull_r;   // 旧 render.inl:210
+    double cull_hx;   // 旧 render.inl:250
+    double cull_hy;   // 旧 render.inl:251
+    size_t N;   // 旧 render.inl:253
+    size_t start;   // 旧 render.inl:273
+    size_t end;   // 旧 render.inl:273
+    size_t BLK_SZ;   // 旧 render.inl:292
+    size_t BLK_SUB;   // 旧 render.inl:293
+    size_t nblk;   // 旧 render.inl:294
+    bool blocks_ok;   // 旧 render.inl:295
+    double cam_x;   // 旧 render.inl:298
+    double cam_y;   // 旧 render.inl:299
+    double t_vfx;   // 旧 render.inl:453
+    float kDisplayDim;   // 旧 render.inl:464
+    bool need_post;   // 旧 render.inl:468
+    D3D12_CPU_DESCRIPTOR_HANDLE main_rtv;   // 旧 render.inl:487
+    bool hom_accum;   // 旧 render.inl:496
+    bool bgsep;   // 旧 render.inl:498
+    bool bg_filter_active;
+    uint32_t post_cb_slot;
+    D3D12_CPU_DESCRIPTOR_HANDLE bg_rtv;   // 旧 render.inl:505
+    D3D12_VIEWPORT vp;   // 旧 render.inl:547
+    D3D12_RECT scissor;   // 旧 render.inl:548
+    float hom_flash_pack;   // 旧 render.inl:632
+    size_t bg_flash_end;   // 旧 render.inl:664
+    bool tiles_off;   // 旧 render.inl:668
+    size_t tile_budget;   // 旧 render.inl:671
+    size_t inst_before;   // 旧 render.inl:674
+    bool path_order_ok;   // 旧 render.inl:694
+    bool budget_blocked;   // 旧 render.inl:697
+    std::vector<InstanceData> mid_defer;   // 旧 render.inl:700
+    size_t n_tiles;   // 旧 render.inl:803
+    size_t dbg_est;   // 旧 render.inl:1755
+    double t_hE;   // 旧 render.inl:3454
+    size_t world_end;   // 旧 render.inl:3473
+    size_t fg_flash_end;   // 旧 render.inl:3486
+    size_t hud_inst_begin;   // 旧 render.inl:3489
+    double t_build;   // 旧 render.inl:4147
+    size_t offset_bytes;   // 旧 render.inl:4156
+    size_t popup_offset_bytes;   // 旧 render.inl:4157
+    size_t inst_total;   // 旧 render.inl:4160
+    double t_upload;   // 旧 render.inl:4214
+    double rot_rad;   // 旧 render.inl:4224
+    FrameConstants fc;   // 旧 render.inl:4225
+    FrameConstants dfc;   // 旧 render.inl:4240
+    D3D12_GPU_DESCRIPTOR_HANDLE tile_tex_h;   // 旧 render.inl:4265
+    D3D12_GPU_DESCRIPTOR_HANDLE tilenone_h;   // 旧 render.inl:4268
+    D3D12_GPU_DESCRIPTOR_HANDLE gem_h;        // 6.506: t6 = Gems 整砖 sprite（gem_floorMesh.png）
+    ID3D12DescriptorHeap* heaps[1];   // 旧 render.inl:4279
+    // ---- 原 render() 内的函数级 static（每帧 clear() 一次，放进 FrameCtx 等价）----
+    // 点亮光晕（topGlow）：带所属砖下标，绘制时按 sortingOrder = 砖 + 10 插进砖流
+    std::vector<std::pair<size_t, BuiltinSpriteDraw>> g_lit_glow_draws;
+    std::mutex g_lit_glow_mu;
+    // ---- 被提升为 lambda 的持久状态（供各函数里复制的 set_topo/set_pso/set_root 共用）----
+};

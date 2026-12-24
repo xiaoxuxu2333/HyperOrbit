@@ -234,10 +234,14 @@ void D3D12Renderer::update_bg_video(const Chart& chart, double t_now, UINT frame
                     D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
                     __uuidof(ID3D12Resource), reinterpret_cast<void**>(&bg_vid_.up_buf[i])))) {
                 release_bg_video();
+                bg_vid_.tried_open = true;
+                bg_vid_.chart = &chart;
                 return;
             }
             if (FAILED(bg_vid_.up_buf[i]->Map(0, &rr, reinterpret_cast<void**>(&bg_vid_.up_mapped[i])))) {
                 release_bg_video();
+                bg_vid_.tried_open = true;
+                bg_vid_.chart = &chart;
                 return;
             }
         }
@@ -273,8 +277,7 @@ void D3D12Renderer::update_bg_video(const Chart& chart, double t_now, UINT frame
 
     int64_t target_f = static_cast<int64_t>(std::floor((vid_t - bg_vid_.stream_start_s) * bg_vid_.fps + 1e-6));
     if (!bg_vid_.pipe_read || target_f < bg_vid_.cur_frame_idx ||
-        target_f > bg_vid_.cur_frame_idx + 60 ||
-        (bg_vid_.eof && target_f > bg_vid_.cur_frame_idx)) {
+        (!bg_vid_.eof && target_f > bg_vid_.cur_frame_idx + 60)) {
         close_bg_video_pipe();
         SECURITY_ATTRIBUTES sa{};
         sa.nLength = sizeof(sa);

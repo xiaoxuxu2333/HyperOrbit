@@ -140,37 +140,47 @@ bool D3D12Renderer::load_png_to_gpu(const std::wstring& wpath, UINT srv_slot, UI
         fp = fps[0];
     }
 
-    D3D12_HEAP_PROPERTIES hp_up{};
-    hp_up.Type = D3D12_HEAP_TYPE_UPLOAD;
-    D3D12_RESOURCE_DESC ud{};
-    ud.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    ud.Width = total_bytes;
-    ud.Height = 1;
-    ud.DepthOrArraySize = 1;
-    ud.MipLevels = 1;
-    ud.SampleDesc.Count = 1;
-    ud.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
+    UINT64 ring_off = 0;
+    const bool use_ring = alloc_tex_ring(total_bytes, ring_off);
     ID3D12Resource* up_buf = nullptr;
-    if (FAILED(device_->CreateCommittedResource(&hp_up, D3D12_HEAP_FLAG_NONE, &ud,
-            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&up_buf)))) {
-        gt.res->Release(); gt.res = nullptr;
-        return false;
+    uint8_t* mapped = nullptr;
+    if (use_ring) {
+        up_buf = tex_up_ring_;
+        mapped = tex_up_mapped_ + ring_off;
+    } else {
+        D3D12_HEAP_PROPERTIES hp_up{};
+        hp_up.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC ud{};
+        ud.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        ud.Width = total_bytes;
+        ud.Height = 1;
+        ud.DepthOrArraySize = 1;
+        ud.MipLevels = 1;
+        ud.SampleDesc.Count = 1;
+        ud.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+        if (FAILED(device_->CreateCommittedResource(&hp_up, D3D12_HEAP_FLAG_NONE, &ud,
+                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&up_buf)))) {
+            gt.res->Release(); gt.res = nullptr;
+            return false;
+        }
+        D3D12_RANGE rr{0, 0};
+        if (FAILED(up_buf->Map(0, &rr, reinterpret_cast<void**>(&mapped)))) {
+            up_buf->Release();
+            gt.res->Release(); gt.res = nullptr;
+            return false;
+        }
     }
 
-    uint8_t* mapped = nullptr;
-    D3D12_RANGE rr{0, 0};
-    if (SUCCEEDED(up_buf->Map(0, &rr, reinterpret_cast<void**>(&mapped)))) {
-        for (UINT m = 0; m < mip_count; ++m) {
-            const uint8_t* srcpix = (m == 0) ? pixels.data() : mips[m - 1].data();
-            const UINT mw = frames[m].Footprint.Width, mh = frames[m].Footprint.Height;
-            for (UINT y = 0; y < mh; ++y) {
-                std::memcpy(mapped + frames[m].Offset + static_cast<size_t>(y) * frames[m].Footprint.RowPitch,
-                            srcpix + static_cast<size_t>(y) * mw * 4, static_cast<size_t>(mw) * 4);
-            }
+    for (UINT m = 0; m < mip_count; ++m) {
+        const uint8_t* srcpix = (m == 0) ? pixels.data() : mips[m - 1].data();
+        const UINT mw = frames[m].Footprint.Width, mh = frames[m].Footprint.Height;
+        for (UINT y = 0; y < mh; ++y) {
+            std::memcpy(mapped + frames[m].Offset + static_cast<size_t>(y) * frames[m].Footprint.RowPitch,
+                        srcpix + static_cast<size_t>(y) * mw * 4, static_cast<size_t>(mw) * 4);
         }
-        up_buf->Unmap(0, nullptr);
     }
+    if (!use_ring) up_buf->Unmap(0, nullptr);
 
     for (UINT m = 0; m < mip_count; ++m) {
         D3D12_TEXTURE_COPY_LOCATION dst_loc{};
@@ -182,6 +192,7 @@ bool D3D12Renderer::load_png_to_gpu(const std::wstring& wpath, UINT srv_slot, UI
         src_loc.pResource = up_buf;
         src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         src_loc.PlacedFootprint = frames[m];
+        if (use_ring) src_loc.PlacedFootprint.Offset += ring_off;
         cmd_->CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, nullptr);
     }
 
@@ -193,7 +204,7 @@ bool D3D12Renderer::load_png_to_gpu(const std::wstring& wpath, UINT srv_slot, UI
     b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     cmd_->ResourceBarrier(1, &b);
 
-    upload_trash_[frame_idx].push_back(up_buf);
+    if (!use_ring) upload_trash_[frame_idx].push_back(up_buf);
 
     gt.orig_w = orig_w;
     gt.orig_h = orig_h;
@@ -210,17 +221,64 @@ bool D3D12Renderer::load_png_to_gpu(const std::wstring& wpath, UINT srv_slot, UI
     return true;
 }
 
+bool D3D12Renderer::alloc_tex_ring(UINT64 size_bytes, UINT64& out_offset) {
+    if (!tex_up_ring_) {
+        if (!device_) return false;
+        D3D12_HEAP_PROPERTIES hp{};
+        hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC rd{};
+        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        rd.Width = TEX_UP_RING_SIZE;
+        rd.Height = 1;
+        rd.DepthOrArraySize = 1;
+        rd.MipLevels = 1;
+        rd.SampleDesc.Count = 1;
+        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource),
+                reinterpret_cast<void**>(&tex_up_ring_)))) {
+            tex_up_ring_ = nullptr;
+            return false;
+        }
+        D3D12_RANGE rr{0, 0};
+        if (FAILED(tex_up_ring_->Map(0, &rr, reinterpret_cast<void**>(&tex_up_mapped_)))) {
+            tex_up_ring_->Release();
+            tex_up_ring_ = nullptr;
+            tex_up_mapped_ = nullptr;
+            return false;
+        }
+    }
+    if (!tex_up_mapped_ || size_bytes > (TEX_UP_RING_SIZE / 2)) return false;
+    static constexpr UINT64 kAlign = 512ull;
+    UINT64 aligned_head = (tex_up_head_ + (kAlign - 1ull)) & ~(kAlign - 1ull);
+    UINT64 pos = aligned_head % TEX_UP_RING_SIZE;
+    if (pos + size_bytes > TEX_UP_RING_SIZE) {
+        aligned_head = ((aligned_head / TEX_UP_RING_SIZE) + 1ull) * TEX_UP_RING_SIZE;
+        pos = 0;
+    }
+    if (aligned_head + size_bytes - tex_up_tail_ > TEX_UP_RING_SIZE) {
+        return false;
+    }
+    out_offset = pos;
+    tex_up_head_ = aligned_head + size_bytes;
+    return true;
+}
+
 bool D3D12Renderer::upload_rgba_texture(const uint8_t* rgba, UINT w, UINT h, UINT srv_slot,
                                         UINT frame_idx, GpuTexture& gt,
-                                        const std::vector<std::vector<uint8_t>>* mips) {
+                                        const std::vector<std::vector<uint8_t>>* mips,
+                                        std::vector<D3D12_RESOURCE_BARRIER>* batch_barriers,
+                                        DXGI_FORMAT fmt,
+                                        const float* pre_trim) {
     const UINT mip_count = (mips && !mips->empty()) ? static_cast<UINT>(1 + mips->size()) : 1u;
+    const size_t bpp = (fmt == DXGI_FORMAT_R8_UNORM) ? 1u : 4u;
     D3D12_RESOURCE_DESC td{};
     td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     td.Width = w;
     td.Height = h;
     td.DepthOrArraySize = 1;
     td.MipLevels = static_cast<UINT16>(mip_count);
-    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.Format = fmt;
     td.SampleDesc.Count = 1;
 
     D3D12_HEAP_PROPERTIES hp_def{};
@@ -230,44 +288,68 @@ bool D3D12Renderer::upload_rgba_texture(const uint8_t* rgba, UINT w, UINT h, UIN
         return false;
     }
 
-    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> fps(mip_count);
-    std::vector<UINT> nrows(mip_count);
-    std::vector<UINT64> rbytes(mip_count);
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT stack_fps[16];
+    UINT stack_nrows[16];
+    UINT64 stack_rbytes[16];
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> heap_fps;
+    std::vector<UINT> heap_nrows;
+    std::vector<UINT64> heap_rbytes;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT* fps = stack_fps;
+    UINT* nrows = stack_nrows;
+    UINT64* rbytes = stack_rbytes;
+    if (mip_count > 16) {
+        heap_fps.resize(mip_count);
+        heap_nrows.resize(mip_count);
+        heap_rbytes.resize(mip_count);
+        fps = heap_fps.data();
+        nrows = heap_nrows.data();
+        rbytes = heap_rbytes.data();
+    }
     UINT64 total_bytes = 0;
-    device_->GetCopyableFootprints(&td, 0, mip_count, 0, fps.data(), nrows.data(), rbytes.data(), &total_bytes);
+    device_->GetCopyableFootprints(&td, 0, mip_count, 0, fps, nrows, rbytes, &total_bytes);
 
-    D3D12_HEAP_PROPERTIES hp_up{};
-    hp_up.Type = D3D12_HEAP_TYPE_UPLOAD;
-    D3D12_RESOURCE_DESC ud{};
-    ud.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    ud.Width = total_bytes;
-    ud.Height = 1;
-    ud.DepthOrArraySize = 1;
-    ud.MipLevels = 1;
-    ud.SampleDesc.Count = 1;
-    ud.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
+    UINT64 ring_off = 0;
+    const bool use_ring = alloc_tex_ring(total_bytes, ring_off);
     ID3D12Resource* up_buf = nullptr;
-    if (FAILED(device_->CreateCommittedResource(&hp_up, D3D12_HEAP_FLAG_NONE, &ud,
-            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&up_buf)))) {
-        gt.res->Release(); gt.res = nullptr;
-        return false;
+    uint8_t* mapped = nullptr;
+    if (use_ring) {
+        up_buf = tex_up_ring_;
+        mapped = tex_up_mapped_ + ring_off;
+    } else {
+        D3D12_HEAP_PROPERTIES hp_up{};
+        hp_up.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC ud{};
+        ud.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        ud.Width = total_bytes;
+        ud.Height = 1;
+        ud.DepthOrArraySize = 1;
+        ud.MipLevels = 1;
+        ud.SampleDesc.Count = 1;
+        ud.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+        if (FAILED(device_->CreateCommittedResource(&hp_up, D3D12_HEAP_FLAG_NONE, &ud,
+                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource), reinterpret_cast<void**>(&up_buf)))) {
+            gt.res->Release(); gt.res = nullptr;
+            return false;
+        }
+        D3D12_RANGE rr{0, 0};
+        if (FAILED(up_buf->Map(0, &rr, reinterpret_cast<void**>(&mapped)))) {
+            up_buf->Release();
+            gt.res->Release(); gt.res = nullptr;
+            return false;
+        }
     }
 
-    uint8_t* mapped = nullptr;
-    D3D12_RANGE rr{0, 0};
-    if (SUCCEEDED(up_buf->Map(0, &rr, reinterpret_cast<void**>(&mapped)))) {
-        for (UINT m = 0; m < mip_count; ++m) {
-            const uint8_t* srcpix = (m == 0) ? rgba : (*mips)[m - 1].data();
-            const UINT mw = fps[m].Footprint.Width, mh = fps[m].Footprint.Height;
-            const size_t src_pitch = static_cast<size_t>(mw) * 4;
-            for (UINT y = 0; y < mh; ++y) {
-                uint8_t* dst = mapped + fps[m].Offset + static_cast<size_t>(y) * fps[m].Footprint.RowPitch;
-                std::memcpy(dst, srcpix + static_cast<size_t>(y) * src_pitch, src_pitch);
-            }
+    for (UINT m = 0; m < mip_count; ++m) {
+        const uint8_t* srcpix = (m == 0) ? rgba : (*mips)[m - 1].data();
+        const UINT mw = fps[m].Footprint.Width, mh = fps[m].Footprint.Height;
+        const size_t src_pitch = static_cast<size_t>(mw) * bpp;
+        for (UINT y = 0; y < mh; ++y) {
+            uint8_t* dst = mapped + fps[m].Offset + static_cast<size_t>(y) * fps[m].Footprint.RowPitch;
+            std::memcpy(dst, srcpix + static_cast<size_t>(y) * src_pitch, src_pitch);
         }
-        up_buf->Unmap(0, nullptr);
     }
+    if (!use_ring) up_buf->Unmap(0, nullptr);
 
     for (UINT m = 0; m < mip_count; ++m) {
         D3D12_TEXTURE_COPY_LOCATION dst_loc{};
@@ -278,6 +360,7 @@ bool D3D12Renderer::upload_rgba_texture(const uint8_t* rgba, UINT w, UINT h, UIN
         src_loc.pResource = up_buf;
         src_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         src_loc.PlacedFootprint = fps[m];
+        if (use_ring) src_loc.PlacedFootprint.Offset += ring_off;
         cmd_->CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, nullptr);
     }
 
@@ -287,20 +370,41 @@ bool D3D12Renderer::upload_rgba_texture(const uint8_t* rgba, UINT w, UINT h, UIN
     b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
     b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    cmd_->ResourceBarrier(1, &b);
+    if (batch_barriers) {
+        batch_barriers->push_back(b);
+    } else {
+        cmd_->ResourceBarrier(1, &b);
+    }
 
-    upload_trash_[frame_idx].push_back(up_buf);
+    if (!use_ring) upload_trash_[frame_idx].push_back(up_buf);
 
     gt.orig_w = w;
     gt.orig_h = h;
     gt.srv_slot = srv_slot;
 
+    // 计算贴图紧致非透明包围盒（仅对 >=64px 且能省 >=25% 填充率的大图裁剪，外扩 pad_px 防 Mip 溢色）
+    if (pre_trim != nullptr) {
+        set_tex_trim(srv_slot, pre_trim[0], pre_trim[1], pre_trim[2], pre_trim[3]);
+    } else if (fmt == DXGI_FORMAT_R8G8B8A8_UNORM && rgba && w >= 64u && h >= 64u) {
+        float trim[4];
+        compute_alpha_trim(rgba, w, h, trim);
+        set_tex_trim(srv_slot, trim[0], trim[1], trim[2], trim[3]);
+    } else {
+        set_tex_trim(srv_slot, 0.0f, 0.0f, 1.0f, 1.0f);
+    }
+
     D3D12_CPU_DESCRIPTOR_HANDLE cpu_h = srv_heap_->GetCPUDescriptorHandleForHeapStart();
     cpu_h.ptr += static_cast<SIZE_T>(srv_slot) * srv_inc_;
     D3D12_SHADER_RESOURCE_VIEW_DESC srvd{};
-    srvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    srvd.Format = fmt;
     srvd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-    srvd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srvd.Shader4ComponentMapping = (fmt == DXGI_FORMAT_R8_UNORM)
+        ? D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(
+              D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1,
+              D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1,
+              D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1,
+              D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0)
+        : D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srvd.Texture2D.MipLevels = mip_count;
     device_->CreateShaderResourceView(gt.res, &srvd, cpu_h);
     return true;
@@ -317,15 +421,14 @@ static std::wstring r_utf8_to_wide(const std::string& s) {
 
 // 用 GDI 把一行 UTF-16 文字光栅化成白色 + alpha 的 RGBA8 位图（真字体，带 CJK 字体链接）。// 按 (文字, 像素高) 缓存，缓存满后不再新建（避免无上限吃显存）。
 int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT frame_idx,
-                                      UINT* out_w, UINT* out_h) {
+                                      UINT* out_w, UINT* out_h,
+                                      uint8_t font_id, uint8_t align) {
     if (utf8.empty() || px < 5) return -1;
     px = std::clamp(px, 5, 320);
-    // 命中率统计：EX4096 上本函数每帧被调上万次，原来每次线性扫 192 项比 wstring，
-    // 实测 hud 段 popupTex 一项就吃 2.8ms。改成哈希索引，key 用 utf8 避免每次
-    // 调 MultiByteToWideChar 分配 wstring。命中集合与返回的纹理完全一致（零像素）。
-    // 热路径：每帧上万次，key 用 thread_local 缓冲复用，避免 std::string 分配与 to_string。
     uint64_t key = 14695981039346656037ULL;
     key ^= static_cast<uint64_t>(static_cast<uint32_t>(px));
+    key *= 1099511628211ULL;
+    key ^= static_cast<uint64_t>((static_cast<uint32_t>(font_id) << 8) | align);
     key *= 1099511628211ULL;
     key ^= static_cast<uint64_t>(utf8.size());
     key *= 1099511628211ULL;
@@ -336,13 +439,25 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
     {
         auto hit = text_tex_idx_.find(key);
         if (hit != text_tex_idx_.end()) {
-            const TextTex& it = text_textures_[static_cast<size_t>(hit->second)];
+            TextTex& it = text_textures_[static_cast<size_t>(hit->second)];
+            it.last_used_frame = tex_frame_counter_;
             if (out_w) *out_w = it.w;
             if (out_h) *out_h = it.h;
             return static_cast<int>(it.tex.srv_slot);
         }
     }
-    if (text_textures_.size() >= MAX_TEXT_TEXTURES) return -1;
+    int evict_idx = -1;
+    if (text_textures_.size() >= MAX_TEXT_TEXTURES) {
+        uint64_t best_frame = UINT64_MAX;
+        for (size_t i = 0; i < text_textures_.size(); ++i) {
+            if (text_textures_[i].last_used_frame + FRAME_COUNT >= tex_frame_counter_) continue;
+            if (text_textures_[i].last_used_frame < best_frame) {
+                best_frame = text_textures_[i].last_used_frame;
+                evict_idx = static_cast<int>(i);
+            }
+        }
+        if (evict_idx < 0) return -1;
+    }
     const double t_tt0 = g_prof.on ? prof_now_ms() : 0.0;
     const std::wstring wtext = r_utf8_to_wide(utf8);
     if (wtext.empty()) return -1;
@@ -358,84 +473,156 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
     }
     HDC dc = text_gdi_dc_;
 
-    // 字体：优先微软雅黑（覆盖中英），失败回落 Arial（GDI 仍会做字体链接）
+    static const wchar_t* kFontNames[7] = {
+        L"Microsoft YaHei UI", L"Arial", L"Comic Sans MS", L"Courier New",
+        L"Georgia", L"Impact", L"Times New Roman"
+    };
+    const uint8_t fid = (font_id < 7) ? font_id : 0;
+    const uint64_t fkey = (static_cast<uint64_t>(fid) << 32) | static_cast<uint32_t>(px);
     HFONT font = nullptr;
-    auto fit = text_gdi_fonts_.find(px);
+    auto fit = text_gdi_fonts_.find(fkey);
     if (fit != text_gdi_fonts_.end()) {
         font = fit->second;
     } else {
         font = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                            OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
-                           DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+                           DEFAULT_PITCH | FF_DONTCARE, kFontNames[fid]);
         if (!font) font = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                       OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
                                       DEFAULT_PITCH | FF_DONTCARE, L"Arial");
         if (!font) return -1;
-        text_gdi_fonts_[px] = font;
+        text_gdi_fonts_[fkey] = font;
     }
     HGDIOBJ old_font = SelectObject(dc, font);
 
-    SIZE sz{};
-    GetTextExtentPoint32W(dc, wtext.c_str(), static_cast<int>(wtext.size()), &sz);
-    const int tw = std::max(1, static_cast<int>(sz.cx) + 4);
-    const int th = std::max(1, static_cast<int>(sz.cy) + 4);
-
-    BITMAPINFO bi{};
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = tw;
-    bi.bmiHeader.biHeight = -th;          // top-down
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-
-    void* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!bmp || !bits) {
-        SelectObject(dc, old_font);
-        return -1;
+    std::vector<std::wstring> lines;
+    {
+        size_t start = 0;
+        while (start <= wtext.size()) {
+            size_t pos = wtext.find(L'\n', start);
+            std::wstring ln = (pos == std::wstring::npos) ? wtext.substr(start) : wtext.substr(start, pos - start);
+            if (!ln.empty() && ln.back() == L'\r') ln.pop_back();
+            lines.push_back(std::move(ln));
+            if (pos == std::wstring::npos) break;
+            start = pos + 1;
+        }
     }
-    HGDIOBJ old_bmp = SelectObject(dc, bmp);
-    std::memset(bits, 0, static_cast<size_t>(tw) * th * 4);
-    TextOutW(dc, 2, 2, wtext.c_str(), static_cast<int>(wtext.size()));
+    int max_w = 1, tot_h = 0;
+    std::vector<int> line_w(lines.size(), 0);
+    std::vector<int> line_h(lines.size(), px);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (lines[i].empty()) {
+            line_h[i] = std::max(1, px);
+        } else {
+            SIZE sz{};
+            GetTextExtentPoint32W(dc, lines[i].c_str(), static_cast<int>(lines[i].size()), &sz);
+            line_w[i] = static_cast<int>(sz.cx);
+            line_h[i] = std::max(1, static_cast<int>(sz.cy));
+        }
+        max_w = std::max(max_w, line_w[i]);
+        tot_h += line_h[i];
+    }
+    const int tw = std::max(1, max_w + 4);
+    const int th = std::max(1, tot_h + 4);
+
+    if (!text_dib_ || tw > text_dib_w_ || th > text_dib_h_) {
+        if (text_dib_) {
+            DeleteObject(text_dib_);
+            text_dib_ = nullptr;
+            text_dib_bits_ = nullptr;
+        }
+        const int nw = std::max(256, std::max(tw, text_dib_w_));
+        const int nh = std::max(128, std::max(th, text_dib_h_));
+        BITMAPINFO bi{};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bi.bmiHeader.biWidth = nw;
+        bi.bmiHeader.biHeight = -nh;          // top-down
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        text_dib_ = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &text_dib_bits_, nullptr, 0);
+        if (!text_dib_ || !text_dib_bits_) {
+            text_dib_ = nullptr;
+            text_dib_bits_ = nullptr;
+            text_dib_w_ = 0;
+            text_dib_h_ = 0;
+            SelectObject(dc, old_font);
+            return -1;
+        }
+        text_dib_w_ = nw;
+        text_dib_h_ = nh;
+    }
+    HGDIOBJ old_bmp = SelectObject(dc, text_dib_);
+    for (int y = 0; y < th; ++y) {
+        std::memset(static_cast<uint8_t*>(text_dib_bits_) + static_cast<size_t>(y) * text_dib_w_ * 4, 0,
+                    static_cast<size_t>(tw) * 4);
+    }
+    int cur_y = 2;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (!lines[i].empty()) {
+            int ox = 2;
+            if (align == 1) ox = 2 + (max_w - line_w[i]) / 2;
+            else if (align == 2) ox = 2 + (max_w - line_w[i]);
+            TextOutW(dc, ox, cur_y, lines[i].c_str(), static_cast<int>(lines[i].size()));
+        }
+        cur_y += line_h[i];
+    }
     GdiFlush();
 
-    // BGRA → RGBA，并把亮度折进 alpha（PS 用 SrcAlpha 混合，白字直接用 alpha 即可）
-    text_rgba_scratch_.resize(static_cast<size_t>(tw) * th * 4);
-    uint8_t* rgba = text_rgba_scratch_.data();
-    const uint8_t* src = static_cast<const uint8_t*>(bits);
+    // BGRA → R8_UNORM（亮度即 alpha，SRV swizzle 补齐 RGB=1.0）
+    text_rgba_scratch_.resize(static_cast<size_t>(tw) * th);
+    uint8_t* lum_buf = text_rgba_scratch_.data();
+    const uint8_t* src = static_cast<const uint8_t*>(text_dib_bits_);
     for (int y = 0; y < th; ++y) {
+        const uint8_t* srow = src + static_cast<size_t>(y) * text_dib_w_ * 4;
+        uint8_t* drow = lum_buf + static_cast<size_t>(y) * tw;
         for (int x = 0; x < tw; ++x) {
-            const size_t o = (static_cast<size_t>(y) * tw + x) * 4;
-            const uint8_t b = src[o + 0], g = src[o + 1], r = src[o + 2];
-            // 注意：GDI 往 32bpp DIB 里画字不会填 alpha 通道（恒为 0），
-            // 所以用亮度当覆盖率（背景是纯黑，白字 + 抗锯齿灰度）
-            const uint8_t lum = static_cast<uint8_t>((r * 77 + g * 151 + b * 28) >> 8);
-            rgba[o + 0] = 255; rgba[o + 1] = 255; rgba[o + 2] = 255;
-            rgba[o + 3] = lum;
+            const size_t o = static_cast<size_t>(x) * 4;
+            const uint8_t b = srow[o + 0], g = srow[o + 1], r = srow[o + 2];
+            drow[x] = static_cast<uint8_t>((r * 77 + g * 151 + b * 28) >> 8);
         }
     }
 
     SelectObject(dc, old_bmp);
-    DeleteObject(bmp);
     SelectObject(dc, old_font);
 
     TextTex tt;
     tt.text = wtext;
     tt.px = px;
+    tt.font_id = font_id;
+    tt.align = align;
     tt.w = static_cast<UINT>(tw);
     tt.h = static_cast<UINT>(th);
-    const UINT slot = TEXT_SRV_SLOT + static_cast<UINT>(text_textures_.size());
-    if (!upload_rgba_texture(rgba, tt.w, tt.h, slot, frame_idx, tt.tex)) return -1;
-    text_textures_.push_back(std::move(tt));
-    text_tex_idx_[key] = text_textures_.size() - 1;
+    tt.last_used_frame = tex_frame_counter_;
+    tt.cache_key = key;
+    UINT slot = 0;
+    size_t dst_idx = 0;
+    if (evict_idx >= 0) {
+        TextTex& old_tt = text_textures_[static_cast<size_t>(evict_idx)];
+        slot = old_tt.tex.srv_slot;
+        if (old_tt.tex.res) {
+            retired_tex_res_[frame_idx].push_back(old_tt.tex.res);
+            old_tt.tex.res = nullptr;
+        }
+        text_tex_idx_.erase(old_tt.cache_key);
+        if (!upload_rgba_texture(lum_buf, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, DXGI_FORMAT_R8_UNORM)) return -1;
+        text_textures_[static_cast<size_t>(evict_idx)] = std::move(tt);
+        dst_idx = static_cast<size_t>(evict_idx);
+    } else {
+        slot = TEXT_SRV_SLOT + static_cast<UINT>(text_textures_.size());
+        if (!upload_rgba_texture(lum_buf, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, DXGI_FORMAT_R8_UNORM)) return -1;
+        text_textures_.push_back(std::move(tt));
+        dst_idx = text_textures_.size() - 1;
+    }
+    text_tex_idx_[key] = static_cast<int>(dst_idx);
     if (g_prof.on) {
         const double dt = prof_now_ms() - t_tt0;
         g_prof.text_tex_ms += dt;
         g_prof.text_tex_cnt++;
         if (dt > g_prof.text_tex_max) g_prof.text_tex_max = dt;
     }
-    if (out_w) *out_w = text_textures_.back().w;
-    if (out_h) *out_h = text_textures_.back().h;
+    if (out_w) *out_w = text_textures_[dst_idx].w;
+    if (out_h) *out_h = text_textures_[dst_idx].h;
     return static_cast<int>(slot);
 }
 
@@ -443,28 +630,7 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
     if (builtin_sprites_loaded_) return;
     builtin_sprites_loaded_ = true;
 
-    wchar_t exe_buf[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, exe_buf, MAX_PATH);
-    std::wstring exe_dir = exe_buf;
-    size_t sl = exe_dir.find_last_of(L"\\/");
-    if (sl != std::wstring::npos) exe_dir = exe_dir.substr(0, sl);
-    // 嵌入包已释放时，把查找根切到释放目录：它下面同样有 assets\sprites、assets\textures，
-    // 因此下面那几条 exe_dir 相对的候选路径无需改动即可命中。
-    if (!assets::runtime_dir().empty()) exe_dir = assets::runtime_dir();
-
-    std::wstring cands[3] = {
-        exe_dir + L"\\..\\assets\\sprites",
-        exe_dir + L"\\assets\\sprites",
-        L"D:\\HyperOrbit\\assets\\sprites"
-    };
-    std::wstring sprite_dir;
-    for (const auto& c : cands) {
-        DWORD attr = GetFileAttributesW(c.c_str());
-        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
-            sprite_dir = c;
-            break;
-        }
-    }
+    std::wstring sprite_dir = assets::sprite_root();
     if (sprite_dir.empty()) return;
 
     const wchar_t* files[BS_COUNT] = {
@@ -552,16 +718,9 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
     // CameraFilterPack_Noise_TV_3 的噪点贴图：原版 Resources.Load("CameraFilterPack_TV_Noise3")，
     // 256×256 RGBA，直接从 resources.assets 解出来的原图（temp\ov\sh\CameraFilterPack_TV_Noise3.png）
     {
-        std::wstring cands2[3] = {
-            exe_dir + L"\\..\\assets\\textures\\cfp_tv_noise3.png",
-            exe_dir + L"\\assets\\textures\\cfp_tv_noise3.png",
-            L"D:\\HyperOrbit\\assets\\textures\\cfp_tv_noise3.png"
-        };
-        for (const auto& c : cands2) {
-            if (load_png_to_gpu(c, NOISE_SRV_SLOT, frame_idx, noise_tex_)) {
-                std::printf("[Assets] Noise_TV_3 texture loaded (%ux%u)\n", noise_tex_.orig_w, noise_tex_.orig_h);
-                break;
-            }
+        std::wstring p = assets::find_rel(L"textures\\cfp_tv_noise3.png");
+        if (!p.empty() && load_png_to_gpu(p, NOISE_SRV_SLOT, frame_idx, noise_tex_)) {
+            std::printf("[Assets] Noise_TV_3 texture loaded (%ux%u)\n", noise_tex_.orig_w, noise_tex_.orig_h);
         }
     }
 
@@ -569,16 +728,9 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
     //   1024×1024 DXT5，已从 resources.assets 导出（temp\evidence\tex\CameraFilterPack_Blizzard1_1024x1024.png）。
     //   IL 已确认绑定名是 `_MainTex2`（见台账 6.361）。
     {
-        std::wstring cands3[3] = {
-            exe_dir + L"\\..\\assets\\textures\\cfp_blizzard1.png",
-            exe_dir + L"\\assets\\textures\\cfp_blizzard1.png",
-            L"D:\\HyperOrbit\\assets\\textures\\cfp_blizzard1.png"
-        };
-        for (const auto& c : cands3) {
-            if (load_png_to_gpu(c, SNOW_SRV_SLOT, frame_idx, snow_tex_)) {
-                std::printf("[Assets] Blizzard texture loaded (%ux%u)\n", snow_tex_.orig_w, snow_tex_.orig_h);
-                break;
-            }
+        std::wstring p = assets::find_rel(L"textures\\cfp_blizzard1.png");
+        if (!p.empty() && load_png_to_gpu(p, SNOW_SRV_SLOT, frame_idx, snow_tex_)) {
+            std::printf("[Assets] Blizzard texture loaded (%ux%u)\n", snow_tex_.orig_w, snow_tex_.orig_h);
         }
     }
 
@@ -586,16 +738,9 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
     //   1024×1024（temp\evidence\tex\CameraFilterPack_Atmosphere_Rain_FX_1024x1024.png）。
     //   asm 只取它的 .x（红通道，雨丝亮度）与 (0,0) 附近的 .y（闪光常数项）。
     {
-        std::wstring cands4[3] = {
-            exe_dir + L"\\..\\assets\\textures\\cfp_rain.png",
-            exe_dir + L"\\assets\\textures\\cfp_rain.png",
-            L"D:\\HyperOrbit\\assets\\textures\\cfp_rain.png"
-        };
-        for (const auto& c : cands4) {
-            if (load_png_to_gpu(c, RAIN_SRV_SLOT, frame_idx, rain_tex_)) {
-                std::printf("[Assets] Rain texture loaded (%ux%u)\n", rain_tex_.orig_w, rain_tex_.orig_h);
-                break;
-            }
+        std::wstring p = assets::find_rel(L"textures\\cfp_rain.png");
+        if (!p.empty() && load_png_to_gpu(p, RAIN_SRV_SLOT, frame_idx, rain_tex_)) {
+            std::printf("[Assets] Rain texture loaded (%ux%u)\n", rain_tex_.orig_w, rain_tex_.orig_h);
         }
     }
 
@@ -606,32 +751,18 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
     //     频谱上限 ≈128 cyc/1920（= 1920/2/7.5，与「256 贴图按 UV 拉伸满屏」自洽）。
     //   Noise3（Noise_TV_3 用的那张，mean 143.9 / std 67.6 / 相邻差 37）统计不同，不能混用。
     {
-        std::wstring cands5[3] = {
-            exe_dir + L"\\..\\assets\\textures\\CameraFilterPack_TV_Noise.png",
-            exe_dir + L"\\assets\\textures\\CameraFilterPack_TV_Noise.png",
-            L"D:\\HyperOrbit\\assets\\textures\\CameraFilterPack_TV_Noise.png"
-        };
-        for (const auto& c : cands5) {
-            if (load_png_to_gpu(c, STATIC_NOISE_SRV_SLOT, frame_idx, static_noise_tex_)) {
-                std::printf("[Assets] Static noise texture loaded (%ux%u)\n",
-                            static_noise_tex_.orig_w, static_noise_tex_.orig_h);
-                break;
-            }
+        std::wstring p = assets::find_rel(L"textures\\CameraFilterPack_TV_Noise.png");
+        if (!p.empty() && load_png_to_gpu(p, STATIC_NOISE_SRV_SLOT, frame_idx, static_noise_tex_)) {
+            std::printf("[Assets] Static noise texture loaded (%ux%u)\n",
+                        static_noise_tex_.orig_w, static_noise_tex_.orig_h);
         }
     }
 
     // 6.447：Fly_Vision 的偏移图（原版 Resources.Load("CameraFilterPack_Fly_VisionFX")，512×512）
     {
-        std::wstring cands6[3] = {
-            exe_dir + L"\\..\\assets\\textures\\CameraFilterPack_Fly_VisionFX.png",
-            exe_dir + L"\\assets\\textures\\CameraFilterPack_Fly_VisionFX.png",
-            L"D:\\HyperOrbit\\assets\\textures\\CameraFilterPack_Fly_VisionFX.png"
-        };
-        for (const auto& c : cands6) {
-            if (load_png_to_gpu(c, FLY_SRV_SLOT, frame_idx, fly_tex_)) {
-                std::printf("[Assets] Fly texture loaded (%ux%u)\n", fly_tex_.orig_w, fly_tex_.orig_h);
-                break;
-            }
+        std::wstring p = assets::find_rel(L"textures\\CameraFilterPack_Fly_VisionFX.png");
+        if (!p.empty() && load_png_to_gpu(p, FLY_SRV_SLOT, frame_idx, fly_tex_)) {
+            std::printf("[Assets] Fly texture loaded (%ux%u)\n", fly_tex_.orig_w, fly_tex_.orig_h);
         }
     }
 
@@ -639,22 +770,40 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
     //   各 2048×2048（temp\evidence\tex\ 与 assets\textures\ 同 hash）。shader 里按 uv/8 采样 ⇒
     //   屏上一个 texel = 8 屏像素，呈现为 8×8 格阵；两张都是 8 格一组的胶片划痕块。
     {
-        struct { const wchar_t* name; UINT slot; GpuTexture* tex; } vhs_tx[2] = {
-            { L"CameraFilterPack_VHS1.png", VHS1_SRV_SLOT, &vhs1_tex_ },
-            { L"CameraFilterPack_VHS2.png", VHS2_SRV_SLOT, &vhs2_tex_ },
+        struct { const wchar_t* rel; const wchar_t* name; UINT slot; GpuTexture* tex; } vhs_tx[2] = {
+            { L"textures\\CameraFilterPack_VHS1.png", L"CameraFilterPack_VHS1.png", VHS1_SRV_SLOT, &vhs1_tex_ },
+            { L"textures\\CameraFilterPack_VHS2.png", L"CameraFilterPack_VHS2.png", VHS2_SRV_SLOT, &vhs2_tex_ },
         };
         for (auto& v : vhs_tx) {
-            std::wstring cands[3] = {
-                exe_dir + L"\\..\\assets\\textures\\" + v.name,
-                exe_dir + L"\\assets\\textures\\" + v.name,
-                std::wstring(L"D:\\HyperOrbit\\assets\\textures\\") + v.name
-            };
-            for (const auto& c : cands) {
-                if (load_png_to_gpu(c, v.slot, frame_idx, *v.tex)) {
-                    std::printf("[Assets] VHS texture loaded %ls (%ux%u)\n",
-                                v.name, v.tex->orig_w, v.tex->orig_h);
-                    break;
-                }
+            std::wstring p = assets::find_rel(v.rel);
+            if (!p.empty() && load_png_to_gpu(p, v.slot, frame_idx, *v.tex)) {
+                std::printf("[Assets] VHS texture loaded %ls (%ux%u)\n",
+                            v.name, v.tex->orig_w, v.tex->orig_h);
+            }
+        }
+    }
+
+    // Group B 批量滤镜外挂贴图（t14[0..11]，GEN_TEX_SRV_BASE..+11；缺失时填 1x1 黑图防空描述符）
+    {
+        static constexpr const wchar_t* kGenTexRel[GEN_TEX_COUNT] = {
+            L"textures\\CameraFilterPack_WaterDrop.png",
+            L"textures\\CameraFilterPack_Paper2.png",
+            L"textures\\CameraFilterPack_Paper1.png",
+            L"textures\\CameraFilterPack_Paper3.png",
+            L"textures\\CameraFilterPack_Paper4.png",
+            L"textures\\CameraFilterPack_eyes_vision_1.png",
+            L"textures\\CameraFilterPack_eyes_vision_2.png",
+            L"textures\\CameraFilterPack_OldFilm1.png",
+            L"textures\\CameraFilterPack_OldFilm2.png",
+            L"textures\\CameraFilterPack_TV_BrokenGlass1.png",
+            L"textures\\CameraFilterPack_TV_BrokenGlass_2.png",
+            L"textures\\CameraFilterPack_TV_HorrorFX.png",
+        };
+        static constexpr uint8_t kBlack1x1[4] = {0, 0, 0, 255};
+        for (UINT i = 0; i < GEN_TEX_COUNT; ++i) {
+            std::wstring p = assets::find_rel(kGenTexRel[i]);
+            if (p.empty() || !load_png_to_gpu(p, GEN_TEX_SRV_BASE + i, frame_idx, gen_tex_[i])) {
+                upload_rgba_texture(kBlack1x1, 1, 1, GEN_TEX_SRV_BASE + i, frame_idx, gen_tex_[i]);
             }
         }
     }
