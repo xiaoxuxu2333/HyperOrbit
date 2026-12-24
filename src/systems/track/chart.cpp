@@ -240,6 +240,9 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     if (has("Oculus_ThermaVision")) return FilterType::OculusThermaVision;
     if (has("NightVision_4")) return FilterType::NightVision4;
     if (has("NightVisionFX")) return FilterType::NightVisionFX;
+    // 6.584：谱面 filter 字段写枚举名 "NightVision"（Filter.NightVision → Oculus_NightVision1 组件）。
+    //   必须排在 NightVision_4 / NightVisionFX / Oculus_NightVision1..5 之后，否则会把那几支吞掉。
+    if (has("NightVision")) return FilterType::OculusNightVision1;
     if (has("Alien_Vision")) return FilterType::AlienVision;
     if (has("TV_50")) return FilterType::TV50;
     if (has("TV_Tiles")) return FilterType::TVTiles;
@@ -277,7 +280,8 @@ if (has("FX_superDot") || has("SuperDot")) return FilterType::FXSuperDot;
     if (has("Drawing_Manga4")) return FilterType::DrawingManga4;
     if (has("Drawing_Manga5")) return FilterType::DrawingManga5;
     if (has("Drawing_Manga")) return FilterType::DrawingManga;
-    if (has("AAA_WaterDrop")) return FilterType::AAAWaterDrop;
+    // 6.584：谱面 filter 字段写枚举名 "WaterDrop"（Filter.WaterDrop → AAA_WaterDrop 组件）。
+    if (has("AAA_WaterDrop") || has("WaterDrop")) return FilterType::AAAWaterDrop;
     if (has("Drawing_BluePrint")) return FilterType::DrawingBluePrint;
     if (has("Drawing_Paper3")) return FilterType::DrawingPaper3;
     if (has("Drawing_Paper2")) return FilterType::DrawingPaper2;
@@ -331,6 +335,9 @@ if (has("Blur")) return FilterType::Blur;
     if (has("Drawing_Comics")) return FilterType::DrawingComics;
     // 6.423：Drawing_Lines（dl_01.asm）
     if (has("Drawing_Lines")) return FilterType::DrawingLines;
+    // 6.584：谱面 filter 字段写枚举名 "Drawing"（Filter.Drawing → CameraFilterPackLegacy_Drawing_Paper）。
+    //   必须排在所有 Drawing_* 之后，否则 has("Drawing") 会把 Manga/Comics/Lines 等一并吞掉。
+    if (has("Drawing")) return FilterType::DrawingPaper;
     // 6.425：FX_Grid（fxg_01.asm）
     if (has("FX_Grid")) return FilterType::FXGrid;
     // 6.426：FX_Scan（fxs_01.asm）
