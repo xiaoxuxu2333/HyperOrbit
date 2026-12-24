@@ -141,7 +141,6 @@ private:
     double aspect_ = 16.0 / 9.0;
     void apply_fit(const Chart& chart);
     double base_zoom_ = 100.0;
-    double base_bpm_ = 100.0;
 
     PropTween pos_tween_{};   // 横向平移（原版 moveXTween）
     PropTween pos_ty_{};      // 纵向平移（原版 moveYTween）—— 两轴必须独立，见 ffxCameraPlus.cs:105-115

@@ -40,7 +40,6 @@ void CameraController::reset(const Chart& chart) {
 
     current_.rot_deg = chart.settings.cam_rot;
     base_zoom_ = (chart.settings.cam_zoom > 1.0) ? chart.settings.cam_zoom : 100.0;
-    base_bpm_ = (std::abs(chart.settings.bpm) > 1.0) ? std::abs(chart.settings.bpm) : 100.0;
     current_.zoom = base_zoom_;
     current_.world_x = (base_rel_ == CamRelativeTo::Player ? follow_x_ : 0.0) + offset_x_;
     current_.world_y = (base_rel_ == CamRelativeTo::Player ? follow_y_ : 0.0) + offset_y_;
@@ -435,14 +434,12 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
     eval_tween(rot_tween_, current_.rot_deg);
     eval_tween(zoom_tween_, current_.zoom);
 
-    // If chart has no MoveCamera events, dynamically scale zoom with current BPM
-    if (evs.empty()) {
-        double ratio = std::max(0.25, std::abs(cur_bpm) / std::max(1.0, base_bpm_));
-        double zoom_mult = std::clamp(1.0 + 0.28 * std::log2(ratio), 0.72, 2.80);
-        double target_zoom = std::max(20.0, base_zoom_ * zoom_mult);
-        double z_alpha = (dt_sec > 0.0 && dt_sec < 0.25) ? (1.0 - std::exp(-4.0 * dt_sec)) : 1.0;
-        current_.zoom += (target_zoom - current_.zoom) * z_alpha;
-    }
+    // 6.xxx 2026-12-24 实证：**无 MoveCamera 的谱，zoom 就是谱面 theme zoom 常量，不随 BPM 变**。
+    //   证据（temp\N_core_data\data_full\frames.csv，1917 砖全程 14740 帧）：
+    //     ortho min=median=max=7.500、zoomSize min=median=max=1.500 —— 全程零变化。
+    //   旧实现在 evs.empty() 时按 cur_bpm/base_bpm 做 log2 倍率（0.72~2.80），
+    //   N 谱 theme zoom=150 被放大到 192（ortho 6.28 vs 真值 5.0 砖单位），
+    //   同帧亮部覆盖只有真值 56%，画面整体偏窄。已删除该倍率。
 
     double ax = (base_rel_ == CamRelativeTo::Player) ? follow_x_ : base_anchor_x_;
     double ay = (base_rel_ == CamRelativeTo::Player) ? follow_y_ : base_anchor_y_;
