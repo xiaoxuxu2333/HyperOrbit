@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\sep_truth
-chart=D:\HyperOrbit\charts\filters\one\sepia.adofai
+outdir=D:\HyperOrbit\temp\ad_truth
+chart=D:\HyperOrbit\charts\filters\one\arcade.adofai
 start=0
 shots=
 auto=1

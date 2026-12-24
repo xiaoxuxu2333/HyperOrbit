@@ -15,12 +15,17 @@
   python scripts/embed_shaders.py --check     # 只校验，过期则退出码 1
   python scripts/embed_shaders.py --dump DIR  # 把 5 段字面量内容落盘（验收 diff 用）
 """
-import os, sys, glob, hashlib, subprocess, tempfile
+import os, sys, re, glob, hashlib, subprocess, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHAD = os.path.join(ROOT, 'src', 'shaders')
+FILTERS = os.path.join(ROOT, 'src', 'filters')      # 滤镜代码块拆分后的落点（tools/split_post.py 写入）
 GEN = os.path.join(SHAD, 'gen')
 NAMES = ['floor', 'post', 'hold', 'sprite', 'sprite_inst']
+
+# post.hlsl 里的滤镜块已拆到 src/filters/*.hlsl，用 `#include "..."` 原位引入。
+# 展开后必须与拆分前逐字节相同 —— 所以这里做的是纯文本拼接，不加 #line、不加头注释。
+INC_RE = re.compile(r'^\s*#include\s+"([^"]+)"\s*(?://.*)?$')
 CRLF = b'\r\n'
 OPEN = b'R"HLSL('
 CLOSE = b')HLSL"'
@@ -31,8 +36,36 @@ POST_PS_TARGET = 'ps_5_1'
 POST_PS_OPTIM = '/Od'
 
 
+def expand_text(path, _depth=0):
+    """把 #include "x"（相对当前文件）递归展开成单一文本。
+
+    纯文本替换：被引入文件的内容整段顶替那一行，其余行原样保留，
+    因此 post.hlsl 拆分前后展开结果逐字节相同。
+    """
+    if _depth > 8:
+        raise RuntimeError('include 递归过深: %s' % path)
+    d = os.path.dirname(os.path.abspath(path))
+    out = []
+    for line in open(path, encoding='utf-8').read().split('\n'):
+        m = INC_RE.match(line)
+        if m:
+            out.append(expand_text(os.path.normpath(os.path.join(d, m.group(1))), _depth + 1))
+        else:
+            out.append(line)
+    return '\n'.join(out)
+
+
+def post_body():
+    """post.hlsl 展开 include 后的字节（= 拆分前的原文，逐字节等价）。"""
+    body = expand_text(os.path.join(SHAD, 'post.hlsl')).encode('utf-8')
+    assert not body.endswith(b'\n'), 'post.hlsl 末尾不应有换行（会改变字符串字节）'
+    return body
+
+
 def content(stem):
     """D3DCompile 真正收到的字符串内容（不含 C++ 侧 raw string 定界符）。"""
+    if stem == 'post':
+        return CRLF + post_body() + CRLF      # 滤镜块拆分后要展开 #include 才是完整代码
     body = open(os.path.join(SHAD, stem + '.hlsl'), 'rb').read()
     assert not body.endswith(b'\n'), '%s.hlsl 末尾不应有换行（会改变字符串字节）' % stem
     return CRLF + body + CRLF
@@ -79,6 +112,7 @@ def build_post_ps_dxbc():
     try:
         proc = subprocess.run(
             [fxc, '/T', POST_PS_TARGET, '/E', POST_PS_ENTRY, POST_PS_OPTIM,
+             '/I', SHAD, '/I', FILTERS,
              '/Fo', dxbc_path, src],
             capture_output=True, text=True)
         if proc.returncode != 0:
@@ -104,7 +138,9 @@ def dxbc_header_text(dxbc, md5):
 
 
 def dxbc_src_md5():
-    return hashlib.md5(open(os.path.join(SHAD, 'post.hlsl'), 'rb').read()).hexdigest()
+    # 用展开 include 后的正文求 hash：滤镜块被拆到 src/filters/*.hlsl 后，
+    #   单看 post.hlsl 的字节不能反映子文件改动，必须算展开结果。
+    return hashlib.md5(post_body()).hexdigest()
 
 
 def dxbc_header_fresh(have, md5):

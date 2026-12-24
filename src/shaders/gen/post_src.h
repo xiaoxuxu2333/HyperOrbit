@@ -1169,8 +1169,9 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         uv = float2(r.x, 1.0 - r.y);
     }
 
-    // CameraFilterPack_TV_ARCADE 的坐标形变（EXACT：arcade_1.asm，见上面 ArcadeWarp 注释）
-    if (arcade_on > 0.5) uv = ArcadeWarp(uv, arcade_d);
+    // 6.600：真值跑的是 CameraFilterPackLegacy/TV_ARCADE —— 它**不做 UV 变形**
+    //   （asm 里没有 `mad_sat D*(q-uv)` 那一步），所以这里不再 warp。
+    //   非 Legacy 版 CameraFilterPack/TV_ARCADE 才有桶形位移，本项目此前一直照着它写（同名撞车的坑）。
 
     // Fisheye（EXACT：CameraFilterPackLegacy/Distortion_FishEye ps_4_0，dnbc 见
     //   temp\ov\sh\CameraFilterPackLegacy_Distortion_FishEye_p1.asm）
@@ -3056,29 +3057,40 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   （实测均值 26.2，原版 45.0）。第二路只差 0.001/0.014 的 uv，用同点近似。
     // 6.176/6.178：两段模式的第一段在这里收尾（bloom 与 m·sc 都留给第二段）
     if (arcade_on > 0.5 && copy_mode < 5.5) {
-        // 6.243：arcade 全程在 **sRGB(显示)空间** 里算，不进线性空间。
-        //   证据：原版关 ARCADE 后 86.63 行 y=540 边缘是 0，开了才 5.6；
-        //   而 +0.05 若当线性值再编码回 sRGB 会被抬成 ~0.20（×4.9），
-        //   我方 `arcblk`（NOIMG+NOBG+NOBLOOM 纯黑场景）实测 x=120 → 30.6，
-        //   原版同处 5.6 —— 差 5.5×，正好是 0.05 在两种空间里的换算差。
-        float3 c = (col + 0.05) + col * float3(0.08, 0.05, 0.08);
-        c = saturate(c * 0.6 + 0.4 * c * c);
-        // 6.199：m/sc 必须用**桶形变形 + 重映射后**的坐标（arcade_1.asm 见台账 6.197/6.199）：
-        //   duv=(uv-0.5)*2.2 → 两次桶形 → wuv*0.5+0.5 → wuv*0.92+0.04 → 按 Fade 与原 uv 插值
-        float2 duv = (uv - 0.5) * 2.2;
-        float wx = duv.x * (1.0 + duv.y * 0.2 * (duv.y * 0.2));
-        float wy = duv.y * (1.0 + wx * 0.25 * (wx * 0.25));
-        float2 wuv = float2(wx, wy) * 0.5 + 0.5;
-        wuv = wuv * 0.92 + 0.04;
-        float2 auv = saturate(uv + (wuv - uv) * saturate(arcade_d));
-        
-        float m = ArcMaskRect(auv, float2(inv_w, inv_h));
-        float sc = cos(arcade_time * 3.5) * 0.35 + 0.35;
-        sc = pow(max(sc, 1e-4), 1.7) * 0.7 + 0.4;
-        sc *= 1.0 + 0.01 * sin(arcade_time * 110.0);   // 6.263：asm 是 sincos 的 sin 分量，原来写成 cos 错了
-        c *= m * sc * float3(2.66, 2.94, 2.66);
-        col = lerp(col, c, saturate(arcade_d));
-    }
+                // 6.600：CameraFilterPackLegacy/TV_ARCADE 逐指令重写
+                //   真值 asm = temp\evidence\shaders_asm\camerafilterpacklegacy_tv_arcade_1.asm（ps_4_0，63 条）
+                //   此前照的是 CameraFilterPack/TV_ARCADE（同名撞车），两处根因：
+                //     ① 重映射写成 0.46 系（旧版风格），asm 是 q = 0.5*w + 0.5
+                //     ② 漏掉随后的 0.92 收缩重映射 q' = 0.92*q + 0.04（qy" 用 +0.041）
+                //   反解校核（f5 中心）：真值 40.09 / 无滤镜 26.27 = 1.526，与 m·sc2·2.66 = 1×0.575×2.66 = 1.53 吻合
+                float2 duv = (uv - 0.5) * 2.2;
+                float wx = duv.x * (1.0 + (0.2 * abs(duv.y)) * (0.2 * abs(duv.y)));
+                float wy = duv.y * (1.0 + (0.25 * abs(wx)) * (0.25 * abs(wx)));
+                float qx = wx * 0.5 + 0.5;
+                float qy = wy * 0.5 + 0.5;
+                float qxm = qx * 0.92 + 0.04;
+                float qym = qy * 0.92 + 0.04;
+                float qym3 = qy * 0.92 + 0.041;
+                // jit：三正弦积，asm 里只用作采样偏移 ±0.0017（色边抖动）
+                float jit = sin(31.0 * qym + 0.33 * arcade_time + 0.3)
+                          * cos(21.0 * qym + 0.3 * arcade_time)
+                          * sin(29.0 * qym + 0.7 * arcade_time);
+                float2 s1 = float2(qxm + 0.0017 * jit + 0.001, qym3);
+                float2 s2 = float2(0.92 * qx + 0.75 * (0.025 + 0.0017 * jit) + 0.041, qym3 - 0.015);
+                float3 c1a = SceneColAt(s1) + 0.05;
+                float3 c2a = SceneColAt(s2);
+                float3 cc = c1a + c2a * float3(0.08, 0.05, 0.08);
+                cc = saturate(cc * 0.6 + 0.4 * cc * cc);
+                // m：软边暗角，用 qx' / qy'
+                float m = pow(max(16.0 * qxm * qym * (1.0 - qxm) * (1.0 - qym), 1e-6), 0.3);
+                // sc2：扫描线，相位 1.5*qy'*屏高 + 3.5*T（asm: r1.w * cb0[3].y * 1.5 + 3.5T）
+                float scr_h = 1.0 / max(inv_h, 1e-6);
+                float sc2 = pow(max(0.35 + 0.35 * sin(1.5 * qym * scr_h + 3.5 * arcade_time), 1e-4), 1.7) * 0.7 + 0.4;
+                sc2 *= 1.0 + 0.01 * sin(110.0 * arcade_time);
+                float3 outc = cc * m * sc2 * float3(2.66, 2.94, 2.66);
+                if (qxm < 0.0 || qxm > 1.0 || qym < 0.0 || qym > 1.0) outc = float3(0.0, 0.0, 0.0);
+                col = lerp(col, outc, saturate(arcade_d));
+            }
 
     // Glow 已在 ARCADE 之前加过（见上方 6.246）
     }  // end：6.176 第一段（滤镜→Glow→Arcade）到此为止，bloom/黑边留给第二段

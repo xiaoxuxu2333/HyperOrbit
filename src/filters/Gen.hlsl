@@ -1,0 +1,1198 @@
+    if (gen_kind > 0.5) {
+        int gk = int(gen_kind + 0.5);
+        float2 uv_u = float2(i.uv.x, 1.0 - i.uv.y);
+        float2 res = float2(1.0 / max(inv_w, 1e-6), 1.0 / max(inv_h, 1e-6));
+        switch (gk) {
+            case 1: { // Distortion_Aspiration
+                float val = 1.0 - gp0;
+                float2 d = uv_u - float2(gp1, gp2);
+                float2 dn = d * rsqrt(max(dot(d, d), 1e-12));
+                float2 r0 = uv_u + dn * val;
+                float2 xm = r0 - 1.0;
+                float rx = (r0.x > 1.0) ? (2.0 - r0.x) : r0.x;
+                float zx = (r0.x > 1.0) ? (-xm.x) : 0.0;
+                if (rx < 0.0) { float r1w = rx + 1.0; zx = zx - (2.0 - r1w) + 1.0; rx = 1.0 - r1w; }
+                float ry = (r0.y > 1.0) ? (2.0 - r0.y) : r0.y;
+                float zy = (r0.y > 1.0) ? (-xm.y) : zx;
+                if (r0.y > 1.0) zy = (-xm.y) + zx;
+                if (ry < 0.0) { float r0w = ry + 1.0; zy = zy - (2.0 - r0w) + 1.0; ry = 1.0 - r0w; }
+                col = SceneColAt(float2(rx, 1.0 - ry)) - abs(2.0 * zy);
+                break;
+            }
+            case 2: { // Distortion_BlackHole
+                float2 c = float2(gp0 * 0.5 + 0.5, -gp1 * 0.5 + 0.5) * res;
+                float d = length(c - uv_u * res);
+                float r0x = saturate(d * 0.005 - gp2);
+                float r0y = 1.0 - saturate(d * 0.002 - gp2);
+                float a = r0x - r0y;
+                float2 u2 = uv_u + (1.0 - a);
+                col = SceneColAt(float2(u2.x, 1.0 - u2.y)) * a;
+                break;
+            }
+            case 3: { // Distortion_Water_Drop
+                float n = floor(gp3 + 0.5) + 3.0;
+                float2 c = float2(gp0 * 0.5 + 0.5, -gp1 * 0.5 + 0.5);
+                float2 dir = uv_u - c;
+                float dist = length(dir);
+                float2 dn = dir * rsqrt(max(dot(dir, dir), 1e-12));
+                float w = (cos(n * dist * 8.0 - 5.0 * gen_time) + 1.0) * 0.5 - 0.3;
+                float off = (w * w * w * gp2 * 0.333333) / (dist * 5.0 + 1.0);
+                float2 u2 = uv_u - dn * off;
+                col = SceneColAt(float2(u2.x, 1.0 - u2.y));
+                break;
+            }
+            case 4:   // Vision_Aura
+            case 5: { // Vision_AuraDistortion（6.535 反汇编定案 ⇒ 与 Aura 共用块 + 末尾 7 条分岔）
+                // 6.534 命名勘误（真值 temp\audit\ctor_scan_main_6534.md §2）：这两支组件 IL 的
+                //   SetColor 属性名是 **"_Value2"**（颜色），不是 "Color"/"_Color"；我方走通用
+                //   CB 槽 gc0（颜色）/gp*（float），映射与属性名无关 ⇒ 逻辑不变，仅更正注释口径。
+                // 6.531 勘误（真值 va_01.asm L27-113 逐指令，四象限 atan 多项式 ≈ atan2 保留内建）：
+                //   mask = sat(cos(2·r1x + a + cos(6a))·0.68 + 40·r·Twist − 3)   ← 原先 sin 且相位项不同
+                //   r1x  = Speed·TimeX（cb0[2].x·cb0[4].z = gp3·gen_time）
+                //   外循环 k = 0,1,2（原先 3,4,5）
+                //   q = p + 0.2·cos(a·k + r1x)（原先 sin(p + fk + a2·fk + tx)，函数与参数都错）
+                //   cell = round(g)（原先 floor）；邻域哈希 cos(cell + off + r1x)
+                //   权重系数 cos(q·(14.234,16.233999))（原先 sin）
+                float2 p = uv_u - float2(gp1, gp2);
+                float a = atan2(p.y, p.x);
+                float r = length(p);
+                float r1x = gp3 * gen_time;
+                float mask = saturate(cos(2.0 * r1x + a + cos(a * 6.0)) * 0.68 + (r * gp0 * 40.0 - 3.0));
+                float acc = 0.0;
+                for (int k = 0; k < 3; ++k) {
+                    float fk = float(k);
+                    float2 q = p + 0.2 * cos(float2(a * fk + r1x, a * fk + r1x));
+                    float2 g = abs(q) * 10.0;
+                    float2 f = frac(g) - 0.5;
+                    float2 cell = round(g);
+                    float dmin = 1.0;
+                    for (int ix = -1; ix <= 1; ++ix) {
+                        for (int iy = -1; iy <= 1; ++iy) {
+                            float2 off = float2(ix, iy);
+                            float2 h2 = cos(cell + off + r1x);
+                            float h = h2.x + h2.y;
+                            dmin = min(dmin, length(f + h * 0.3 - off));
+                        }
+                    }
+                    float2 m2 = cos(q * float2(14.234, 16.233999));
+                    acc += dmin * ((m2.x + m2.y) * 0.4 + 0.7);
+                }
+                float3 aura = acc * float3(gc0_r, gc0_g, gc0_b) * mask;
+                if (gk == 4) {
+                    // va_01.asm L110-113：o0 = 原始采样 + mask·acc·Color·α
+                    col = col + aura * gc0_a;
+                } else {
+                    // 6.535 反汇编定案（temp\evidence\shaders\vision_auradistortion_01.asm，PS 92 条指令；
+                    //   报告 temp\audit\evidence_6535_aura_distortion.md §3.2/§4.1）：L27–109 共 83 条与
+                    //   va_01.asm **逐指令相同**，只有末段 7 条（L110-116）分岔：
+                    //     s  = mask·acc·(Color.r + Color.g + Color.b)     ← L110-113，三通道**先求和**
+                    //     uv += s·(1/3)  **x/y 同一标量**                  ← L114
+                    //     o0 = tex(uv)                                    ← L115-116，**不再加 aura 颜色**
+                    //   与 va_01 的 `o0 = 场景 + mask·acc·Color·α` 是两条不同的合成方向。
+                    //   ⇒ 我方下式与其数值等价（aura 已含 mask/Color；off 三通道均值 = s/3）：
+                    //     off = (aura.x+aura.y+aura.z)/3 ；u2 = uv_u + off ；再采样（down-space 取 1−y）。
+                    //   ⚠ 唯一未对拍项：asm 在 v0（up-space）上做 `v0.y += δ`，我方 down-space 先加后翻转；
+                    //     若日后拿到原版帧发现纵向 bulge 反向，只把 y 改 `−off`（x 不变）。
+                    float off = (aura.x + aura.y + aura.z) * 0.333333;
+                    float2 u2 = uv_u + off;
+                    col = SceneColAt(float2(u2.x, 1.0 - u2.y));
+                }
+                break;
+            }
+            case 6: { // Vision_Crystal
+                float3 t3 = time_sec + float3(0.07, 0.14, 0.21);
+                float3 c3 = cos(t3) + gp0;
+                float2 u2 = uv_u + float2(gp1, gp2);
+                float2 d = u2 - 0.5;
+                float r = max(length(d), 1e-6);
+                float2 dn = d / r;
+                float3 s3 = sin(r * 9.0 - t3 * 2.0);
+                float2 px = u2 + dn * (c3.x * abs(s3.x));
+                float2 py = u2 + dn * (c3.y * abs(s3.y));
+                float2 pz = u2 + dn * (c3.z * abs(s3.z));
+                px = float2(px.x >= 0 ? frac(px.x) : -frac(-px.x), px.y >= 0 ? frac(px.y) : -frac(-px.y)) - 0.5;
+                py = float2(py.x >= 0 ? frac(py.x) : -frac(-py.x), py.y >= 0 ? frac(py.y) : -frac(-py.y)) - 0.5;
+                pz = float2(pz.x >= 0 ? frac(pz.x) : -frac(-pz.x), pz.y >= 0 ? frac(pz.y) : -frac(-pz.y)) - 0.5;
+                float3 addc = 0.01 / max(float3(length(abs(px)), length(abs(py)), length(abs(pz))), 1e-6);
+                col = (col + addc) / r;
+                break;
+            }
+            case 7: { // Vision_Drost
+                float2 p = uv_u - 0.5;
+                float a = atan2(p.y, p.x);
+                float f = frac((a + 3.1415) * 0.15916 + gen_time * gp1);
+                float3 acc = 0.0;
+                for (int k = 0; k < 4; ++k) {
+                    float2 q = p * (float(k) - f) + 0.5;
+                    if (q.x >= 0.0 && q.y >= 0.0 && q.x <= 1.0 && q.y <= 1.0) {
+                        acc = SceneColAt(float2(q.x, 1.0 - q.y));
+                    }
+                }
+                float r = length(0.5 - uv_u);
+                float s = saturate((r - gp0) * (-4.0));
+                float m = 1.0 - s * s * (3.0 - 2.0 * s);
+                col = lerp(col, acc, m);
+                break;
+            }
+            case 8: { // Vision_Plasma
+                float4 r1 = gen_time * float4(0.33, 0.924, 0.66, 0.561);
+                float cx = cos(uv_u.x * 8.792 + r1.y) * 0.5 + 0.5;
+                float v0 = (sin(length(uv_u - float2(cx, 0.5)) * 5.6) + 1.0) * 0.5;
+                float v1 = sin(dot(uv_u, uv_u) * 4.62 + r1.x);
+                float v2 = sin(length(uv_u - float2(sin(r1.z) * 1.6, cos(r1.w))) * 1.3);
+                float sum = (v0 + v1 + v2) / max(gp2, 1e-6);
+                float3 c3 = (cos(sum * 6.28 + gen_time * float3(1.1385, 1.0395, 0.4158)) + 1.0) * float3(0.5, 0.5, 0.4);
+                float r = length(0.5 - uv_u);
+                float s = saturate((r - gp0) / (-0.05 - gp1));
+                float m = 1.0 - s * s * (3.0 - 2.0 * s);
+                col = lerp(col, c3, m);
+                break;
+            }
+            case 9:   // Vision_Warp
+            case 10: { // Vision_Warp2
+                float r = length(uv_u - 0.5);
+                float z = cos((r - gen_time * 0.333333) * 5.0);
+                z = z * z;
+                float w = z * 99.999992;
+                float s = (z <= 0.001) ? 1.0 : abs(sin(w) / w);
+                float t = saturate((r - gp0) / (-0.05 - gp1));
+                float m = 1.0 - t * t * (3.0 - 2.0 * t);
+                if (gk == 9) {
+                    col = lerp(col, float3(s, s, s), m);
+                } else {
+                    float2 u2 = uv_u - (s * m) * gp2;
+                    col = SceneColAt(float2(u2.x, 1.0 - u2.y));
+                }
+                break;
+            }
+            case 11: { // AAA_SuperHexagon
+                // 6.534 命名确认（ctor_scan_main_6534.md §2）：IL SetColor 属性名 = "_BorderColor" / "_HexaColor"，
+                //   与 gc0/gc1 槽位一一对应（我方与 IL 一致，无需改）。
+                float2 ppx = uv_u * res;
+                float hs = res.x * gp0;
+                float2 hsp = float2(hs * 0.009375, hs * 0.010825);
+                float3 d3 = float3(ppx.y / hsp.y, ppx.x / hsp.x, ppx.y / hsp.y);
+                float2 f2 = float2(d3.y >= 0 ? frac(d3.y) : -frac(-d3.y), d3.z >= 0 ? frac(d3.z) : -frac(-d3.z));
+                float3 c3 = round(d3);   // 6.567：真值 `round_ni T_r2.xyz`（轴向格取整），非 floor
+                float2 fm = f2 * float2(hsp.y, hsp.x);
+                float s1 = hs * 0.00625, s2 = hs * 0.003125, s3 = hs * 0.005413;
+                float sl = s2 / s3;
+                float r3y = fm.x * sl;
+                bool c_lt = fm.y < (fm.x * sl - s2);
+                bool3 c_xyz = bool3(fm.y < (hs * 0.003125 - r3y), fm.y < (hs * 0.00625 - r3y), fm.y < (hs * 0.00625 - r3y));
+                bool c_x = s3 < fm.x;
+                float4 r4 = float4(c3.y - 1.0, c3.z - 1.0, c3.y - 1.0, c3.z);
+                float r5z = c_xyz.z ? r4.y : c3.z;
+                float2 r5xy = float2(c3.y, c3.z - 1.0);
+                float2 r3yz = c_xyz.y ? r5xy : r4.zw;
+                float2 r0zw = c_x ? float2(r5xy.x, r5z) : r3yz;
+                float r2w = c_lt ? r4.y : c3.z;
+                float2 r2yz = c_xyz.x ? r4.xy : float2(c3.y, r2w);
+                float hmod = (c3.x * 0.5) >= 0 ? frac(c3.x * 0.5) : -frac(-(c3.x * 0.5));
+                float2 hx = (hmod > 0.0) ? r2yz : r0zw;
+                float hx_m = (hx.y * 0.5) >= 0 ? frac(hx.y * 0.5) : -frac(-(hx.y * 0.5));
+                float2 hpos = float2(hx.x * hsp.y - hx_m * hsp.y, hx.y * hs * 0.009375) + float2(hs * 0.010825, hs * 0.00625);
+                float2 hd = hpos - ppx;
+                float3 hcol = SceneColAt(float2(hpos.x / res.x, 1.0 - hpos.y / res.y));
+                float3 bcol = float3(gc0_r, gc0_g, gc0_b);
+                float3 fcol = float3(gc1_r, gc1_g, gc1_b);
+                float hdist = max(abs(hd.x), abs(hd.x) * 0.5 + abs(hd.y) * 0.866025);
+                float b0 = hsp.y * gp1 - 1.0;
+                float b1 = hsp.y * gp1 - b0;
+                float bt = saturate((hdist * 1.154701 - b0) / max(b1, 1e-6));
+                float bm = 1.0 - bt * bt * (3.0 - 2.0 * bt);
+                float3 hex_c = lerp(bcol, hcol, bm);
+                float2 du = uv_u - 0.5;
+                float r2d = dot(du * du, du.yx * du.yx) + 0.833333;
+                float2 buv = (du * 1.2) * r2d + 0.5;
+                float2 bv = (du * 1.2) * r2d;
+                float bvig = 1.0 - dot(bv * bv, float2(1.804371, 1.804371));
+                float sp = gen_time * 0.25 + buv.x + 0.5;
+                float spf = saturate((sp >= 0 ? frac(sp) : -frac(-sp)) * 2.0);
+                float spm = 1.0 - spf * spf * (3.0 - 2.0 * spf) * 0.5;
+                float3 top = (spm + hex_c) * fcol;
+                float sy = (buv.y * 10.0 + gen_time);
+                float syf = (sy >= 0 ? frac(sy) : -frac(-sy)) + 12.0;
+                float2 sc2 = cos(gen_time * float2(0.333333, 0.2)) * 0.5 + buv.y;
+                float3 sbg = SceneColAt(float2(sc2.x, 1.0 - sc2.y));
+                float3 den = (sbg + syf * 0.076923) * 0.5;
+                float3 calc = (top / max(den, 1e-4)) / max(bvig, 1e-4);
+                float spotd = length(buv - float2(gp5, gp6)) - gp4;
+                float st = saturate(spotd / max(gp3 * 0.15, 1e-6));
+                float sm = 1.0 - st * st * (3.0 - 2.0 * st);
+                float3 outc = lerp(calc, col, sm);
+                col = lerp(outc, col, 1.0 - gp2);
+                break;
+            }
+            case 12: { // Special_Bubble
+                float2 p2 = (uv_u * 2.0 - 1.0) * 2.0 - float2(gp0, gp1);
+                float4 t1 = gen_time * float4(9.0, 3.0, 5.7, 1.9);
+                float2 s1 = sin(t1.yw);
+                float4 c1 = cos(t1);
+                float2 d1 = sqrt((c1.xz * float2(0.15, 0.2) + p2.x) * (c1.xz * float2(0.15, 0.2) + p2.x) + (s1 * 0.8 + p2.y) * (s1 * 0.8 + p2.y));
+                float acc = c1.y / d1.x + c1.w / d1.y;
+                float4 t2 = gen_time * float4(1.8, 0.6, 3.9, 1.3);
+                float2 s2 = sin(t2.yw);
+                float4 c2 = cos(t2);
+                float2 d2 = sqrt((c2.xz * float2(0.17, 0.14) + p2.x) * (c2.xz * float2(0.17, 0.14) + p2.x) + (s2 * float2(0.4, 0.6) + p2.y) * (s2 * float2(0.4, 0.6) + p2.y));
+                acc += c2.y / d2.x + c2.w / d2.y;
+                float t3y = sin(gen_time * 1.8) * 0.5 + p2.y;
+                float t3x = cos(gen_time * 5.4) * 0.14 + p2.x;
+                acc += cos(gen_time * 5.4) / sqrt(t3x * t3x + t3y * t3y);
+                float2 u2 = uv_u * 0.8 - acc * gp2 * 0.03125;
+                col = SceneColAt(float2(u2.x, 1.0 - u2.y));
+                break;
+            }
+            case 13: { // Retro_Loading
+                float r0x = (round(gen_time + 1.0) + gp0 * gen_time * 50.0) * 0.000667;
+                float f0 = r0x >= 0 ? frac(r0x) : -frac(-r0x);
+                float f30 = f0 * 30.0;
+                float bar_y = 30.0 - round(f30);
+                float bar_x = (f30 >= 0 ? frac(f30) : -frac(-f30)) * 50.0;
+                float2 g = uv_u * float2(50.0, 30.0);
+                float2 gi = round(g);
+                float mask_bar = min(((gi.y >= bar_y) ? 1.0 : 0.0) + ((gi.x >= bar_x) ? 0.0 : ((gi.y + 1.0 >= bar_y) ? 1.0 : 0.0)), 1.0);
+                float sgn = (((gi.y * 0.5) >= 0 ? frac(gi.y * 0.5) : -frac(-(gi.y * 0.5))) >= 0.5) ? 1.0 : -1.0;
+                float r0w = frac(cos(gi.y) * 10000.0);
+                float2 ng = g + float2(-round(gp0 * gen_time * 10.0) * sgn * r0w, 0.0);
+                float mask_grid = ((frac(g.y) >= 0.1) && (frac(ng.x) >= 0.1)) ? 1.0 : 0.0;
+                float h0 = frac(sin(dot(round(ng), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
+                float h1 = frac(sin(dot(round(ng + float2(0.1, 0.0)), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
+                float h2 = frac(sin(dot(round(ng - float2(0.1, 0.0)), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
+                float3 s3 = smoothstep(0.0, 1.0, min(float3(h1, h0, h2) * float3(h1, h0, h2) * 4.0, 1.0));
+                float3 step_c = float3(s3.x >= 0.25 ? 1.0 : 0.0, s3.y >= 0.25 ? 1.0 : 0.0, s3.z >= 0.25 ? 1.0 : 0.0);
+                col = col + step_c * mask_grid;
+                break;
+            }
+            case 14: { // Atmosphere_Snow_8bits
+        // 6.568：按 asm 整段重写（Atmosphere_Snow_8bits_1.asm）。真值 = 8 层叠加，每层：
+        //   q = u0*scale + t*time  →  s = q - round(q)（对称小数，不是 frac）  →  cell = round(s*Size(gp1))
+        //   →  h = frac(cos|sin(dot(cell,(12.9898,78.233))) * 13758.544922)
+        //   →  w = smoothstep(saturate((h*Threshold(gp0) - thr) * mul))
+        //   细节：第 1 层 sin、其余 cos（第 1 层另一路 cos 被 `mul l(0,0,13758,13758)` 咬成 0，等于废弃）；
+        //         第 1 层目标色 (0.1,1,1)，其余 (1,1,1)；最终 col = lerp(原色, 叠加结果, Fade(gp3))。
+        //   未复刻：真值 vy 翻转读的是全局 cb0[5].y（滤镜参数里没有），此处沿用 gp2<0 近似。
+        float vy = (gp2 < 0.0) ? (1.0 - uv_u.y) : uv_u.y;
+        float2 u0 = float2(uv_u.x * 2.0 + vy * 2.0 * gp2 * 1.6, vy * 2.0);
+        float3 sc = col;
+        const float4 L[8] = {
+            float4(1.07, 2.14, 0.050, 0.500),
+            float4(1.00, 2.00, 0.050, 0.500),
+            float4(0.90, 1.80, 0.020, 0.510),
+            float4(0.75, 1.50, 0.070, 0.493),
+            float4(0.50, 1.00, 0.030, 0.504),
+            float4(0.30, 0.60, 0.020, 0.497),
+            float4(0.10, 0.20, 0.000, 0.510),
+            float4(0.03, 0.06, 0.000, 0.523)
+        };
+        const float thrs[8] = {0.90, 0.90, 0.90, 0.90, 0.94, 0.95, 0.96, 0.99};
+        const float mul_s[8] = {10.0, 10.0, 10.0, 10.0, 16.666666, 19.999996, 24.999987, 100.000099};
+        [unroll] for (int li = 0; li < 8; ++li) {
+            float4 p = L[li];
+            float2 q = u0 * p.xy + gen_time * p.zw;
+            float2 cell = round((q - round(q)) * gp1);
+            float hv = (li == 0) ? sin(dot(cell, float2(12.9898, 78.233)))
+                                 : cos(dot(cell, float2(12.9898, 78.233)));
+            float h = frac(hv * 13758.544922);
+            float m = smoothstep(0.0, 1.0, saturate((h * gp0 - thrs[li]) * mul_s[li]));
+            float3 tgt = (li == 0) ? float3(0.1, 1.0, 1.0) : float3(1.0, 1.0, 1.0);
+            sc = lerp(sc, tgt, m);
+        }
+        col = lerp(col, sc, gp3);
+        break;
+    }
+    case 15: { // Oculus_NightVision1
+                float lc = max(gp2, 1.0);
+                float line_y = round(uv_u.y * lc) / lc;   // 6.567：真值 `round_ni r1.x, uv.y*lc`，非 floor
+                float n = SceneColAt(float2(uv_u.x + gen_time * 9.0, 1.0 - (line_y + gen_time * 7.0))).x;
+                float3 s = SceneColAt(float2(uv_u.x + n * 0.01, 1.0 - line_y));
+                float lum = dot(s, float3(0.2, 0.5, 0.3));
+                float g = n * 0.3 + 0.7;
+                float e = (1.0 - lum * g) * 2.0 + 0.5;
+                float f = frac(uv_u.y * lc);
+                float w = pow(max(1.0 - abs(f * 2.0 - 1.0), 1e-6), e);
+                float v = saturate(lum * g * w);
+                float4 c_lo = v * float4(0.4, 1.0, 0.2, 2.0) + (1.0 - 2.0 * v) * float4(0.0, 0.1, 0.0, 1.0);
+                float4 c_hi = (2.0 * v - 1.0) * float4(0.9, 1.0, 0.6, 1.0) + (2.0 - 2.0 * v) * float4(0.2, 0.5, 0.1, 1.0);
+                float4 c4 = (v < 0.5) ? c_lo : c_hi;
+                float2 d = abs(uv_u - 0.5) * gp1;
+                float vig = 1.0 - d.x * d.x - d.y * d.y;
+                col = c4.xyz * vig;
+                break;
+            }
+            case 16: { // Oculus_NightVision2
+                float h = frac(cos(dot(uv_u * float2(0.1, 1.0), float2(12.9898, 78.233))) * 43758.546875 + gen_time);
+                float nh = 1.0 - (h * 0.5 + 0.5) * 0.5;
+                float3 m;
+                m.x = dot(col, float3(2.0, -2.0, -2.0)) + (-2.0);
+                m.y = dot(col, float3(1.95, 0.04, -1.6)) + 0.1;
+                m.z = dot(col, float3(2.0, -2.0, -2.0)) + (-2.0);
+                float3 base_c = lerp(col, m * nh, gp0);
+                float st = frac(cos(cos(gen_time * 0.23) + gen_time) + uv_u.y * 2.0 + gen_time * 0.25);
+                float b0 = (st >= 0.4) ? 1.0 : 0.0;
+                float b1 = (st >= 0.6) ? -1.0 : 0.0;
+                float bw = (b0 + b1) * (1.0 - (st - 0.4) * (b0 + b1) * 5.0);
+                float s_tex = SceneColAt(float2(uv_u.x * 0.5 + 1.0 + gen_time * 8.0, 1.0 - (uv_u.y + 3.0 + sin(gen_time) * gen_time * 16.0))).x;
+                base_c += bw * (s_tex * s_tex);
+                float scan = cos(uv_u.y * 300.0 + gen_time * 10.0) * 0.1 + 0.9;
+                float flicker = cos(gen_time * 110.0) * 0.01 + 0.79;
+                float band = (frac(uv_u.y * 30.0 + gen_time) + 12.0) * 0.076923;
+                float vig = uv_u.x * uv_u.y * 6.0 * (1.5 - uv_u.x) * (1.5 - uv_u.y) + 0.5;
+                col = base_c * band * vig * scan * flicker;
+                break;
+            }
+            case 17: { // Oculus_NightVision3
+                float t = gen_time;
+                float st = frac(cos(cos(t * 0.23) + t) + uv_u.y * 2.0 + t * 0.25);
+                float b0 = (st >= 0.4) ? 1.0 : 0.0;
+                float b1 = (st >= 0.6) ? -1.0 : 0.0;
+                float bw = (b0 + b1) * (1.0 - (st - 0.4) * (b0 + b1) * 5.0);
+                float jit_on = (cos(sin(t * 2.0) * 2.0 + t) >= 0.9) ? 1.0 : 0.0;
+                float jx = jit_on * cos(uv_u.y * 20.0 + t) * 0.004 * (sin(t * 80.0) + 1.0);
+                float3 s = SceneColAt(float2(uv_u.x + jx, 1.0 - uv_u.y));
+                float s_tex = SceneColAt(float2(uv_u.x * 0.5 + 1.0 + t * 8.0, 1.0 - (uv_u.y + 3.0 + sin(t) * t * 16.0))).x;
+                float acc = s.x + bw * (s_tex * s_tex);
+                float band = (frac(uv_u.y * 30.0 + t) + 12.0) * 0.076923;
+                float vig = (uv_u.x * uv_u.y * 6.0 * (1.5 - uv_u.x) * (1.5 - uv_u.y)) * gp0 + 0.5;
+                float v = acc * band * vig;
+                float scan = cos(uv_u.y * 300.0 + t * 10.0) * 0.1 + 0.9;
+                float flk = cos(t * 110.0) * 0.01 + 0.79;
+                float3 tint = float3(0.55, gp0 * 0.25 + 1.55, 0.55) * gp0;
+                col = float3(v, v, v) * tint * scan * flk;
+                break;
+            }
+            case 18: { // Oculus_NightVision5
+                float t = gen_time;
+                float st = frac(cos(cos(t * 0.23) + t) + uv_u.y * 2.0 + t * 0.25);
+                float b0 = (st >= 0.4) ? 1.0 : 0.0;
+                float b1 = (st >= 0.6) ? -1.0 : 0.0;
+                float bw = (b0 + b1) * (1.0 - (st - 0.4) * (b0 + b1) * 5.0);
+                float s_tex = SceneColAt(float2(uv_u.x * 0.5 + 1.0 + t * 8.0, 1.0 - (uv_u.y + 3.0 + sin(t) * t * 16.0))).x;
+                float streak = bw * (s_tex * s_tex) * 0.125;
+                float3 m;
+                m.x = dot(col, float3(2.0, -2.0, -2.0)) + (-2.0);
+                m.y = dot(col, float3(1.95, 0.04, -1.6)) + 0.1;
+                m.z = dot(col, float3(2.0, -2.0, -2.0)) + (-2.0);
+                m += streak;
+                float band = (frac(uv_u.y * 30.0 + t) + 12.0) * 0.076923;
+                float vig = uv_u.x * uv_u.y * 6.0 * (1.5 - uv_u.x) * (1.5 - uv_u.y) + 0.5;
+                float scan = cos(uv_u.y * 250.0 + t * 10.0) * 0.1 + 0.9;
+                float flk = cos(t * 110.0) * 0.01 + 0.79;
+                float3 nv = m * band * vig * scan * flk;
+                float bx = uv_u.x * 1.388889;
+                float s_sm = max(gp2, 1e-6);
+                float m1 = 1.0 - smoothstep(0.0, 1.0, saturate((length(float2(-bx - gp3 + 0.694, -uv_u.y + 0.5)) - gp1) / (-s_sm)));
+                float m2 = 1.0 - smoothstep(0.0, 1.0, saturate((length(float2(-bx + gp3 + 0.694, -uv_u.y + 0.5)) - gp1) / (-s_sm)));
+                nv = nv * (1.0 - m1 * m2);
+                col = lerp(col, nv, gp0);
+                break;
+            }
+            case 19: { // Oculus_ThermaVision
+                float l = (col.r + col.g + col.b) * 0.333333;
+                float tv = max(gp0, 1e-6);
+                if (l >= tv) {
+                    float f = (l - tv) / tv;
+                    col = float3(1.0, 1.0 - f, 0.0);
+                } else {
+                    float f = l / tv;
+                    col = float3(f, 0.0, 1.0 - f);
+                }
+                break;
+            }
+            case 20: { // NightVision_4
+                float h = frac(cos(dot(uv_u * float2(0.1, 1.0), float2(12.9898, 78.233))) * 43758.546875 + gen_time);
+                float nh = 1.0 - (h * 0.5 + 0.5) * 0.5;
+                float3 m;
+                m.x = dot(col, float3(2.0, -2.0, -2.0)) + (-2.0);
+                m.y = dot(col, float3(1.95, 0.04, -1.6)) + 0.1;
+                m.z = dot(col, float3(2.0, -2.0, -2.0)) + (-2.0);
+                col = lerp(col, m * nh, gp0);
+                break;
+            }
+            case 21: { // NightVisionFX
+                float2 d = uv_u - 0.5;
+                float r2 = dot(d * d, d.yx * d.yx) + 0.83;
+                float2 u_dist = lerp(uv_u, (d * 1.2) * r2 + 0.5, gp4);
+                // 6.567：噪声时间种子取整是 `round_ni r0.x, cb0[2].x*8`，非 floor。
+                float n = frac(cos(dot(u_dist * round(gen_time * 8.0), float2(12.9898, 78.233))) * 43758.546875) * gp5;
+                float3 s = SceneColAt(float2(u_dist.x, 1.0 - u_dist.y)) + n * 0.5;
+                float rv = length(0.5 - uv_u);
+                float v1 = smoothstep(0.0, 1.0, saturate((rv - (gp2 + 0.15)) * 2.857143));
+                float v2 = smoothstep(0.0, 1.0, saturate((rv - (gp2 + 0.25)) * (-4.0)));
+                s = s - v1 * gp3 + v2 * 1.0 + gp6;
+                float scan = (cos(uv_u.y * gp7 * 300.0 + gen_time * 10.0) * 0.1 - 0.2) + 1.0;
+                float3 tinted = float3(s.r * 0.55, s.g * (gp1 * 0.25 + 1.55), s.b * 0.55) * scan;
+                float3 nv = lerp(tinted, s, gp0);
+                float bx = uv_u.x * 1.388889;
+                float m1 = 1.0 - smoothstep(0.0, 1.0, saturate((length(float2(-bx - 0.286 + 0.694, -uv_u.y + 0.5)) - 0.499) / (-0.113)));
+                float m2 = 1.0 - smoothstep(0.0, 1.0, saturate((length(float2(-bx + 0.286 + 0.694, -uv_u.y + 0.5)) - 0.499) / (-0.113)));
+                col = nv * (1.0 - m1 * m2);
+                break;
+            }
+            case 22: { // Alien_Vision
+                float bt = gp2 * gen_time;
+                float f0 = (cos(bt * 6.0) + 1.0) * 0.5 * (cos(bt * 16.0) * 0.5 + 1.0);
+                float f3 = f0 * f0 * f0;
+                float r = length(uv_u - 0.5);
+                float off = r * f3;
+                float3 s;
+                s.r = SceneColAt(float2(uv_u.x + off * 0.05, 1.0 - uv_u.y)).r;
+                s.g = col.g;
+                s.b = SceneColAt(float2(uv_u.x - off * 0.05, 1.0 - uv_u.y)).b;
+                s -= cos(uv_u.y * 800.0) * 0.04;
+                float vig = 1.0 - r * 0.5;
+                float l = (s.r * vig + s.g + s.b * vig) * 0.333333;
+                float tv = max(gp0, 1e-6);
+                float3 c_hi = lerp(float3(0.0, 0.0, 0.1), float3(0.1, sin(gen_time * 4.0) * 0.241546 + 0.5, 0.0), (l - tv) / tv);
+                float3 c_lo = lerp(float3(0.0, cos(gen_time) * 0.241546 + 0.5, 0.1), float3(0.1, cos(gen_time * 4.0) * 0.241546 + 0.5, 0.0), l / tv);
+                col = (l >= tv) ? c_hi : c_lo;
+                break;
+            }
+            case 23: { // TV_50
+                float2 p = (uv_u - 0.5) * 2.2;
+                float2 q;
+                q.x = p.x * (1.0 + (abs(p.y) * 0.2) * (abs(p.y) * 0.2));
+                q.y = p.y * (1.0 + (abs(q.x) * 0.25) * (abs(q.x) * 0.25));
+                float2 u1 = saturate((q * 0.5 + 0.5) * 0.92 + 0.04);
+                float w = cos(u1.y * 31.0 + gen_time * 0.33 + 0.3) * cos(u1.y * 21.0 + gen_time * 0.3) * cos(u1.y * 29.0 + gen_time * 0.7);
+                float u_off = u1.x + w * 0.0017;
+                float2 u_samp = lerp(uv_u, float2(u_off + 0.001, u1.y + 0.001), gp0);
+                float3 c0 = SceneColAt(float2(u_samp.x, 1.0 - u_samp.y));
+                float3 c1 = SceneColAt(float2(u1.x + (w * 0.0017 + 0.025) * 0.75 + 0.001, 1.0 - (u1.y + 0.001 - 0.015)));
+                float3 sc = c0 + 0.05 + c1 * float3(0.08, 0.05, 0.08);
+                sc = saturate(sc * 0.6 + sc * sc * 0.4);
+                float vig = pow(max(u1.x * u1.y * 16.0 * (1.0 - u1.x) * (1.0 - u1.y), 1e-6), 0.3);
+                sc *= vig * float3(3.66, 2.94, 2.66);
+                float scan = pow(max(cos(u1.y * 0.3 * 1.5 + gen_time * 3.5) * 0.35 + 0.35, 1e-6), 1.7) * 0.7 + 0.4;
+                sc *= scan;
+                float lum = dot(sc, float3(0.222, 0.707, 0.071));
+                // 6.567：扫描线/噪声单元是 `round_ni`（250 行像素化 + 亮度档位），三处均为 round。
+                float rx = round(u1.x * 250.0);
+                float ry = round(u1.y * 250.0);
+                float h = frac(cos(dot(float2(rx, ry) * gen_time * 0.001, float2(12.9898, 78.233))) * 43758.546875) + 0.25;
+                float bar = min(round(cos(u1.y * 6.0 + gen_time * 2.6) + 1.95), 1.0);
+                float flk = cos(gen_time * 110.0) * 0.01 + 1.0;
+                float g = min(h, 1.1) * min(bar, 1.1);
+                float3 tv50 = lum * (h * bar + flk);
+                col = lerp(c0, tv50, gp0);
+                break;
+            }
+            case 24: { // TV_Tiles
+                float r = length(0.5 - uv_u);
+                float m = 1.0 - smoothstep(0.0, 1.0, saturate((r - gp3) / (-max(gp0, 1e-6))));
+                float3 acc = 0.0;
+                float2 g = uv_u * 256.0 + gen_time;
+                float step_s = max(gp0 * 2.0, 1e-4);
+                for (int k = 0; k < 6; ++k) {
+                    float2 ci = round(g);   // 6.567：真值 `round_ni T_r3.zw, T_r3.xy`，非 floor
+                    float2 cf = frac(g);
+                    float s = cos(dot(ci, float2(7.0, 31.0)) + gen_time * 0.01);
+                    float4 f4 = frac((s + float4(0.035, 0.01, 0.0, 0.7)) * 13.54517);
+                    float w = smoothstep(0.0, 1.0, saturate((f4.w - 0.45) * 9.999998));
+                    float e = sqrt(cf.x * cf.y * 16.0 * (1.0 - cf.x) * (1.0 - cf.y));
+                    acc = (acc + f4.xyz * w * e) * 0.5;
+                    g /= step_s;
+                }
+                float3 mulc = pow(max(acc * 2.5, 1e-6), float3(1.0, 1.0, 0.7)) * gp2;
+                col = lerp(col, col * mulc, m * gp4);
+                break;
+            }
+            case 25: { // TV_Vcr
+                float2 p = uv_u - 0.5;
+                float r2 = dot(p * p, p.yx * p.yx) + 0.833333;
+                float2 uv2 = p * r2 + 0.5;
+                float2 p2 = (p * r2) * 1.2;
+                float w1 = (cos(sin(gen_time * 4.0) * 4.0 + gen_time) >= 0.3) ? (cos(uv2.y * 10.0 + gen_time) * 0.02) : 0.0;
+                float w2 = sin(gen_time * 80.0) + 1.0;
+                float jit = (cos(sin(gen_time * 3.0) * 2.0 + gen_time) >= 0.9) ? 0.4 : 0.0;
+                float ux = uv2.x + (w1 * w2) / (1.0 + 20.0 * (uv2.y - frac(gen_time * 0.25)) * w1);
+                float vy = frac(uv2.y + jit * (cos(gen_time * 20.0) * sin(gen_time) + cos(gen_time * 200.0) * 0.1 * sin(gen_time) + 0.5));
+                float3 c = SceneColAt(float2(ux, 1.0 - vy));
+                float vig = (1.0 - p2.x * p2.x * (cos(sin(gen_time * 5.0) * 5.0 + gen_time) * 0.3 + 3.0)) *
+                            (1.0 - p2.y * p2.y * (cos(sin(gen_time * 5.0) * 5.0 + gen_time) * 0.3 + 3.0));
+                float st = frac(cos(cos(gen_time * 0.63) + gen_time) + uv2.y * 4.0 + gen_time * 0.5);
+                float b0 = (st >= 0.5) ? 1.0 : 0.0;
+                float b1 = (st >= 0.6) ? -1.0 : 0.0;
+                float bw = (b0 + b1) * (1.0 - (st - 0.5) * (b0 + b1) * 9.999998);
+                float s1 = SceneColAt(float2(uv2.x * 0.5 + 1.0 + gen_time * 8.0, 1.0 - (uv2.y + 3.0 + sin(gen_time) * gen_time * 16.0))).x;
+                float s2 = SceneColAt(float2(uv2.x * 2.0 + gen_time * 8.0, 1.0 - (uv2.y * 2.0 + sin(gen_time) * gen_time * 16.0))).x;
+                c = (c + bw * (s1 * s1) + (s2 * s2) * 0.5) * vig;
+                float band = (frac(uv2.y * 30.0 + gen_time) + 12.0) * 0.076923;
+                col = c * band;
+                break;
+            }
+            case 26: { // TV_Video3D
+                // 6.567：体素化网格是 `round_ni r0.xyz, uv*500`（TVVideo3D_1 L26），非 floor。
+                float2 q = round(uv_u * 500.0) * 0.002;
+                float3 hit = float3(0.0, 0.0, 0.0);
+                for (int k = 0; k < 64; ++k) {
+                    float y = q.y - float(k) * 0.002;
+                    float2 su = float2(q.x + 0.75, 2.0 * y + 0.375) * 0.4;
+                    float h = SceneColAt(float2(su.x, 1.0 - su.y)).x * 0.2;
+                    if (q.y < y + h) hit = float3(q.x + 0.75, 2.0 * y + 0.375, h);
+                }
+                float3 s = SceneColAt(float2(hit.x * 0.4, 1.0 - hit.y * 0.4));
+                float hy1 = SceneColAt(float2(hit.x * 0.4, 1.0 - (hit.y + 0.004) * 0.4)).x * 0.2;
+                float hy0 = SceneColAt(float2(hit.x * 0.4, 1.0 - (hit.y - 0.004) * 0.4)).x * 0.2;
+                float hx1 = SceneColAt(float2((hit.x + 0.004) * 0.4, 1.0 - hit.y * 0.4)).x * 0.2;
+                float hx0 = SceneColAt(float2((hit.x - 0.004) * 0.4, 1.0 - hit.y * 0.4)).x * 0.2;
+                float3 n = normalize(float3(max(hx1 - hx0, 0.003) * 0.008, max(hy1 - hy0, 0.003) * 0.008, -0.000064));
+                float ndotl = dot(n.xz, float2(0.707107, -0.707107));
+                float3 lit = s * max(ndotl, 0.2) * (1.0 + pow(ndotl, 6.0));
+                float2 dd = q * float2(0.8, 1.0) - float2(0.4, 0.0); // rough vignette
+                float d2 = dot(float3(dd, hit.z), float3(dd, hit.z));
+                col = lit * (1.0 - d2) + d2 * 0.8;
+                break;
+            }
+            case 27: { // FX_Ascii
+                float2 pix = uv_u * res;
+                float bs = max(gp1 * 8.0, 1e-4);
+                float2 cell = round(pix / bs) * bs / res;   // 6.568：`round_ni r1.xy, pix/(Size*8)`（bs 已含 8），非 floor
+                float3 s = SceneColAt(float2(cell.x, 1.0 - cell.y));
+                float lum = (s.r + s.b) / max(gp0, 1e-6);
+                uint glyph = 65536u;
+                if (lum > 0.8) glyph = 11512810u;
+                else if (lum > 0.7) glyph = 13199452u;
+                else if (lum > 0.6) glyph = 15252014u;
+                else if (lum > 0.5) glyph = 23385164u;
+                else if (lum > 0.4) glyph = 15255086u;
+                else if (lum > 0.3) glyph = 332772u;
+                else if (lum > 0.2) glyph = 65600u;
+                float2 fp = frac(pix * 0.125) * 2.0 - 1.0;
+                float2 gp = round(fp * float2(4.0, -4.0) + 2.5);   // 6.568：`round_ni r0.xy`（字形格 index），非 floor
+                float bit_on = 0.0;
+                if (gp.x >= 0.0 && gp.x <= 4.0 && gp.y >= 0.0 && gp.y <= 4.0) {
+                    uint sh = uint(gp.x + gp.y * 5.0);
+                    if (((glyph >> sh) & 1u) == 1u) bit_on = 1.0;
+                }
+                col = lerp(s, s * bit_on, gp1);
+                break;
+            }
+            case 28: { // FX_DarkMatter
+                float2 q = (uv_u - float2(gp2, gp3)) / max(gp4, 1e-6);
+                float acc = 1.0;
+                for (int k = 0; k < 10; ++k) {
+                    float fk = float(k);
+                    float t = gen_time * gp0 + fk;
+                    float2 c = float2(sin(t * 1.52) * cos(t), cos(t * 1.52) * sin(t * 1.1));
+                    float d = length(q - c);
+                    acc = (acc * (exp(d * -3.770697) * cos(fk * 0.25) + 1.0)) * 0.85;
+                }
+                float z = acc * gp1 * 0.3;
+                float w = z - gp1 * 0.06;
+                float3 s = SceneColAt(float2(uv_u.x + w, 1.0 - (uv_u.y + w)));
+                col = s - z * gp5;
+                break;
+            }
+            case 29:   // FX_DigitalMatrix
+            case 30: { // FX_DigitalMatrixDistortion
+                float spd = (gk == 29) ? gp4 : gp2;
+                float s1 = 24.0 / max(gp0 * 0.5, 1e-4);
+                float2 g1 = uv_u * s1;
+                float c1 = cos(ceil(g1.x) * 12.0) * 4000.0;   // 6.568：真值 `round_pi(ceil)` 取格 + `ge/frc|.|/movc` 向零取整的小数（负值留符号）
+                float h1c = c1 - trunc(c1);
+                float y1 = uv_u.y * s1 + ceil(gen_time * spd * h1c * 5.0);
+                float h1 = frac(cos(dot(float2(ceil(g1.x), ceil(y1)), float2(12.0, 7.0))) * 4000.0);
+                float2 f1 = frac(float2(g1.x, y1)) * 6.0 - float2(0.5, 0.5);
+                float bit1 = (abs(frac(g1.x) * 6.0 - 2.0) <= 1.1 && int(ceil(f1.y)) == 1) ? 1.0 : 0.0;
+                float d1 = (h1 > 0.3) ? bit1 : 0.0;
+                float s2 = 24.0 / max(gp0, 1e-4);
+                float2 g2 = uv_u * s2;
+                float c2 = cos(ceil(g2.x) * 12.0) * 4000.0;
+                float h2c = c2 - trunc(c2);
+                float y2 = uv_u.y * s2 + ceil(gen_time * spd * h2c * 10.0);
+                float h2 = frac(cos(dot(float2(ceil(g2.x), ceil(y2)), float2(12.0, 7.0))) * 4000.0);
+                float bit2 = (abs(frac(g2.x) * 6.0 - 2.0) <= 1.1 && h2 > 0.4) ? 1.0 : 0.0;
+                if (gk == 29) {
+                    float a = d1 * 0.5 + bit2;
+                    col = col + float3(gp1 * a, gp2 * a, gp3 * bit2);
+                } else {
+                    float off = (d1 + bit2) * gp1 * 0.007812;
+                    col = SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y + off)));
+                }
+                break;
+            }
+            case 31: { // FX_Drunk
+                float t = gen_time * gp1;
+                float4 s1 = sin(t * float4(1.2, 1.8, 1.8, 1.2)) + 1.0;
+                float4 pw = s1 * float4(-0.2, 0.2, 0.075, -0.075) + float4(1.25, 0.85, 0.95, 1.1);
+                float2 sc = float2(cos(t * 2.0), sin(t * 2.0));
+                float4 off = float4(0.0, sc.x, sc.y, 0.0) / max(gp0, 1e-4);
+                float4 u4 = frac(uv_u.yxyx + off);
+                u4 = lerp(uv_u.yxyx, pow(max(u4, 1e-6), pw), gp2);
+                float4 c_a = float4(SceneColAt(float2(u4.x, 1.0 - u4.y)), 1.0);
+                float off2 = u4.x * c_a.r * gp3 * gp5 * 0.5;
+                float4 c_b = float4(SceneColAt(float2(u4.z + off2, 1.0 - (u4.w + off2))), 1.0);
+                float3 wy = sin((uv_u.y + gen_time) * float3(4.0, 8.0, 40.0));
+                float2 wx = sin((uv_u.x + gen_time) * float2(10.0, 30.0));
+                float wy5 = sin((uv_u.y + gen_time) * 5.0);
+                float dy = (wy5 * 0.05 + wx.x * 0.01 + wx.y * 0.004) * gp5 * gp4;
+                float dx = (wy.x * 0.0266 + wy.y * 0.003 + wy.z * 0.0025) * gp5 * gp4;
+                float3 c_c = SceneColAt(float2(uv_u.x + dx + off2, 1.0 - (uv_u.y + dy + off2)));
+                float3 m = lerp(c_a.rgb, c_b.rgb, gp6 - 0.2 + sc.y * 0.2);
+                m = lerp(m, c_c, 0.6);
+                m.gb = lerp(m.gb - gp7, m.gb, 0.4) + gp7;
+                col = lerp(c_c, m, gp5);
+                break;
+            }
+            case 32: { // FX_Drunk2
+                float x = sin(cos(gen_time) * 0.05);
+                float3 acc = col;
+                acc += SceneColAt(float2(uv_u.x - x, 1.0 - uv_u.y));
+                acc += SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y - x)));
+                acc += SceneColAt(float2(uv_u.x + x, 1.0 - uv_u.y));
+                acc += SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y + x)));
+                col = acc * 0.2;
+                break;
+            }
+            case 33: { // FX_Hexagon
+                float ix = round(uv_u.x * 36.082848);   // 6.567：真值 `round_ni T_r0.zz`
+                float rx = uv_u.x - ix * 0.027714;
+                float ry = uv_u.y - frac(ix * 0.5) * 0.032;
+                float iy = round(ry * 31.25);           // 6.567：真值 `round_ni T_r0.z`
+                float fy = ry - iy * 0.032;
+                bool pick1 = (abs(0.5 - fy * 31.249998) * 0.018476) < rx;
+                float hx = pick1 ? ix : (ix - 1.0);
+                float hy = pick1 ? iy : (iy - frac((ix - 1.0) * 0.5) * 2.0 + ((fy > 0.016) ? 1.0 : 0.0));
+                float u_h = hx * 0.027713;
+                float v_h = hy * 0.032 + frac(hx * 0.5) * 0.032;
+                col = SceneColAt(float2(u_h, 1.0 - v_h));
+                break;
+            }
+            case 34: { // FX_Hexagon_Black
+                float2 ppx = uv_u * res;
+                float hs = res.x * gp0;
+                float2 hsp = float2(hs * 0.009375, hs * 0.010825);
+                float2 cell = round(ppx / float2(hsp.y, hsp.x));   // 6.567：真值 `round_ni T_r2.xyz`，非 floor
+                float2 hpos = cell * float2(hsp.y, hsp.x) + float2(hs * 0.010825, hs * 0.00625);
+                float2 hd = hpos - ppx;
+                float3 hc = SceneColAt(float2(hpos.x / res.x, 1.0 - hpos.y / res.y));
+                float hdist = max(abs(hd.x), abs(hd.x) * 0.5 + abs(hd.y) * 0.866025);
+                float b0 = hs * 0.00625 - 1.0;
+                float t = saturate((hdist * 1.154701 - b0) / max(hs * 0.00625 - b0, 1e-6));
+                col = hc * (1.0 - t * t * (3.0 - 2.0 * t));
+                break;
+            }
+            case 35: { // FX_Hypno
+                float bt = gen_time * gp0;
+                float ang = bt + cos(bt);
+                float ca = cos(ang), sa = sin(ang);
+                float zm = cos(bt * 3.0) + 2.0;
+                float2 p = uv_u * 2.0 - 1.0;
+                float2 rp = float2(sa * p.y - ca * p.x, sa * p.x + ca * p.y) * zm;
+                float3 q = float3(rp.y, rp.x, rp.y);
+                float3 qi = round(q * float3(6.666667, 6.666667, 1.666667));   // 6.567：真值 `round_ni T_r1.xyz`
+                float3 rf = q - qi * float3(0.15, 0.15, 0.6);
+                float4 s4 = saturate((rf.xxyy - float4(0.02, 0.06, 0.02, 0.06)) * float4(33.333332, 50.0, 33.333332, 50.0));
+                float4 sm = s4 * s4 * (3.0 - 2.0 * s4);
+                float m = sm.x * (1.0 - sm.y) + sm.z * (1.0 - sm.w);
+                float cz = q.y - round(q.y * 2.0) * 0.5;   // 6.567：真值 `round_ni r1.y, r0.y*2`
+                float3 pat = abs(float3(rf.z, cz, 1.0) * m * float3(gp1, gp2, gp3));
+                col = col + pat;
+                break;
+            }
+            case 36: { // FX_InverChromiLum
+                // 6.530 勘误（真值 inver_ps.asm L27-60 逐指令）：
+                //   a = atan2(r, g)  ← asm 的 atan 多项式把 R 当 y、G 当 x（L46-L51 的 movc 象限修正
+                //       等价于 atan2(col.r, col.g)）；此前写成 atan2(g, r)，角度本身就错了
+                //   an = a*0.636620；G = a*0.127324（乘的是**未缩放角**，此前误用 an）
+                //   出通道：asm L57-60  r0.y = 0.5cos+0.5 → o0.x；r0.x = 0.5sin+0.5 → o0.z
+                //   （sincos dst0=sin/dst1=cos，见 FishEye tan(r*a)/tan(a) 反证）此前 R/B 颠倒
+                float a = atan2(col.r, col.g);
+                float l = (col.r + col.g + col.b) * 2.094393;
+                float ca = cos(l) * 0.5 + 0.5;
+                float sa = sin(l) * 0.5 + 0.5;
+                float an = a * 0.636620;
+                col = float3(ca * an * 2.0, a * 0.127324, sa * an * 2.0);
+                break;
+            }
+            case 37: { // FX_Plasma
+                float4 t4 = cos(gen_time * float4(0.11, 0.15, 0.11, 0.15)) * float4(20.0, 22.0, 20.0, 22.0) + float4(1000.0, 800.0, 1000.0, 800.0);
+                float2 s_y = cos(uv_u.y * float2(0.5, 0.25));
+                float2 s_x = cos(uv_u.x * float2(5.0, 3.0) + t4.w);
+                float2 w2 = cos((s_y + s_x * 0.01) * t4.zw);
+                float2 k2 = sin(t4.z * float2(0.01, 0.02));
+                float4 r3 = t4.z * float4(0.005, 0.001, 0.001, 0.005) + uv_u.xyxy;
+                float2 sc2 = cos(r3.xz) * k2;
+                float3 s_a = SceneColAt(float2(sc2.x * 5.0, 1.0 - sc2.y * 5.0));
+                float3 s_b = SceneColAt(float2(sin(r3.y), 1.0 - sin(r3.w)));
+                float c_p = cos(uv_u.x + cos(-t4.w * 0.04) * t4.z * s_b.x * 0.09 * sin((uv_u.y - cos(t4.w * 0.05)) * 5.0) + cos(t4.w * 0.1));
+                float p_g = abs(cos(t4.z * (uv_u.x - 0.5) * cos(uv_u.y + 0.5))) * s_b.x * 0.5;
+                float p_b = w2.y * abs(c_p) * s_a.x * 0.5 + p_g;
+                col = col + float3(0.0, p_g * 0.1, p_b * 0.1);
+                break;
+            }
+            case 38: { // FX_Screens
+                // 6.534 命名勘误（ctor_scan_main_6534.md §2）：IL 字段 `color`、SetColor 属性名 **"_color"**
+                //   （下划线 + 小写，不是 "_Color"）；我方走 gc0，逻辑不变。
+                float tl = max(gp0, 1.0);
+                float2 cell = round(uv_u * tl) / tl;   // 6.567：真值 `round_ni T_r0.zw, uv*tl`
+                float fx = uv_u.x * tl - floor(uv_u.x * tl) - 0.5;
+                float3 c_cell = SceneColAt(float2(cell.x, 1.0 - cell.y));
+                float d = min(dot(float2(fx * fx - gp2, fx * fx - gp3), float2(fx * fx - gp2, fx * fx - gp3)) * 12.0, 1.0);
+                float w = 1.0 - d * d;
+                float pulse = clamp((1.0 - frac(c_cell.r + c_cell.g + c_cell.b + gen_time * gp1)) * 3.0 - 1.8, 0.1, 2.0);
+                col = col + w * pulse * float4(gc0_r, gc0_g, gc0_b, gc0_a).rgb * 1.1;
+                break;
+            }
+            case 39: { // FX_superDot
+                float2 pix = uv_u * res;
+                float2 cell = floor(pix * 0.125) * 8.0;
+                float2 f = pix - cell;
+                float3 s = SceneColAt(float2(cell.x / res.x, 1.0 - cell.y / res.y));
+                float2 f8 = f * 0.125;
+                float2 f2 = f * f8;
+                float2 m = (f2 * 0.03125 + (f8 * f8) * (f2 * 0.03125) - (f8 * f2) * 0.0625) * 32.0 + 0.5;
+                col = s * m.x * m.y;
+                break;
+            }
+            case 40: { // FX_8bits
+                float2 rx = float2(max(gp0, 1.0), max(gp1, 1.0));
+                float2 q = floor(uv_u * rx) / rx;
+                float3 c = SceneColAt(float2(q.x, 1.0 - q.y)) + gp2;
+                float3 c3 = c * c * c;
+                const float3 pal_c[16] = {
+                    float3(0.0, 0.0, 0.0),
+                    float3(0.414062, 0.753906, 0.781250),
+                    float3(0.632812, 0.339844, 0.644531),
+                    float3(0.359375, 0.675781, 0.371094),
+                    float3(0.308594, 0.265625, 0.609375),
+                    float3(0.792969, 0.835938, 0.535156),
+                    float3(0.636719, 0.406250, 0.226562),
+                    float3(0.429688, 0.324219, 0.042969),
+                    float3(0.796875, 0.496094, 0.460938),
+                    float3(0.386719, 0.386719, 0.386719),
+                    float3(0.542969, 0.542969, 0.542969),
+                    float3(0.605469, 0.886719, 0.613281),
+                    float3(0.539062, 0.496094, 0.800781),
+                    float3(0.683594, 0.683594, 0.683594),
+                    float3(1.0, 1.0, 1.0),
+                    float3(0.628906, 0.300781, 0.261719)
+                };
+                float best1 = 1e9, best2 = 1e9;
+                float3 col1 = pal_c[0], col2 = pal_c[0];
+                [unroll] for (int pi = 0; pi < 16; ++pi) {
+                    float3 p3 = pal_c[pi] * pal_c[pi] * pal_c[pi];
+                    float d = dot(c3 - p3, c3 - p3);
+                    if (d < best1) { best2 = best1; col2 = col1; best1 = d; col1 = pal_c[pi]; }
+                    else if (d < best2) { best2 = d; col2 = pal_c[pi]; }
+                }
+                float2 px = uv_u * rx;
+                float n = frac(sin(dot(px, float2(8.5, 0.05))) * 10000.0 * (abs(sin(dot(px, float2(6.5, 0.5)))) + 0.1));
+                float thr = best1 / max(best1 + best2, 1e-6) + n * 0.75;
+                // 6.567：锯齿阈值是 `v - round(v*0.5)*2`，真值 asm `round_ni r1.y, r1.x*0.5` →
+                //   `mad r1.x, -r1.y, l(2), r1.x`（FX_8bits_1 L136-138），值域 [-1,1]；
+                //   用 floor 则值域 [0,2) —— 与 thr(≈[0,1.75]) 比较后抖动花纹整体错位。
+                float chk = (px.x + px.y) - round((px.x + px.y) * 0.5) * 2.0;
+                col = (thr < chk) ? col1 : col2;
+                break;
+            }
+            case 41:   // Drawing_CellShading
+            case 42: { // Drawing_CellShading2
+                float3 sum_c = 0.0, m_tl = 0.0, m_tr = 0.0, m_bl = 0.0, m_br = 0.0;
+                for (int iy = -2; iy <= 2; ++iy) {
+                    for (int ix = -2; ix <= 2; ++ix) {
+                        float2 su = uv_u + float2(ix, iy) / res;
+                        float3 s = SceneColAt(float2(su.x, 1.0 - su.y));
+                        if (abs(ix) <= 1 && abs(iy) <= 1) sum_c += s;
+                        if (ix <= 0 && iy <= 0) m_bl += s;
+                        if (ix >= 0 && iy <= 0) m_br += s;
+                        if (ix <= 0 && iy >= 0) m_tl += s;
+                        if (ix >= 0 && iy >= 0) m_tr += s;
+                    }
+                }
+                float3 ed = (abs(m_tr * 0.111111 - m_bl * 0.111111) + abs(m_tl * 0.111111 - m_br * 0.111111)) * 0.5;
+                float edge_v = length(ed);
+                // 6.565：量化必须 round 不是 floor。真值 asm `round_ni r5.xyzw`（CellShading2_1 L118；
+                //   CellShading_1 L125 同）；floor 会把 [n, n+0.5) 整段压到下一级，ColorLevel=4 时
+                //   边缘一侧最多差 0.125 色阶、且系统性偏暗（round 是 round-to-nearest-even，HLSL round() 同义）。
+                float3 quant = round(sum_c * 0.777778) / max(gp1, 1e-6);
+                if (gk == 42) {
+                    float3 blur_c = 0.0;
+                    for (int by = -2; by <= 2; ++by) {
+                        for (int bx = -2; bx <= 2; ++bx) {
+                            float2 bu = uv_u + float2(bx, by) * gp2 / res;
+                            blur_c += 0.16 * SceneColAt(float2(bu.x, 1.0 - bu.y));
+                        }
+                    }
+                    quant = lerp(quant, blur_c * 0.5, gp2);
+                }
+                col = (edge_v > gp0 + 0.05) ? float3(0.0, 0.0, 0.0) : quant;
+                break;
+            }
+            case 43: { // Drawing_Crosshatch
+                const float3 luma_w = float3(0.2126, 0.7152, 0.0722);
+                float l_tl = dot(SceneColAt(float2(uv_u.x - inv_w, 1.0 - (uv_u.y - inv_h))), luma_w);
+                float l_ml = dot(SceneColAt(float2(uv_u.x - inv_w, 1.0 - uv_u.y)), luma_w);
+                float l_bl = dot(SceneColAt(float2(uv_u.x - inv_w, 1.0 - (uv_u.y + inv_h))), luma_w);
+                float l_tm = dot(SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y - inv_h))), luma_w);
+                float l_bm = dot(SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y + inv_h))), luma_w);
+                float l_tr = dot(SceneColAt(float2(uv_u.x + inv_w, 1.0 - (uv_u.y - inv_h))), luma_w);
+                float l_mr = dot(SceneColAt(float2(uv_u.x + inv_w, 1.0 - uv_u.y)), luma_w);
+                float l_br = dot(SceneColAt(float2(uv_u.x + inv_w, 1.0 - (uv_u.y + inv_h))), luma_w);
+                float gx = -l_tl - 2.0 * l_ml - l_bl + l_tr + 2.0 * l_mr + l_br;
+                float gy = -l_tl - 2.0 * l_tm - l_tr + l_bl + 2.0 * l_bm + l_br;
+                float edge = 1.0 - (gx * gx + gy * gy);
+                float cmin = min(col.r, min(col.g, col.b));
+                float cmax = max(col.r, max(col.g, col.b));
+                float3 sat_c = ((cmax - cmin) > 0.1) ? (col / max(cmax, 1e-6)) : float3(1.0, 1.0, 1.0);
+                float lum = dot(col, luma_w);
+                // 6.566：四档条纹的相位余数是 `v - round(v*0.1)*10`，不是 `v - floor(v*0.1)*10`。
+                //   真值 asm（Drawing_Crosshatch_1 L63-66 / 79-83 / 90-93 / 96-99）四处都是
+                //   `mul r,0.1` → `round_ni r,r` → `mad r,-r,l(10),v`，余数落在 [-5,5]；
+                //   用 floor 余数落在 [0,10)。Width(gp0) 默认 2 时，前者覆盖 ~70% 面积、后者只 ~20% ——
+                //   交叉线密度差 3.5 倍，是肉眼级差异（此前一直没对过这支的真值）。
+                float2 px = uv_u * res;
+                float px_sum = px.x + px.y;
+                float px_dif = px.x - px.y;
+                float3 outc = float3(1.0, 1.0, 1.0);
+                if (lum < 0.8 && (px_sum - round(px_sum * 0.1) * 10.0) <= gp0) outc = sat_c * 0.8;
+                if (lum < 0.6 && (px_dif - round(px_dif * 0.1) * 10.0) <= gp0) outc = sat_c * 0.6;
+                if (lum < 0.3 && ((px_sum - 5.0) - round((px_sum - 5.0) * 0.1) * 10.0) <= gp0) outc = sat_c * 0.3;
+                if (lum < 0.15 && ((px_dif - 5.0) - round((px_dif - 5.0) * 0.1) * 10.0) <= gp0) outc = float3(0.0, 0.0, 0.0);
+                col = outc * edge;
+                break;
+            }
+            case 44: { // Drawing_Curve
+                float lum = dot(col.rbg, float3(0.3, 0.3, 0.4));
+                float sz = max(gp0, 1e-6);
+                float p0 = sz * 0.001953;
+                float diag = dot(uv_u, float2(0.7071, -0.7071));
+                float w0 = diag + sz * 0.000195 - sin((uv_u.y * (-0.7071) - uv_u.x * 0.7071) * 10.0) * 0.03;
+                float m0 = frac(w0 / p0) * p0;
+                float res_v = 1.0;
+                if (lum < 0.75 && m0 < sz * 0.000391) res_v = min(abs((sz * 0.000391 - m0) / (sz * 0.000391) - 0.5) * 0.333333 + 0.833333, 1.0);
+                float w1 = diag + sz * 0.000391 - sin((uv_u.y - uv_u.x) * 10.0) * 0.03;
+                float m1 = frac(w1 / p0) * p0;
+                if (lum < 0.63 && m1 < sz * 0.000781) res_v = min(res_v, abs((sz * 0.000781 - m1) / (sz * 0.000781) - 0.5) * 1.666667 + 0.166667);
+                float w2 = diag + sz * 0.000586 - sin((uv_u.x - uv_u.y) * 10.0) * 0.03;
+                float m2 = frac(w2 / p0) * p0;
+                if (lum < 0.51 && m2 < sz * 0.001172) res_v = min(res_v, abs((sz * 0.001172 - m2) / (sz * 0.001172) - 0.5) * 2.0);
+                float w3 = diag + sz * 0.000977 - sin((uv_u.y - uv_u.x) * 10.0) * 0.03;
+                float m3 = frac(w3 / p0) * p0;
+                if (lum < 0.39 && m3 < sz * 0.001563) res_v = min(res_v, abs((sz * 0.001563 - m3) / (sz * 0.001563) - 0.5) * 2.5 - 0.25);
+                float w4 = diag + sz * 0.001172 - sin((uv_u.x - uv_u.y) * 10.0) * 0.03;
+                float m4 = frac(w4 / p0) * p0;
+                if (lum < 0.27 && m4 < sz * 0.001953) res_v = min(res_v, abs((sz * 0.001953 - m4) / (sz * 0.001953) - 0.5) * 3.333333 - 0.666667);
+                // 6.531 补档（dcv_01.asm L105-114）：第 6 档 lum<0.15，off=div=0.002344、k=5.0、b=−1.5
+                float w5 = diag + sz * 0.002344 - sin((uv_u.y - uv_u.x) * 10.0) * 0.03;
+                float m5 = frac(w5 / p0) * p0;
+                if (lum < 0.15 && m5 < sz * 0.002344) res_v = min(res_v, abs((sz * 0.002344 - m5) / (sz * 0.002344) - 0.5) * 5.0 - 1.5);
+                col = float3(res_v, res_v, res_v);
+                break;
+            }
+            case 45: { // Drawing_EnhancedComics
+                float lum = (col.r + col.g + col.b) * 0.333333;
+                float t = smoothstep(gp0 + gp5, gp0 + gp6 + 0.1, lum);
+                float3 v = (col * 8.88 - float3(1.0, gp4, gp4)) * 8.39 + float3(1.0, gp4, gp4);
+                // 6.534 命名确认（ctor_scan_main_6534.md §2）：IL 字段 `Color`、SetColor 属性名 **"Color"**
+                //   （无前导下划线）；我方走 gc0，与 IL 一致。
+                col = (v.r > gp1 && v.g < gp2 && v.b < gp3) ? float3(gc0_r, gc0_g, gc0_b) : float3(t, t, t);
+                break;
+            }
+            case 46:   // Drawing_Manga
+            case 51:   // Drawing_Manga2
+            case 53:   // Drawing_Manga4
+            case 54: { // Drawing_Manga5
+                const float4 w4 = float4(0.30, 0.59, 0.11, 0.25);
+                const float e_off = 0.003906;
+                float l_tm = dot(float4(SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y + e_off))), 1.0), w4);
+                float l_tr = dot(float4(SceneColAt(float2(uv_u.x + e_off, 1.0 - (uv_u.y + e_off))), 1.0), w4);
+                float l_ml = dot(float4(SceneColAt(float2(uv_u.x - e_off, 1.0 - uv_u.y)), 1.0), w4);
+                float l_tl = dot(float4(SceneColAt(float2(uv_u.x - e_off, 1.0 - (uv_u.y + e_off))), 1.0), w4);
+                float l_bl = dot(float4(SceneColAt(float2(uv_u.x - e_off, 1.0 - (uv_u.y - e_off))), 1.0), w4);
+                float l_br = dot(float4(SceneColAt(float2(uv_u.x + e_off, 1.0 - (uv_u.y - e_off))), 1.0), w4);
+                float gy = 2.0 * l_tm + l_tr + l_tl - l_bl - 2.0 * l_bl - l_br;
+                float gx = l_tr + l_br + 2.0 * l_ml - l_tl - 2.0 * l_ml - l_bl;
+                float edge = ((gx * gx + gy * gy) > 0.04) ? -1.0 : 0.0;
+                float k = (2136.28125 / max(gp0, 1e-4)) * 1.666667;
+                float u_p = uv_u.x * 0.707106 + uv_u.y * 0.707106;
+                float v_p = uv_u.x * 0.707106 - uv_u.y * 0.707106;
+                float d = sin(k * u_p) * ((gk == 54) ? 0.35 : 0.25) + sin(k * v_p) * 0.25 + 0.5;
+                if (gk == 46) {
+                    float t = smoothstep(0.0, 1.0, saturate((col.r - (gp0 * 0.125 - 0.2)) * 3.333333));
+                    float b = (t > 0.3) ? (t + d) : t;
+                    col = float3(b + edge * d, b + edge * d, b + edge * d);
+                } else if (gk == 51) {
+                    float t = smoothstep(0.0, 1.0, saturate((gp0 * 0.125 - 0.2) * (-3.333333)));
+                    float3 b = col + t;
+                    if (b.x > 0.3) b += d;
+                    col = b + edge * d;
+                } else if (gk == 53) {
+                    float t = smoothstep(0.0, 1.0, saturate((gp0 * 0.125 - 0.2) * (-3.333333)));
+                    float3 b = col + t;
+                    if (b.x > 0.3) b = col * 2.0 - d + b;
+                    col = b + edge * d;
+                } else {
+                    float t = smoothstep(0.0, 1.0, saturate(-(gp0 * 0.0625 - 0.2) / 0.3));
+                    float3 b = col + t;
+                    if (b.x > 0.4) b = col * 2.0 - d + b;
+                    col = b + edge * d;
+                }
+                break;
+            }
+            case 47: { // Drawing_Manga_Color
+                const float4 w4 = float4(0.1125, 0.22125, 0.04125, 0.25);
+                float l1 = dot(float4(SceneColAt(float2(uv_u.x + 0.001953, 1.0 - (uv_u.y - 0.001953))), 1.0), w4);
+                float l2 = dot(float4(SceneColAt(float2(uv_u.x - 0.001953, 1.0 - (uv_u.y + 0.001953))), 1.0), w4);
+                float d_e = l1 * 4.0 - l2 * 4.0;
+                float edge = (d_e * d_e > 0.04) ? -1.0 : 0.0;
+                float k = (2136.28125 / max(gp0, 1e-4)) * 0.625;
+                float u_p = uv_u.x * 0.707106 + uv_u.y * 0.707106;
+                float v_p = uv_u.x * 0.707106 - uv_u.y * 0.707106;
+                float d = sin(k * u_p) * 0.25 + sin(k * v_p) * 0.25 + 0.5;
+                float3 b = col + edge * d * 0.5;
+                float q = round(1.4) * 0.357143;   // 6.567：真值 `round_ni r0.w, 1.4`（常量折叠=1.0，floor 同值但算子不一致）
+                float h = (uv_u.x < uv_u.y) ? cos((uv_u.x * 480.0 - uv_u.y * 480.0) * q * 3.15) : cos((uv_u.x * 480.0 + uv_u.y * 480.0) * q * 3.15);
+                col = b - h * 0.125;
+                break;
+            }
+            case 48:   // Drawing_Manga_Flash
+            case 49:   // Drawing_Manga_Flash_Color
+            case 50: { // Drawing_Manga_FlashWhite
+                float2 p = uv_u - float2(gp2, gp3);
+                float a = atan2(p.y, p.x);
+                float r = length(p);
+                // 6.567：射线角度档位与时间档位都是 `round_ni`（MangaFlashWhite_1 L52-56），非 floor。
+                float ang_n = round((a + gp0 * 3.141593) / max(gp0 * 6.283185, 1e-5) * 700.0);
+                float spd = max(gp1, 1.0);
+                float tf = max(round(spd * gen_time) / spd, 0.1);
+                float h = frac(cos(dot(float2(ang_n * tf * 0.001429, 1.414214), float2(12.9898, 78.233))) * 43758.546875) * 0.7 + 0.3;
+                float ray = (h < tf) ? abs(r * 1.414214 - h) : 0.0;
+                if (gk == 48) col = col - gp4 * ray;
+                else if (gk == 49) col = lerp(col, float3(gc0_r, gc0_g, gc0_b), ray * gp4);
+                else col = col + gp4 * ray;
+                break;
+            }
+            case 52: { // Drawing_Manga3
+                float k = (2136.28125 / max(gp0, 1e-4)) * 1.666667;
+                float u_p = uv_u.x * 0.707106 + uv_u.y * 0.707106;
+                float v_p = uv_u.x * 0.707106 - uv_u.y * 0.707106;
+                float d = sin(k * u_p) * 0.25 + sin(k * v_p) * 0.25 + 0.5;
+                float t = smoothstep(0.0, 1.0, saturate((gp0 * 0.125 - 0.2) * (-3.333333)));
+                float3 b = col + t;
+                col = (b.x > 0.3) ? (col - d * 0.5 + b) : b;
+                break;
+            }
+            case 55: { // Drawing_NewCellShading
+                float r_tl = SceneColAt(float2(uv_u.x - inv_w, 1.0 - (uv_u.y - inv_h))).r;
+                float r_ml = SceneColAt(float2(uv_u.x - inv_w, 1.0 - uv_u.y)).r;
+                float r_bl = SceneColAt(float2(uv_u.x - inv_w, 1.0 - (uv_u.y + inv_h))).r;
+                float r_tm = SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y - inv_h))).r;
+                float r_bm = SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y + inv_h))).r;
+                float r_tr = SceneColAt(float2(uv_u.x + inv_w, 1.0 - (uv_u.y - inv_h))).r;
+                float r_mr = SceneColAt(float2(uv_u.x + inv_w, 1.0 - uv_u.y)).r;
+                float r_br = SceneColAt(float2(uv_u.x + inv_w, 1.0 - (uv_u.y + inv_h))).r;
+                float gx = -r_tl - 2.0 * r_ml - r_bl + r_tr + 2.0 * r_mr + r_br;
+                float gy = -r_tl - 2.0 * r_tm - r_tr + r_bl + 2.0 * r_bm + r_br;
+                if (length(float2(gx, gy)) > gp0) col = float3(0.0, 0.0, 0.0);
+                break;
+            }
+            case 56: { // AAA_WaterDrop (gGenTex[0])
+                float tx = gen_time * gp1;
+                float3 t3 = tx * float3(0.125, 0.225, 0.025);
+                float2 s = i.uv * float2(gp3, gp2);
+                float d = max(gp0, 1e-4);
+                float2 n1 = gGenTex[0].Sample(gNoiseSamp, float2(s.x * 1.15 - 0.10, s.y * 1.40 + t3.x)).xy / d;
+                float2 n2 = gGenTex[0].Sample(gNoiseSamp, float2(s.x * 1.30, s.y * 1.10 + t3.y)).xy / d;
+                float2 n3 = gGenTex[0].Sample(gNoiseSamp, float2(i.uv.x * gp3 - 0.20, i.uv.y * gp2 + t3.z)).xy / d;
+                float2 duv = (n2 - n1) - n3;
+                col = SceneColAt(i.uv - duv * 0.333333);
+                break;
+            }
+            case 57: // Drawing_BluePrint (gGenTex[1])
+            case 58: // Drawing_Paper (gGenTex[2])
+            case 59: // Drawing_Paper2 (gGenTex[3])
+            case 60: { // Drawing_Paper3 (gGenTex[4])
+                float a = gp3 * gen_time * 10.0;
+                float sa, ca;
+                sincos(a, sa, ca);
+                float2 jitter = round(float2(ca, sa) * 0.02);   // 6.567：真值 `round_ni T_r0.xy`，非 floor
+                float4 pap1 = SamplePaperTex(gk, i.uv);
+                float2 off = jitter * 0.083333 + pap1.z * 0.02;
+                float2 p_off = off * 0.007812;
+                float corr = gp1 * 25.0;
+                float3 s0 = SceneColAt(i.uv + p_off + float2(gp0, 0.0));
+                float3 s1 = SceneColAt(i.uv + p_off + float2(0.0, gp0));
+                float3 s2 = SceneColAt(i.uv + p_off + float2(-gp0, 0.0));
+                float3 s3 = SceneColAt(i.uv + p_off + float2(0.0, -gp0));
+                float3 d0 = max(1.0 - abs(col - s0), 0.0);
+                float3 d1 = max(1.0 - abs(col - s1), 0.0);
+                float3 d2 = max(1.0 - abs(col - s2), 0.0);
+                float3 d3 = max(1.0 - abs(col - s3), 0.0);
+                float w0 = 4.0 * exp(log(max(d0.x * d0.y * d0.z, 1e-12)) * corr);
+                float w1 = 4.0 * exp(log(max(d1.x * d1.y * d1.z, 1e-12)) * corr);
+                float w2 = 4.0 * exp(log(max(d2.x * d2.y * d2.z, 1e-12)) * corr);
+                float w3 = 4.0 * exp(log(max(d3.x * d3.y * d3.z, 1e-12)) * corr);
+                float edge = 1.0 - min(w0 * w1 * w2 * w3, 1.0);
+                float pap2z = SamplePaperTex(gk, i.uv + off).z;
+                float mask = edge * pap2z * gp2 * 1.5;
+                float corner = (1.0 - pap1.y) * gp4;
+                mask = (mask - mask * corner) * gp2;
+                float3 bg;
+                float3 gc0_c = float3(gc0_r, gc0_g, gc0_b);
+                float3 gc1_c = float3(gc1_r, gc1_g, gc1_b);
+                if (gk == 57) {
+                    bg = lerp(pap1.x * float3(0.175, 0.402, 0.687) + 0.1, gc1_c, gp5);
+                } else if (gk == 60) {
+                    bg = lerp(pap1.x * float3(0.834, 0.5952, 0.375), gc1_c, gp5);
+                } else {
+                    bg = lerp(pap1.xxx, gc1_c, gp5);
+                }
+                float3 res = lerp(bg, gc0_c, mask);
+                if (gk == 60) res -= corner * 0.1;
+                col = lerp(col, res, gp6);
+                break;
+            }
+            case 61: // EyesVision_1 (gGenTex[5])
+            case 62: { // EyesVision_2 (gGenTex[6])
+                float q = trunc(gen_time * gp2);
+                float rx = frac(sin(dot(float2(q * 2.0, q * 2.0), float2(12.9898, 78.233))) * 43758.546875);
+                float ry = frac(sin(dot(float2(q * 2.0 + 23.0, q * 2.0 + 23.0), float2(12.9898, 78.233))) * 43758.546875);
+                float2 euv = (i.uv + float2(rx, ry) * float2(-0.024, 0.016)) * 0.8 + float2(0.075, 0.05);
+                float2 w = i.uv * gp0 + gp1 * gen_time;
+                float wx = sin(w.x) * 0.5 + 1.0;
+                float wy = cos(w.y) * 0.5 + 1.0;
+                euv += float2(sin(wy) + wx, wy + cos(wx)) * 0.02;
+                float4 eye = (gk == 61) ? gGenTex[5].Sample(gNoiseSamp, euv) : gGenTex[6].Sample(gNoiseSamp, euv);
+                float sh = sin(gen_time * 0.5);
+                float th = q * (1.0 - sh * sh);
+                if (gk == 61) {
+                    float2 suv = i.uv + eye.xy * 0.125;
+                    float3 sc = SceneColAt(suv);
+                    float3 res = eye.rgb + sc + float3(0.08, 0.08, -0.03);
+                    float s1 = saturate((abs(0.5 - suv.y) - th) * -1.666667);
+                    float b1 = (1.0 - (3.0 - 2.0 * s1) * s1 * s1) * gp3;
+                    col = res * (1.0 - b1);
+                } else {
+                    float r_eye = length(0.6 - euv * 1.2) - 0.4;
+                    float2 suv = i.uv + eye.xy * 0.0625;
+                    float3 sc = SceneColAt(suv);
+                    float s1 = saturate((abs(0.5 - suv.y) - th) * -1.666667);
+                    float s2 = saturate(r_eye * 5.0);
+                    float b1 = 1.0 - (3.0 - 2.0 * s1) * s1 * s1;
+                    float b2 = (3.0 - 2.0 * s2) * s2 * s2 + b1;
+                    col = sc * (1.0 - b2 * gp3) - b2 + eye.rgb;
+                }
+                break;
+            }
+            case 63: // OldFilm_Cutting1 (gGenTex[7])
+            case 64: { // OldFilm_Cutting2 (gGenTex[8])
+                float q = trunc(gen_time * 15.0);
+                float rx = frac(sin(dot(float2(q, q), float2(12.9898, 78.233))) * 43758.546875);
+                float ry = frac(sin(dot(float2(q + 23.0, q + 23.0), float2(12.9898, 78.233))) * 43758.546875);
+                float3 sc = SceneColAt(i.uv + float2(rx, ry) * float2(-0.008, 0.004));
+                float vig = pow(max(i.uv.x * (1.0 - i.uv.x) * i.uv.y * (1.0 - i.uv.y) * 16.0, 1e-12), 0.4) + (1.0 - gp1);
+                if (gk == 63) {
+                    float3 neg = sc / max(vig, 1e-4) - sc * vig;
+                    float3 c = sc * vig + gp2 * neg;
+                    float lum = dot(float3(0.2126, 0.7152, 0.0722), c) * gp0;
+                    float3 film = gGenTex[7].Sample(gNoiseSamp, float2(gen_time * gp3 + i.uv.y, ry * 0.01 + i.uv.x)).rgb * 4.0;
+                    col = lum / max(film, 1e-4);
+                } else {
+                    float3 c = (sc + gp2 * (1.0 - 2.0 * sc)) * vig;
+                    float lum = dot(float3(0.2126, 0.7152, 0.0722), c);
+                    float3 film = gGenTex[8].Sample(gNoiseSamp, float2(gen_time * gp3 + i.uv.x, ry * 0.01 + i.uv.y)).rgb;
+                    col = film * 2.0 + lum - (2.0 - gp0);
+                }
+                break;
+            }
+            case 65: { // TV_BrokenGlass (gGenTex[9])
+                float3 b0 = gGenTex[9].Sample(gNoiseSamp, i.uv * 0.5).rgb;
+                float3 b1 = gGenTex[9].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.5, 0.0)).rgb;
+                float3 b2 = gGenTex[9].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.5, 0.5)).rgb;
+                float3 b3 = gGenTex[9].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.0, 0.5)).rgb;
+                float3 g = b1 * gp1 + b0 * gp2 + b2 * gp3 + b3 * gp4;
+                col = g * gp0 + SceneColAt(i.uv + g.x * 0.001953);
+                break;
+            }
+            case 66: { // TV_BrokenGlass2 (gGenTex[10])
+                float4 s00 = gGenTex[10].Sample(gNoiseSamp, i.uv * 0.5);
+                float4 s10 = gGenTex[10].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.5, 0.0));
+                float4 s11 = gGenTex[10].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.5, 0.5));
+                float4 s01 = gGenTex[10].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.0, 0.5));
+                float4 s02 = gGenTex[10].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.0, 1.0));
+                float4 s12 = gGenTex[10].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.5, 1.0));
+                float acc = s00.x * gp0 + s10.x * gp1 + s11.x * gp2 + s01.x * gp3
+                          + s01.y * gp4 + s11.y * gp5 + s12.y * gp6 + s02.y * gp7;
+                col = SceneColAt(i.uv + acc * 0.25) + acc;
+                break;
+            }
+            case 67: { // TV_Horror (gGenTex[11])
+                float w = col.r + (col.g * (col.r + col.g + col.b) * 0.333333) / max(col.b, 1e-4);
+                float z = round(sin(gen_time) * 12.0) * 0.0625;   // 6.567：真值 `round_ni`，非 floor
+                float4 fx1 = gGenTex[11].Sample(gNoiseSamp, i.uv);
+                float4 fx2 = gGenTex[11].Sample(gNoiseSamp, float2(i.uv.x, z) + gp1 * (col.rg - 0.5));
+                float4 res = fx1 * (w * fx2);
+                col = lerp(col, res.rgb, gp0);
+                break;
+            }
+            // ---- 6.531：g8 缺失项 4 支（走 gen 通道；真值出处见 temp\audit\impl_spec_twist_flip_water.md）----
+            case 68: { // Distortion_Twist（distortion_twist_01.asm:27-47）
+                //   C=(CenterX,CenterY)（up 空间）；q=uv−C；d=|q|₂；h=Size/2；
+                //   t=(h−d)/h（仅 d<h 带内）；θ=sin(_Distortion)·t²·16；q'=R(θ)·q
+                float2 cu = float2(gp1, gp2);
+                float2 qu = uv_u - cu;
+                float d = length(qu);
+                float h = max(gp3 * 0.5, 1e-6);
+                float tw = (h - d) / h;
+                float ang = sin(gp0) * tw * tw * 16.0;
+                float sn = sin(ang), cs = cos(ang);
+                float2 qr = float2(cs * qu.x - sn * qu.y, sn * qu.x + cs * qu.y);
+                float2 qf = (d < h) ? qr : qu;
+                float2 uu = saturate(qf + cu);
+                col = SceneColAt(float2(uu.x, 1.0 - uu.y));
+                break;
+            }
+            case 69: { // Distortion_Twist_Square（distortion_twist_square_01.asm:27-48）ℓ₄ 范数
+                float2 cu = float2(gp1, gp2);
+                float2 qu = uv_u - cu;
+                float2 q2 = qu * qu;
+                float d = sqrt(dot(q2, q2));
+                float h = max(gp3 * 0.5, 1e-6);
+                float tw = (h - d) / h;
+                float ang = sin(gp0) * tw * tw * 16.0;
+                float sn = sin(ang), cs = cos(ang);
+                float2 qr = float2(cs * qu.x - sn * qu.y, sn * qu.x + cs * qu.y);
+                float2 qf = (d < h) ? qr : qu;
+                float2 uu = saturate(qf + cu);
+                col = SceneColAt(float2(uu.x, 1.0 - uu.y));
+                break;
+            }
+            case 70: { // FlipScreen（flipscreen.asm:27-30）
+                float2 fu = uv_u;
+                if (gp0 > 0.5) fu.x = 1.0 - fu.x;
+                if (gp1 > 0.5) fu.y = 1.0 - fu.y;
+                col = SceneColAt(float2(fu.x, 1.0 - fu.y));
+                break;
+            }
+            case 71: { // Light_Water 旧版（light_water_1.asm:27-58）
+                float T = gen_time;
+                float A = gp0;
+                float D = gp1;
+                float S = gp2;
+                float2 p = i.uv;
+                float qz = (p.x - 1.2) * D - 10.0;
+                float qw = (p.y - 1.2) * D - 10.0;
+                float ax = -2.0 * T - qz;
+                float ay = -2.0 * T - qw;
+                float az = -2.0 * T + qw;
+                float aw = -2.0 * T + qz;
+                float rx = qz + sin(az) + cos(ax) - 2.0 * T;
+                float ry = qw + cos(aw) + sin(ay) - 2.0 * T;
+                float sx = sin(rx), cy = cos(ry);
+                float r2x = qz / (abs(sx) * 100.0 + 1e-6);
+                float r2y = qw / (abs(cy) * 100.0 + 1e-6);
+                float z = sqrt(r2x * r2x + r2y * r2y);
+                z = 1.2 / max(z, 1e-6) + 0.2;
+                z = z * S * 0.666667;
+                z = 1.5 - sqrt(max(z, 0.0));
+                float r1x = z * z;
+                float zoff = r1x * A * 0.285714;
+                float3 tx1 = SceneColAt(float2(p.x + zoff, p.y));
+                col = tx1 + A * float3(r1x, r1x + 0.3, r1x + 0.5);
+                break;
+            }
+            default: break;
+        }
+    }

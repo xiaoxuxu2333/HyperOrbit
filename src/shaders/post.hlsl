@@ -1143,31 +1143,18 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   作用点 = 链头的 uv（整屏平移），后面的每个滤镜都吃这个偏移后的 uv，
     //   与"Blit 链里某一步整体位移"等价；注意**不要**在中段直接重采样 gScene，
     //   那会绕掉上游已经算好的 aberration / Blur 结果（§6.374 首版曾因此让 SUPERMIX t=78 差 25/255）。
-    if (eq_x != 0.0 || eq_y != 0.0) {
-        float eqSeed = trunc(time_sec * eq_speed);
-        // 6.530 勘误：asm L30/L33 是 `dp2 r0.xx|yy, l(12.989800, 78.233002)` —— 种子标量铺满双通道
-        //   与两个权重做点积（= seed*(12.9898+78.233)），此前只乘了 12.9898，抖动图案与原版不是同一张图。
-        float eqHx = frac(sin(dot(float2(eqSeed, eqSeed), float2(12.9898, 78.233))) * 43758.546875);
-        float eqHy = frac(sin(dot(float2(eqSeed + 23.0, eqSeed + 23.0), float2(12.9898, 78.233))) * 43758.546875);
-        float2 eqOff = float2(eq_x * (eqHx - 0.5), -eq_y * (eqHy - 0.5));
-        uv = frac(uv + eqOff);   // Unity 默认 sampler Repeat ⇒ wrap
-    }
+    #include "../filters/EarthQuake.hlsl"   // 正文见 src/filters/EarthQuake.hlsl
 
     // ScreenScroll：整屏 UV 滚动（原版 shader 用 clamp 采样，滚出画面的部分拉边，不回卷）
     if (abs(scroll_x) > 1e-6 || abs(scroll_y) > 1e-6)
         uv = saturate(uv + float2(scroll_x, scroll_y));
 
     // ScreenTile (exact ADOFAI/ScreenTile screentile_ps.dxbc: frac(uv_unity * tile))
-    if (abs(tile_x - 1.0) > 0.002 || abs(tile_y - 1.0) > 0.002) {
-        float2 t = float2(abs(tile_x) < 0.05 ? (tile_x < 0.0 ? -0.05 : 0.05) : tile_x,
-                          abs(tile_y) < 0.05 ? (tile_y < 0.0 ? -0.05 : 0.05) : tile_y);
-        float2 u_unity = float2(uv.x, 1.0 - uv.y);
-        float2 r = frac(u_unity * t);
-        uv = float2(r.x, 1.0 - r.y);
-    }
+    #include "../filters/ScreenTile.hlsl"   // 正文见 src/filters/ScreenTile.hlsl
 
-    // CameraFilterPack_TV_ARCADE 的坐标形变（EXACT：arcade_1.asm，见上面 ArcadeWarp 注释）
-    if (arcade_on > 0.5) uv = ArcadeWarp(uv, arcade_d);
+    // 6.600：真值跑的是 CameraFilterPackLegacy/TV_ARCADE —— 它**不做 UV 变形**
+    //   （asm 里没有 `mad_sat D*(q-uv)` 那一步），所以这里不再 warp。
+    //   非 Legacy 版 CameraFilterPack/TV_ARCADE 才有桶形位移，本项目此前一直照着它写（同名撞车的坑）。
 
     // Fisheye（EXACT：CameraFilterPackLegacy/Distortion_FishEye ps_4_0，dnbc 见
     //   temp\ov\sh\CameraFilterPackLegacy_Distortion_FishEye_p1.asm）
@@ -1189,28 +1176,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     // 6.276：门限改成"偏离中性点 0.5"才算——_Distortion=0.5 是恒等（t=0），
     //   而 _Distortion=0（谱面 intensity=0）是 t=-0.5 的枕形畸变，不能当"关"跳过
     //   （原版实测 I=0 帧 vs 基准 meanabs=68.50、I=50 帧逐字节相同）。
-    if (abs(fisheye - 0.5) > 1e-6) {
-        float2 d = uv - 0.5;
-        float r = sqrt(dot(d, d));
-        float t = fisheye - 0.5;
-        float2 dir = d / max(r, 1e-6);
-        if (abs(t) > 1e-6 && r >= 1e-6) {
-            float ratio = 1.0;
-            if (t > 0.0) {
-                float k1 = 4.442894 * t;
-                float num = tan(r * k1);
-                float den = tan(k1 * 0.5);
-                ratio = num / ((abs(den) < 1e-5) ? ((den < 0) ? -1e-5 : 1e-5) : den);
-            } else {
-                float k1 = -44.42894 * t;
-                float k1b = -22.214468 * t;
-                float num = atan(r * k1);
-                float den = atan(k1b);
-                ratio = num / ((abs(den) < 1e-5) ? ((den < 0) ? -1e-5 : 1e-5) : den);
-            }
-            uv = 0.5 + dir * 0.5 * ratio;
-        }
-    }
+    #include "../filters/Fisheye.hlsl"   // 正文见 src/filters/Fisheye.hlsl
 
     // Waves —— wave_1.asm（ps_4_0）：
     //   r0.x = W-10 ; r0.yz = mad(_TimeX*(0,0.07,0.10), v.y) ⇒ r0.y = 0.07tx+v.y、r0.z = 0.10tx+v.y
@@ -1222,13 +1188,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     // 原版 I=0/50/100 三帧实测 meanabs：单正弦 6.99/6.42/8.56，双项 4.92/5.44/7.39（原版自身 4.93/5.85/6.29）
     //   ⇒ 采用 (b)，与旧基线同结构；I=100 相位残差 1.1 级、I=50 0.4 级
     // 0≠off：W=0 时仍有位移（原版 I=0 段 meanabs=4.93），所以关闭态用 waves = -1（见 vfx.cpp init 注释）
-    if (waves >= 0.0) {
-        // 6.386：_TimeX 走真值口径（vfx.cpp waves_time = 首个 Waves 启用时刻起的启用时长，
-        //   不含 +1；原版 t=13 ⇒ 5.006、t=17 ⇒ 8.003，见 docs 台账 6.353/6.386）
-        float tx = waves_time;
-        uv.x += 0.009 * cos(waves * (0.07 * tx + uv.y))
-              + 0.005 * sin((waves - 10.0) * (0.10 * tx + uv.y));
-    }
+    #include "../filters/Waves.hlsl"   // 正文见 src/filters/Waves.hlsl
 
     // CameraFilterPack_TV_CompressionFX（EXACT 结构：temp\evidence\shaders\tv_compressionfx_1.asm:27-53）
     //   uv*vec4(24,19,38,14) → floor → *4 → *t12（t12 = floor(_TimeX*12)）
@@ -1236,18 +1196,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   g1   = frac(sin(dot(4*f1*24? , …))) 两条网格：a=(4*floor(24u)*t12, 4*floor(19v)*t12)
     //                                        b=(4*floor(38u)*t12, 4*floor(14v)*t12)
     //   dx   = seed * g1³ * _Parasite * g2³ * 0.02；uv.x += dx（只有水平分量）
-    if (comp_on > 0.5 && comp_par > 0.0) {
-        float t12 = round(comp_time * 12.0);   // asm L30-31: round_ni(_TimeX*12)
-        float4 fq = floor(uv.xyxy * float4(24.0, 19.0, 38.0, 14.0)) * (4.0 * t12);
-        float seed = frac(sin(dot(float2(t12 * 2.0, t12), float2(127.1, 311.7))) * 43758.546875);
-        float ga = dot(fq.xy, float2(127.1, 311.7));
-        float gb = dot(fq.zw, float2(127.1, 311.7));
-        float g1 = frac(sin(ga) * 43758.546875);
-        float g2 = frac(sin(gb) * 43758.546875);
-        float g1c = g1 * g1 * g1;
-        float g2c = g2 * g2 * g2;
-        uv.x += seed * g1c * comp_par * g2c * 0.02;
-    }
+    #include "../filters/Compression.hlsl"   // 正文见 src/filters/Compression.hlsl
 
     // 6.373：Glitch 的采样位移改在下方滤镜链里整体重做（真值 glitch1_p1_d.asm 有 YUV 域色差，
     //   不能只挪 uv）。这里不动 uv，保证 gScene 的基准采样不被旧近似污染。
@@ -1271,10 +1220,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //           恰好等价于 ceil(v_d3d·128) —— 数学推得，非凑参。
     //   注：repro_60fps.ps1 的 -Ours **不加 temp\ 前缀**，传 "px_ours" 会写到仓库根，只看 temp\px_ours 旧文件
     //       会误判「改动不生效」。必须传 "temp\px_ours"。
-    if (pixelate > 0.01) {
-        float blocks = 128.0 / max(pixelate, 1e-4);
-        uv = float2(floor(uv.x * blocks) / blocks, ceil(uv.y * blocks) / blocks);
-    }
+    #include "../filters/Pixelate.hlsl"   // 正文见 src/filters/Pixelate.hlsl
 
     // 6.379：EXTRA_Rotation。plane=Background(BGMovingCam) 只转背景层；plane=Foreground(主相机 Camera)
     //   整幅转（前景 gScene 也走旋转 uv）。见台账 6.379 作用域真值。
@@ -1306,116 +1252,48 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     }
     // 6.438：CameraFilterPack_Distortion_Heat（distortion_heat_01.asm，8 条指令）
     //   c = tex(uv) ; uv2 = uv + c.rg / _Distortion ; out = tex(uv2)
-    if (heat_on > 0.5) {
-        float2 uvh = i.uv;
-        float3 ch = SceneColAt(uvh);
-        // Unity 的 v 自下而上，我方 i.uv.y 自上而下 ⇒ g 分量要取反（同 FX_Mirror 的坑）
-        col = SceneColAt(uvh + float2(ch.r, -ch.g) / max(heat_dis, 1e-6));
-    }
+    #include "../filters/Heat.hlsl"   // 正文见 src/filters/Heat.hlsl
 
     // 6.439：CameraFilterPack_Film_ColorPerfection（film_colorperfection_01.asm，13 条指令）
     //   r = c-0.5 ; r *= -20.197731 ; r = exp(r) ; r += 1 ; r = 1/r ; r = log(r)*_Value ; out = exp(r)
-    if (fcp_on > 0.5) {
-        float3 q = exp((col - 0.5) * -20.197731);
-        q = 1.0 / (q + 1.0);
-        q = exp(log(max(q, 1e-9)) * fcp_gamma);
-        col = q;
-    }
+    #include "../filters/ColorPerfection.hlsl"   // 正文见 src/filters/ColorPerfection.hlsl
 
     // 6.440：CameraFilterPack_Distortion_BigFace（distortion_bigface_01.asm，14 条指令）
     //   p = uv-0.5 ; p *= (_Size/_Distortion) ; d = |p| ; p /= (1-d)*_Size ; out = tex(p+0.5)
     //   ⚠ 槽位实证：cb0[2].y=_Size(5)、cb0[2].z=_Distortion(2.5)，与 IL 里 SetFloat 的书写顺序相反
     //     （原版帧网格拟合 ratio=z/y=0.5、D=y=5，err 3.8；按 IL 顺序写成 z/y=2 整帧只剩中心一块黑）
-    if (bf_on > 0.5 && bf_size > 1e-6) {
-        float2 p = (i.uv - 0.5) * (bf_size / max(bf_dis, 1e-6));
-        float d = length(p);
-        float f = (1.0 - d) * bf_size;
-        p = (abs(f) > 1e-6) ? (p / f) : float2(1e6, 1e6);
-        col = SceneColAt(p + 0.5);
-    }
+    #include "../filters/BigFace.hlsl"   // 正文见 src/filters/BigFace.hlsl
 
     // 6.441：CameraFilterPack_Distortion_Lens（distortion_lens_01.asm，16 条指令）
     //   C = (0.5·CenterX+0.5, 0.5-0.5·CenterY) ; p = uv - C ; out = uv - normalize(p)·_Distortion·0.1
     //   径向奇对称 ⇒ 我方 y 向下时把 C.y 取镜像 (0.5+0.5·Cy) 结果等价
-    if (lens_on > 0.5) {
-        float2 c = float2(0.5 + 0.5 * lens_cx, 0.5 + 0.5 * lens_cy);
-        float2 p = i.uv - c;
-        float len = length(p);
-        p = (len > 1e-6) ? (p / len) : float2(0.0, 0.0);
-        col = SceneColAt(i.uv - p * lens_dis * 0.1);
-    }
+    #include "../filters/Lens.hlsl"   // 正文见 src/filters/Lens.hlsl
 
     // 6.442：CameraFilterPack_FX_Spot（fx_spot_01.asm，13 条指令）
     //   d = |(PositionX,PositionY) - uv| ; x = saturate((d-_Radius)·6.666667) ; out.rgb = tex.rgb·(1 - x²(3-2x))
-    if (spot_on > 0.5) {
-        // ⚠ center 是 Vector2 字段：谱面写不进去，ADOFAI 的 notFound 分支把它写成 (0,0)，
-        //   不是 .ctor 的 (0.5,0.5)。Unity (0,0) = 左下角 ⇒ 我方（y 向下）为 (0,1)。
-        float2 d = float2(0.0, 1.0) - i.uv;
-        float dist = length(d);
-        float x = saturate((dist - spot_r) * 6.666667);
-        col *= (1.0 - x * x * (3.0 - 2.0 * x));
-    }
+    #include "../filters/Spot.hlsl"   // 正文见 src/filters/Spot.hlsl
 
     // 6.443：CameraFilterPack_TV_Videoflip（tv_videoflip_01.asm，7 条指令）
     //   y2 = v + _TimeX ; uv' = (u, y2 - round(y2)) —— frac 以 round 为基准 ⇒ 值域 [-0.5,0.5)
     //   Unity v 向上 / 我方 y 向下 ⇒ 折算到 i.uv.y 上等价于「向下平移 frac(_TimeX) 后再整体回绕」。
     //   ⚠ 采样是**回绕**而不是 clamp（原版实测 = base 竖向 roll 562px，T=8.48），故这里用 frac 显式回绕。
-    if (tvflip_on > 0.5) {
-        float ph = tvflip_time - floor(tvflip_time);
-        float ysrc = i.uv.y + 1.0 - ph;
-        ysrc = ysrc - floor(ysrc);
-        col = SceneColAt(float2(i.uv.x, ysrc));
-    }
+    #include "../filters/Videoflip.hlsl"   // 正文见 src/filters/Videoflip.hlsl
 
     // 6.444：CameraFilterPack_Distortion_Flush（distortion_flush_01.asm，21 条指令）
     //   逐条照抄：f = signedFrac(0.1*_TimeX) ; phase = (f*10 + Value)*3*sqrt(sqrt(2)*(0.5-d))
     //   out = uv + 0.0625*cos(phase)*(p.x - p.y)（两分量同加）。Unity v 向上 ⇒ (px-py) 在我方为 (px+py)，y 分量取反
-    if (flush_on > 0.5) {
-        float f = flush_time * 0.1;
-        f = f - trunc(f);
-        float2 p = i.uv - 0.5;
-        float d = length(p);
-        float w = sqrt(1.414214 * (0.5 - d));
-        float ph2 = (f * 10.0 + flush_value) * w * 3.0;
-        float val = cos(ph2) * (p.x + p.y) * 0.0625;
-        col = SceneColAt(float2(i.uv.x + val, i.uv.y - val));
-    }
+    #include "../filters/Flush.hlsl"   // 正文见 src/filters/Flush.hlsl
 
     // 6.446：CameraFilterPack_FX_Dot_Circle（fx_dot_circle_01.asm，20 条指令）
     //   n = round_z(Value)；t = uv*res；g = floor(t/n)（实测 floor，asm 写的是 round_ni）；
     //   c = g*n + n/2；|t-c| > n*0.375 输出黑，否则取格角 g*n 处的颜色。Value<1 时除零退化：原版整幅灰 0.5。
-    if (dotc_on > 0.5) {
-        float rw = 1.0 / inv_w;
-        float rh = 1.0 / inv_h;
-        float nn = floor(dotc_n + 0.5);
-        if (nn < 1.0) {
-            col = float3(0.5, 0.5, 0.5);
-        } else {
-            float2 t = float2(i.uv.x * rw, (1.0 - i.uv.y) * rh);
-            float2 g = floor(t / nn);
-            float2 c = g * nn + nn * 0.5;
-            if (nn * 0.375 < length(t - c)) {
-                col = float3(0.0, 0.0, 0.0);
-            } else {
-                col = SceneColAt(float2(g.x * nn / rw, 1.0 - g.y * nn / rh));
-            }
-        }
-    }
+    #include "../filters/DotCircle.hlsl"   // 正文见 src/filters/DotCircle.hlsl
 
     // 6.447：CameraFilterPack_Fly_Vision（fly_vision_01.asm，13 条指令）
     //   q = (uv-0.5)/_Value2 ; o1 = tex2D(t0,q) ; o2 = tex2D(t0,uv)
     //   k = _Value4*(1-o2.z) + o2.z ; off = (1-o1.y, o1.x)*k - uv
     //   uv' = _Value3*off + uv ; 最后取屏幕 t1
-    if (fly_on > 0.5) {
-        float2 uvU = float2(i.uv.x, 1.0 - i.uv.y);
-        float2 q = (uvU - 0.5) / 1.0;   // 实测最优（0.25→766, 1.0→226, 3.3→288, 3.3+去v翻转→523）
-        float4 o1 = gFly.Sample(gFlySamp, q);
-        float4 o2 = gFly.Sample(gFlySamp, uvU);
-        float k = fly_value4 * (1.0 - o2.z) + o2.z;
-        float2 off = float2(1.0 - o1.y, o1.x) * k - uvU;
-        float2 uv2 = fly_dist * off + uvU;   // 参数扫描：权重是 Distortion 不是 Fade
-        col = SceneColAt(float2(uv2.x, 1.0 - uv2.y));
-    }
+    #include "../filters/FlyVision.hlsl"   // 正文见 src/filters/FlyVision.hlsl
 
     // 6.449：CameraFilterPack/FX_ZebraColor（zebracolor_01.asm，ps_4_0，11 条 SIMD 指令）
     //   CB0[4].x = _Value（.ctor 3）；CB0[5].xy = _ScreenResolution；其余槽位 asm 未引用。
@@ -1423,137 +1301,31 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //      我方 cb0[3] 恒为 (1,1)）；3) 色调角 h = atan2(r,g)，色相循环相位由 (r+g+b)/_Value 取整；
     //      色相/亮度两路 sincos 合成方向 d，dp2(d, t0) 得到像素条纹坐标；4) 条纹因子 f =
     //      0.5 - 0.5·sin(π·(dp2(d,t0)/res·_Value))；5) 颜色按 RGB 归一化方向 ×f 输出。
-    if (zebra_on > 0.5) {
-        float2 rw2 = float2(1.0 / inv_w, 1.0 / inv_h);
-        float2 tp = float2(i.uv.x * rw2.x, (1.0 - i.uv.y) * rw2.y);
-        float2 t0 = tp * float2(1.0, 1.0);   // cb0[3].xy：asm 未引用，取恒 1
-        float3 s = col;
-        float mx = max(abs(s.y), abs(s.x));
-        float mn = min(abs(s.y), abs(s.x));
-        float z = (mx > 1e-6) ? mn / mx : 0.0;
-        float z2 = z * z;
-        // asm 里 atan 多项式：f = z2·(z2·(z2·0.020835 - 0.085133) + 0.180141) - 0.330299；f·z - 0.0851...
-        float f = z2 * (z2 * 0.020835 - 0.085133) + 0.180141;
-        f = z2 * f - 0.330299;
-        f = z2 * f + 0.999866;
-        f = f * z - 2.0;
-        f = f + 1.570796;
-        float lt = abs(s.y) < abs(s.x) ? 1.0 : 0.0;
-        f = f * lt;
-        float h = z * f + f;
-        h = h + (s.y < -s.y ? -1.570796 : 0.0);
-        float minxy = min(s.y, s.x);
-        float maxxy = max(s.y, s.x);
-        float sign = ((minxy < -minxy) && (maxxy >= -maxxy)) ? -1.0 : 1.0;
-        h = sign * h;
-        h = h * zebra_value;
-        h = h * 0.636620;
-        h = floor(h + 0.5);                 // round_ni
-        h = h * 3.141593;
-        h = h / zebra_value;
-        h = h + 1.570796;
-        float ch = sin(h);                  // r2.x = sincos(x).x（sin）
-        float cg = cos(h);                  // r3.x = sincos(x).y（cos）
-        float2 d = float2(ch, cg);
-        float hue = dot(d, t0);
-        float lum = (s.y + s.x + s.z) * zebra_value;
-        lum = lum * 0.333333;
-        lum = floor(lum + 0.5);
-        lum = lum / zebra_value;
-        hue = hue * lum;
-        hue = hue * 3.141593;
-        float sinf = sin(hue);              // sincos null, r0.x, r0.x（取 sin）
-        float stripe = 0.5 - 0.5 * sinf;
-        float len = sqrt(dot(s, s));
-        float3 nrm = len > 1e-6 ? s / len : s;
-        col = nrm * stripe;
-    }
+    #include "../filters/Zebra.hlsl"   // 正文见 src/filters/Zebra.hlsl
 
     // 6.450/6.451：TV_WideScreenCircle / TV_WideScreenHV（vig_circle_1 / vig_hv_1.asm）
     //   Circle：r=sqrt(dx²+dy²)；t=saturate((r-Size)/(-Smooth))；s=1-(3-2t)t²；out=src·(1-s)
     //   HV：|dx|、|dy| 各算 smoothstep，s=sx+sy；out=src·(1-s)。cb0[4].xy=StretchX/Y（=1，ps 不读）
-    if (vig_on > 0.5) {
-        float2 d = i.uv - 0.5;
-        float sm = -vig_smooth;
-        float s;
-        if (vig_kind < 0.5) {
-            float r = sqrt(dot(d, d));
-            float t = saturate((r - vig_size) / sm);
-            s = 1.0 - (3.0 - 2.0 * t) * t * t;
-        } else {
-            float ax = abs(d.x), ay = abs(d.y);
-            float tx = saturate((ax - vig_size) / sm);
-            float ty = saturate((ay - vig_size) / sm);
-            float sx = 1.0 - (3.0 - 2.0 * tx) * tx * tx;
-            float sy = 1.0 - (3.0 - 2.0 * ty) * ty * ty;
-            s = sx + sy;
-        }
-        col = col * (1.0 - s);
-    }
+    #include "../filters/WideScreenCircleHV.hlsl"   // 正文见 src/filters/WideScreenCircleHV.hlsl
 
     // 6.436：CameraFilterPack_Color_YUV（color_yuv_01.asm，44 行）
     //   U = -0.147R -0.289G +0.436B + _U ; Y = dot(rgb,0.299/0.587/0.114) + _Y ; V = 0.615R -0.515G -0.100B + _V
     //   out.z = U*2.032 + Y ; out.y = -(U*0.395 - Y)*... 见下（逐条照抄 asm）
-    if (yuv_on > 0.5) {
-        float3 s = col;
-        float uu = -0.147 * s.r - 0.289 * s.g + 0.436 * s.b + yuv_u;
-        float yy = dot(s, float3(0.299, 0.587, 0.114)) + yuv_y;
-        float vv = 0.615 * s.r - 0.515 * s.g - 0.100 * s.b + yuv_v;
-        float g1 = -uu * 0.395 + yy;      // r1.z（中间量）
-        col = float3(vv * 1.140 + yy, -vv * 0.581 + g1, uu * 2.032 + yy);
-    }
+    #include "../filters/ColorYUV.hlsl"   // 正文见 src/filters/ColorYUV.hlsl
 
     // 6.437：CameraFilterPack_Colors_HSV（colors_hsv_01.asm，59 行）—— 逐条照抄 asm
     //   cb0[2].x=_HueShift(度)  .y=_Saturation  .z=_ValueBrightness
-    if (hsv_on > 0.5) {
-        float sn, cs;
-        sincos(hsv_h * 0.01745329, sn, cs);
-        float sv = hsv_s * hsv_v;
-        float sz = sn * sv;      // r0.z
-        float sc = cs * sv;      // r0.x
-        float4 A = sz * float4(0.413, 0.300, 0.588, 0.886);   // r1
-        float4 B = sz * float4(0.701, 0.587, 0.114, 0.299);   // r2
-        float2 ayz = hsv_v * float2(0.299, 0.587) - A.yz;
-        float2 axw = hsv_v * float2(0.587, 0.114) + float2(A.x, A.w);
-        ayz.x = sc * 1.250 + ayz.x;
-        ayz.y = -sc * 1.050 + ayz.y;
-        ayz.x = ayz.x * col.r + ayz.y * col.g;
-        float z1 = -sc * 0.203 + axw.y;
-        float w1 =  sc * 0.035 + axw.x;
-        float oZ = z1 * col.b + ayz.x;
-        float by = hsv_v * 0.299 + B.x;
-        float3 b1 = hsv_v * float3(0.587, 0.114, 0.299) - B.yzw;
-        by = sc * 0.168 + by;
-        float bz = sc * 0.330 + b1.x;
-        by = by * col.r + bz * col.g;
-        float bx13 = -sc * 0.497 + b1.y;    // r1.x
-        float bz13 = -sc * 0.328 + b1.z;    // r1.z
-        float bx = sc * 0.292 + b1.y;
-        float oX = bx13 * col.b + by;
-        float oY = w1 * col.g + col.r * bz13;
-        oY = bx * col.b + oY;
-        col = float3(oX, oY, oZ);
-    }
+    #include "../filters/HSV.hlsl"   // 正文见 src/filters/HSV.hlsl
 
     // 6.434：CameraFilterPack_FX_Mirror（fx_mirror.asm，无参数，35 行）
     //   mad uv → lt 0.5<uv → movc uv = 1-uv : uv ⇒ 逐轴四象限镜像。
     //   原版它是滤镜链里的一环；我方只在它单独出现时对齐（谱面里与其它滤镜同帧叠加的
     //   顺序仍需另证，但本支本身无参数、无状态）。
-    if (mirror_on > 0.5) {
-        //   ⚠ y 轴：Unity 的 uv.y 自下而上，我方 i.uv.y 自上而下 ⇒ 翻转条件相反
-        //   （真值 temp\\mir 反查：输出左上象限 = 原图左下象限上下翻 ⇒ 源在 v<0.5 侧）
-        float2 muv = i.uv;
-        muv.x = (muv.x > 0.5) ? (1.0 - muv.x) : muv.x;
-        muv.y = (muv.y < 0.5) ? (1.0 - muv.y) : muv.y;
-        col = SceneColAt(muv);
-    }
+    #include "../filters/Mirror.hlsl"   // 正文见 src/filters/Mirror.hlsl
 
     // 6.435：CameraFilterPack_Colors_DarkColor（colors_darkcolor_01.asm，35 行）
     //   s = r+g+b ; out = lerp(src, src·s, cb0[2].y)   —— cb0[2].y = _Value2 = 组件字段 Colors
-    if (dc_on > 0.5) {
-        float sdc = col.r + col.g + col.b;
-        col = lerp(col, col * sdc, dc_col);
-    }
+    #include "../filters/DarkColor.hlsl"   // 正文见 src/filters/DarkColor.hlsl
 
     // 调试哨兵 0.33：合成后立刻输出
     if (show_bloom > 0.32 && show_bloom < 0.34 && copy_mode < 6.5) return float4(saturate(col), 1.0);
@@ -1564,32 +1336,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   p += inten·dv·0.01/i；p.y -= inten·0.003；acc += tex(p)；out = acc·0.1
     //   ⚠ 扭曲向量取的是采样的 **xy（r,g）** 两个分量（asm: add r4.xy, r4.xyxx, -0.5）。
     //   inten=0 时 p 完全不动 ⇒ 10 次同点采样平均 == 输入，短路输出 col（与原版数学等价）。
-    if (diss_on > 0.5) {
-        float inten = max(uv.y + 6.0 * frac(diss_val * 0.333333) - uv.x - 1.0, 0.0);
-        inten *= inten;
-        if (inten > 1e-6) {
-            float2 p = uv;
-            float3 acc = 0.0;
-            [loop] for (int i = 1; i < 10; ++i) {
-                float2 ctr = p + 0.5;
-                float2 dv = 0.0;
-                [loop] for (int j = 0; j < 6; ++j) {
-                    float e = exp((float)j);
-                    float3 s = SrcCol4(e * ctr * 0.001).rgb;
-                    dv += (s.xy - 0.5) / e;
-                }
-                p += inten * dv * 0.01 / (float)i;
-                p.y -= inten * 0.003;
-                acc += SrcCol4(p).rgb;
-            }
-            col = acc * 0.1;
-        } else {
-            // asm 外层 9 次采样累加后 ÷10（acc·0.1）；inten=0 时 p 不动，9 次同点采样
-            // ⇒ 输出 0.9·输入（恒等区也衰减，不是短路原样）。2026-12-18 复验：原版纯色块
-            // orig/mine≈0.898–0.900，坐实此衰减。
-            col *= 0.9;
-        }
-    }
+    #include "../filters/Dissipation.hlsl"   // 正文见 src/filters/Dissipation.hlsl
 
     // 6.375：CameraFilterPack/AAA_Super_Computer（真值 temp\evidence\shaders\sc_ps.asm，ps_4_0 188 行）
     //   组件 IL（temp\evidence\il_dump.txt）：OnRenderImage 里 TimeX += deltaTime/4.0000、>100 归零，
@@ -1601,115 +1348,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   asm 槽位推断，下面写死的 ctor 量级常量仅非零路径待验；4.z=0.30(_Distortion props 默认)、
     //   5.xyz=(0,0.2,1)(_BorderColor)、6.w=0.77(_Radius)、7.x=1.0(_BorderSize)、9=_MainTex_ST=(1,1,0,0)。
     //   开关走 ws_flags bit8（CB 512 B 已满，不加槽位）。见台账 6.375。
-    if (fmod(ws_flags, 512.0) > 255.5) {   // ws_flags bit8（float 值 256）
-        float3 ssrc = col.rgb;
-        float2 p  = uv - 0.5;
-        float2 q  = p * 2.0;
-        // 组件 IL：TimeX 从 1.0 起，每帧 TimeX += deltaTime/4 ⇒ shader 收到的时间 = 1 + t/4
-        float  t  = time_sec * 0.25 + 1.0;
-
-        float  A  = round(t * 1.3);
-        float  B  = frac(t * 3048.656006);
-        float  h0 = frac(sin(A) * 43758.546875);
-        float  h1 = frac(sin(A + 1.0) * 43758.546875);
-        float  H  = lerp(h0, h1, B) * 0.8 + 0.4;     // r1.w：0.4..1.2
-
-        float acc = 0.0;      // r2.x
-        float wgt = 0.6;      // r2.y
-        float scl = 1.0;      // r2.z
-
-        for (int it = 0; it < 3; ++it) {
-            float2 r3xy = q * scl;
-            float2 r3zw = round(q * scl + 5.0);
-            float2 fqq  = frac(r3xy);
-
-            // 第一层 3×3 搜索（种子 = r3zw / fqq）
-            float2 bst = float2(8.0, 8.0);   // (min, prevMin)
-            for (int ox = -1; ox <= 1; ++ox) {
-                float fy = float(ox);
-                float2 b2 = float2(8.0, 8.0);      // 每列重置（asm 82 行 mov r4.zw, r5.yz）
-                for (int oy = -1; oy <= 1; ++oy) {
-                    float fx = float(oy);
-                    float2 d = float2(fx, fy) - fqq;
-                    float2 cell = r3zw + float2(fx, fy);
-                    float s1 = sin(dot(cell, float2(591.320007, 154.076996)) + t);
-                    float c1 = cos(dot(cell, float2(391.320007, 49.077000)) + t);
-                    float2 pt = float2(frac(s1), frac(c1)) * 0.30 + d;   // 4.z = _Distortion
-                    float cheb = max(abs(pt.x), abs(pt.y));
-                    if (cheb < b2.x) { b2.y = b2.x; b2.x = cheb; }       // 记 (min, second-min)
-                }
-                bst = b2;
-            }
-            float e1 = bst.y - bst.x * 1.0;          // 85 行：second − min·(4.y=1)
-
-            // 第二层（仅 it>0）：88 行把种子换成 q*scl*0.5 + t
-            float e2 = 0.0;
-            if (it > 0) {
-                float2 s2 = r3xy * 0.5 + t;
-                float2 r4xy = round(s2 + 50.0);
-                float2 r3x2 = frac(s2);
-                float2 bst2 = float2(8.0, 8.0);
-                for (int ox2 = -1; ox2 <= 1; ++ox2) {
-                    float fy2 = float(ox2);
-                    float2 b2b = float2(8.0, 8.0);
-                    for (int oy2 = -1; oy2 <= 1; ++oy2) {
-                        float fx2 = float(oy2);
-                        float2 d2 = float2(fx2, fy2) - r3x2;
-                        float2 cell2 = r4xy + float2(fx2, fy2);
-                        float s3 = sin(dot(cell2, float2(591.320007, 154.076996)) + t);
-                        float c3 = cos(dot(cell2, float2(391.320007, 49.077000)) + t);
-                        float2 pt2 = float2(frac(s3), frac(c3)) * 0.30 + d2;
-                        float cheb2 = max(abs(pt2.x), abs(pt2.y));
-                        if (cheb2 < b2b.x) { b2b.y = b2b.x; b2b.x = cheb2; }
-                    }
-                    bst2 = b2b;
-                }
-                e2 = bst2.y - bst2.x * 1.0;          // 125 行
-
-                // 126-136：两层边距各过一次"近似 smoothstep"再相乘平方
-                float d1 = saturate(e1 * 10.0);
-                float sm1 = 1.0 - (3.0 - 2.0 * d1) * d1 * d1;
-                float d2 = saturate(e2 * 12.5);
-                float sm2 = 1.5 - (3.0 - 2.0 * d2) * d2 * d2;
-                float v = (sm1 * sm2) * (sm1 * sm2);
-                acc = wgt * v + acc;
-            }
-
-            // 138-156：用第一层边距生成 0.1..5.6 的种子 → sin-hash → 与 H 混合后累加
-            float d0 = saturate(e1 * 3.333333);
-            float sm0 = 1.0 - (3.0 - 2.0 * d0) * d0 * d0;
-            float seed = sm0 * 5.5 + 0.1;
-            float si   = round(seed);
-            float sx   = frac(frac(seed * 2345.120117) * (frac(sin(si + 1.0) * 43758.546875)
-                            - frac(sin(si) * 43758.546875)) + frac(sin(si) * 43758.546875));
-            float add = wgt * sx;
-            acc = (it > 0) ? (add + acc) : (add * H + acc);   // 156 行 movc
-
-            wgt *= 0.7;       // 157 行
-            scl *= 3.0;
-        }
-
-        // 160-169：中心高斯衰减 + 指数提升 + 4.x
-        float rad = length(q);
-        float g = exp(-0.865617 * rad);
-        g = acc * g;
-        g = g * 1.2;
-        g = exp(log(max(g, 1e-6)) * 2.5);
-        g = g * 10.0;                     // cb0[4].x = _Value = ShapeFormula = 10.0（最终强度倍乘）
-
-        // 170-179：半径掩码（cb0[7].x=_BorderSize=1.0 → 过渡宽度 0.15；cb0[6].w=_Radius=0.77）
-        //   注意语义：掩码=1（半径内）⇒ 保持原图；掩码=0（半径外）⇒ 叠加特效色，即"外圈光效"
-        float bw = 1.0 * 0.15;
-        float dm = saturate((length(-q) - 0.77) / bw);
-        dm = 1.0 - (3.0 - 2.0 * dm) * dm * dm;
-
-        // 180-186：cb0[5].xxyz = (_BorderColor.r, _BorderColor.r, _BorderColor.g) = (0,0,0.20)
-        //   （asm 就是 xxyz 取法，照抄；_BorderColor 由组件 SetColor 为 (0,0.2,1)）
-        float3 cadd = g * float3(0.0, 0.0, 0.20) + ssrc;
-        float3 cmix = dm * (ssrc - cadd) + cadd;
-        float a = 1.0 - sc_alpha;          // cb0[6].x = _AlphaHexa；未传=0 ⇒ a=1 原图直通
-        col = a * (ssrc - cmix) + cmix;
-    }
+    #include "../filters/SuperComputer.hlsl"   // 正文见 src/filters/SuperComputer.hlsl
 
     // 6.376：CameraFilterPack/Edge_Edge_filter（真值 temp\evidence\shaders\edge_p1.asm，ps_4_0 47 行）
     //   ps 全式：up/dn = t0(uv ± (0,1)/res)、rt/lf = t0(uv ± (1,0)/res)、c = t0(uv)
@@ -1721,16 +1360,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   .ctor 只赋 TimeX=1.0、GreenAmplifier=2.0，Red 与 Blue 是 C# 字段默认 0.0 ⇒ amp=(0,2,0)，只在绿通道加边。
     //   与 Edge_Neon 是两支不同 shader：Neon 用 Sobel 幅值**替换**原图，这支是**加性**绿描边。
     //   开关走 ws_flags bit9（严格按位：floor(w/512) 的奇偶，避免与 bit0/1 的 fmod 写法互扰）。
-    if (fmod(floor(ws_flags / 512.0 + 0.001), 2.0) > 0.5) {
-        float2 tpx = float2(inv_w, inv_h);
-        float4 edc = SrcCol4(uv);
-        float4 edg = abs(SrcCol4(uv + float2(0.0,  tpx.y))
-                       - SrcCol4(uv + float2(0.0, -tpx.y)))
-                   + abs(SrcCol4(uv + float2( tpx.x, 0.0))
-                       - SrcCol4(uv + float2(-tpx.x, 0.0)));
-        float edl = length(edg * 0.5);
-        col = edc.rgb + edl * float3(edge_amp_r, edge_amp_g, edge_amp_b);
-    }
+    #include "../filters/EdgeFilter.hlsl"   // 正文见 src/filters/EdgeFilter.hlsl
 
     // 6.376：CameraFilterPack/Color_Switching（真值 temp\evidence\shaders\cs_p1.asm，ps_4_0 47 行）
     //   ps 全式：uv = v0·ST；然后按 cb0[2].y（组件 int 字段 Color 经 `_Distortion` 传入）逐个比较
@@ -1739,19 +1369,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   组件 IL（temp\evidence\cs_il.txt）：每帧 SetFloat(_TimeX/_Distortion=Color) + SetVector(_ScreenResolution)，单次 Blit；
     //   .ctor 只给 TimeX=1.0、Color=1 ⇒ 缺省模式 1（谱面里 `"filter_Color": 1` 也是 1）。
     //   开关 bit10；模式在 ws_flags bits20..23（2^20 倍数，不扰动别的位段）。
-    if (fmod(floor(ws_flags / 1024.0), 2.0) > 0.5) {
-        float  cs_m = round(ws_flags / 1048576.0);
-        float4 csc = SrcCol4(uv);
-        float3 csr;
-        if      (cs_m < 0.5) csr = csc.rgb;                                  // 0: (R,G,B)
-        else if (cs_m < 1.5) csr = float3(csc.r, csc.b, csc.g);              // 1: (R,B,G)
-        else if (cs_m < 2.5) csr = float3(csc.g, csc.b, csc.r);              // 2: (G,B,R)
-        else if (cs_m < 3.5) csr = float3(csc.g, csc.r, csc.b);              // 3: (G,R,B)
-        else if (cs_m < 4.5) csr = float3(csc.b, csc.g, csc.r);              // 4: (B,G,R)
-        else if (cs_m < 5.5) csr = float3(csc.b, csc.r, csc.g);              // 5: (B,R,G)
-        else                 csr = float3(1.0, 1.0, 1.0);                    // 其它: 白
-        col = csr;
-    }
+    #include "../filters/ColorSwitching.hlsl"   // 正文见 src/filters/ColorSwitching.hlsl
 
     // 6.378：CameraFilterPack/Colors_RgbClamp（真值 temp\evidence\shaders\rgbclamp_p1.asm，ps_4_0 9 条指令）
     //   ps 全式：c = t0(uv)
@@ -1768,38 +1386,15 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     // 6.381：CameraFilterPack_Colors_Adjust_FullColors（真值 colors_adjust_fullcolors_ps.asm）
     //   o.r = dot(c, _Red_*) + _Red_C；o.g = dot(c, _Green_*) + _Green_C；o.b = dot(c, _Blue_*) + _Blue_C
     //   纯逐像素（无邻域），直接作用在滤镜链当前 col 上；组件 IL 每个参数 /100，vfx 侧已换算。
-    if (fc_on > 0.5) {
-        float3 fcc = col;
-        float3 fco;
-        fco.r = dot(fcc, float3(fc_rr, fc_rg, fc_rb)) + fc_cr;
-        fco.g = dot(fcc, float3(fc_gr, fc_gg, fc_gb)) + fc_cg;
-        fco.b = dot(fcc, float3(fc_br, fc_bg, fc_bb)) + fc_cb;
-        col = fco;
-    }
+    #include "../filters/ColorPerfectionFC.hlsl"   // 正文见 src/filters/ColorPerfectionFC.hlsl
 
-    if (rgbc_on > 0.5) {
-        float3 rc = SrcCol4(uv).rgb;
-        rc.r = max(rc.r, rgbc_r0); rc.g = max(rc.g, rgbc_g0); rc.b = max(rc.b, rgbc_b0);
-        rc.r = min(rc.r, rgbc_r1); rc.g = min(rc.g, rgbc_g1); rc.b = min(rc.b, rgbc_b1);
-        rc = max(rc, rgbc_s0);
-        rc = min(rc, rgbc_s1);
-        col = rc;
-    }
+    #include "../filters/RgbClamp.hlsl"   // 正文见 src/filters/RgbClamp.hlsl
 
     // 6.382：CameraFilterPack_Gradients_ElectricGradient（真值 gradients_electricgradient_ps.asm）
     //   v = lum + Switch·(1-2lum)；x = saturate((v-0.6)·3.3333)；s = x²(3-2x)；
     //   tgt = (saturate(8v-6.3), saturate(s²), saturate(1.7v³))；out = c + Fade·(tgt-c)。
     //   ⚠ G 通道是 s² 再 saturate（asm: mul r1.y, r1.x, r1.x 作用在 s 上），不是 smoothstep 本身。
-    if (eg_on > 0.5) {
-        float3 egc = col;
-        float egL = dot(egc, float3(0.2126, 0.7152, 0.0722));
-        float egV = egL + eg_switch * (1.0 - 2.0 * egL);
-        float egX = saturate((egV - 0.6) * 3.333334);
-        float egS = egX * egX * (3.0 - 2.0 * egX);
-        float3 egt = float3(saturate(egV * 8.0 - 6.3), saturate(egS * egS),
-                            saturate(egV * egV * egV * 1.7));
-        col = egc + eg_fade * (egt - egc);
-    }
+    #include "../filters/ElectricGradient.hlsl"   // 正文见 src/filters/ElectricGradient.hlsl
 
     // 6.176 两段后处理：第一段（copy_mode 6）跑完 Blur→滤镜→Arcade→Glow 就落 post_rt_，
     //   第二段（copy_mode 7）从 gPost 起，只补 bloom→黑边→TV 噪声。
@@ -3053,29 +2648,40 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   （实测均值 26.2，原版 45.0）。第二路只差 0.001/0.014 的 uv，用同点近似。
     // 6.176/6.178：两段模式的第一段在这里收尾（bloom 与 m·sc 都留给第二段）
     if (arcade_on > 0.5 && copy_mode < 5.5) {
-        // 6.243：arcade 全程在 **sRGB(显示)空间** 里算，不进线性空间。
-        //   证据：原版关 ARCADE 后 86.63 行 y=540 边缘是 0，开了才 5.6；
-        //   而 +0.05 若当线性值再编码回 sRGB 会被抬成 ~0.20（×4.9），
-        //   我方 `arcblk`（NOIMG+NOBG+NOBLOOM 纯黑场景）实测 x=120 → 30.6，
-        //   原版同处 5.6 —— 差 5.5×，正好是 0.05 在两种空间里的换算差。
-        float3 c = (col + 0.05) + col * float3(0.08, 0.05, 0.08);
-        c = saturate(c * 0.6 + 0.4 * c * c);
-        // 6.199：m/sc 必须用**桶形变形 + 重映射后**的坐标（arcade_1.asm 见台账 6.197/6.199）：
-        //   duv=(uv-0.5)*2.2 → 两次桶形 → wuv*0.5+0.5 → wuv*0.92+0.04 → 按 Fade 与原 uv 插值
-        float2 duv = (uv - 0.5) * 2.2;
-        float wx = duv.x * (1.0 + duv.y * 0.2 * (duv.y * 0.2));
-        float wy = duv.y * (1.0 + wx * 0.25 * (wx * 0.25));
-        float2 wuv = float2(wx, wy) * 0.5 + 0.5;
-        wuv = wuv * 0.92 + 0.04;
-        float2 auv = saturate(uv + (wuv - uv) * saturate(arcade_d));
-        
-        float m = ArcMaskRect(auv, float2(inv_w, inv_h));
-        float sc = cos(arcade_time * 3.5) * 0.35 + 0.35;
-        sc = pow(max(sc, 1e-4), 1.7) * 0.7 + 0.4;
-        sc *= 1.0 + 0.01 * sin(arcade_time * 110.0);   // 6.263：asm 是 sincos 的 sin 分量，原来写成 cos 错了
-        c *= m * sc * float3(2.66, 2.94, 2.66);
-        col = lerp(col, c, saturate(arcade_d));
-    }
+                // 6.600：CameraFilterPackLegacy/TV_ARCADE 逐指令重写
+                //   真值 asm = temp\evidence\shaders_asm\camerafilterpacklegacy_tv_arcade_1.asm（ps_4_0，63 条）
+                //   此前照的是 CameraFilterPack/TV_ARCADE（同名撞车），两处根因：
+                //     ① 重映射写成 0.46 系（旧版风格），asm 是 q = 0.5*w + 0.5
+                //     ② 漏掉随后的 0.92 收缩重映射 q' = 0.92*q + 0.04（qy" 用 +0.041）
+                //   反解校核（f5 中心）：真值 40.09 / 无滤镜 26.27 = 1.526，与 m·sc2·2.66 = 1×0.575×2.66 = 1.53 吻合
+                float2 duv = (uv - 0.5) * 2.2;
+                float wx = duv.x * (1.0 + (0.2 * abs(duv.y)) * (0.2 * abs(duv.y)));
+                float wy = duv.y * (1.0 + (0.25 * abs(wx)) * (0.25 * abs(wx)));
+                float qx = wx * 0.5 + 0.5;
+                float qy = wy * 0.5 + 0.5;
+                float qxm = qx * 0.92 + 0.04;
+                float qym = qy * 0.92 + 0.04;
+                float qym3 = qy * 0.92 + 0.041;
+                // jit：三正弦积，asm 里只用作采样偏移 ±0.0017（色边抖动）
+                float jit = sin(31.0 * qym + 0.33 * arcade_time + 0.3)
+                          * cos(21.0 * qym + 0.3 * arcade_time)
+                          * sin(29.0 * qym + 0.7 * arcade_time);
+                float2 s1 = float2(qxm + 0.0017 * jit + 0.001, qym3);
+                float2 s2 = float2(0.92 * qx + 0.75 * (0.025 + 0.0017 * jit) + 0.041, qym3 - 0.015);
+                float3 c1a = SceneColAt(s1) + 0.05;
+                float3 c2a = SceneColAt(s2);
+                float3 cc = c1a + c2a * float3(0.08, 0.05, 0.08);
+                cc = saturate(cc * 0.6 + 0.4 * cc * cc);
+                // m：软边暗角，用 qx' / qy'
+                float m = pow(max(16.0 * qxm * qym * (1.0 - qxm) * (1.0 - qym), 1e-6), 0.3);
+                // sc2：扫描线，相位 1.5*qy'*屏高 + 3.5*T（asm: r1.w * cb0[3].y * 1.5 + 3.5T）
+                float scr_h = 1.0 / max(inv_h, 1e-6);
+                float sc2 = pow(max(0.35 + 0.35 * sin(1.5 * qym * scr_h + 3.5 * arcade_time), 1e-4), 1.7) * 0.7 + 0.4;
+                sc2 *= 1.0 + 0.01 * sin(110.0 * arcade_time);
+                float3 outc = cc * m * sc2 * float3(2.66, 2.94, 2.66);
+                if (qxm < 0.0 || qxm > 1.0 || qym < 0.0 || qym > 1.0) outc = float3(0.0, 0.0, 0.0);
+                col = lerp(col, outc, saturate(arcade_d));
+            }
 
     // Glow 已在 ARCADE 之前加过（见上方 6.246）
     }  // end：6.176 第一段（滤镜→Glow→Arcade）到此为止，bloom/黑边留给第二段
@@ -3126,125 +2732,19 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   四支一次都没生效过。判据用文件顶部的 InFilterPass()。
 
     // CameraFilterPack_TV_PlanetMars（EXACT：planetmars_ps.asm + il_all.txt:23518-23630）
-    {
-        uint mp = asuint(mars_pack);
-        uint mf16 = mp >> 16;
-        if (mf16 != 0u && InFilterPass(copy_mode)) {
-            float mars_fade = float(mf16 - 1u) * 0.001;
-            float d = float(mp & 0xFFFFu) * 0.001;
-            if (d <= 0.0) {
-                // 原版 dist=0：r1zw=(2.4*lum*d)^4=0，mars.xy = 0/0 = NaN，写 UNORM 归 0；
-                //   mars.z = 0*(ny/nw)*d = 0，所以整幅只剩蓝通道（rdc mars_399 帧实测）。
-                col = float3(0.0, 0.0, col.b);
-            } else {
-            float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
-            float l2 = lum * lum;
-            float r1x = 1.0 - lum * 0.115897 + l2 * 2.583297;
-            float3 r2 = float3(0.860118, 1.0, 0.317399)
-                      + lum * float3(0.616473, 3.369681, 0.169123)
-                      + l2  * float3(2.058259, 11.330322, 0.672771);
-            float2 r1zw = (lum * d) * float2(2.4, 1.6);
-            r1zw = r1zw * r1zw;
-            r1zw = r1zw * r1zw;
-            float w = r2.z / r1x;
-            float x = r2.x / r2.y;
-            float denom = (x + x) - w * 8.0 + 4.0;
-            float nx = (x * 3.0) / denom;
-            float nw = (w + w) / denom;
-            float ny = 1.0 - nx - nw;
-            float inv_nw = 1.0 / nw;
-            float3 mars;
-            mars.x = (r1zw.x * (nx * inv_nw)) / d;
-            mars.y = r1zw.y / d;
-            mars.z = (r1zw.y * (ny * inv_nw)) * d;
-            col = saturate(lerp(col, mars, mars_fade));
-            }
-        }
-    }
+    #include "../filters/PlanetMars.hlsl"   // 正文见 src/filters/PlanetMars.hlsl
 
     // CameraFilterPack_Gradients_Therma (EXACT: therma_1.asm)
-    if (gtherma_on > 0.5 && gtherma_fade > 0.0005 && InFilterPass(copy_mode)) {
-        float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
-        luma = gtherma_switch * (1.0 - 2.0 * luma) + luma;
-        float rx = saturate(luma * 2.857143);
-        float r = rx * rx * (3.0 - 2.0 * rx) + luma * 0.5;
-        float gy = saturate((luma - 0.5) * 2.0);
-        float g = gy * gy * (3.0 - 2.0 * gy);
-        float b = max(1.0 - luma * 1.7, luma * 7.0 - 6.0);
-        float sc = (luma > 0.0 ? pow(luma, 1.5) : 0.0) * 0.8 + 0.2;
-        float3 grad = saturate(float3(r, g, b) * sc);
-        col = lerp(col, grad, gtherma_fade);
-    }
+    #include "../filters/Therma.hlsl"   // 正文见 src/filters/Therma.hlsl
 
     // CameraFilterPack_Gradients_NeonGradient (EXACT: neon_1.asm)
-    if (gneon_on > 0.5 && gneon_fade > 0.0005 && InFilterPass(copy_mode)) {
-        float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
-        luma = gneon_switch * (1.0 - 2.0 * luma) + luma;
-        float r = saturate(luma * 1.3 + 0.1);
-        float gt = abs(0.43 - luma) * 1.7;
-        float g = saturate(gt * gt);
-        float b = saturate(luma * -1.7 + 1.7);
-        col = lerp(col, float3(r, g, b), gneon_fade);
-    }
+    #include "../filters/NeonGradient.hlsl"   // 正文见 src/filters/NeonGradient.hlsl
 
     // 6.414：Gradients 族其余 6 支。共同骨架（各支 asm 逐条对齐）：
     //   lum = dot(c, (0.2126,0.7152,0.0722))
     //   L   = _Value*(1-2*lum) + lum          // _Value = filter_Switch/100（.ctor 缺省 1）
     //   out = c + _Value2*(grad - c)          // _Value2 = filter_Fade/100（.ctor 缺省 0）
-    if (g2_on > 0.5 && g2_fade > 0.0005 && InFilterPass(copy_mode)) {
-        float lum2 = dot(col, float3(0.2126, 0.7152, 0.0722));
-        float L = g2_switch * (1.0 - 2.0 * lum2) + lum2;
-        int kind = (int)g2_kind;
-        float3 grad = col;
-        if (kind == 1) {
-            // gansi_01.asm：8/4/2 三级量化，再减 2*q/2 ⇒ 每通道 -1/0/+1。
-            //   28 个色块实测真值：asm 里的 round_ni 在原版驱动上表现**向零取整**（trunc），
-            //   不是四舍五入（如 L=0.949 → 8L=7.59 → q=7 而非 8；4L=3.796 → q=3 而非 4；
-            //   q2=trunc(1.5)=1 而非 2）。按实测落 trunc。
-            float3 q1 = trunc(L * float3(8.0, 4.0, 2.0));
-            float3 q2 = trunc(q1 * 0.5);
-            grad = q1 - 2.0 * q2;
-        } else if (kind == 2) {
-            // gdes_01.asm：低段多项式 + 高段 sqrt/smoothstep 两支，movc 按 0.4 < L 选择
-            float p = max(0.8 - 20.0 * L, 0.0);
-            float3 low = float3(-0.7, p, 0.0) + float3(0.85, 0.45, 0.5);
-            float w = 2.5 * L;
-            low = w * w * low + float3(0.7, 0.3, 0.0);
-            float t = L - 0.4;
-            float u = saturate(2.0 * t);
-            float s = u * u * (3.0 - 2.0 * u);
-            float z = sqrt(saturate(1.0 - 1.666667 * t));
-            float3 hi = sqrt(float3(z * (1.0 - s), z * (1.0 - 0.2 * s), 1.0));
-            float m = saturate((1.0 - abs(t)) * 1.5);
-            float3 g0 = (0.4 < L) ? hi : low;
-            g0 = min(g0, 1.0);
-            grad = g0 * m;          // asm 末尾：out = c + Fade*(g*m - c)，与通用 lerp 等价
-        } else if (kind == 3) {
-            // gfire_01.asm：exp(log(min(L*1.02,1))*(1.7,25,100)) 与 a^5*0.06 取大
-            float lg = log(min(L * 1.02, 1.0));
-            float3 e = exp(lg * float3(1.7, 25.0, 100.0));
-            float a = max(1.0 - abs(L - 0.35), 0.0);
-            float a2 = a * a;
-            float k = a * a2 * a2 * 0.06;
-            grad = max(k.xxx, e);
-        } else if (kind == 4) {
-            // ghue_01.asm：Hue 条带
-            float3 tt = frac(L + float3(1.0, 0.666667, 0.333333));
-            tt = tt * 6.0 - 3.0;
-            grad = saturate(abs(tt) - 1.0);
-        } else if (kind == 5) {
-            // gstripe_01.asm：32 级条纹，奇数级 0.8 / 偶数级 1.0（标量 -> 三通道）
-            //   与 Ansi 同：量化步用 trunc（实测真值），不是 round。
-            float q = trunc(L * 32.0);
-            float q2 = trunc(q * 0.5);
-            float r = q - 2.0 * q2;
-            grad = (r * 0.2 + 0.8).xxx;
-        } else if (kind == 6) {
-            // gtech_01.asm：exp(log(L+0.01)*(120,10,180))
-            grad = exp(log(L + 0.01) * float3(120.0, 10.0, 180.0));
-        }
-        col = lerp(col, grad, g2_fade);
-    }
+    #include "../filters/GradientsMisc.hlsl"   // 正文见 src/filters/GradientsMisc.hlsl
 
 
     // WideScreen 黑边（EXACT：CameraFilterPack/TV_WideScreenHorizontal/Vertical，temp\ws_h.asm、temp\wsv.asm）
@@ -3260,27 +2760,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   位置在 bloom 之后：原版黑边是纯黑，同一帧画面里却有红噪雾 ⇒ 黑边最后裁。
     // 6.82 实测修正：Smooth<=0 时谱面的 Size 不生效，黑边取组件缺省 120 px（等效 Size 37.5）
     //   （206.4–206.8 / 198–199 / 209.3 / 211 / 213 s 原版恒 120 px，判据=每行 98 分位 > 12）
-    if (fmod(ws_flags, 2.0) > 0.5 && IsFinalPass(copy_mode)) {
-        float sm_h = floor(ws_h / 1000.0);
-        float size_h = ws_h - sm_h * 1000.0 - 1.0;
-        // 2026-12-17：组件缺省（谱里不给 filterProperties）时 Size 原样进 shader，A=0
-        //   ⇒ t=sat((d-0)/(-B))=0 ⇒ 整幅乘 0，原版实测整帧全黑（mean 0.000）。
-        //   旧的 0.55 兜底会让画面完全不遮，与真值相反。
-        float Xh = (size_h > 0.0) ? (size_h * 0.01) : 0.0;
-        float Yh = (sm_h > 0.0) ? (sm_h * 0.01) : 0.0004;
-        float dh = 1.41421356 * abs(i.uv.y - 0.5);
-        float t = saturate((Xh - dh) / max(Yh, 1e-4));
-        col *= t * t * (3.0 - 2.0 * t);
-    }
-    if (fmod(ws_flags, 4.0) > 1.5 && IsFinalPass(copy_mode)) {
-        float sm_v = floor(ws_v / 1000.0);
-        float size_v = ws_v - sm_v * 1000.0 - 1.0;
-        float Xv = (size_v > 0.0) ? (size_v * 0.01) : 0.0;
-        float Yv = (sm_v > 0.0) ? (sm_v * 0.01) : 0.0004;
-        float dv = 1.41421356 * abs(i.uv.x - 0.5);
-        float tv = saturate((Xv - dv) / max(Yv, 1e-4));
-        col *= tv * tv * (3.0 - 2.0 * tv);
-    }
+    #include "../filters/WideScreenH.hlsl"   // 正文见 src/filters/WideScreenH.hlsl
+    #include "../filters/WideScreenV.hlsl"   // 正文见 src/filters/WideScreenV.hlsl
 
     // 调试哨兵 0.44：bloom/glow/黑边之后、TV 噪声之前
     if (show_bloom > 0.43 && show_bloom < 0.45) return float4(saturate(col), 1.0);
@@ -3299,31 +2780,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //     旧实现把权重写成 Fade/100，于是谱面里大量 Fade=0 的短事件被画成纯雪花。
     //   Pass state 是 srcBlend=One / destBlend=Zero（直接覆盖），输出即最终画面。
     //   Unity 的 uv 原点在左下，我们的 uv 原点在左上，所以时间滚动和 x 偏移之外的 y 方向取负。
-    if (tvn_on > 0.5 && IsFinalPass(copy_mode)) {
-        // uv 溢出要循环（电视卷动），不能用 CLAMP：原版画面在 _TimeX 推进时仍然完整、只被撕裂
-        float2 uv2 = float2(i.uv.x + tvn_time * 10.0, i.uv.y - tvn_time * 0.5);
-        // 6.210：**必须取合成后的画面**（前景 over 背景层），不能只采样 gScene。
-        // 原版 Noise_TV_3 是最后一段 Blit，输入是已经合成好的整屏；分层（HOM 背景累积）后
-        // 只取 gScene 会把背景层整块丢掉 —— 实测 86.563 连"背景清成纯蓝"都不影响输出，
-        // 说明这一句就是背景层消失的真正原因（不是黑罩、不是黑罩混合方式）。
-        // 6.255：noise 的 main 必须取**链上当前结果**。原版 Noise_TV_3 与 VideoBloom 同为相机组件，
-        //   `_MainTex` 就是上一步的输出（含 bloom 加回）；旧实现固定取 `SceneColAt(uv2)`，
-        //   等于把刚加回的 bloom 整块丢掉 —— 86.708 实测：AddBloom 内部算出的增量是 16/255，
-        //   最终画面只多出 4.8/255（0.29×，正好等于 noise 的 (w+additive) 混合权重）。
-        float4 mcol = float4(((copy_mode > 6.5 && copy_mode < 7.5) ? col.rgb : SceneColAt(uv2)), 1.0);
-        float2 uvn = float2(uv2.x + mcol.r * tvn_dist * 0.03125, uv2.y);
-        float4 nz = gNoise.Sample(gNoiseSamp, uvn);
-        // shader 原文就是 lerp(noise, main, _Value)：_Value(=Fade)=100 → 原画面，
-        // _Value2(=Fade_Additive) 再把主画面加回来。**不要改成 (1+Fade)**：
-        // 谱面 floor 2 有一条 `Fade=100, Additive=0` 的开启事件（我们 t=52.125），
-        // 原版 52.1 那一帧是亮的（均值 133.4），只有 w=Fade=1 → 恒等才能对上；
-        // 用 (1+Fade) 会变成 2*main-noise，实测整帧压到 2.1（纯黑），明显错误。
-        // Fade 可负：floor 6718 的 Noise_TV_2 用 -100 → w=-1 → lerp(noise,main,-1)=2*noise-main（高反差雪花）
-        float w = clamp(tvn_fade, -1.0, 1.0);
-        if (show_bloom > 0.15 && show_bloom < 0.17) return float4(nz.rgb, 1.0);      // 0.16 只看 noise
-        if (show_bloom > 0.18 && show_bloom < 0.20) return float4(mcol.rgb, 1.0);    // 0.19 只看 main
-        col = float4(lerp(nz.rgb, mcol.rgb, w) + tvn_add * mcol.rgb, 1.0);
-    }
+    #include "../filters/NoiseTV3.hlsl"   // 正文见 src/filters/NoiseTV3.hlsl
 
     // 6.370：CameraFilterPackLegacy_Noise_TV（Static）。真值 temp\evidence\shaders\noise_tv_leg_1.asm：
     //   uv2 = v0 + _TimeX*(10, 0.5)
@@ -3332,19 +2789,13 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //        （只有 _MainTex/_TimeX/_ScreenResolution），资源侧查不到它的名字 ⇒ 图案不可对位，判据走统计量。
     //   t1 = Blit 送进来的上一步输出。_Value = fI：I=0 段与 src 逐字节相同、I=100 段整屏雪花（均已实测）。
     //   Unity 的 v 轴向上 ⇒ y 滚动取负（与 Aberration 同一条规律）。
-    if (static_on > 0.5 && IsFinalPass(copy_mode)) {
-        float2 uvs = float2(i.uv.x + static_time * 10.0, i.uv.y - static_time * 0.5);
-        float3 nzs = gStaticNoise.Sample(gNoiseSamp, uvs).rgb;
-        col.rgb = lerp(col.rgb, nzs, static_fade);
-    }
+    #include "../filters/Static.hlsl"   // 正文见 src/filters/Static.hlsl
 
     // CameraFilterPack_Colors_Brightness (EXACT: bright_1.asm)
     //   o0 = (B < 1) ? tex*B : tex + (B-1)；Blit 到 UNORM RT ⇒ 隐式 saturate
     //   位置：必须落在 Noise_TV / Static 段之后。那两段会用 SceneColAt 重取源重建 col，
     //   把此前的写入整块丢掉（实测：写在 BCS 之后时逐像素零变化，2073600 像素全同）。
-    if (cbright_on > 0.5) {
-        col = saturate(cbright_val < 1.0 ? col * cbright_val : col + (cbright_val - 1.0));
-    }
+    #include "../filters/Brightness.hlsl"   // 正文见 src/filters/Brightness.hlsl
 
     // CameraFilterPack_Colors_BleachBypass (EXACT: bleach_ps.asm，ps_4_0)
     //   L      = dot((0.25,0.65,0.10), c.rgb)          dp3 r1.x, (0.25,0.65,0.10), c
@@ -3355,38 +2806,14 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   out.rgb = c*(1 - V*c.a) + (c.a*V)*blend ; out.a = c.a
     // 我方 col 恒 alpha=1（UNORM 链）⇒ out = c*(1-V) + V*blend。
     // 位置同 Brightness：必须在 Noise_TV / Static 段之后（它们用 SceneColAt 重取源）。
-    if (cbleach_on > 0.5) {
-        float3 bc = col;
-        float  bl = dot(float3(0.25, 0.65, 0.10), bc);
-        float  bk = saturate((bl - 0.45) * 10.0);
-        float3 bs = 1.0 - 2.0 * (1.0 - bl) * (1.0 - bc);
-        float3 bb = lerp(2.0 * bc * bl, bs, bk);
-        col = saturate(bc * (1.0 - cbleach_val) + cbleach_val * bb);
-    }
+    #include "../filters/BleachBypass.hlsl"   // 正文见 src/filters/BleachBypass.hlsl
 
     // CameraFilterPack_Blur_Noise (EXACT: bnoise_01.asm，ps_4_0)
     //   f    = frac(_TimeX)
     //   n    = frac(sin(dot(uv + f, (12.9898,78.233)))*43758.546875) - 0.5
     //   step = _Distance.xy/_ScreenResolution.xy ; base = uv - step/2 ; inc = step/(Level-1)
     //   p    = base + n*inc  （n 同时加到 x、y）；累加 Level 次（每次 += inc），out = sum/Level
-    if (bnoise_on > 0.5) {
-        int   bn = (int)bnoise_level;
-        float bf = round(bnoise_level);
-        float2 bstp = float2(bnoise_lx, bnoise_ly) * float2(inv_w, inv_h);
-        if (bn > 0 && bf > 1.0) {
-            float2 bbase = i.uv - bstp * 0.5;
-            float2 binc  = bstp / (bf - 1.0);
-            float  bt    = frac(bnoise_time);
-            float  bnz   = frac(sin(dot(i.uv + bt.xx, float2(12.9898, 78.233))) * 43758.546875) - 0.5;
-            float2 bp = bbase + bnz * binc;
-            float3 bacc = SceneColAt(clamp(bp, 0.0, 1.0));
-            [loop] for (int bk = 1; bk < bn; ++bk) {
-                bp += binc;
-                bacc += SceneColAt(clamp(bp, 0.0, 1.0));
-            }
-            col = bacc / bf;
-        }
-    }
+    #include "../filters/BlurNoise.hlsl"   // 正文见 src/filters/BlurNoise.hlsl
 
     // CameraFilterPack_Blur_Dithering2x2 (EXACT: dith_01.asm，ps_4_0)
     //   step = _Distance.xy / _ScreenResolution.xy      (归一化)
@@ -3395,63 +2822,10 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   p    = base + dith*inc ; 共采 Level 次（每次 += inc），out = sum/Level
     // 注：用 SceneColAt 取源（原版每个滤镜是独立的 src→dst Blit，src=上一层输出；
     //   我方单 pass 内取源 ⇒ 多滤镜串联时此处基于源而非当前链，单滤镜谱无差别）。
-    if (cdith_on > 0.5) {
-        int   dn = (int)cdith_level;
-        float df = round(cdith_level);          // asm: round_z(_Level) 当除数，ftoi 当循环上界
-        float2 stp = float2(cdith_lx, cdith_ly) * float2(inv_w, inv_h);
-        if (dn > 0 && df > 1.0) {
-            float2 dbase = i.uv - stp * 0.5;
-            float2 dinc  = stp / (df - 1.0);
-            int2  dip = int2(i.uv * float2(1.0 / inv_w, 1.0 / inv_h));
-            // 对照实验（2026-12-18）：dither 置 0 ⇒ mean|d| 3.811 -> 3.889、dR -0.008 -> -0.107
-            //   ⇒ 0.75 那 1/4 像素的偏移是真值，必须保留。
-            float ddith = (((dip.x & 1) == 0) && ((dip.y & 1) == 0)) ? 0.75 : 0.0;
-            float2 dp = dbase + ddith * dinc;
-            float3 dacc = SceneColAt(clamp(dp, 0.0, 1.0));
-            [loop] for (int dk = 1; dk < dn; ++dk) {
-                dp += dinc;
-                dacc += SceneColAt(clamp(dp, 0.0, 1.0));
-            }
-            col = dacc / df;
-        }
-    }
+    #include "../filters/Dithering2x2.hlsl"   // 正文见 src/filters/Dithering2x2.hlsl
 
     // CameraFilterPack_TV_Artefact (EXACT: arto_01.asm，ps_4_0)
-    if (tar_on > 0.5) {
-        const float2 K = float2(127.1, 311.7);
-        float T = round(tar_time * 12.0);
-        // 逐步照抄 asm 的运算顺序：大参数（1e5~1e7）下 1 ulp 的差别就会让 cos 完全换值，
-        //   所以不能把 dot/r1 展开成一次 T*T*kN 的常数折叠。
-        float argN = (7.2341 * T) * K.x + T * K.y;              // dp2(T*(7.2341,1), K)
-        float sc  = cos(argN);
-        float n0  = frac(sc * 43758.546875);                    // r0.y = frac(cos)
-        // asm: sincos r0.yz, null, r0.yyzy —— dst2=null ⇒ 只有 cos；且 dst.z 用的是
-        //   r1.zw = T*(5,1) 那一路的参数（不是同一个 arg）。原先把 n1 当成同一 arg 的 sin 是错的。
-        float argB = (5.0 * T) * K.x + T * K.y;
-        float n1  = frac(cos(argB) * 43758.546875);
-        float P17 = 2.0 * exp(17.0 * log(max(n0, 1.17549435e-38)));
-
-        float4 gq = round(float4(i.uv.x, i.uv.y, i.uv.x, i.uv.y) * float4(24.0, 9.0, 8.0, 4.0)) * T;
-        float h2  = frac(cos(dot(gq.xy, K)) * 43758.546875);
-        float h3  = frac(cos(dot(gq.zw, K)) * 43758.546875);
-        float h2p = h2 * h2; h2p *= h2p; h2p *= h2p;            // h2^8
-        float D   = tar_para * h2p * (h3 * h3 * h3) - P17;
-
-        float argA = (T * (7.2341 * T)) * K.x + (T * T) * K.y;  // dp2(T*(7.2341T, T), K)
-        float hA   = frac(cos(argA) * 43758.546875);
-        float hB   = frac(cos((31.0 * T) * K.x + T * K.y) * 43758.546875);
-        // asm: `mul r0.xy, r0.xyxx, l(43758.546875, 0.050000)` —— 同一条 mul 顺手把 D 乘了 0.05
-        D *= 0.05;
-
-        float3 src = SceneColAt(i.uv);
-        float3 cpos = SceneColAt(clamp(i.uv + float2(hB * D, 0.0), 0.0, 1.0));
-        float3 cneg = SceneColAt(clamp(i.uv - float2(n1 * D, 0.0), 0.0, 1.0));
-        float3 r3 = float3(src.r, cpos.g, cneg.b);
-
-        float3 r2 = float3(hA, 1.0 - hA * tar_color, 0.5 * hA + 0.5);
-        float3 ccol = (r2 * tar_noise - 2.0) * 0.08 + r3;
-        col = lerp(src, ccol, tar_fade);
-    }
+    #include "../filters/Artefact.hlsl"   // 正文见 src/filters/Artefact.hlsl
 
     // CameraFilterPack_TV_Chromatical (EXACT: chroma_01.asm，ps_4_0)
     //   r0 = Speed*TimeX ; r = (sin(12r0)*0.5+1)*((1+cos(6r0))*0.5) ; amp = 0.05*r^3
@@ -3459,27 +2833,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   sR = tex(uv.x+off) ; m = tex(uv)         （左偏移采样在 asm 里是死代码，不出图）
     //   bx = sR.r - 0.04*cos(uv.y*800) ; q = 1 - d*0.5 ; c = 0.04*cos(uv.y*800)
     //   out = Fade*(bx*q - m.r, bx*q - m.g, (m.g-c)*q - m.b) + m
-    if (ctv_on > 0.5) {
-        float cr0 = ctv_speed * ctv_time;
-        float cca = cos(6.0 * cr0);
-        // asm: sincos r0.xy, null, ... —— dst2 = null ⇒ 只有 cos 输出被保留，第二项也是 cos
-        float csa = cos(12.0 * cr0);
-        float crr = (csa * 0.5 + 1.0) * ((cca + 1.0) * 0.5);
-        float camp = 0.05 * (crr * crr * crr);
-        float2 cdv = i.uv - 0.5;
-        float cd = length(cdv);
-        float coff = camp * (cd * ctv_fade) * ctv_inten;
-        float3 cm = SceneColAt(i.uv);
-        float3 csr = SceneColAt(clamp(float2(i.uv.x + coff, i.uv.y), 0.0, 1.0));
-        float3 csl = SceneColAt(clamp(float2(i.uv.x - coff, i.uv.y), 0.0, 1.0));
-        // asm: mad r0.xzw, -cos*0.04, r2.xxyz  —— 目标 mask xzw 取 swizzle 的分量 0/2/3，
-        //   即 (sR.r-c, m.g-c, sL.b-c)：经典三分量错位（红取右、绿取中、蓝取左）
-        float cc4 = 0.04 * cos(i.uv.y * 800.0);
-        float cq  = 1.0 - cd * 0.5;
-        float3 cb3 = float3(csr.r, cm.g, csl.b) - cc4;
-        float3 cpre = cb3 * cq - cm;
-        col = ctv_fade * cpre + cm;
-    }
+    #include "../filters/Chromatical.hlsl"   // 正文见 src/filters/Chromatical.hlsl
 
     // CameraFilterPack_TV_Noise (EXACT: tvn_01.asm，ps_4_0 全 16 条 + RenderDoc CB 真值)
     //   q  = round(_TimeX * 20)                     // CB res2.x，实测 7.117165 ⇒ 142
@@ -3493,48 +2847,18 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //     原版(D3D11/SM4 由游戏驱动) / 我方 SM4 探针(temp\d11_sincos.cpp) / 我方 D3D12 SM5.1
     //     三者两两 corr≈0、mae≈0.33（独立均匀分布），即图案相位不可跨路径复现。
     //     ⇒ 保留真值公式与强度/块宽，不追求逐像素；这也是本支无法"再逼近"的物理原因。
-    if (tvq_on > 0.5) {
-        float q = round(tvq_time * 20.0);
-        precise float px = round(i.uv.x * 1280.0) * 0.000781;
-        precise float py = round(i.uv.y * 720.0) * 0.001389;
-        precise float ax = q * px;
-        precise float ay = q * py;
-        float hn = frac(sin(dot(float2(ax, ay), float2(12.9898, 78.233))) * 43758.546875);
-        col *= (1.0 - hn * tvq_fade);
-    }
+    #include "../filters/TVNoise.hlsl"   // 正文见 src/filters/TVNoise.hlsl
 
     // CameraFilterPack_Distortion_Dream2 (EXACT: dd2_01.asm)
     // 路径2：两段首段(mode6)跳过，回采交给末段块(mode7)采 gPost；仅单段(mode0)回采 gScene。
     //   分组拓扑：P2=8.0 独立跑 Dream2，采上游 gWork1（ChainColAt），不回采 gScene。
-    if (dd2_on > 0.5 && (copy_mode < 0.5 || (copy_mode > 7.5 && copy_mode < 8.5))) {
-        float T = dd2_time;
-        float v = 1.0 - i.uv.y;
-        float su = i.uv.x * dd2_speed + dd2_dist * T;
-        float sv = v * dd2_speed + dd2_dist * T;
-        float aa = 1.0 + 0.5 * sin(su);
-        float bb = 1.0 + 0.5 * cos(sv);
-        float rx = aa + sin(bb);
-        float ry = cos(aa) + bb;
-        float2 uv2 = float2((i.uv.x + 0.02 * rx) * 0.9, 1.0 - (v + 0.02 * ry) * 0.9);
-        col = (copy_mode > 7.5) ? ChainColAt(uv2) : SceneColAt(uv2);
-    }
+    #include "../filters/Dream2.hlsl"   // 正文见 src/filters/Dream2.hlsl
 
     // CameraFilterPack_Distortion_Flag (EXACT: df_01.asm)
     //   dx = 0.0266*cos(4(v+T)) + 0.003*cos(8(v+T)) + 0.0025*cos(40(v+T))
     //   dy = 0.01*cos(10(u+T)) + 0.05*cos(5(v+T)) + 0.004*cos(30(u+T))
     //   out = ((D*dx + u+T + 0.11)*0.79, (D*dy + v+T + 0.11)*0.79)
-    if (dfg_on > 0.5) {
-        float T = dfg_time;
-        float uu = i.uv.x, vv = i.uv.y;
-        float c4 = cos((vv + T) * 4.0), c8 = cos((vv + T) * 8.0), c40 = cos((vv + T) * 40.0);
-        float c5 = cos((vv + T) * 5.0);
-        float cu10 = cos((uu + T) * 10.0), cu30 = cos((uu + T) * 30.0);
-        float dy = cu10 * 0.01 + c5 * 0.05 + cu30 * 0.004;
-        float yy = dfg_dist * dy + vv;
-        float dx = c4 * 0.0266 + c8 * 0.003 + c40 * 0.0025;
-        float xx = dfg_dist * dx + uu;
-        col = SceneColAt(float2((xx + 0.11) * 0.79, (yy + 0.11) * 0.79));
-    }
+    #include "../filters/Flag.hlsl"   // 正文见 src/filters/Flag.hlsl
 
     // CameraFilterPack_TV_VHS (EXACT: tvh_01.asm，ps_4_0)
     //   T = _TimeX
@@ -3545,39 +2869,13 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   c = tex(uv1) + 0.1*(h-0.5)（三通道各自 h）
     //   H = frac(cos((floor(b*80)+T)*11.9898 + floor(uv1.x*50)*75.133)*43528.148)
     //   cond = (11.5-30*uv1.y < H) || (H < 1.5-5*uv1.y)   ⇒ cond ? c : c+WhiteParasite
-    if (tvh_on > 0.5) {
-        const float2 K2 = float2(11.9898, 75.133);
-        float T = tvh_time;
-        float v = 1.0 - i.uv.y, u2 = i.uv.x;
-        float rz = frac(sin(dot(float2(v, T + 2.0), K2)) * 43528.148438);
-        float ry = frac(sin(dot(float2(v, T + 1.0), K2)) * 43528.148438);
-        float rx = frac(sin(dot(float2(v, T), K2)) * 43528.148438);
-        float h2 = frac(sin(dot(float2(T, v), K2)) * 43528.148438);
-        float jx = (h2 - 0.5) / tvh_cryp;
-        float b = frac(T * tvh_cali + v) + (frac(sin(T * 87.1228) * 43528.148438) - 0.5) / tvh_para;
-        float2 uv1 = float2(u2 + jx, 1.0 - b);
-        float3 c0 = SceneColAt(uv1);
-        float3 nz = float3(rx, ry, rz) - 0.5;
-        float3 cbase = c0 + nz * 0.1;
-        float3 cwhite = cbase + tvh_white;
-        float hb = frac(sin(dot(float2(floor(b * 80.0) + T, floor(uv1.x * 50.0)), K2)) * 43528.148438);
-        float z1 = 11.5 - 30.0 * uv1.y;
-        float z2 = 1.5 - 5.0 * uv1.y;
-        bool cond = (z1 < hb) || (hb < z2);
-        col = cond ? cbase : cwhite;
-    }
+    #include "../filters/VHS.hlsl"   // 正文见 src/filters/VHS.hlsl
 
     // CameraFilterPack_Distortion_Dream (EXACT: cd_01.asm，ps_4_0)
     //   t = _TimeX*0.75 ; s = (cos t, sin t)
     //   uv1 = (s + uv) * Distortion * 0.15 ; a = tex(uv1)
     //   uv2 = (a.r * Distortion * 0.05 + uv.x, uv.y) ; out = tex(uv2)
-    if (dd_on > 0.5) {
-        float dt0 = dd_time * 0.75;
-        float2 duv1 = (float2(cos(dt0), sin(dt0)) + i.uv) * dd_dist * 0.15;
-        float dar = SceneColAt(duv1).r;
-        float2 duv2 = float2(dar * dd_dist * 0.05 + i.uv.x, i.uv.y);
-        col = SceneColAt(duv2);
-    }
+    #include "../filters/Dream.hlsl"   // 正文见 src/filters/Dream.hlsl
 
     // CameraFilterPack_FX_Glitch2 (EXACT: gl2_01.asm，ps_4_0)
     //   取 (0.5,0.5) 的亮度 c0，用大于/小于 0.2/0.4/0.6/0.8 分出 5 档取样横坐标，
@@ -3585,94 +2883,13 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   最后 out = src*(1 + Glitch*(gain-1))。
     //   asm 里的 sincos 绝大多数 dst2=null（只有 cos）；两处例外是
     //   `sincos null, r0.z, r0.x`（sin(c0.x)）与 `sincos null, r0.yw, r3.yyyz`（sin(179x), sin(0.8468x)）。
-    if (gl2_on > 0.5) {
-        // EXACT: gl2_01.asm ps_4_0 逐条落码；cb2.y=_TimeX 时间（shader 未声明 _Glitch），cb4=ScreenResolution。
-        // sincos 定论：dst0=sin、dst1=cos（dst 置 null 只丢弃那一路）。
-        float2 glpx = float2(uv.x, 1.0 - uv.y);             // L29 归一化底原点坐标
-        float3 src = SceneColAt(i.uv);
-        float c0 = SceneColAt(float2(0.5, 0.5)).x;         // L27
-        float lt1 = c0 < 1.0;                              // L28
-        // L30 r1 = px + (100.05, -0.5, -0.5, -0.5)
-        float r1x = glpx.x + 100.050003;
-        float r1y = glpx.y - 0.5;
-        float r1z = glpx.x - 0.5;
-        float r1w = glpx.y - 0.5;
-        // L32
-        float r3x = r1z * 500000.0;
-        float r3y = r1w * 500000.0;
-        float r3z = r1z * 0.000045;
-        float r3w = r1w * 0.000045;
-        // L33
-        float2 r0yz = lt1 > 0.5 ? float2(r3z, r3w) : float2(r1z, r1w);
-        float4 r4 = float4(c0 < 0.2 ? 1.0 : 0.0, c0 < 0.4 ? 1.0 : 0.0, c0 < 0.6 ? 1.0 : 0.0, c0 < 0.8 ? 1.0 : 0.0);  // L34
-        r0yz = r4.w > 0.5 ? float2(r3x, r3y) : r0yz;       // L35
-        // L36
-        float b3x = r1x * 0.00005, b3y = r1y * 0.00005;
-        float b3z = r1z * 0.00045, b3w = r1w * 0.00045;
-        r0yz = r4.z > 0.5 ? float2(b3z, b3w) : r0yz;       // L37
-        r0yz = r4.y > 0.5 ? float2(b3x, b3y) : r0yz;       // L38
-        float2 r1xy = r4.x > 0.5 ? float2(r1z, r1w) : r0yz; // L39
-
-        float a3 = SceneColAt(float2(r1xy.x, 0.25)).x;    // L41
-        float a4 = SceneColAt(float2(r1xy.x, 0.35)).x;     // L42
-        float sa4 = sin(a4);                               // L43 dst0=sin(a4)
-        float lz = sin(6.931472 * log(max(a3, 1.17549435e-38))) * 200.0; // L44-47 sin
-        float ry = lz * r1xy.x;                            // L48-49 rx/ry/rz
-        float rz = lz * r1xy.y;
-        float cosc0 = cos(c0);                             // L49 dst1=cos(c0)
-        // L50 r3 = r0.x(c0) * (179, 2.25, 0.8468)；三路操作数是中心亮度 c0，不是 uv.x。
-        float mad1 = rz * 40005.0 + cosc0;                  // L51
-        float smad = sin(mad1);                            // L52 dst0=sin
-        float m2 = sa4 * smad + ry;                        // L53
-        float rx = (sa4 < 0.5) ? m2 : ry;                   // L54-55
-        float sin179 = sin(c0 * 179.0);                    // L56
-        float cos225 = cos(c0 * 2.25);                     // L57
-        float cos084 = cos(c0 * 0.8468);
-        float gx = sin179 * rx;                             // L58
-        float gy = sin179 * rz;
-        float f1 = frac(gx);                                // L59
-        float f2 = frac(gy);
-        float n1 = floor(gx);                               // L60 round_ni=floor(-∞)
-        float n2 = floor(gy);
-        float q = n2 * 59.0 + n1;                           // L61
-        float u1 = (3.0 - 2.0 * f1) * f1 * f1;             // L62-64
-        float u2 = (3.0 - 2.0 * f2) * f2 * f2;
-        float h0 = frac(sin(q) * 43812.175781);             // L66-68
-        float g0 = cos225 * 0.4;                            // L67
-        float g2 = cos084 * 0.8;
-        float hx0 = frac(sin(q + 1.0) * 43812.175781);     // L69-71
-        float hy0 = frac(sin(q + 59.0) * 43812.175781);
-        float hz0 = frac(sin(q + 60.0) * 43812.175781);
-        float t1 = u1 * (hz0 - hy0) + hy0;                  // L72-73
-        float nz = u1 * (hx0 - h0) + h0;                    // L74-75
-        nz = u2 * (t1 - nz) + nz;                           // L76-77
-        g0 = nz * 6.2384 + g0;                              // L78
-        g2 = nz * 6.2384 + g2;
-        float m3 = cosc0 * nz * 6.238;                      // L79-80
-        float gainR = frac(sin(m3) * 43812.175781);         // L81-83
-        float gainG = frac(sin(g0) * 43812.175781);         // L84-86 G=sin(g0)
-        float gainB = frac(sin(g2) * 43812.175781);         // B=sin(g2)（L84 dst0=sin）
-        col = src * (1.0 + gl2_amt * (float3(gainR, gainG, gainB) - 1.0)); // L87-88
-    }
+    #include "../filters/Glitch2.hlsl"   // 正文见 src/filters/Glitch2.hlsl
 
     // CameraFilterPack_TV_Distorted (EXACT: tvd_01.asm，ps_4_0)
     //   d = _Distortion*(0.004*h1*cos(25*T*y/35) + 0.003*hz*cos(80*T*y/35))
     //   h1 = frac(cos(dot((T,25y),K))*43758.55) ; hz = frac(cos(dot((15T,80y),K))*43758.55)
     //   out = (tex(x+d-RGB).r, tex(x+d).g, tex(x+d+RGB).b) - 0.04*cos(800y)
-    if (tvd_on > 0.5) {
-        float tT = tvd_time;
-        float ty = i.uv.y;
-        float t1 = frac(cos(dot(float2(tT, ty * 25.0), float2(12.9898, 78.233))) * 43758.546875);
-        float tz = frac(cos(dot(float2(15.0 * tT, ty * 80.0), float2(12.9898, 78.233))) * 43758.546875);
-        float c1 = cos(80.0 * ty * tT * 0.0285714);
-        float c2 = cos(25.0 * ty * tT * 0.0285714);
-        float td = tvd_dist * (0.004 * t1 * c2 + 0.003 * tz * c1);
-        float txx = i.uv.x + td;
-        float3 ca = SceneColAt(clamp(float2(txx + tvd_rgb, ty), 0.0, 1.0));
-        float3 cb = SceneColAt(clamp(float2(txx, ty), 0.0, 1.0));
-        float3 cc = SceneColAt(clamp(float2(txx - tvd_rgb, ty), 0.0, 1.0));
-        col = float3(cc.r, cb.g, ca.b) - 0.04 * cos(ty * 800.0);
-    }
+    #include "../filters/Distorted.hlsl"   // 正文见 src/filters/Distorted.hlsl
 
     // CameraFilterPack_Color_Noise (EXACT: colornoise_01.asm，ps_4_0)
     //   r0.xy = uv*ST.xy + ST.zw（ST 缺省 (1,1,0,0)）
@@ -3680,129 +2897,36 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   out   = lerp(src, n, cb0[2].y = _Noise)
     // 噪点图案与 uv 绑定、**不随时间变化**（ps 不读 _TimeX）；n 是标量 ⇒ 灰度。
     // 位置：与 Brightness / Bleach 同段（在 Noise_TV / Static 之后，它们会 SceneColAt 重取源）。
-    if (cnoise_on > 0.5) {
-        // 相位：实测「i.uv（像素中心）」与「i.uv - 半像素」两版逐像素差 mean|d| 8.48 vs 8.50，
-        //   均值一致而图案不可对齐 ⇒ 相位由原版 RT 采样网格决定，保留 i.uv（不改）。
-        float cn = frac(sin(dot(i.uv, float2(12.9898, 78.233))) * 43758.546875);
-        col = lerp(col, float3(cn, cn, cn), cnoise_val);
-    }
+    #include "../filters/ColorNoise.hlsl"   // 正文见 src/filters/ColorNoise.hlsl
 
     // 6.415：Edge 四支（ebl / egold / esob / esig _01.asm，ps_4_0，均不读 _TimeX）
     //   全部是"邻域运算 → 替换整幅颜色"，用 edge_fade 与当前 col 做 lerp（CPU 侧 0/1 权重）。
-    if (edge_fade > 0.0001) {
-        int ek = (int)(edge_kind + 0.5);
-        float3 eout = col;
-        if (ek == 1) {
-            // Edge_BlackLine：5×5 核（中心 24、其余 -1，偏移步长 0.01 屏），sum.r+sum.g+sum.b < 2.4 → 黑
-            float3 esum = float3(0.0, 0.0, 0.0);
-            [unroll] for (int bi = 0; bi < 5; bi++) {
-                [unroll] for (int bj = 0; bj < 5; bj++) {
-                    float bw = (bi == 2 && bj == 2) ? 24.0 : -1.0;
-                    esum += bw * SceneColAt(i.uv + float2(float(bj - 2), float(bi - 2)) * 0.01);
-                }
-            }
-            eout = (esum.r + esum.g + esum.b < 2.4) ? float3(0.0, 0.0, 0.0) : esum;
-        } else if (ek == 2) {
-            // Edge_Golden：四角 ±1.5 px，dp3(1/3) 亮度；dx=lum(TR)-lum(BL)、dy=lum(TL)-lum(BR)
-            //   g = sqrt(max(|dx|,|dy|))；out = g*(4.5,1.8,-1.5) + (0.1,0.18,0.3)
-            float3 gtl = SceneColAt(i.uv + float2(-1.5 * inv_w, -1.5 * inv_h));
-            float3 gtr = SceneColAt(i.uv + float2( 1.5 * inv_w, -1.5 * inv_h));
-            float3 gbl = SceneColAt(i.uv + float2(-1.5 * inv_w,  1.5 * inv_h));
-            float3 gbr = SceneColAt(i.uv + float2( 1.5 * inv_w,  1.5 * inv_h));
-            const float G3 = 0.333333;
-            float gdx = dot(gtr, G3) - dot(gbl, G3);
-            float gdy = dot(gtl, G3) - dot(gbr, G3);
-            float gg = sqrt(max(abs(gdx), abs(gdy)));
-            eout = gg * float3(4.5, 1.8, -1.5) + float3(0.1, 0.18, 0.3);
-        } else if (ek == 3) {
-            // Edge_Sobel：3×3，单点值 = length(c)；gx=(BL+2ML+TL)-(BR+2MR+TR)、gy=(BL+2BC+BR)-(TL+2TC+TR)
-            float3 sTL = SceneColAt(i.uv + float2(-inv_w,  inv_h));
-            float3 sTC = SceneColAt(i.uv + float2(0.0,     inv_h));
-            float3 sTR = SceneColAt(i.uv + float2( inv_w,  inv_h));
-            float3 sML = SceneColAt(i.uv + float2(-inv_w,  0.0));
-            float3 sMR = SceneColAt(i.uv + float2( inv_w,  0.0));
-            float3 sBL = SceneColAt(i.uv + float2(-inv_w, -inv_h));
-            float3 sBC = SceneColAt(i.uv + float2(0.0,    -inv_h));
-            float3 sBR = SceneColAt(i.uv + float2( inv_w, -inv_h));
-            float lTL = length(sTL), lTC = length(sTC), lTR = length(sTR);
-            float lML = length(sML), lMR = length(sMR);
-            float lBL = length(sBL), lBC = length(sBC), lBR = length(sBR);
-            float gx = (lBL + 2.0 * lML + lTL) - (lBR + 2.0 * lMR + lTR);
-            float gy = (lBL + 2.0 * lBC + lBR) - (lTL + 2.0 * lTC + lTR);
-            float gm = sqrt(gx * gx + gy * gy);
-            eout = float3(gm, gm, gm);
-        } else {
-            // Edge_Sigmoid：3×3（中心 8、其余 -1）三通道总和
-            //   t = sum/(10-_Gain) - 0.18；v = 1/(1+exp(-12.984256*t))；out = 2*(1-v)
-            float3 ssum = SceneColAt(i.uv) * 8.0;
-            [unroll] for (int si = -1; si <= 1; si++) {
-                [unroll] for (int sj = -1; sj <= 1; sj++) {
-                    if (si == 0 && sj == 0) continue;
-                    ssum -= SceneColAt(i.uv + float2(float(sj) * inv_w, float(si) * inv_h));
-                }
-            }
-            float stot = ssum.r + ssum.g + ssum.b;
-            float st = stot / (10.0 - edge_gain) - 0.18;
-            float sv = 1.0 / (1.0 + exp(-12.984256 * st));
-            float so = 2.0 * (1.0 - sv);
-            eout = float3(so, so, so);
-        }
-        col = lerp(col, eout, saturate(edge_fade));
-    }
+    #include "../filters/Edge4.hlsl"   // 正文见 src/filters/Edge4.hlsl
 
     // 6.423：CameraFilterPack_Drawing_Lines（dl_01.asm，ps_4_0）逐指令直译
     //   m = max(r,g,b)；fA = frac((P+345.678)*(u+v+500))；fB = frac(m*S)
     //   q = (fA < fB) ? ceil(m*S) : floor(m*S)；out = q / S（灰阶三通道同值）
     //   ⚠ DXBC 的 round_ni = floor（负无穷）、round_pi = ceil（正无穷），不是「就近取整」。
     //     整条 shader 是**有序抖动**：按 fA 的相位决定这一像素朝上还是朝下取整。
-    if (dlines_on > 0.5) {
-        float2 uvp = i.uv;            // 取色用 i.uv（顶原点，采样位置正确）
-        float m = max(max(SceneColAt(uvp).r, SceneColAt(uvp).g), SceneColAt(uvp).b);
-        // fA 的相位用原版 Unity 的 uv（底原点）：v_flip = 1 - uv.y。
-        // (u+v+500)*345.678 对 v 的 1.0 偏移极敏感（相位只差 0.678），不翻会整片错相。
-        float vf = 1.0 - uvp.y;
-        float fA = frac((dlines_p + 345.678009) * (uvp.x + vf + 500.0));
-        float ms = m * dlines_s;
-        float fB = frac(ms);
-        float fl = floor(ms);   // round_ni
-        float rpi = ceil(ms);   // round_pi
-        float q = (fA < fB) ? rpi : fl;
-        float g = q / dlines_s;
-        col = float3(g, g, g);
-    }
+    #include "../filters/DrawingLines.hlsl"   // 正文见 src/filters/DrawingLines.hlsl
 
     // 6.430：CameraFilterPack_Colors_NewPosterize（q_Colors_NewPosterize_01.asm，ps_4_0）
     //   c^Gamma → floor(c*Colors)/Colors → ^(1/Gamma)；o = (r*0.399, g*Green_Mod, b*0.314)
-    if (np_on > 0.5) {
-        float g1 = np_gamma, nn = max(np_colors, 1e-6);
-        float3 c = max(col, 0.0);
-        c = pow(c, g1);
-        c = floor(c * nn) / nn;
-        c = pow(max(c, 0.0), 1.0 / max(g1, 1e-6));
-        col = float3(c.r * 0.399, c.g * np_green, c.b * 0.314);
-    }
+    #include "../filters/NewPosterize.hlsl"   // 正文见 src/filters/NewPosterize.hlsl
 
     // 6.433：CameraFilterPack_Color_RGB（color_rgb.asm，31 行）：mul o0.xyzw, r0.xyzw, cb0[4]
     //   ⇒ 整帧乘 _ColorRGB（.ctor (1,1,1,1) = 恒等；谱面 hex "4080ff" ⇒ .25/.502/1.0）
-    if (rgbmul_on > 0.5) {
-        col.rgb = col.rgb * float3(rgbmul_r, rgbmul_g, rgbmul_b);
-    }
+    #include "../filters/ColorRGB.hlsl"   // 正文见 src/filters/ColorRGB.hlsl
 
     // 6.431：CameraFilterPack_Colors_Adjust_ColorRGB（colrgb.asm，ps_4_0，31 行）
     //   mad  → 只做 uv 变换（无 _MainTex_ST 偏移）
     //   add r0.xyz, r0.xyzx, cb0[2].yzwy   ⇒ 逐通道 + (Red, Green, Blue)
     //   add o0.xyz, r0.xyzx, cb0[3].xxxx   ⇒ 全通道 + Brightness
-    if (cargb_on > 0.5) {
-        col.rgb = col.rgb + float3(cargb_r, cargb_g, cargb_b) + cargb_br;
-    }
+    #include "../filters/AdjustColorRGB.hlsl"   // 正文见 src/filters/AdjustColorRGB.hlsl
 
     // 6.427：CameraFilterPack_Colors_Threshold（q_Colors_Threshold_01.asm，ps_4_0）
     //   lum = dot(c, 0.33)；x = saturate((lum - _Distortion)*999.999939)；out = x*x*(3-2x)
-    if (thr_on > 0.5) {
-        float lum_t = dot(col, float3(0.33, 0.33, 0.33));
-        float xt = saturate((lum_t - thr_val) * 999.999939);
-        col = xt * xt * (3.0 - 2.0 * xt);
-    }
+    #include "../filters/Threshold.hlsl"   // 正文见 src/filters/Threshold.hlsl
 
     // 6.426：CameraFilterPack_FX_Scan（fxs_01.asm，ps_4_0）逐指令直译
     //   cb0[2] = (_TimeX, _Value=Size, _Value2=Speed, _Value3)：asm 里 `.z*.x` 就是 Speed*TimeX，
@@ -3810,54 +2934,18 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   原版帧与无滤镜帧 99.94% 像素相同的实测结果与此吻合）。
     //   x = u - 0.4 - frac(sin(ph)*2/3)，ph = Speed*TimeX；lo = 4x - Size，hi = 4x + Size
     //   R < lo ⇒ 原样；R < hi ⇒ 取 (u+sin(9*ph), v + 5*TimeX) 再加 (1,-1,-1)；否则原样
-    if (fxscan_on > 0.5) {
-        float T = fxscan_time, Sz = fxscan_size, Sp = fxscan_speed;
-        float3 c0 = SceneColAt(i.uv);
-        float ph = Sp * T;
-        float x = (i.uv.x - 0.4) - frac(sin(ph) * 0.666667);
-        float lo = x * 4.0 - Sz;
-        float hi = x * 4.0 + Sz;
-        if (c0.r >= lo) {
-            if (c0.r < hi) {
-                float2 uv2 = float2(i.uv.x + sin(ph * 9.0), i.uv.y - 5.0 * T);
-                col = SceneColAt(uv2) + float3(1.0, -1.0, -1.0);
-            }
-        }
-    }
+    #include "../filters/FXScan.hlsl"   // 正文见 src/filters/FXScan.hlsl
 
     // 6.425：CameraFilterPack_FX_Grid（fxg_01.asm，ps_4_0）逐指令直译
     //   su=u*60, sv=v*35.3；lX=mean(采样(floor(su)/60, v))，lY=mean(采样(u, floor(sv)/35.3))
     //   dX = frac(su)-0.15S-(1-0.3S)lX；dY = frac(sv)-0.15S-(1-0.3S)lY；thr=0.15S
     //   hit = |dX|<thr || |dY|<thr；out = (0, hit?avg:0.3avg, 0)
-    if (fxgrid_on > 0.5) {
-        float S = fxgrid_s;
-        float vb = 1.0 - i.uv.y;                  // 原版 uv 底原点
-        float2 sv = float2(i.uv.x * 60.0, vb * 35.3);
-        float2 iu = floor(sv);
-        float2 fr = frac(sv);
-        float lY = dot(SceneColAt(float2(i.uv.x, 1.0 - iu.y * 0.028329)), float3(0.33, 0.33, 0.33));
-        float lX = dot(SceneColAt(float2(iu.x * 0.016667, 1.0 - vb)), float3(0.33, 0.33, 0.33));
-        float k = 1.0 - 0.3 * S;
-        float thr = 0.15 * S;
-        float dY = fr.y - 0.15 * S - k * lY;
-        float dX = fr.x - 0.15 * S - k * lX;
-        float hit = (abs(dY) < thr || abs(dX) < thr) ? 1.0 : 0.0;
-        float avg = 0.5 * (lX + lY);
-        float gy = hit > 0.5 ? avg : 0.3 * avg;
-        col = float3(0.0, gy, 0.0);
-    }
+    #include "../filters/FXGrid.hlsl"   // 正文见 src/filters/FXGrid.hlsl
 
     // 6.422：CameraFilterPack_Drawing_Comics（dc_01.asm，ps_4_0）逐指令直译
     //   v = (c*8.88 - 0.5)*8.39 + 0.5；mask = (v.r>0.9 && v.g<0.4 && v.b<0.4) ⇒ 纯红
     //   x = saturate((c.r - DotSize)*10)，s = x²(3-2x)，其余输出灰度 s
-    if (comics_on > 0.5) {
-        float3 c = SceneColAt(i.uv);
-        float3 v = (c * 8.88 - 0.5) * 8.39 + 0.5;
-        float m = (v.r > 0.9 && v.g < 0.4 && v.b < 0.4) ? 1.0 : 0.0;
-        float x = saturate((c.r - comics_dot) * 10.0);
-        float st = x * x * (3.0 - 2.0 * x);
-        col = (m > 0.5) ? float3(1.0, 0.0, 0.0) : float3(st, st, st);
-    }
+    #include "../filters/Comics.hlsl"   // 正文见 src/filters/Comics.hlsl
 
     // 6.421：CameraFilterPack_Drawing_Toon（dtoon_01.asm，ps_4_0）逐指令直译
     //   抽头（d = DotSize*0.001953）：l0=(u,v) lB=(v+d,u+d)[uv 互换] lC=(u-d,v+d)
@@ -3868,109 +2956,19 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //     q(x) = ( round(5*pow(2.5*x*rsqrt(dot(c,c)), 0.65)) * 0.2 )^(1/0.65)
     //   若 12.8*(B + edge) < R ⇒ 全黑（纯红块等会走这条路）
     //   luma = dot(c, (0.2126,0.7152,0.0722))，按 0.25/0.5/0.75/0.95 出 (X,Y,luma)
-    if (toon_on > 0.5) {
-        // ⚠ 两条回改（2026-12-18，orbitprobe 取到 Threshold/DotSize 真值后重解 asm）：
-        //   1) DXBC round_ni = floor（不是就近取整）；round_pi = ceil。
-        //   2) 原版 uv 是底原点，我们 i.uv 是顶原点 ⇒ 所有 dv 取反。
-        //   q(x) = ( floor(5*pow(2.5*x*rsqrt(dot(c,c)+1), 0.65)) * 0.2 )^(1/0.65)，三个通道各自算
-        float d = toon_dot * 0.001953;
-        float3 c0 = SceneColAt(i.uv);
-        float3 c2 = SceneColAt(float2(i.uv.x, i.uv.y - d));          // (u, v+d)
-        float3 c3 = SceneColAt(float2(i.uv.x + d, i.uv.y - d));      // (u+d, v+d)
-        float3 c4 = SceneColAt(float2(i.uv.x - d, i.uv.y - d));      // (u-d, v+d)
-        float3 c5 = SceneColAt(float2(i.uv.x - d, i.uv.y + d));      // (u-d, v-d)
-        float3 c6 = SceneColAt(float2(i.uv.x + d, i.uv.y + d));      // (u+d, v-d)
-        const float4 LW = float4(0.1125, 0.22125, 0.04125, 0.25);
-        float l2 = dot(float4(c2, 1.0), LW);
-        float l3 = dot(float4(c3, 1.0), LW);
-        float l4 = dot(float4(c4, 1.0), LW);
-        float l5 = dot(float4(c5, 1.0), LW);
-        float l6 = dot(float4(c6, 1.0), LW);
-        float A2 = l3 + 2.0 * l2 + l4 - 3.0 * l5 - l6;
-        float B2 = l3 + l6 - l5 - l4;
-        float edge = ((A2 * A2 + B2 * B2) > 0.04) ? -1.0 : 0.0;   // asm: and r0.x,lt,0xbf800000 ⇒ -1
-        float nrm = rsqrt(max(dot(float4(c0, 1.0), float4(c0, 1.0)), 1e-8));  // dp4 c,c 含 alpha=1
-        float qr = pow(0.2 * floor(5.0 * pow(max(2.5 * c0.r * nrm, 1e-6), 0.65)), 1.538462);
-        float qg = pow(0.2 * floor(5.0 * pow(max(2.5 * c0.g * nrm, 1e-6), 0.65)), 1.538462);
-        float qb = pow(0.2 * floor(5.0 * pow(max(2.5 * c0.b * nrm, 1e-6), 0.65)), 1.538462);
-        float3 ct = float3(qr, qg, qb) * toon_thr + edge;
-        if (12.8 * (ct.z + ct.x) < ct.y) ct = 0.0;
-        float lum = dot(ct, float3(0.2126, 0.7152, 0.0722));
-        float Yv = 0.0, Zv = 0.0;
-        if (lum > 0.25) { Yv = 0.5 * lum;  Zv = 0.75 * lum; }
-        if (lum > 0.50) { Yv = 0.7 * lum;  Zv = 0.90 * lum; }
-        if (lum > 0.75) { Yv = 0.5 * lum;  Zv = lum; }
-        float ox = (lum > 0.95) ? lum : Yv;
-        float oy = (lum > 0.95) ? lum : Zv;
-        col = float3(ox, oy, lum);
-    }
+    #include "../filters/Toon.hlsl"   // 正文见 src/filters/Toon.hlsl
 
     // 6.420：CameraFilterPackLegacy_FX_8bits_gb（f8gb_01.asm，ps_4_0）
     //   IL：Blit 到 160×144 临时靶（filterMode=Point 再放大）⇒ 每格 12×7.5 px
     //   d_i = |c³ - pal_i³|²（c = 采样色 + _Distortion）
     //   ratio = 次近/(次近+最近)；A = hash*0.75 + ratio；B = 2v - 2·round(v)；dith = A < B
     //   out = dith ? 最近色链 : pal0
-    if (gb_on > 0.5) {
-        const float3 GB0 = float3(0.03, 0.16, 0.33);
-        const float3 GB1 = float3(0.13, 0.43, 0.37);
-        const float3 GB2 = float3(0.47, 0.69, 0.42);
-        const float3 GB3 = float3(0.68, 0.79, 0.27);
-        float2 gq = (floor(i.uv * float2(160.0, 144.0)) + 0.5) / float2(160.0, 144.0);
-        float vb = 1.0 - i.uv.y;                       // 原版 uv 底原点
-        float3 c = SceneColAt(gq) + gb_bright;
-        float3 c3 = c * c * c;
-        float3 q0 = c3 - GB0 * GB0 * GB0, q1 = c3 - GB1 * GB1 * GB1;
-        float3 q2 = c3 - GB2 * GB2 * GB2, q3 = c3 - GB3 * GB3 * GB3;
-        float d0 = dot(q0, q0), d1 = dot(q1, q1), d2 = dot(q2, q2), d3 = dot(q3, q3);
-        float f0 = (d0 < 1000.0) ? 1.0 : 0.0;
-        float m01 = min(d0, 1000.0);
-        float B = (d1 < m01) ? 1.0 : 0.0;
-        float y2 = (d1 < m01) ? d1 : m01;
-        float z2 = 1000.0;
-        float C = (d2 < y2) ? 1.0 : 0.0;
-        float y3 = (d2 < y2) ? d2 : y2;
-        float z3 = (d2 < y2) ? y2 : z2;
-        float D = (d3 < y3) ? 1.0 : 0.0;
-        float dmin = (d3 < y3) ? d3 : y3;
-        float dmax = (d3 < y3) ? y3 : z3;
-        float ratio = dmax / max(dmax + dmin, 1e-9);
-        // asm: round_ni(sin(round_ni(TimeX))) 后 frc；sincos 分别取 sin(xx)/cos(zz)
-        float seed = frac(sin(floor(gb_time)));
-        float ax = gq.x * 0.5 + seed;
-        float ay = vb * 0.5 + seed;
-        float zz = 17.0 * ax + 0.1 * ay;
-        float xx = 13.0 * ay + ax;
-        float hv = frac((abs(sin(xx)) + 0.1) * (sin(zz) * 10000.0));
-        float A = hv * 0.75 + ratio;
-        // asm: r0.w = r1.z + r1.w = u + v；再 -2*round_ni((u+v)/2)
-        float uv2 = gq.x + vb;
-        float sThr = uv2 - 2.0 * floor(uv2 * 0.5);
-        float cond = (A < sThr) ? 1.0 : 0.0;
-        float3 A0 = f0 * GB0;                                  // in-range 基色
-        float3 chainB = (B > 0.5) ? GB1 : A0;                  // r2
-        float3 chThen = (D > 0.5) ? ((C > 0.5) ? GB2 : chainB)
-                                  : ((C > 0.5) ? chainB : ((B > 0.5) ? A0 : 0.0));
-        float3 chElse = (D > 0.5) ? GB3 : ((C > 0.5) ? GB2 : chainB);
-        col = (cond > 0.5) ? chThen : chElse;
-    }
+    #include "../filters/GB8bits.hlsl"   // 正文见 src/filters/GB8bits.hlsl
 
     // 6.417：CameraFilterPack_Drawing_Laplacian（dlap_01.asm，ps_4_0）
     //   out = 16*center - Σ(16 邻域点)（邻域解码自 asm，实测对拍 mean|d| 0.95）
     //   r+g+b < 2.4 → 输出黑；无参数、不读 _TimeX
-    if (lap_fade > 0.0001) {
-        float3 lacc = SceneColAt(i.uv) * 16.0;
-        const float2 loff[16] = {
-            float2(-2.0,  0.0), float2(-2.0,  1.0), float2( 0.0,  1.0), float2(-2.0,  2.0),
-            float2(-1.0, -2.0), float2(-1.0, -1.0), float2( 0.0, -1.0), float2( 1.0, -2.0),
-            float2(-1.0,  0.0), float2( 0.0, -2.0), float2( 0.0,  2.0), float2( 2.0,  0.0),
-            float2( 1.0, -1.0), float2( 1.0,  0.0), float2( 2.0, -1.0), float2( 2.0, -2.0)
-        };
-        [unroll] for (int li = 0; li < 16; li++)
-            lacc -= SceneColAt(i.uv + loff[li] * float2(inv_w, inv_h));
-        float3 lout = saturate(lacc);
-        if (lacc.r + lacc.g + lacc.b < 2.4) lout = 0.0;
-        col = lerp(col, lout, saturate(lap_fade));
-    }
+    #include "../filters/Laplacian.hlsl"   // 正文见 src/filters/Laplacian.hlsl
 
     // 6.416：CameraFilterPack_TV_Old（tvo_01.asm，ps_4_0）
     //   T = _TimeX（1 + Σ启用时长）
@@ -3980,45 +2978,14 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   g  = sz*0.75 + (h - 0.75)
     //   V  = 1 - 2.8*exp(log(|uv-0.5|) * 2.1)
     //   out = V * (g*src.r, g*src.g, g*src.r + 0.052)
-    if (tvold_on > 0.5) {
-        float T = tvold_time;
-        float u2 = i.uv.x, v2 = i.uv.y;
-        float r1x = round((u2 / v2) * u2 * 200.0);
-        float r1y = round(v2 * 200.0);
-        float sz = min(sin(T * 5.6 + v2 * 6.0) + 1.25, 1.0);
-        float hh = min(frac(sin((r1x * T * 0.001) * 12.9898 + (r1y * T * 0.001) * 78.233) * 43758.546875) + 0.5, 1.0);
-        float gg = sz * 0.75 + (hh - 0.75);
-        float3 s = SceneColAt(i.uv);
-        float2 q2 = i.uv - 0.5;
-        float dd = sqrt(dot(q2, q2));
-        float vg = 1.0 - 2.8 * exp(log(dd) * 2.1);
-        col = vg * float3(gg * s.r, gg * s.g, gg * s.r + 0.052);
-    }
+    #include "../filters/TVOld.hlsl"   // 正文见 src/filters/TVOld.hlsl
 
     // 6.416：CameraFilterPack_TV_Rgb（tvrgb_01.asm，ps_4_0）
     //   cell = 6*_Distortion（像素）；a = v*H/cell、b = u*W/cell（H/W 是分辨率）
     //   ra = sign(a)*frac(|a|)*cell（行余数）、rb 同理（列余数）
     //   采样点 = (round(b)*cell/W, round(a)*cell/H)
     //   输出：ra<5 才显示；rb<2 只留 R、2..4 留 G、>=4 留 B；其余为 0
-    if (tvrgb_on > 0.5) {
-        float cell = 6.0 * tvrgb_dist;
-        float W = 1.0 / inv_w, H = 1.0 / inv_h;
-        // 行相位校准：实测原版坏行落在 y ≡ 0 (mod 6)，我方 i.uv*H = y+0.5 会落到 y ≡ 5，
-        //   常量偏 1 px（x 方向无需偏移，列相位本来就对齐）。见台账 6.416。
-        float py = i.uv.y * H - 1.0;
-        float px = i.uv.x * W;
-        float ra = sign(py / cell) * frac(abs(py / cell)) * cell;
-        float bb = px / cell;
-        float rb = sign(bb) * frac(abs(bb)) * cell;
-        // 采样点 = (round(b)*cell/W, round(a)*cell/H)，照 asm 直译（半像素混合细节见台账 6.416）
-        float2 suv = float2(round(bb) * cell * inv_w, round(py / cell) * cell * inv_h);
-        float3 s = SceneColAt(suv);
-        float wR = (rb < 2.0) ? 1.0 : 0.0;
-        float wG = (!(rb < 2.0) && (rb < 4.0)) ? 1.0 : 0.0;
-        float wB = (rb >= 4.0) ? 1.0 : 0.0;
-        float rowOn = (ra < 5.0) ? 1.0 : 0.0;
-        col = float3(s.r * wR, s.g * wG, s.b * wB) * rowOn;
-    }
+    #include "../filters/TVRgb.hlsl"   // 正文见 src/filters/TVRgb.hlsl
 
     // 6.452：Vision_Tunnel（vig_tunnel_1.asm，ps_4_0）—— 极坐标隧道扭曲 + 角度条纹重复双采样混合
     //   p=uv；x=2p.x-1, y=2p.y-1；r=hypot(x,y)；θ=atan2(y,x)
@@ -4026,1224 +2993,9 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   S1 = tex(0.8 - 0.1/r, rem)；k = t²(3-2t)，t=min(2r,1)（径向权重）
     //   d=|p-0.5|；W=-0.05-Value2；mask=saturate((d-Value)/W)；mp=1-mask²(3-2mask)
     //   out = S2 + mp·(S1·k - S2)，S2=col（原 uv 采样）
-    if (tun_on > 0.5) {
-        // 几何与管线同处向下 v 空间；原版向上公式经 y 取反等价到向下坐标（实测与原版帧对齐）
-        float2 p = i.uv;
-        float x = 2.0 * p.x - 1.0;
-        float y = 2.0 * p.y - 1.0;
-        float r = sqrt(x * x + y * y);
-        float theta = atan2(y, x) * 0.318309;            // θ/π
-        // asm 56: round_ni = floor 向 −∞（DXBC 非就近），不是 HLSL round()
-        float rem = theta - tun_int * floor(theta / tun_int);
-        float rad = 0.10 / max(r, 1e-6);
-        float3 S1 = SceneColAt(float2(0.8 - rad, rem));
-        float t = min(2.0 * r, 1.0);
-        float k = t * t * (3.0 - 2.0 * t);
-        float d = length(p - 0.5);
-        float W = -0.05 - tun_val2;
-        float mask = saturate((d - tun_val) / W);
-        float mp = 1.0 - mask * mask * (3.0 - 2.0 * mask);
-        col = col + mp * (S1 * k - col);
-    }
+    #include "../filters/VisionTunnel.hlsl"   // 正文见 src/filters/VisionTunnel.hlsl
 
-    if (gen_kind > 0.5) {
-        int gk = int(gen_kind + 0.5);
-        float2 uv_u = float2(i.uv.x, 1.0 - i.uv.y);
-        float2 res = float2(1.0 / max(inv_w, 1e-6), 1.0 / max(inv_h, 1e-6));
-        switch (gk) {
-            case 1: { // Distortion_Aspiration
-                float val = 1.0 - gp0;
-                float2 d = uv_u - float2(gp1, gp2);
-                float2 dn = d * rsqrt(max(dot(d, d), 1e-12));
-                float2 r0 = uv_u + dn * val;
-                float2 xm = r0 - 1.0;
-                float rx = (r0.x > 1.0) ? (2.0 - r0.x) : r0.x;
-                float zx = (r0.x > 1.0) ? (-xm.x) : 0.0;
-                if (rx < 0.0) { float r1w = rx + 1.0; zx = zx - (2.0 - r1w) + 1.0; rx = 1.0 - r1w; }
-                float ry = (r0.y > 1.0) ? (2.0 - r0.y) : r0.y;
-                float zy = (r0.y > 1.0) ? (-xm.y) : zx;
-                if (r0.y > 1.0) zy = (-xm.y) + zx;
-                if (ry < 0.0) { float r0w = ry + 1.0; zy = zy - (2.0 - r0w) + 1.0; ry = 1.0 - r0w; }
-                col = SceneColAt(float2(rx, 1.0 - ry)) - abs(2.0 * zy);
-                break;
-            }
-            case 2: { // Distortion_BlackHole
-                float2 c = float2(gp0 * 0.5 + 0.5, -gp1 * 0.5 + 0.5) * res;
-                float d = length(c - uv_u * res);
-                float r0x = saturate(d * 0.005 - gp2);
-                float r0y = 1.0 - saturate(d * 0.002 - gp2);
-                float a = r0x - r0y;
-                float2 u2 = uv_u + (1.0 - a);
-                col = SceneColAt(float2(u2.x, 1.0 - u2.y)) * a;
-                break;
-            }
-            case 3: { // Distortion_Water_Drop
-                float n = floor(gp3 + 0.5) + 3.0;
-                float2 c = float2(gp0 * 0.5 + 0.5, -gp1 * 0.5 + 0.5);
-                float2 dir = uv_u - c;
-                float dist = length(dir);
-                float2 dn = dir * rsqrt(max(dot(dir, dir), 1e-12));
-                float w = (cos(n * dist * 8.0 - 5.0 * gen_time) + 1.0) * 0.5 - 0.3;
-                float off = (w * w * w * gp2 * 0.333333) / (dist * 5.0 + 1.0);
-                float2 u2 = uv_u - dn * off;
-                col = SceneColAt(float2(u2.x, 1.0 - u2.y));
-                break;
-            }
-            case 4:   // Vision_Aura
-            case 5: { // Vision_AuraDistortion（6.535 反汇编定案 ⇒ 与 Aura 共用块 + 末尾 7 条分岔）
-                // 6.534 命名勘误（真值 temp\audit\ctor_scan_main_6534.md §2）：这两支组件 IL 的
-                //   SetColor 属性名是 **"_Value2"**（颜色），不是 "Color"/"_Color"；我方走通用
-                //   CB 槽 gc0（颜色）/gp*（float），映射与属性名无关 ⇒ 逻辑不变，仅更正注释口径。
-                // 6.531 勘误（真值 va_01.asm L27-113 逐指令，四象限 atan 多项式 ≈ atan2 保留内建）：
-                //   mask = sat(cos(2·r1x + a + cos(6a))·0.68 + 40·r·Twist − 3)   ← 原先 sin 且相位项不同
-                //   r1x  = Speed·TimeX（cb0[2].x·cb0[4].z = gp3·gen_time）
-                //   外循环 k = 0,1,2（原先 3,4,5）
-                //   q = p + 0.2·cos(a·k + r1x)（原先 sin(p + fk + a2·fk + tx)，函数与参数都错）
-                //   cell = round(g)（原先 floor）；邻域哈希 cos(cell + off + r1x)
-                //   权重系数 cos(q·(14.234,16.233999))（原先 sin）
-                float2 p = uv_u - float2(gp1, gp2);
-                float a = atan2(p.y, p.x);
-                float r = length(p);
-                float r1x = gp3 * gen_time;
-                float mask = saturate(cos(2.0 * r1x + a + cos(a * 6.0)) * 0.68 + (r * gp0 * 40.0 - 3.0));
-                float acc = 0.0;
-                for (int k = 0; k < 3; ++k) {
-                    float fk = float(k);
-                    float2 q = p + 0.2 * cos(float2(a * fk + r1x, a * fk + r1x));
-                    float2 g = abs(q) * 10.0;
-                    float2 f = frac(g) - 0.5;
-                    float2 cell = round(g);
-                    float dmin = 1.0;
-                    for (int ix = -1; ix <= 1; ++ix) {
-                        for (int iy = -1; iy <= 1; ++iy) {
-                            float2 off = float2(ix, iy);
-                            float2 h2 = cos(cell + off + r1x);
-                            float h = h2.x + h2.y;
-                            dmin = min(dmin, length(f + h * 0.3 - off));
-                        }
-                    }
-                    float2 m2 = cos(q * float2(14.234, 16.233999));
-                    acc += dmin * ((m2.x + m2.y) * 0.4 + 0.7);
-                }
-                float3 aura = acc * float3(gc0_r, gc0_g, gc0_b) * mask;
-                if (gk == 4) {
-                    // va_01.asm L110-113：o0 = 原始采样 + mask·acc·Color·α
-                    col = col + aura * gc0_a;
-                } else {
-                    // 6.535 反汇编定案（temp\evidence\shaders\vision_auradistortion_01.asm，PS 92 条指令；
-                    //   报告 temp\audit\evidence_6535_aura_distortion.md §3.2/§4.1）：L27–109 共 83 条与
-                    //   va_01.asm **逐指令相同**，只有末段 7 条（L110-116）分岔：
-                    //     s  = mask·acc·(Color.r + Color.g + Color.b)     ← L110-113，三通道**先求和**
-                    //     uv += s·(1/3)  **x/y 同一标量**                  ← L114
-                    //     o0 = tex(uv)                                    ← L115-116，**不再加 aura 颜色**
-                    //   与 va_01 的 `o0 = 场景 + mask·acc·Color·α` 是两条不同的合成方向。
-                    //   ⇒ 我方下式与其数值等价（aura 已含 mask/Color；off 三通道均值 = s/3）：
-                    //     off = (aura.x+aura.y+aura.z)/3 ；u2 = uv_u + off ；再采样（down-space 取 1−y）。
-                    //   ⚠ 唯一未对拍项：asm 在 v0（up-space）上做 `v0.y += δ`，我方 down-space 先加后翻转；
-                    //     若日后拿到原版帧发现纵向 bulge 反向，只把 y 改 `−off`（x 不变）。
-                    float off = (aura.x + aura.y + aura.z) * 0.333333;
-                    float2 u2 = uv_u + off;
-                    col = SceneColAt(float2(u2.x, 1.0 - u2.y));
-                }
-                break;
-            }
-            case 6: { // Vision_Crystal
-                float3 t3 = time_sec + float3(0.07, 0.14, 0.21);
-                float3 c3 = cos(t3) + gp0;
-                float2 u2 = uv_u + float2(gp1, gp2);
-                float2 d = u2 - 0.5;
-                float r = max(length(d), 1e-6);
-                float2 dn = d / r;
-                float3 s3 = sin(r * 9.0 - t3 * 2.0);
-                float2 px = u2 + dn * (c3.x * abs(s3.x));
-                float2 py = u2 + dn * (c3.y * abs(s3.y));
-                float2 pz = u2 + dn * (c3.z * abs(s3.z));
-                px = float2(px.x >= 0 ? frac(px.x) : -frac(-px.x), px.y >= 0 ? frac(px.y) : -frac(-px.y)) - 0.5;
-                py = float2(py.x >= 0 ? frac(py.x) : -frac(-py.x), py.y >= 0 ? frac(py.y) : -frac(-py.y)) - 0.5;
-                pz = float2(pz.x >= 0 ? frac(pz.x) : -frac(-pz.x), pz.y >= 0 ? frac(pz.y) : -frac(-pz.y)) - 0.5;
-                float3 addc = 0.01 / max(float3(length(abs(px)), length(abs(py)), length(abs(pz))), 1e-6);
-                col = (col + addc) / r;
-                break;
-            }
-            case 7: { // Vision_Drost
-                float2 p = uv_u - 0.5;
-                float a = atan2(p.y, p.x);
-                float f = frac((a + 3.1415) * 0.15916 + gen_time * gp1);
-                float3 acc = 0.0;
-                for (int k = 0; k < 4; ++k) {
-                    float2 q = p * (float(k) - f) + 0.5;
-                    if (q.x >= 0.0 && q.y >= 0.0 && q.x <= 1.0 && q.y <= 1.0) {
-                        acc = SceneColAt(float2(q.x, 1.0 - q.y));
-                    }
-                }
-                float r = length(0.5 - uv_u);
-                float s = saturate((r - gp0) * (-4.0));
-                float m = 1.0 - s * s * (3.0 - 2.0 * s);
-                col = lerp(col, acc, m);
-                break;
-            }
-            case 8: { // Vision_Plasma
-                float4 r1 = gen_time * float4(0.33, 0.924, 0.66, 0.561);
-                float cx = cos(uv_u.x * 8.792 + r1.y) * 0.5 + 0.5;
-                float v0 = (sin(length(uv_u - float2(cx, 0.5)) * 5.6) + 1.0) * 0.5;
-                float v1 = sin(dot(uv_u, uv_u) * 4.62 + r1.x);
-                float v2 = sin(length(uv_u - float2(sin(r1.z) * 1.6, cos(r1.w))) * 1.3);
-                float sum = (v0 + v1 + v2) / max(gp2, 1e-6);
-                float3 c3 = (cos(sum * 6.28 + gen_time * float3(1.1385, 1.0395, 0.4158)) + 1.0) * float3(0.5, 0.5, 0.4);
-                float r = length(0.5 - uv_u);
-                float s = saturate((r - gp0) / (-0.05 - gp1));
-                float m = 1.0 - s * s * (3.0 - 2.0 * s);
-                col = lerp(col, c3, m);
-                break;
-            }
-            case 9:   // Vision_Warp
-            case 10: { // Vision_Warp2
-                float r = length(uv_u - 0.5);
-                float z = cos((r - gen_time * 0.333333) * 5.0);
-                z = z * z;
-                float w = z * 99.999992;
-                float s = (z <= 0.001) ? 1.0 : abs(sin(w) / w);
-                float t = saturate((r - gp0) / (-0.05 - gp1));
-                float m = 1.0 - t * t * (3.0 - 2.0 * t);
-                if (gk == 9) {
-                    col = lerp(col, float3(s, s, s), m);
-                } else {
-                    float2 u2 = uv_u - (s * m) * gp2;
-                    col = SceneColAt(float2(u2.x, 1.0 - u2.y));
-                }
-                break;
-            }
-            case 11: { // AAA_SuperHexagon
-                // 6.534 命名确认（ctor_scan_main_6534.md §2）：IL SetColor 属性名 = "_BorderColor" / "_HexaColor"，
-                //   与 gc0/gc1 槽位一一对应（我方与 IL 一致，无需改）。
-                float2 ppx = uv_u * res;
-                float hs = res.x * gp0;
-                float2 hsp = float2(hs * 0.009375, hs * 0.010825);
-                float3 d3 = float3(ppx.y / hsp.y, ppx.x / hsp.x, ppx.y / hsp.y);
-                float2 f2 = float2(d3.y >= 0 ? frac(d3.y) : -frac(-d3.y), d3.z >= 0 ? frac(d3.z) : -frac(-d3.z));
-                float3 c3 = round(d3);   // 6.567：真值 `round_ni T_r2.xyz`（轴向格取整），非 floor
-                float2 fm = f2 * float2(hsp.y, hsp.x);
-                float s1 = hs * 0.00625, s2 = hs * 0.003125, s3 = hs * 0.005413;
-                float sl = s2 / s3;
-                float r3y = fm.x * sl;
-                bool c_lt = fm.y < (fm.x * sl - s2);
-                bool3 c_xyz = bool3(fm.y < (hs * 0.003125 - r3y), fm.y < (hs * 0.00625 - r3y), fm.y < (hs * 0.00625 - r3y));
-                bool c_x = s3 < fm.x;
-                float4 r4 = float4(c3.y - 1.0, c3.z - 1.0, c3.y - 1.0, c3.z);
-                float r5z = c_xyz.z ? r4.y : c3.z;
-                float2 r5xy = float2(c3.y, c3.z - 1.0);
-                float2 r3yz = c_xyz.y ? r5xy : r4.zw;
-                float2 r0zw = c_x ? float2(r5xy.x, r5z) : r3yz;
-                float r2w = c_lt ? r4.y : c3.z;
-                float2 r2yz = c_xyz.x ? r4.xy : float2(c3.y, r2w);
-                float hmod = (c3.x * 0.5) >= 0 ? frac(c3.x * 0.5) : -frac(-(c3.x * 0.5));
-                float2 hx = (hmod > 0.0) ? r2yz : r0zw;
-                float hx_m = (hx.y * 0.5) >= 0 ? frac(hx.y * 0.5) : -frac(-(hx.y * 0.5));
-                float2 hpos = float2(hx.x * hsp.y - hx_m * hsp.y, hx.y * hs * 0.009375) + float2(hs * 0.010825, hs * 0.00625);
-                float2 hd = hpos - ppx;
-                float3 hcol = SceneColAt(float2(hpos.x / res.x, 1.0 - hpos.y / res.y));
-                float3 bcol = float3(gc0_r, gc0_g, gc0_b);
-                float3 fcol = float3(gc1_r, gc1_g, gc1_b);
-                float hdist = max(abs(hd.x), abs(hd.x) * 0.5 + abs(hd.y) * 0.866025);
-                float b0 = hsp.y * gp1 - 1.0;
-                float b1 = hsp.y * gp1 - b0;
-                float bt = saturate((hdist * 1.154701 - b0) / max(b1, 1e-6));
-                float bm = 1.0 - bt * bt * (3.0 - 2.0 * bt);
-                float3 hex_c = lerp(bcol, hcol, bm);
-                float2 du = uv_u - 0.5;
-                float r2d = dot(du * du, du.yx * du.yx) + 0.833333;
-                float2 buv = (du * 1.2) * r2d + 0.5;
-                float2 bv = (du * 1.2) * r2d;
-                float bvig = 1.0 - dot(bv * bv, float2(1.804371, 1.804371));
-                float sp = gen_time * 0.25 + buv.x + 0.5;
-                float spf = saturate((sp >= 0 ? frac(sp) : -frac(-sp)) * 2.0);
-                float spm = 1.0 - spf * spf * (3.0 - 2.0 * spf) * 0.5;
-                float3 top = (spm + hex_c) * fcol;
-                float sy = (buv.y * 10.0 + gen_time);
-                float syf = (sy >= 0 ? frac(sy) : -frac(-sy)) + 12.0;
-                float2 sc2 = cos(gen_time * float2(0.333333, 0.2)) * 0.5 + buv.y;
-                float3 sbg = SceneColAt(float2(sc2.x, 1.0 - sc2.y));
-                float3 den = (sbg + syf * 0.076923) * 0.5;
-                float3 calc = (top / max(den, 1e-4)) / max(bvig, 1e-4);
-                float spotd = length(buv - float2(gp5, gp6)) - gp4;
-                float st = saturate(spotd / max(gp3 * 0.15, 1e-6));
-                float sm = 1.0 - st * st * (3.0 - 2.0 * st);
-                float3 outc = lerp(calc, col, sm);
-                col = lerp(outc, col, 1.0 - gp2);
-                break;
-            }
-            case 12: { // Special_Bubble
-                float2 p2 = (uv_u * 2.0 - 1.0) * 2.0 - float2(gp0, gp1);
-                float4 t1 = gen_time * float4(9.0, 3.0, 5.7, 1.9);
-                float2 s1 = sin(t1.yw);
-                float4 c1 = cos(t1);
-                float2 d1 = sqrt((c1.xz * float2(0.15, 0.2) + p2.x) * (c1.xz * float2(0.15, 0.2) + p2.x) + (s1 * 0.8 + p2.y) * (s1 * 0.8 + p2.y));
-                float acc = c1.y / d1.x + c1.w / d1.y;
-                float4 t2 = gen_time * float4(1.8, 0.6, 3.9, 1.3);
-                float2 s2 = sin(t2.yw);
-                float4 c2 = cos(t2);
-                float2 d2 = sqrt((c2.xz * float2(0.17, 0.14) + p2.x) * (c2.xz * float2(0.17, 0.14) + p2.x) + (s2 * float2(0.4, 0.6) + p2.y) * (s2 * float2(0.4, 0.6) + p2.y));
-                acc += c2.y / d2.x + c2.w / d2.y;
-                float t3y = sin(gen_time * 1.8) * 0.5 + p2.y;
-                float t3x = cos(gen_time * 5.4) * 0.14 + p2.x;
-                acc += cos(gen_time * 5.4) / sqrt(t3x * t3x + t3y * t3y);
-                float2 u2 = uv_u * 0.8 - acc * gp2 * 0.03125;
-                col = SceneColAt(float2(u2.x, 1.0 - u2.y));
-                break;
-            }
-            case 13: { // Retro_Loading
-                float r0x = (round(gen_time + 1.0) + gp0 * gen_time * 50.0) * 0.000667;
-                float f0 = r0x >= 0 ? frac(r0x) : -frac(-r0x);
-                float f30 = f0 * 30.0;
-                float bar_y = 30.0 - round(f30);
-                float bar_x = (f30 >= 0 ? frac(f30) : -frac(-f30)) * 50.0;
-                float2 g = uv_u * float2(50.0, 30.0);
-                float2 gi = round(g);
-                float mask_bar = min(((gi.y >= bar_y) ? 1.0 : 0.0) + ((gi.x >= bar_x) ? 0.0 : ((gi.y + 1.0 >= bar_y) ? 1.0 : 0.0)), 1.0);
-                float sgn = (((gi.y * 0.5) >= 0 ? frac(gi.y * 0.5) : -frac(-(gi.y * 0.5))) >= 0.5) ? 1.0 : -1.0;
-                float r0w = frac(cos(gi.y) * 10000.0);
-                float2 ng = g + float2(-round(gp0 * gen_time * 10.0) * sgn * r0w, 0.0);
-                float mask_grid = ((frac(g.y) >= 0.1) && (frac(ng.x) >= 0.1)) ? 1.0 : 0.0;
-                float h0 = frac(sin(dot(round(ng), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
-                float h1 = frac(sin(dot(round(ng + float2(0.1, 0.0)), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
-                float h2 = frac(sin(dot(round(ng - float2(0.1, 0.0)), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
-                float3 s3 = smoothstep(0.0, 1.0, min(float3(h1, h0, h2) * float3(h1, h0, h2) * 4.0, 1.0));
-                float3 step_c = float3(s3.x >= 0.25 ? 1.0 : 0.0, s3.y >= 0.25 ? 1.0 : 0.0, s3.z >= 0.25 ? 1.0 : 0.0);
-                col = col + step_c * mask_grid;
-                break;
-            }
-            case 14: { // Atmosphere_Snow_8bits
-        // 6.568：按 asm 整段重写（Atmosphere_Snow_8bits_1.asm）。真值 = 8 层叠加，每层：
-        //   q = u0*scale + t*time  →  s = q - round(q)（对称小数，不是 frac）  →  cell = round(s*Size(gp1))
-        //   →  h = frac(cos|sin(dot(cell,(12.9898,78.233))) * 13758.544922)
-        //   →  w = smoothstep(saturate((h*Threshold(gp0) - thr) * mul))
-        //   细节：第 1 层 sin、其余 cos（第 1 层另一路 cos 被 `mul l(0,0,13758,13758)` 咬成 0，等于废弃）；
-        //         第 1 层目标色 (0.1,1,1)，其余 (1,1,1)；最终 col = lerp(原色, 叠加结果, Fade(gp3))。
-        //   未复刻：真值 vy 翻转读的是全局 cb0[5].y（滤镜参数里没有），此处沿用 gp2<0 近似。
-        float vy = (gp2 < 0.0) ? (1.0 - uv_u.y) : uv_u.y;
-        float2 u0 = float2(uv_u.x * 2.0 + vy * 2.0 * gp2 * 1.6, vy * 2.0);
-        float3 sc = col;
-        const float4 L[8] = {
-            float4(1.07, 2.14, 0.050, 0.500),
-            float4(1.00, 2.00, 0.050, 0.500),
-            float4(0.90, 1.80, 0.020, 0.510),
-            float4(0.75, 1.50, 0.070, 0.493),
-            float4(0.50, 1.00, 0.030, 0.504),
-            float4(0.30, 0.60, 0.020, 0.497),
-            float4(0.10, 0.20, 0.000, 0.510),
-            float4(0.03, 0.06, 0.000, 0.523)
-        };
-        const float thrs[8] = {0.90, 0.90, 0.90, 0.90, 0.94, 0.95, 0.96, 0.99};
-        const float mul_s[8] = {10.0, 10.0, 10.0, 10.0, 16.666666, 19.999996, 24.999987, 100.000099};
-        [unroll] for (int li = 0; li < 8; ++li) {
-            float4 p = L[li];
-            float2 q = u0 * p.xy + gen_time * p.zw;
-            float2 cell = round((q - round(q)) * gp1);
-            float hv = (li == 0) ? sin(dot(cell, float2(12.9898, 78.233)))
-                                 : cos(dot(cell, float2(12.9898, 78.233)));
-            float h = frac(hv * 13758.544922);
-            float m = smoothstep(0.0, 1.0, saturate((h * gp0 - thrs[li]) * mul_s[li]));
-            float3 tgt = (li == 0) ? float3(0.1, 1.0, 1.0) : float3(1.0, 1.0, 1.0);
-            sc = lerp(sc, tgt, m);
-        }
-        col = lerp(col, sc, gp3);
-        break;
-    }
-    case 15: { // Oculus_NightVision1
-                float lc = max(gp2, 1.0);
-                float line_y = round(uv_u.y * lc) / lc;   // 6.567：真值 `round_ni r1.x, uv.y*lc`，非 floor
-                float n = SceneColAt(float2(uv_u.x + gen_time * 9.0, 1.0 - (line_y + gen_time * 7.0))).x;
-                float3 s = SceneColAt(float2(uv_u.x + n * 0.01, 1.0 - line_y));
-                float lum = dot(s, float3(0.2, 0.5, 0.3));
-                float g = n * 0.3 + 0.7;
-                float e = (1.0 - lum * g) * 2.0 + 0.5;
-                float f = frac(uv_u.y * lc);
-                float w = pow(max(1.0 - abs(f * 2.0 - 1.0), 1e-6), e);
-                float v = saturate(lum * g * w);
-                float4 c_lo = v * float4(0.4, 1.0, 0.2, 2.0) + (1.0 - 2.0 * v) * float4(0.0, 0.1, 0.0, 1.0);
-                float4 c_hi = (2.0 * v - 1.0) * float4(0.9, 1.0, 0.6, 1.0) + (2.0 - 2.0 * v) * float4(0.2, 0.5, 0.1, 1.0);
-                float4 c4 = (v < 0.5) ? c_lo : c_hi;
-                float2 d = abs(uv_u - 0.5) * gp1;
-                float vig = 1.0 - d.x * d.x - d.y * d.y;
-                col = c4.xyz * vig;
-                break;
-            }
-            case 16: { // Oculus_NightVision2
-                float h = frac(cos(dot(uv_u * float2(0.1, 1.0), float2(12.9898, 78.233))) * 43758.546875 + gen_time);
-                float nh = 1.0 - (h * 0.5 + 0.5) * 0.5;
-                float3 m;
-                m.x = dot(col, float3(2.0, -2.0, -2.0)) + (-2.0);
-                m.y = dot(col, float3(1.95, 0.04, -1.6)) + 0.1;
-                m.z = dot(col, float3(2.0, -2.0, -2.0)) + (-2.0);
-                float3 base_c = lerp(col, m * nh, gp0);
-                float st = frac(cos(cos(gen_time * 0.23) + gen_time) + uv_u.y * 2.0 + gen_time * 0.25);
-                float b0 = (st >= 0.4) ? 1.0 : 0.0;
-                float b1 = (st >= 0.6) ? -1.0 : 0.0;
-                float bw = (b0 + b1) * (1.0 - (st - 0.4) * (b0 + b1) * 5.0);
-                float s_tex = SceneColAt(float2(uv_u.x * 0.5 + 1.0 + gen_time * 8.0, 1.0 - (uv_u.y + 3.0 + sin(gen_time) * gen_time * 16.0))).x;
-                base_c += bw * (s_tex * s_tex);
-                float scan = cos(uv_u.y * 300.0 + gen_time * 10.0) * 0.1 + 0.9;
-                float flicker = cos(gen_time * 110.0) * 0.01 + 0.79;
-                float band = (frac(uv_u.y * 30.0 + gen_time) + 12.0) * 0.076923;
-                float vig = uv_u.x * uv_u.y * 6.0 * (1.5 - uv_u.x) * (1.5 - uv_u.y) + 0.5;
-                col = base_c * band * vig * scan * flicker;
-                break;
-            }
-            case 17: { // Oculus_NightVision3
-                float t = gen_time;
-                float st = frac(cos(cos(t * 0.23) + t) + uv_u.y * 2.0 + t * 0.25);
-                float b0 = (st >= 0.4) ? 1.0 : 0.0;
-                float b1 = (st >= 0.6) ? -1.0 : 0.0;
-                float bw = (b0 + b1) * (1.0 - (st - 0.4) * (b0 + b1) * 5.0);
-                float jit_on = (cos(sin(t * 2.0) * 2.0 + t) >= 0.9) ? 1.0 : 0.0;
-                float jx = jit_on * cos(uv_u.y * 20.0 + t) * 0.004 * (sin(t * 80.0) + 1.0);
-                float3 s = SceneColAt(float2(uv_u.x + jx, 1.0 - uv_u.y));
-                float s_tex = SceneColAt(float2(uv_u.x * 0.5 + 1.0 + t * 8.0, 1.0 - (uv_u.y + 3.0 + sin(t) * t * 16.0))).x;
-                float acc = s.x + bw * (s_tex * s_tex);
-                float band = (frac(uv_u.y * 30.0 + t) + 12.0) * 0.076923;
-                float vig = (uv_u.x * uv_u.y * 6.0 * (1.5 - uv_u.x) * (1.5 - uv_u.y)) * gp0 + 0.5;
-                float v = acc * band * vig;
-                float scan = cos(uv_u.y * 300.0 + t * 10.0) * 0.1 + 0.9;
-                float flk = cos(t * 110.0) * 0.01 + 0.79;
-                float3 tint = float3(0.55, gp0 * 0.25 + 1.55, 0.55) * gp0;
-                col = float3(v, v, v) * tint * scan * flk;
-                break;
-            }
-            case 18: { // Oculus_NightVision5
-                float t = gen_time;
-                float st = frac(cos(cos(t * 0.23) + t) + uv_u.y * 2.0 + t * 0.25);
-                float b0 = (st >= 0.4) ? 1.0 : 0.0;
-                float b1 = (st >= 0.6) ? -1.0 : 0.0;
-                float bw = (b0 + b1) * (1.0 - (st - 0.4) * (b0 + b1) * 5.0);
-                float s_tex = SceneColAt(float2(uv_u.x * 0.5 + 1.0 + t * 8.0, 1.0 - (uv_u.y + 3.0 + sin(t) * t * 16.0))).x;
-                float streak = bw * (s_tex * s_tex) * 0.125;
-                float3 m;
-                m.x = dot(col, float3(2.0, -2.0, -2.0)) + (-2.0);
-                m.y = dot(col, float3(1.95, 0.04, -1.6)) + 0.1;
-                m.z = dot(col, float3(2.0, -2.0, -2.0)) + (-2.0);
-                m += streak;
-                float band = (frac(uv_u.y * 30.0 + t) + 12.0) * 0.076923;
-                float vig = uv_u.x * uv_u.y * 6.0 * (1.5 - uv_u.x) * (1.5 - uv_u.y) + 0.5;
-                float scan = cos(uv_u.y * 250.0 + t * 10.0) * 0.1 + 0.9;
-                float flk = cos(t * 110.0) * 0.01 + 0.79;
-                float3 nv = m * band * vig * scan * flk;
-                float bx = uv_u.x * 1.388889;
-                float s_sm = max(gp2, 1e-6);
-                float m1 = 1.0 - smoothstep(0.0, 1.0, saturate((length(float2(-bx - gp3 + 0.694, -uv_u.y + 0.5)) - gp1) / (-s_sm)));
-                float m2 = 1.0 - smoothstep(0.0, 1.0, saturate((length(float2(-bx + gp3 + 0.694, -uv_u.y + 0.5)) - gp1) / (-s_sm)));
-                nv = nv * (1.0 - m1 * m2);
-                col = lerp(col, nv, gp0);
-                break;
-            }
-            case 19: { // Oculus_ThermaVision
-                float l = (col.r + col.g + col.b) * 0.333333;
-                float tv = max(gp0, 1e-6);
-                if (l >= tv) {
-                    float f = (l - tv) / tv;
-                    col = float3(1.0, 1.0 - f, 0.0);
-                } else {
-                    float f = l / tv;
-                    col = float3(f, 0.0, 1.0 - f);
-                }
-                break;
-            }
-            case 20: { // NightVision_4
-                float h = frac(cos(dot(uv_u * float2(0.1, 1.0), float2(12.9898, 78.233))) * 43758.546875 + gen_time);
-                float nh = 1.0 - (h * 0.5 + 0.5) * 0.5;
-                float3 m;
-                m.x = dot(col, float3(2.0, -2.0, -2.0)) + (-2.0);
-                m.y = dot(col, float3(1.95, 0.04, -1.6)) + 0.1;
-                m.z = dot(col, float3(2.0, -2.0, -2.0)) + (-2.0);
-                col = lerp(col, m * nh, gp0);
-                break;
-            }
-            case 21: { // NightVisionFX
-                float2 d = uv_u - 0.5;
-                float r2 = dot(d * d, d.yx * d.yx) + 0.83;
-                float2 u_dist = lerp(uv_u, (d * 1.2) * r2 + 0.5, gp4);
-                // 6.567：噪声时间种子取整是 `round_ni r0.x, cb0[2].x*8`，非 floor。
-                float n = frac(cos(dot(u_dist * round(gen_time * 8.0), float2(12.9898, 78.233))) * 43758.546875) * gp5;
-                float3 s = SceneColAt(float2(u_dist.x, 1.0 - u_dist.y)) + n * 0.5;
-                float rv = length(0.5 - uv_u);
-                float v1 = smoothstep(0.0, 1.0, saturate((rv - (gp2 + 0.15)) * 2.857143));
-                float v2 = smoothstep(0.0, 1.0, saturate((rv - (gp2 + 0.25)) * (-4.0)));
-                s = s - v1 * gp3 + v2 * 1.0 + gp6;
-                float scan = (cos(uv_u.y * gp7 * 300.0 + gen_time * 10.0) * 0.1 - 0.2) + 1.0;
-                float3 tinted = float3(s.r * 0.55, s.g * (gp1 * 0.25 + 1.55), s.b * 0.55) * scan;
-                float3 nv = lerp(tinted, s, gp0);
-                float bx = uv_u.x * 1.388889;
-                float m1 = 1.0 - smoothstep(0.0, 1.0, saturate((length(float2(-bx - 0.286 + 0.694, -uv_u.y + 0.5)) - 0.499) / (-0.113)));
-                float m2 = 1.0 - smoothstep(0.0, 1.0, saturate((length(float2(-bx + 0.286 + 0.694, -uv_u.y + 0.5)) - 0.499) / (-0.113)));
-                col = nv * (1.0 - m1 * m2);
-                break;
-            }
-            case 22: { // Alien_Vision
-                float bt = gp2 * gen_time;
-                float f0 = (cos(bt * 6.0) + 1.0) * 0.5 * (cos(bt * 16.0) * 0.5 + 1.0);
-                float f3 = f0 * f0 * f0;
-                float r = length(uv_u - 0.5);
-                float off = r * f3;
-                float3 s;
-                s.r = SceneColAt(float2(uv_u.x + off * 0.05, 1.0 - uv_u.y)).r;
-                s.g = col.g;
-                s.b = SceneColAt(float2(uv_u.x - off * 0.05, 1.0 - uv_u.y)).b;
-                s -= cos(uv_u.y * 800.0) * 0.04;
-                float vig = 1.0 - r * 0.5;
-                float l = (s.r * vig + s.g + s.b * vig) * 0.333333;
-                float tv = max(gp0, 1e-6);
-                float3 c_hi = lerp(float3(0.0, 0.0, 0.1), float3(0.1, sin(gen_time * 4.0) * 0.241546 + 0.5, 0.0), (l - tv) / tv);
-                float3 c_lo = lerp(float3(0.0, cos(gen_time) * 0.241546 + 0.5, 0.1), float3(0.1, cos(gen_time * 4.0) * 0.241546 + 0.5, 0.0), l / tv);
-                col = (l >= tv) ? c_hi : c_lo;
-                break;
-            }
-            case 23: { // TV_50
-                float2 p = (uv_u - 0.5) * 2.2;
-                float2 q;
-                q.x = p.x * (1.0 + (abs(p.y) * 0.2) * (abs(p.y) * 0.2));
-                q.y = p.y * (1.0 + (abs(q.x) * 0.25) * (abs(q.x) * 0.25));
-                float2 u1 = saturate((q * 0.5 + 0.5) * 0.92 + 0.04);
-                float w = cos(u1.y * 31.0 + gen_time * 0.33 + 0.3) * cos(u1.y * 21.0 + gen_time * 0.3) * cos(u1.y * 29.0 + gen_time * 0.7);
-                float u_off = u1.x + w * 0.0017;
-                float2 u_samp = lerp(uv_u, float2(u_off + 0.001, u1.y + 0.001), gp0);
-                float3 c0 = SceneColAt(float2(u_samp.x, 1.0 - u_samp.y));
-                float3 c1 = SceneColAt(float2(u1.x + (w * 0.0017 + 0.025) * 0.75 + 0.001, 1.0 - (u1.y + 0.001 - 0.015)));
-                float3 sc = c0 + 0.05 + c1 * float3(0.08, 0.05, 0.08);
-                sc = saturate(sc * 0.6 + sc * sc * 0.4);
-                float vig = pow(max(u1.x * u1.y * 16.0 * (1.0 - u1.x) * (1.0 - u1.y), 1e-6), 0.3);
-                sc *= vig * float3(3.66, 2.94, 2.66);
-                float scan = pow(max(cos(u1.y * 0.3 * 1.5 + gen_time * 3.5) * 0.35 + 0.35, 1e-6), 1.7) * 0.7 + 0.4;
-                sc *= scan;
-                float lum = dot(sc, float3(0.222, 0.707, 0.071));
-                // 6.567：扫描线/噪声单元是 `round_ni`（250 行像素化 + 亮度档位），三处均为 round。
-                float rx = round(u1.x * 250.0);
-                float ry = round(u1.y * 250.0);
-                float h = frac(cos(dot(float2(rx, ry) * gen_time * 0.001, float2(12.9898, 78.233))) * 43758.546875) + 0.25;
-                float bar = min(round(cos(u1.y * 6.0 + gen_time * 2.6) + 1.95), 1.0);
-                float flk = cos(gen_time * 110.0) * 0.01 + 1.0;
-                float g = min(h, 1.1) * min(bar, 1.1);
-                float3 tv50 = lum * (h * bar + flk);
-                col = lerp(c0, tv50, gp0);
-                break;
-            }
-            case 24: { // TV_Tiles
-                float r = length(0.5 - uv_u);
-                float m = 1.0 - smoothstep(0.0, 1.0, saturate((r - gp3) / (-max(gp0, 1e-6))));
-                float3 acc = 0.0;
-                float2 g = uv_u * 256.0 + gen_time;
-                float step_s = max(gp0 * 2.0, 1e-4);
-                for (int k = 0; k < 6; ++k) {
-                    float2 ci = round(g);   // 6.567：真值 `round_ni T_r3.zw, T_r3.xy`，非 floor
-                    float2 cf = frac(g);
-                    float s = cos(dot(ci, float2(7.0, 31.0)) + gen_time * 0.01);
-                    float4 f4 = frac((s + float4(0.035, 0.01, 0.0, 0.7)) * 13.54517);
-                    float w = smoothstep(0.0, 1.0, saturate((f4.w - 0.45) * 9.999998));
-                    float e = sqrt(cf.x * cf.y * 16.0 * (1.0 - cf.x) * (1.0 - cf.y));
-                    acc = (acc + f4.xyz * w * e) * 0.5;
-                    g /= step_s;
-                }
-                float3 mulc = pow(max(acc * 2.5, 1e-6), float3(1.0, 1.0, 0.7)) * gp2;
-                col = lerp(col, col * mulc, m * gp4);
-                break;
-            }
-            case 25: { // TV_Vcr
-                float2 p = uv_u - 0.5;
-                float r2 = dot(p * p, p.yx * p.yx) + 0.833333;
-                float2 uv2 = p * r2 + 0.5;
-                float2 p2 = (p * r2) * 1.2;
-                float w1 = (cos(sin(gen_time * 4.0) * 4.0 + gen_time) >= 0.3) ? (cos(uv2.y * 10.0 + gen_time) * 0.02) : 0.0;
-                float w2 = sin(gen_time * 80.0) + 1.0;
-                float jit = (cos(sin(gen_time * 3.0) * 2.0 + gen_time) >= 0.9) ? 0.4 : 0.0;
-                float ux = uv2.x + (w1 * w2) / (1.0 + 20.0 * (uv2.y - frac(gen_time * 0.25)) * w1);
-                float vy = frac(uv2.y + jit * (cos(gen_time * 20.0) * sin(gen_time) + cos(gen_time * 200.0) * 0.1 * sin(gen_time) + 0.5));
-                float3 c = SceneColAt(float2(ux, 1.0 - vy));
-                float vig = (1.0 - p2.x * p2.x * (cos(sin(gen_time * 5.0) * 5.0 + gen_time) * 0.3 + 3.0)) *
-                            (1.0 - p2.y * p2.y * (cos(sin(gen_time * 5.0) * 5.0 + gen_time) * 0.3 + 3.0));
-                float st = frac(cos(cos(gen_time * 0.63) + gen_time) + uv2.y * 4.0 + gen_time * 0.5);
-                float b0 = (st >= 0.5) ? 1.0 : 0.0;
-                float b1 = (st >= 0.6) ? -1.0 : 0.0;
-                float bw = (b0 + b1) * (1.0 - (st - 0.5) * (b0 + b1) * 9.999998);
-                float s1 = SceneColAt(float2(uv2.x * 0.5 + 1.0 + gen_time * 8.0, 1.0 - (uv2.y + 3.0 + sin(gen_time) * gen_time * 16.0))).x;
-                float s2 = SceneColAt(float2(uv2.x * 2.0 + gen_time * 8.0, 1.0 - (uv2.y * 2.0 + sin(gen_time) * gen_time * 16.0))).x;
-                c = (c + bw * (s1 * s1) + (s2 * s2) * 0.5) * vig;
-                float band = (frac(uv2.y * 30.0 + gen_time) + 12.0) * 0.076923;
-                col = c * band;
-                break;
-            }
-            case 26: { // TV_Video3D
-                // 6.567：体素化网格是 `round_ni r0.xyz, uv*500`（TVVideo3D_1 L26），非 floor。
-                float2 q = round(uv_u * 500.0) * 0.002;
-                float3 hit = float3(0.0, 0.0, 0.0);
-                for (int k = 0; k < 64; ++k) {
-                    float y = q.y - float(k) * 0.002;
-                    float2 su = float2(q.x + 0.75, 2.0 * y + 0.375) * 0.4;
-                    float h = SceneColAt(float2(su.x, 1.0 - su.y)).x * 0.2;
-                    if (q.y < y + h) hit = float3(q.x + 0.75, 2.0 * y + 0.375, h);
-                }
-                float3 s = SceneColAt(float2(hit.x * 0.4, 1.0 - hit.y * 0.4));
-                float hy1 = SceneColAt(float2(hit.x * 0.4, 1.0 - (hit.y + 0.004) * 0.4)).x * 0.2;
-                float hy0 = SceneColAt(float2(hit.x * 0.4, 1.0 - (hit.y - 0.004) * 0.4)).x * 0.2;
-                float hx1 = SceneColAt(float2((hit.x + 0.004) * 0.4, 1.0 - hit.y * 0.4)).x * 0.2;
-                float hx0 = SceneColAt(float2((hit.x - 0.004) * 0.4, 1.0 - hit.y * 0.4)).x * 0.2;
-                float3 n = normalize(float3(max(hx1 - hx0, 0.003) * 0.008, max(hy1 - hy0, 0.003) * 0.008, -0.000064));
-                float ndotl = dot(n.xz, float2(0.707107, -0.707107));
-                float3 lit = s * max(ndotl, 0.2) * (1.0 + pow(ndotl, 6.0));
-                float2 dd = q * float2(0.8, 1.0) - float2(0.4, 0.0); // rough vignette
-                float d2 = dot(float3(dd, hit.z), float3(dd, hit.z));
-                col = lit * (1.0 - d2) + d2 * 0.8;
-                break;
-            }
-            case 27: { // FX_Ascii
-                float2 pix = uv_u * res;
-                float bs = max(gp1 * 8.0, 1e-4);
-                float2 cell = round(pix / bs) * bs / res;   // 6.568：`round_ni r1.xy, pix/(Size*8)`（bs 已含 8），非 floor
-                float3 s = SceneColAt(float2(cell.x, 1.0 - cell.y));
-                float lum = (s.r + s.b) / max(gp0, 1e-6);
-                uint glyph = 65536u;
-                if (lum > 0.8) glyph = 11512810u;
-                else if (lum > 0.7) glyph = 13199452u;
-                else if (lum > 0.6) glyph = 15252014u;
-                else if (lum > 0.5) glyph = 23385164u;
-                else if (lum > 0.4) glyph = 15255086u;
-                else if (lum > 0.3) glyph = 332772u;
-                else if (lum > 0.2) glyph = 65600u;
-                float2 fp = frac(pix * 0.125) * 2.0 - 1.0;
-                float2 gp = round(fp * float2(4.0, -4.0) + 2.5);   // 6.568：`round_ni r0.xy`（字形格 index），非 floor
-                float bit_on = 0.0;
-                if (gp.x >= 0.0 && gp.x <= 4.0 && gp.y >= 0.0 && gp.y <= 4.0) {
-                    uint sh = uint(gp.x + gp.y * 5.0);
-                    if (((glyph >> sh) & 1u) == 1u) bit_on = 1.0;
-                }
-                col = lerp(s, s * bit_on, gp1);
-                break;
-            }
-            case 28: { // FX_DarkMatter
-                float2 q = (uv_u - float2(gp2, gp3)) / max(gp4, 1e-6);
-                float acc = 1.0;
-                for (int k = 0; k < 10; ++k) {
-                    float fk = float(k);
-                    float t = gen_time * gp0 + fk;
-                    float2 c = float2(sin(t * 1.52) * cos(t), cos(t * 1.52) * sin(t * 1.1));
-                    float d = length(q - c);
-                    acc = (acc * (exp(d * -3.770697) * cos(fk * 0.25) + 1.0)) * 0.85;
-                }
-                float z = acc * gp1 * 0.3;
-                float w = z - gp1 * 0.06;
-                float3 s = SceneColAt(float2(uv_u.x + w, 1.0 - (uv_u.y + w)));
-                col = s - z * gp5;
-                break;
-            }
-            case 29:   // FX_DigitalMatrix
-            case 30: { // FX_DigitalMatrixDistortion
-                float spd = (gk == 29) ? gp4 : gp2;
-                float s1 = 24.0 / max(gp0 * 0.5, 1e-4);
-                float2 g1 = uv_u * s1;
-                float c1 = cos(ceil(g1.x) * 12.0) * 4000.0;   // 6.568：真值 `round_pi(ceil)` 取格 + `ge/frc|.|/movc` 向零取整的小数（负值留符号）
-                float h1c = c1 - trunc(c1);
-                float y1 = uv_u.y * s1 + ceil(gen_time * spd * h1c * 5.0);
-                float h1 = frac(cos(dot(float2(ceil(g1.x), ceil(y1)), float2(12.0, 7.0))) * 4000.0);
-                float2 f1 = frac(float2(g1.x, y1)) * 6.0 - float2(0.5, 0.5);
-                float bit1 = (abs(frac(g1.x) * 6.0 - 2.0) <= 1.1 && int(ceil(f1.y)) == 1) ? 1.0 : 0.0;
-                float d1 = (h1 > 0.3) ? bit1 : 0.0;
-                float s2 = 24.0 / max(gp0, 1e-4);
-                float2 g2 = uv_u * s2;
-                float c2 = cos(ceil(g2.x) * 12.0) * 4000.0;
-                float h2c = c2 - trunc(c2);
-                float y2 = uv_u.y * s2 + ceil(gen_time * spd * h2c * 10.0);
-                float h2 = frac(cos(dot(float2(ceil(g2.x), ceil(y2)), float2(12.0, 7.0))) * 4000.0);
-                float bit2 = (abs(frac(g2.x) * 6.0 - 2.0) <= 1.1 && h2 > 0.4) ? 1.0 : 0.0;
-                if (gk == 29) {
-                    float a = d1 * 0.5 + bit2;
-                    col = col + float3(gp1 * a, gp2 * a, gp3 * bit2);
-                } else {
-                    float off = (d1 + bit2) * gp1 * 0.007812;
-                    col = SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y + off)));
-                }
-                break;
-            }
-            case 31: { // FX_Drunk
-                float t = gen_time * gp1;
-                float4 s1 = sin(t * float4(1.2, 1.8, 1.8, 1.2)) + 1.0;
-                float4 pw = s1 * float4(-0.2, 0.2, 0.075, -0.075) + float4(1.25, 0.85, 0.95, 1.1);
-                float2 sc = float2(cos(t * 2.0), sin(t * 2.0));
-                float4 off = float4(0.0, sc.x, sc.y, 0.0) / max(gp0, 1e-4);
-                float4 u4 = frac(uv_u.yxyx + off);
-                u4 = lerp(uv_u.yxyx, pow(max(u4, 1e-6), pw), gp2);
-                float4 c_a = float4(SceneColAt(float2(u4.x, 1.0 - u4.y)), 1.0);
-                float off2 = u4.x * c_a.r * gp3 * gp5 * 0.5;
-                float4 c_b = float4(SceneColAt(float2(u4.z + off2, 1.0 - (u4.w + off2))), 1.0);
-                float3 wy = sin((uv_u.y + gen_time) * float3(4.0, 8.0, 40.0));
-                float2 wx = sin((uv_u.x + gen_time) * float2(10.0, 30.0));
-                float wy5 = sin((uv_u.y + gen_time) * 5.0);
-                float dy = (wy5 * 0.05 + wx.x * 0.01 + wx.y * 0.004) * gp5 * gp4;
-                float dx = (wy.x * 0.0266 + wy.y * 0.003 + wy.z * 0.0025) * gp5 * gp4;
-                float3 c_c = SceneColAt(float2(uv_u.x + dx + off2, 1.0 - (uv_u.y + dy + off2)));
-                float3 m = lerp(c_a.rgb, c_b.rgb, gp6 - 0.2 + sc.y * 0.2);
-                m = lerp(m, c_c, 0.6);
-                m.gb = lerp(m.gb - gp7, m.gb, 0.4) + gp7;
-                col = lerp(c_c, m, gp5);
-                break;
-            }
-            case 32: { // FX_Drunk2
-                float x = sin(cos(gen_time) * 0.05);
-                float3 acc = col;
-                acc += SceneColAt(float2(uv_u.x - x, 1.0 - uv_u.y));
-                acc += SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y - x)));
-                acc += SceneColAt(float2(uv_u.x + x, 1.0 - uv_u.y));
-                acc += SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y + x)));
-                col = acc * 0.2;
-                break;
-            }
-            case 33: { // FX_Hexagon
-                float ix = round(uv_u.x * 36.082848);   // 6.567：真值 `round_ni T_r0.zz`
-                float rx = uv_u.x - ix * 0.027714;
-                float ry = uv_u.y - frac(ix * 0.5) * 0.032;
-                float iy = round(ry * 31.25);           // 6.567：真值 `round_ni T_r0.z`
-                float fy = ry - iy * 0.032;
-                bool pick1 = (abs(0.5 - fy * 31.249998) * 0.018476) < rx;
-                float hx = pick1 ? ix : (ix - 1.0);
-                float hy = pick1 ? iy : (iy - frac((ix - 1.0) * 0.5) * 2.0 + ((fy > 0.016) ? 1.0 : 0.0));
-                float u_h = hx * 0.027713;
-                float v_h = hy * 0.032 + frac(hx * 0.5) * 0.032;
-                col = SceneColAt(float2(u_h, 1.0 - v_h));
-                break;
-            }
-            case 34: { // FX_Hexagon_Black
-                float2 ppx = uv_u * res;
-                float hs = res.x * gp0;
-                float2 hsp = float2(hs * 0.009375, hs * 0.010825);
-                float2 cell = round(ppx / float2(hsp.y, hsp.x));   // 6.567：真值 `round_ni T_r2.xyz`，非 floor
-                float2 hpos = cell * float2(hsp.y, hsp.x) + float2(hs * 0.010825, hs * 0.00625);
-                float2 hd = hpos - ppx;
-                float3 hc = SceneColAt(float2(hpos.x / res.x, 1.0 - hpos.y / res.y));
-                float hdist = max(abs(hd.x), abs(hd.x) * 0.5 + abs(hd.y) * 0.866025);
-                float b0 = hs * 0.00625 - 1.0;
-                float t = saturate((hdist * 1.154701 - b0) / max(hs * 0.00625 - b0, 1e-6));
-                col = hc * (1.0 - t * t * (3.0 - 2.0 * t));
-                break;
-            }
-            case 35: { // FX_Hypno
-                float bt = gen_time * gp0;
-                float ang = bt + cos(bt);
-                float ca = cos(ang), sa = sin(ang);
-                float zm = cos(bt * 3.0) + 2.0;
-                float2 p = uv_u * 2.0 - 1.0;
-                float2 rp = float2(sa * p.y - ca * p.x, sa * p.x + ca * p.y) * zm;
-                float3 q = float3(rp.y, rp.x, rp.y);
-                float3 qi = round(q * float3(6.666667, 6.666667, 1.666667));   // 6.567：真值 `round_ni T_r1.xyz`
-                float3 rf = q - qi * float3(0.15, 0.15, 0.6);
-                float4 s4 = saturate((rf.xxyy - float4(0.02, 0.06, 0.02, 0.06)) * float4(33.333332, 50.0, 33.333332, 50.0));
-                float4 sm = s4 * s4 * (3.0 - 2.0 * s4);
-                float m = sm.x * (1.0 - sm.y) + sm.z * (1.0 - sm.w);
-                float cz = q.y - round(q.y * 2.0) * 0.5;   // 6.567：真值 `round_ni r1.y, r0.y*2`
-                float3 pat = abs(float3(rf.z, cz, 1.0) * m * float3(gp1, gp2, gp3));
-                col = col + pat;
-                break;
-            }
-            case 36: { // FX_InverChromiLum
-                // 6.530 勘误（真值 inver_ps.asm L27-60 逐指令）：
-                //   a = atan2(r, g)  ← asm 的 atan 多项式把 R 当 y、G 当 x（L46-L51 的 movc 象限修正
-                //       等价于 atan2(col.r, col.g)）；此前写成 atan2(g, r)，角度本身就错了
-                //   an = a*0.636620；G = a*0.127324（乘的是**未缩放角**，此前误用 an）
-                //   出通道：asm L57-60  r0.y = 0.5cos+0.5 → o0.x；r0.x = 0.5sin+0.5 → o0.z
-                //   （sincos dst0=sin/dst1=cos，见 FishEye tan(r*a)/tan(a) 反证）此前 R/B 颠倒
-                float a = atan2(col.r, col.g);
-                float l = (col.r + col.g + col.b) * 2.094393;
-                float ca = cos(l) * 0.5 + 0.5;
-                float sa = sin(l) * 0.5 + 0.5;
-                float an = a * 0.636620;
-                col = float3(ca * an * 2.0, a * 0.127324, sa * an * 2.0);
-                break;
-            }
-            case 37: { // FX_Plasma
-                float4 t4 = cos(gen_time * float4(0.11, 0.15, 0.11, 0.15)) * float4(20.0, 22.0, 20.0, 22.0) + float4(1000.0, 800.0, 1000.0, 800.0);
-                float2 s_y = cos(uv_u.y * float2(0.5, 0.25));
-                float2 s_x = cos(uv_u.x * float2(5.0, 3.0) + t4.w);
-                float2 w2 = cos((s_y + s_x * 0.01) * t4.zw);
-                float2 k2 = sin(t4.z * float2(0.01, 0.02));
-                float4 r3 = t4.z * float4(0.005, 0.001, 0.001, 0.005) + uv_u.xyxy;
-                float2 sc2 = cos(r3.xz) * k2;
-                float3 s_a = SceneColAt(float2(sc2.x * 5.0, 1.0 - sc2.y * 5.0));
-                float3 s_b = SceneColAt(float2(sin(r3.y), 1.0 - sin(r3.w)));
-                float c_p = cos(uv_u.x + cos(-t4.w * 0.04) * t4.z * s_b.x * 0.09 * sin((uv_u.y - cos(t4.w * 0.05)) * 5.0) + cos(t4.w * 0.1));
-                float p_g = abs(cos(t4.z * (uv_u.x - 0.5) * cos(uv_u.y + 0.5))) * s_b.x * 0.5;
-                float p_b = w2.y * abs(c_p) * s_a.x * 0.5 + p_g;
-                col = col + float3(0.0, p_g * 0.1, p_b * 0.1);
-                break;
-            }
-            case 38: { // FX_Screens
-                // 6.534 命名勘误（ctor_scan_main_6534.md §2）：IL 字段 `color`、SetColor 属性名 **"_color"**
-                //   （下划线 + 小写，不是 "_Color"）；我方走 gc0，逻辑不变。
-                float tl = max(gp0, 1.0);
-                float2 cell = round(uv_u * tl) / tl;   // 6.567：真值 `round_ni T_r0.zw, uv*tl`
-                float fx = uv_u.x * tl - floor(uv_u.x * tl) - 0.5;
-                float3 c_cell = SceneColAt(float2(cell.x, 1.0 - cell.y));
-                float d = min(dot(float2(fx * fx - gp2, fx * fx - gp3), float2(fx * fx - gp2, fx * fx - gp3)) * 12.0, 1.0);
-                float w = 1.0 - d * d;
-                float pulse = clamp((1.0 - frac(c_cell.r + c_cell.g + c_cell.b + gen_time * gp1)) * 3.0 - 1.8, 0.1, 2.0);
-                col = col + w * pulse * float4(gc0_r, gc0_g, gc0_b, gc0_a).rgb * 1.1;
-                break;
-            }
-            case 39: { // FX_superDot
-                float2 pix = uv_u * res;
-                float2 cell = floor(pix * 0.125) * 8.0;
-                float2 f = pix - cell;
-                float3 s = SceneColAt(float2(cell.x / res.x, 1.0 - cell.y / res.y));
-                float2 f8 = f * 0.125;
-                float2 f2 = f * f8;
-                float2 m = (f2 * 0.03125 + (f8 * f8) * (f2 * 0.03125) - (f8 * f2) * 0.0625) * 32.0 + 0.5;
-                col = s * m.x * m.y;
-                break;
-            }
-            case 40: { // FX_8bits
-                float2 rx = float2(max(gp0, 1.0), max(gp1, 1.0));
-                float2 q = floor(uv_u * rx) / rx;
-                float3 c = SceneColAt(float2(q.x, 1.0 - q.y)) + gp2;
-                float3 c3 = c * c * c;
-                const float3 pal_c[16] = {
-                    float3(0.0, 0.0, 0.0),
-                    float3(0.414062, 0.753906, 0.781250),
-                    float3(0.632812, 0.339844, 0.644531),
-                    float3(0.359375, 0.675781, 0.371094),
-                    float3(0.308594, 0.265625, 0.609375),
-                    float3(0.792969, 0.835938, 0.535156),
-                    float3(0.636719, 0.406250, 0.226562),
-                    float3(0.429688, 0.324219, 0.042969),
-                    float3(0.796875, 0.496094, 0.460938),
-                    float3(0.386719, 0.386719, 0.386719),
-                    float3(0.542969, 0.542969, 0.542969),
-                    float3(0.605469, 0.886719, 0.613281),
-                    float3(0.539062, 0.496094, 0.800781),
-                    float3(0.683594, 0.683594, 0.683594),
-                    float3(1.0, 1.0, 1.0),
-                    float3(0.628906, 0.300781, 0.261719)
-                };
-                float best1 = 1e9, best2 = 1e9;
-                float3 col1 = pal_c[0], col2 = pal_c[0];
-                [unroll] for (int pi = 0; pi < 16; ++pi) {
-                    float3 p3 = pal_c[pi] * pal_c[pi] * pal_c[pi];
-                    float d = dot(c3 - p3, c3 - p3);
-                    if (d < best1) { best2 = best1; col2 = col1; best1 = d; col1 = pal_c[pi]; }
-                    else if (d < best2) { best2 = d; col2 = pal_c[pi]; }
-                }
-                float2 px = uv_u * rx;
-                float n = frac(sin(dot(px, float2(8.5, 0.05))) * 10000.0 * (abs(sin(dot(px, float2(6.5, 0.5)))) + 0.1));
-                float thr = best1 / max(best1 + best2, 1e-6) + n * 0.75;
-                // 6.567：锯齿阈值是 `v - round(v*0.5)*2`，真值 asm `round_ni r1.y, r1.x*0.5` →
-                //   `mad r1.x, -r1.y, l(2), r1.x`（FX_8bits_1 L136-138），值域 [-1,1]；
-                //   用 floor 则值域 [0,2) —— 与 thr(≈[0,1.75]) 比较后抖动花纹整体错位。
-                float chk = (px.x + px.y) - round((px.x + px.y) * 0.5) * 2.0;
-                col = (thr < chk) ? col1 : col2;
-                break;
-            }
-            case 41:   // Drawing_CellShading
-            case 42: { // Drawing_CellShading2
-                float3 sum_c = 0.0, m_tl = 0.0, m_tr = 0.0, m_bl = 0.0, m_br = 0.0;
-                for (int iy = -2; iy <= 2; ++iy) {
-                    for (int ix = -2; ix <= 2; ++ix) {
-                        float2 su = uv_u + float2(ix, iy) / res;
-                        float3 s = SceneColAt(float2(su.x, 1.0 - su.y));
-                        if (abs(ix) <= 1 && abs(iy) <= 1) sum_c += s;
-                        if (ix <= 0 && iy <= 0) m_bl += s;
-                        if (ix >= 0 && iy <= 0) m_br += s;
-                        if (ix <= 0 && iy >= 0) m_tl += s;
-                        if (ix >= 0 && iy >= 0) m_tr += s;
-                    }
-                }
-                float3 ed = (abs(m_tr * 0.111111 - m_bl * 0.111111) + abs(m_tl * 0.111111 - m_br * 0.111111)) * 0.5;
-                float edge_v = length(ed);
-                // 6.565：量化必须 round 不是 floor。真值 asm `round_ni r5.xyzw`（CellShading2_1 L118；
-                //   CellShading_1 L125 同）；floor 会把 [n, n+0.5) 整段压到下一级，ColorLevel=4 时
-                //   边缘一侧最多差 0.125 色阶、且系统性偏暗（round 是 round-to-nearest-even，HLSL round() 同义）。
-                float3 quant = round(sum_c * 0.777778) / max(gp1, 1e-6);
-                if (gk == 42) {
-                    float3 blur_c = 0.0;
-                    for (int by = -2; by <= 2; ++by) {
-                        for (int bx = -2; bx <= 2; ++bx) {
-                            float2 bu = uv_u + float2(bx, by) * gp2 / res;
-                            blur_c += 0.16 * SceneColAt(float2(bu.x, 1.0 - bu.y));
-                        }
-                    }
-                    quant = lerp(quant, blur_c * 0.5, gp2);
-                }
-                col = (edge_v > gp0 + 0.05) ? float3(0.0, 0.0, 0.0) : quant;
-                break;
-            }
-            case 43: { // Drawing_Crosshatch
-                const float3 luma_w = float3(0.2126, 0.7152, 0.0722);
-                float l_tl = dot(SceneColAt(float2(uv_u.x - inv_w, 1.0 - (uv_u.y - inv_h))), luma_w);
-                float l_ml = dot(SceneColAt(float2(uv_u.x - inv_w, 1.0 - uv_u.y)), luma_w);
-                float l_bl = dot(SceneColAt(float2(uv_u.x - inv_w, 1.0 - (uv_u.y + inv_h))), luma_w);
-                float l_tm = dot(SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y - inv_h))), luma_w);
-                float l_bm = dot(SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y + inv_h))), luma_w);
-                float l_tr = dot(SceneColAt(float2(uv_u.x + inv_w, 1.0 - (uv_u.y - inv_h))), luma_w);
-                float l_mr = dot(SceneColAt(float2(uv_u.x + inv_w, 1.0 - uv_u.y)), luma_w);
-                float l_br = dot(SceneColAt(float2(uv_u.x + inv_w, 1.0 - (uv_u.y + inv_h))), luma_w);
-                float gx = -l_tl - 2.0 * l_ml - l_bl + l_tr + 2.0 * l_mr + l_br;
-                float gy = -l_tl - 2.0 * l_tm - l_tr + l_bl + 2.0 * l_bm + l_br;
-                float edge = 1.0 - (gx * gx + gy * gy);
-                float cmin = min(col.r, min(col.g, col.b));
-                float cmax = max(col.r, max(col.g, col.b));
-                float3 sat_c = ((cmax - cmin) > 0.1) ? (col / max(cmax, 1e-6)) : float3(1.0, 1.0, 1.0);
-                float lum = dot(col, luma_w);
-                // 6.566：四档条纹的相位余数是 `v - round(v*0.1)*10`，不是 `v - floor(v*0.1)*10`。
-                //   真值 asm（Drawing_Crosshatch_1 L63-66 / 79-83 / 90-93 / 96-99）四处都是
-                //   `mul r,0.1` → `round_ni r,r` → `mad r,-r,l(10),v`，余数落在 [-5,5]；
-                //   用 floor 余数落在 [0,10)。Width(gp0) 默认 2 时，前者覆盖 ~70% 面积、后者只 ~20% ——
-                //   交叉线密度差 3.5 倍，是肉眼级差异（此前一直没对过这支的真值）。
-                float2 px = uv_u * res;
-                float px_sum = px.x + px.y;
-                float px_dif = px.x - px.y;
-                float3 outc = float3(1.0, 1.0, 1.0);
-                if (lum < 0.8 && (px_sum - round(px_sum * 0.1) * 10.0) <= gp0) outc = sat_c * 0.8;
-                if (lum < 0.6 && (px_dif - round(px_dif * 0.1) * 10.0) <= gp0) outc = sat_c * 0.6;
-                if (lum < 0.3 && ((px_sum - 5.0) - round((px_sum - 5.0) * 0.1) * 10.0) <= gp0) outc = sat_c * 0.3;
-                if (lum < 0.15 && ((px_dif - 5.0) - round((px_dif - 5.0) * 0.1) * 10.0) <= gp0) outc = float3(0.0, 0.0, 0.0);
-                col = outc * edge;
-                break;
-            }
-            case 44: { // Drawing_Curve
-                float lum = dot(col.rbg, float3(0.3, 0.3, 0.4));
-                float sz = max(gp0, 1e-6);
-                float p0 = sz * 0.001953;
-                float diag = dot(uv_u, float2(0.7071, -0.7071));
-                float w0 = diag + sz * 0.000195 - sin((uv_u.y * (-0.7071) - uv_u.x * 0.7071) * 10.0) * 0.03;
-                float m0 = frac(w0 / p0) * p0;
-                float res_v = 1.0;
-                if (lum < 0.75 && m0 < sz * 0.000391) res_v = min(abs((sz * 0.000391 - m0) / (sz * 0.000391) - 0.5) * 0.333333 + 0.833333, 1.0);
-                float w1 = diag + sz * 0.000391 - sin((uv_u.y - uv_u.x) * 10.0) * 0.03;
-                float m1 = frac(w1 / p0) * p0;
-                if (lum < 0.63 && m1 < sz * 0.000781) res_v = min(res_v, abs((sz * 0.000781 - m1) / (sz * 0.000781) - 0.5) * 1.666667 + 0.166667);
-                float w2 = diag + sz * 0.000586 - sin((uv_u.x - uv_u.y) * 10.0) * 0.03;
-                float m2 = frac(w2 / p0) * p0;
-                if (lum < 0.51 && m2 < sz * 0.001172) res_v = min(res_v, abs((sz * 0.001172 - m2) / (sz * 0.001172) - 0.5) * 2.0);
-                float w3 = diag + sz * 0.000977 - sin((uv_u.y - uv_u.x) * 10.0) * 0.03;
-                float m3 = frac(w3 / p0) * p0;
-                if (lum < 0.39 && m3 < sz * 0.001563) res_v = min(res_v, abs((sz * 0.001563 - m3) / (sz * 0.001563) - 0.5) * 2.5 - 0.25);
-                float w4 = diag + sz * 0.001172 - sin((uv_u.x - uv_u.y) * 10.0) * 0.03;
-                float m4 = frac(w4 / p0) * p0;
-                if (lum < 0.27 && m4 < sz * 0.001953) res_v = min(res_v, abs((sz * 0.001953 - m4) / (sz * 0.001953) - 0.5) * 3.333333 - 0.666667);
-                // 6.531 补档（dcv_01.asm L105-114）：第 6 档 lum<0.15，off=div=0.002344、k=5.0、b=−1.5
-                float w5 = diag + sz * 0.002344 - sin((uv_u.y - uv_u.x) * 10.0) * 0.03;
-                float m5 = frac(w5 / p0) * p0;
-                if (lum < 0.15 && m5 < sz * 0.002344) res_v = min(res_v, abs((sz * 0.002344 - m5) / (sz * 0.002344) - 0.5) * 5.0 - 1.5);
-                col = float3(res_v, res_v, res_v);
-                break;
-            }
-            case 45: { // Drawing_EnhancedComics
-                float lum = (col.r + col.g + col.b) * 0.333333;
-                float t = smoothstep(gp0 + gp5, gp0 + gp6 + 0.1, lum);
-                float3 v = (col * 8.88 - float3(1.0, gp4, gp4)) * 8.39 + float3(1.0, gp4, gp4);
-                // 6.534 命名确认（ctor_scan_main_6534.md §2）：IL 字段 `Color`、SetColor 属性名 **"Color"**
-                //   （无前导下划线）；我方走 gc0，与 IL 一致。
-                col = (v.r > gp1 && v.g < gp2 && v.b < gp3) ? float3(gc0_r, gc0_g, gc0_b) : float3(t, t, t);
-                break;
-            }
-            case 46:   // Drawing_Manga
-            case 51:   // Drawing_Manga2
-            case 53:   // Drawing_Manga4
-            case 54: { // Drawing_Manga5
-                const float4 w4 = float4(0.30, 0.59, 0.11, 0.25);
-                const float e_off = 0.003906;
-                float l_tm = dot(float4(SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y + e_off))), 1.0), w4);
-                float l_tr = dot(float4(SceneColAt(float2(uv_u.x + e_off, 1.0 - (uv_u.y + e_off))), 1.0), w4);
-                float l_ml = dot(float4(SceneColAt(float2(uv_u.x - e_off, 1.0 - uv_u.y)), 1.0), w4);
-                float l_tl = dot(float4(SceneColAt(float2(uv_u.x - e_off, 1.0 - (uv_u.y + e_off))), 1.0), w4);
-                float l_bl = dot(float4(SceneColAt(float2(uv_u.x - e_off, 1.0 - (uv_u.y - e_off))), 1.0), w4);
-                float l_br = dot(float4(SceneColAt(float2(uv_u.x + e_off, 1.0 - (uv_u.y - e_off))), 1.0), w4);
-                float gy = 2.0 * l_tm + l_tr + l_tl - l_bl - 2.0 * l_bl - l_br;
-                float gx = l_tr + l_br + 2.0 * l_ml - l_tl - 2.0 * l_ml - l_bl;
-                float edge = ((gx * gx + gy * gy) > 0.04) ? -1.0 : 0.0;
-                float k = (2136.28125 / max(gp0, 1e-4)) * 1.666667;
-                float u_p = uv_u.x * 0.707106 + uv_u.y * 0.707106;
-                float v_p = uv_u.x * 0.707106 - uv_u.y * 0.707106;
-                float d = sin(k * u_p) * ((gk == 54) ? 0.35 : 0.25) + sin(k * v_p) * 0.25 + 0.5;
-                if (gk == 46) {
-                    float t = smoothstep(0.0, 1.0, saturate((col.r - (gp0 * 0.125 - 0.2)) * 3.333333));
-                    float b = (t > 0.3) ? (t + d) : t;
-                    col = float3(b + edge * d, b + edge * d, b + edge * d);
-                } else if (gk == 51) {
-                    float t = smoothstep(0.0, 1.0, saturate((gp0 * 0.125 - 0.2) * (-3.333333)));
-                    float3 b = col + t;
-                    if (b.x > 0.3) b += d;
-                    col = b + edge * d;
-                } else if (gk == 53) {
-                    float t = smoothstep(0.0, 1.0, saturate((gp0 * 0.125 - 0.2) * (-3.333333)));
-                    float3 b = col + t;
-                    if (b.x > 0.3) b = col * 2.0 - d + b;
-                    col = b + edge * d;
-                } else {
-                    float t = smoothstep(0.0, 1.0, saturate(-(gp0 * 0.0625 - 0.2) / 0.3));
-                    float3 b = col + t;
-                    if (b.x > 0.4) b = col * 2.0 - d + b;
-                    col = b + edge * d;
-                }
-                break;
-            }
-            case 47: { // Drawing_Manga_Color
-                const float4 w4 = float4(0.1125, 0.22125, 0.04125, 0.25);
-                float l1 = dot(float4(SceneColAt(float2(uv_u.x + 0.001953, 1.0 - (uv_u.y - 0.001953))), 1.0), w4);
-                float l2 = dot(float4(SceneColAt(float2(uv_u.x - 0.001953, 1.0 - (uv_u.y + 0.001953))), 1.0), w4);
-                float d_e = l1 * 4.0 - l2 * 4.0;
-                float edge = (d_e * d_e > 0.04) ? -1.0 : 0.0;
-                float k = (2136.28125 / max(gp0, 1e-4)) * 0.625;
-                float u_p = uv_u.x * 0.707106 + uv_u.y * 0.707106;
-                float v_p = uv_u.x * 0.707106 - uv_u.y * 0.707106;
-                float d = sin(k * u_p) * 0.25 + sin(k * v_p) * 0.25 + 0.5;
-                float3 b = col + edge * d * 0.5;
-                float q = round(1.4) * 0.357143;   // 6.567：真值 `round_ni r0.w, 1.4`（常量折叠=1.0，floor 同值但算子不一致）
-                float h = (uv_u.x < uv_u.y) ? cos((uv_u.x * 480.0 - uv_u.y * 480.0) * q * 3.15) : cos((uv_u.x * 480.0 + uv_u.y * 480.0) * q * 3.15);
-                col = b - h * 0.125;
-                break;
-            }
-            case 48:   // Drawing_Manga_Flash
-            case 49:   // Drawing_Manga_Flash_Color
-            case 50: { // Drawing_Manga_FlashWhite
-                float2 p = uv_u - float2(gp2, gp3);
-                float a = atan2(p.y, p.x);
-                float r = length(p);
-                // 6.567：射线角度档位与时间档位都是 `round_ni`（MangaFlashWhite_1 L52-56），非 floor。
-                float ang_n = round((a + gp0 * 3.141593) / max(gp0 * 6.283185, 1e-5) * 700.0);
-                float spd = max(gp1, 1.0);
-                float tf = max(round(spd * gen_time) / spd, 0.1);
-                float h = frac(cos(dot(float2(ang_n * tf * 0.001429, 1.414214), float2(12.9898, 78.233))) * 43758.546875) * 0.7 + 0.3;
-                float ray = (h < tf) ? abs(r * 1.414214 - h) : 0.0;
-                if (gk == 48) col = col - gp4 * ray;
-                else if (gk == 49) col = lerp(col, float3(gc0_r, gc0_g, gc0_b), ray * gp4);
-                else col = col + gp4 * ray;
-                break;
-            }
-            case 52: { // Drawing_Manga3
-                float k = (2136.28125 / max(gp0, 1e-4)) * 1.666667;
-                float u_p = uv_u.x * 0.707106 + uv_u.y * 0.707106;
-                float v_p = uv_u.x * 0.707106 - uv_u.y * 0.707106;
-                float d = sin(k * u_p) * 0.25 + sin(k * v_p) * 0.25 + 0.5;
-                float t = smoothstep(0.0, 1.0, saturate((gp0 * 0.125 - 0.2) * (-3.333333)));
-                float3 b = col + t;
-                col = (b.x > 0.3) ? (col - d * 0.5 + b) : b;
-                break;
-            }
-            case 55: { // Drawing_NewCellShading
-                float r_tl = SceneColAt(float2(uv_u.x - inv_w, 1.0 - (uv_u.y - inv_h))).r;
-                float r_ml = SceneColAt(float2(uv_u.x - inv_w, 1.0 - uv_u.y)).r;
-                float r_bl = SceneColAt(float2(uv_u.x - inv_w, 1.0 - (uv_u.y + inv_h))).r;
-                float r_tm = SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y - inv_h))).r;
-                float r_bm = SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y + inv_h))).r;
-                float r_tr = SceneColAt(float2(uv_u.x + inv_w, 1.0 - (uv_u.y - inv_h))).r;
-                float r_mr = SceneColAt(float2(uv_u.x + inv_w, 1.0 - uv_u.y)).r;
-                float r_br = SceneColAt(float2(uv_u.x + inv_w, 1.0 - (uv_u.y + inv_h))).r;
-                float gx = -r_tl - 2.0 * r_ml - r_bl + r_tr + 2.0 * r_mr + r_br;
-                float gy = -r_tl - 2.0 * r_tm - r_tr + r_bl + 2.0 * r_bm + r_br;
-                if (length(float2(gx, gy)) > gp0) col = float3(0.0, 0.0, 0.0);
-                break;
-            }
-            case 56: { // AAA_WaterDrop (gGenTex[0])
-                float tx = gen_time * gp1;
-                float3 t3 = tx * float3(0.125, 0.225, 0.025);
-                float2 s = i.uv * float2(gp3, gp2);
-                float d = max(gp0, 1e-4);
-                float2 n1 = gGenTex[0].Sample(gNoiseSamp, float2(s.x * 1.15 - 0.10, s.y * 1.40 + t3.x)).xy / d;
-                float2 n2 = gGenTex[0].Sample(gNoiseSamp, float2(s.x * 1.30, s.y * 1.10 + t3.y)).xy / d;
-                float2 n3 = gGenTex[0].Sample(gNoiseSamp, float2(i.uv.x * gp3 - 0.20, i.uv.y * gp2 + t3.z)).xy / d;
-                float2 duv = (n2 - n1) - n3;
-                col = SceneColAt(i.uv - duv * 0.333333);
-                break;
-            }
-            case 57: // Drawing_BluePrint (gGenTex[1])
-            case 58: // Drawing_Paper (gGenTex[2])
-            case 59: // Drawing_Paper2 (gGenTex[3])
-            case 60: { // Drawing_Paper3 (gGenTex[4])
-                float a = gp3 * gen_time * 10.0;
-                float sa, ca;
-                sincos(a, sa, ca);
-                float2 jitter = round(float2(ca, sa) * 0.02);   // 6.567：真值 `round_ni T_r0.xy`，非 floor
-                float4 pap1 = SamplePaperTex(gk, i.uv);
-                float2 off = jitter * 0.083333 + pap1.z * 0.02;
-                float2 p_off = off * 0.007812;
-                float corr = gp1 * 25.0;
-                float3 s0 = SceneColAt(i.uv + p_off + float2(gp0, 0.0));
-                float3 s1 = SceneColAt(i.uv + p_off + float2(0.0, gp0));
-                float3 s2 = SceneColAt(i.uv + p_off + float2(-gp0, 0.0));
-                float3 s3 = SceneColAt(i.uv + p_off + float2(0.0, -gp0));
-                float3 d0 = max(1.0 - abs(col - s0), 0.0);
-                float3 d1 = max(1.0 - abs(col - s1), 0.0);
-                float3 d2 = max(1.0 - abs(col - s2), 0.0);
-                float3 d3 = max(1.0 - abs(col - s3), 0.0);
-                float w0 = 4.0 * exp(log(max(d0.x * d0.y * d0.z, 1e-12)) * corr);
-                float w1 = 4.0 * exp(log(max(d1.x * d1.y * d1.z, 1e-12)) * corr);
-                float w2 = 4.0 * exp(log(max(d2.x * d2.y * d2.z, 1e-12)) * corr);
-                float w3 = 4.0 * exp(log(max(d3.x * d3.y * d3.z, 1e-12)) * corr);
-                float edge = 1.0 - min(w0 * w1 * w2 * w3, 1.0);
-                float pap2z = SamplePaperTex(gk, i.uv + off).z;
-                float mask = edge * pap2z * gp2 * 1.5;
-                float corner = (1.0 - pap1.y) * gp4;
-                mask = (mask - mask * corner) * gp2;
-                float3 bg;
-                float3 gc0_c = float3(gc0_r, gc0_g, gc0_b);
-                float3 gc1_c = float3(gc1_r, gc1_g, gc1_b);
-                if (gk == 57) {
-                    bg = lerp(pap1.x * float3(0.175, 0.402, 0.687) + 0.1, gc1_c, gp5);
-                } else if (gk == 60) {
-                    bg = lerp(pap1.x * float3(0.834, 0.5952, 0.375), gc1_c, gp5);
-                } else {
-                    bg = lerp(pap1.xxx, gc1_c, gp5);
-                }
-                float3 res = lerp(bg, gc0_c, mask);
-                if (gk == 60) res -= corner * 0.1;
-                col = lerp(col, res, gp6);
-                break;
-            }
-            case 61: // EyesVision_1 (gGenTex[5])
-            case 62: { // EyesVision_2 (gGenTex[6])
-                float q = trunc(gen_time * gp2);
-                float rx = frac(sin(dot(float2(q * 2.0, q * 2.0), float2(12.9898, 78.233))) * 43758.546875);
-                float ry = frac(sin(dot(float2(q * 2.0 + 23.0, q * 2.0 + 23.0), float2(12.9898, 78.233))) * 43758.546875);
-                float2 euv = (i.uv + float2(rx, ry) * float2(-0.024, 0.016)) * 0.8 + float2(0.075, 0.05);
-                float2 w = i.uv * gp0 + gp1 * gen_time;
-                float wx = sin(w.x) * 0.5 + 1.0;
-                float wy = cos(w.y) * 0.5 + 1.0;
-                euv += float2(sin(wy) + wx, wy + cos(wx)) * 0.02;
-                float4 eye = (gk == 61) ? gGenTex[5].Sample(gNoiseSamp, euv) : gGenTex[6].Sample(gNoiseSamp, euv);
-                float sh = sin(gen_time * 0.5);
-                float th = q * (1.0 - sh * sh);
-                if (gk == 61) {
-                    float2 suv = i.uv + eye.xy * 0.125;
-                    float3 sc = SceneColAt(suv);
-                    float3 res = eye.rgb + sc + float3(0.08, 0.08, -0.03);
-                    float s1 = saturate((abs(0.5 - suv.y) - th) * -1.666667);
-                    float b1 = (1.0 - (3.0 - 2.0 * s1) * s1 * s1) * gp3;
-                    col = res * (1.0 - b1);
-                } else {
-                    float r_eye = length(0.6 - euv * 1.2) - 0.4;
-                    float2 suv = i.uv + eye.xy * 0.0625;
-                    float3 sc = SceneColAt(suv);
-                    float s1 = saturate((abs(0.5 - suv.y) - th) * -1.666667);
-                    float s2 = saturate(r_eye * 5.0);
-                    float b1 = 1.0 - (3.0 - 2.0 * s1) * s1 * s1;
-                    float b2 = (3.0 - 2.0 * s2) * s2 * s2 + b1;
-                    col = sc * (1.0 - b2 * gp3) - b2 + eye.rgb;
-                }
-                break;
-            }
-            case 63: // OldFilm_Cutting1 (gGenTex[7])
-            case 64: { // OldFilm_Cutting2 (gGenTex[8])
-                float q = trunc(gen_time * 15.0);
-                float rx = frac(sin(dot(float2(q, q), float2(12.9898, 78.233))) * 43758.546875);
-                float ry = frac(sin(dot(float2(q + 23.0, q + 23.0), float2(12.9898, 78.233))) * 43758.546875);
-                float3 sc = SceneColAt(i.uv + float2(rx, ry) * float2(-0.008, 0.004));
-                float vig = pow(max(i.uv.x * (1.0 - i.uv.x) * i.uv.y * (1.0 - i.uv.y) * 16.0, 1e-12), 0.4) + (1.0 - gp1);
-                if (gk == 63) {
-                    float3 neg = sc / max(vig, 1e-4) - sc * vig;
-                    float3 c = sc * vig + gp2 * neg;
-                    float lum = dot(float3(0.2126, 0.7152, 0.0722), c) * gp0;
-                    float3 film = gGenTex[7].Sample(gNoiseSamp, float2(gen_time * gp3 + i.uv.y, ry * 0.01 + i.uv.x)).rgb * 4.0;
-                    col = lum / max(film, 1e-4);
-                } else {
-                    float3 c = (sc + gp2 * (1.0 - 2.0 * sc)) * vig;
-                    float lum = dot(float3(0.2126, 0.7152, 0.0722), c);
-                    float3 film = gGenTex[8].Sample(gNoiseSamp, float2(gen_time * gp3 + i.uv.x, ry * 0.01 + i.uv.y)).rgb;
-                    col = film * 2.0 + lum - (2.0 - gp0);
-                }
-                break;
-            }
-            case 65: { // TV_BrokenGlass (gGenTex[9])
-                float3 b0 = gGenTex[9].Sample(gNoiseSamp, i.uv * 0.5).rgb;
-                float3 b1 = gGenTex[9].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.5, 0.0)).rgb;
-                float3 b2 = gGenTex[9].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.5, 0.5)).rgb;
-                float3 b3 = gGenTex[9].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.0, 0.5)).rgb;
-                float3 g = b1 * gp1 + b0 * gp2 + b2 * gp3 + b3 * gp4;
-                col = g * gp0 + SceneColAt(i.uv + g.x * 0.001953);
-                break;
-            }
-            case 66: { // TV_BrokenGlass2 (gGenTex[10])
-                float4 s00 = gGenTex[10].Sample(gNoiseSamp, i.uv * 0.5);
-                float4 s10 = gGenTex[10].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.5, 0.0));
-                float4 s11 = gGenTex[10].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.5, 0.5));
-                float4 s01 = gGenTex[10].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.0, 0.5));
-                float4 s02 = gGenTex[10].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.0, 1.0));
-                float4 s12 = gGenTex[10].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.5, 1.0));
-                float acc = s00.x * gp0 + s10.x * gp1 + s11.x * gp2 + s01.x * gp3
-                          + s01.y * gp4 + s11.y * gp5 + s12.y * gp6 + s02.y * gp7;
-                col = SceneColAt(i.uv + acc * 0.25) + acc;
-                break;
-            }
-            case 67: { // TV_Horror (gGenTex[11])
-                float w = col.r + (col.g * (col.r + col.g + col.b) * 0.333333) / max(col.b, 1e-4);
-                float z = round(sin(gen_time) * 12.0) * 0.0625;   // 6.567：真值 `round_ni`，非 floor
-                float4 fx1 = gGenTex[11].Sample(gNoiseSamp, i.uv);
-                float4 fx2 = gGenTex[11].Sample(gNoiseSamp, float2(i.uv.x, z) + gp1 * (col.rg - 0.5));
-                float4 res = fx1 * (w * fx2);
-                col = lerp(col, res.rgb, gp0);
-                break;
-            }
-            // ---- 6.531：g8 缺失项 4 支（走 gen 通道；真值出处见 temp\audit\impl_spec_twist_flip_water.md）----
-            case 68: { // Distortion_Twist（distortion_twist_01.asm:27-47）
-                //   C=(CenterX,CenterY)（up 空间）；q=uv−C；d=|q|₂；h=Size/2；
-                //   t=(h−d)/h（仅 d<h 带内）；θ=sin(_Distortion)·t²·16；q'=R(θ)·q
-                float2 cu = float2(gp1, gp2);
-                float2 qu = uv_u - cu;
-                float d = length(qu);
-                float h = max(gp3 * 0.5, 1e-6);
-                float tw = (h - d) / h;
-                float ang = sin(gp0) * tw * tw * 16.0;
-                float sn = sin(ang), cs = cos(ang);
-                float2 qr = float2(cs * qu.x - sn * qu.y, sn * qu.x + cs * qu.y);
-                float2 qf = (d < h) ? qr : qu;
-                float2 uu = saturate(qf + cu);
-                col = SceneColAt(float2(uu.x, 1.0 - uu.y));
-                break;
-            }
-            case 69: { // Distortion_Twist_Square（distortion_twist_square_01.asm:27-48）ℓ₄ 范数
-                float2 cu = float2(gp1, gp2);
-                float2 qu = uv_u - cu;
-                float2 q2 = qu * qu;
-                float d = sqrt(dot(q2, q2));
-                float h = max(gp3 * 0.5, 1e-6);
-                float tw = (h - d) / h;
-                float ang = sin(gp0) * tw * tw * 16.0;
-                float sn = sin(ang), cs = cos(ang);
-                float2 qr = float2(cs * qu.x - sn * qu.y, sn * qu.x + cs * qu.y);
-                float2 qf = (d < h) ? qr : qu;
-                float2 uu = saturate(qf + cu);
-                col = SceneColAt(float2(uu.x, 1.0 - uu.y));
-                break;
-            }
-            case 70: { // FlipScreen（flipscreen.asm:27-30）
-                float2 fu = uv_u;
-                if (gp0 > 0.5) fu.x = 1.0 - fu.x;
-                if (gp1 > 0.5) fu.y = 1.0 - fu.y;
-                col = SceneColAt(float2(fu.x, 1.0 - fu.y));
-                break;
-            }
-            case 71: { // Light_Water 旧版（light_water_1.asm:27-58）
-                float T = gen_time;
-                float A = gp0;
-                float D = gp1;
-                float S = gp2;
-                float2 p = i.uv;
-                float qz = (p.x - 1.2) * D - 10.0;
-                float qw = (p.y - 1.2) * D - 10.0;
-                float ax = -2.0 * T - qz;
-                float ay = -2.0 * T - qw;
-                float az = -2.0 * T + qw;
-                float aw = -2.0 * T + qz;
-                float rx = qz + sin(az) + cos(ax) - 2.0 * T;
-                float ry = qw + cos(aw) + sin(ay) - 2.0 * T;
-                float sx = sin(rx), cy = cos(ry);
-                float r2x = qz / (abs(sx) * 100.0 + 1e-6);
-                float r2y = qw / (abs(cy) * 100.0 + 1e-6);
-                float z = sqrt(r2x * r2x + r2y * r2y);
-                z = 1.2 / max(z, 1e-6) + 0.2;
-                z = z * S * 0.666667;
-                z = 1.5 - sqrt(max(z, 0.0));
-                float r1x = z * z;
-                float zoff = r1x * A * 0.285714;
-                float3 tx1 = SceneColAt(float2(p.x + zoff, p.y));
-                col = tx1 + A * float3(r1x, r1x + 0.3, r1x + 0.5);
-                break;
-            }
-            default: break;
-        }
-    }
+    #include "../filters/Gen.hlsl"   // 正文见 src/filters/Gen.hlsl
 
     // 6.179：HallOfMirrors 下整屏 Flash 平面**不能**画进 camRT——它会把累积画面按 (1-a) 擦掉，
     //   实测我方等效 keep≈0.43（正好等于 Flash alpha），原版 keep≈0.96。原版里 Flash 是在累积之后叠加的。
