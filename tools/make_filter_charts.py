@@ -5,7 +5,7 @@
 未入 git（无历史可回滚）。本版改成「拿已生成的谱当模板」的方式：结构、砖数、装饰、
 事件时间点都不再靠代码合成，避免再次丢结构。
 
-  模板 = charts\\filters\\one\\camerafilterpack_colors_threshold.adofai
+  模板 = charts\\filters\\one\\CameraFilterPack_Colors_Threshold.adofai
         （17 砖、bpm 60、countdownTicks 4、AddDecoration stimulus.png 92.59%、
           6 条 SetFilterAdvanced：floor 5/8/9/12/13/16 交替 en=true/false，
           因此 t=17.5 s 时滤镜处于启用状态、_TimeX≈8.5）
@@ -18,7 +18,7 @@
 import argparse, io, json, os, re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TEMPLATE_NAME = 'camerafilterpack_colors_threshold.adofai'
+TEMPLATE_NAME = 'CameraFilterPack_Colors_Threshold.adofai'
 DROPDOWN = os.path.join(ROOT, 'temp', 'evidence', 'advanced_dropdown.txt')
 
 # 每个滤镜的 filterProperties 内容（不带外层引号）
@@ -66,9 +66,13 @@ PLACEHOLDER = '"filter_TimeX": 100'
 
 
 def slug(name):
-    s = name.replace('CameraFilterPack_', '').lower()
-    s = re.sub(r'[^a-z0-9]+', '_', s).strip('_')
-    return 'camerafilterpack_' + s
+    """谱文件名 = 组件全名（大小写与组件一致，`/` 换成 `__`）。
+
+    6.602 起单滤镜谱统一用「完整滤镜组件名」命名，别再退回
+    `camerafilterpack_fx_earthquake` 那种全小写写法 —— 那正是
+    CameraFilterPack/TV_ARCADE 与 CameraFilterPackLegacy/TV_ARCADE 撞车的温床。
+    """
+    return name.replace('/', '__')
 
 
 def all_names():

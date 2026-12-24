@@ -12,7 +12,7 @@
   `parse_helpers.h`。目录 54 个 cpp = 53 事件 + `one_shots.cpp`（调度器）；`chart.cpp` 两落库链每分支只剩一行调用（4630 行）。
   缺口：FreeRoam 三件未实装，Bookmark/EditorComment/AutoPlayTiles 原版无播放侧效果。全量地图见台账 6.557/6.558。
 - **滤镜求值在 `src\filters\`，一滤镜一 TU（6.559 起 79 个）**：文件名 = `FilterType` 枚举名；骨架 `eval.cpp`，
-  接线表 `filter_temps.h`（`FilterTemps` 39 个成员），元数据 `gen_meta.h`。切法见 6.559。**shader 侧代码块也在同目录（6.600）**：66 个 `<滤镜>.hlsl` 由 `tools\split_post.py` 按大括号平衡原样切出，`post.hlsl` 5533 → 3273 行、原位 `#include`（说明注释留在 post.hlsl）；`embed_shaders.py` 展开 include 后再包 raw string、fxc 带 `/I src\shaders /I src\filters`、dxbc hash 改按展开正文 ⇒ **逐字节等价**（7 谱 259 帧 MD5 全同）。
+  接线表 `filter_temps.h`（`FilterTemps` 39 个成员），元数据 `gen_meta.h`。切法见 6.559。**shader 侧代码块也在同目录（6.600）**：66 个 `<滤镜>.hlsl` 由 `tools\split_post.py` 按大括号平衡原样切出，`post.hlsl` 5533 → 3273 行、原位 `#include`（说明注释留在 post.hlsl）；`embed_shaders.py` 展开 include 后再包 raw string、fxc 带 `/I src\shaders /I src\filters`、dxbc hash 改按展开正文 ⇒ **逐字节等价**（7 谱 259 帧 MD5 全同）。**6.602 单滤镜谱统一改名**：`charts\filters\one\` 165 谱改成组件全名（`SetFilter` 走 `filter_order.h` 的 `kLegacyMap`、`SetFilterAdvanced` 直用 `filter` 字段、`/`→`__`；13 组多份加 `__<原名>`、原文件名即组件名的加 `__std`），`backup.adofai` 不动；`make_filter_charts.py` 模板名 + `slug()` 同步，清单 `-Freeze` 319 条。映射表 `docs\滤镜单谱清单.md`。
 - **滤镜源码自动导出（6.563/6.564）**：`tools\dxbc2asm.py`（`D3DDisassemble`）把 `.dxbc` 反汇编成 asm，
   `tools\asm2hlsl.py` 再转成 `src\shaders\gen_filters\` 的 **799 个可读 HLSL**（481 PS + 318 VS，42396 行），
   `fxc ps_4_0/vs_4_0` **799/799** 编译过；cb 还原成 `cbuffer`，`icb[]`/`indexableTemp` 还原成数组。
