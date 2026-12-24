@@ -3278,7 +3278,8 @@ std::vector<HoldEv> holds;
     double cur_margin_scale = 1.0;
     uint8_t cur_stick = out.settings.stick_to_floors;
     float cur_radius_scale = 1.0f;
-    float prev_radius_scale = 1.0f;
+    // 6.573：ScaleRadius 的累积回退偏移（对照 scnGame.cs:639 的 zero）
+    double scale_off_x = 0.0, scale_off_y = 0.0;
     size_t sp_i = 0, mp_i = 0, pa_i = 0, pt_i = 0, ct_i = 0, hd_i = 0, rc_i = 0, hl_i = 0;
     for (size_t i = 0; i <= N; ++i) {
         int32_t fl = static_cast<int32_t>(i);
@@ -3287,7 +3288,9 @@ std::vector<HoldEv> holds;
 
         if (i >= 1) {
             const double rad = prev_exit_deg * (PI / 180.0);
-            const double step_dist = static_cast<double>(prev_radius_scale) * (1.0 + prev_hold_dist);
+            // 6.573：原版砖距恒为 1 格（InstantiateFloatFloors 里 radius=tileSize 固定），
+            //   ScaleRadius 不改进砖距、只在后面累加回退偏移（scnGame.cs:639）。这里只留 hold 位移。
+            const double step_dist = 1.0 + prev_hold_dist;
             cur_x += step_dist * std::cos(rad);
             cur_y += step_dist * std::sin(rad);
             entry_deg = wrap360_pos(prev_exit_deg + 180.0);
@@ -3521,6 +3524,17 @@ std::vector<HoldEv> holds;
             hd_i++;
         }
 
+        // 6.573：ScaleRadius 的几何照 scnGame.cs:639 的 `zero` 累积偏移：
+        //   zero += (sin e, cos e) * (-(s - 1))，e 是本砖 entry 方向。
+        //   原版是 (sin,cos) 配 90-a 角度口径，我方是 (cos,sin) 配 a 口径，最终矢量相同。
+        //   s=1 时增量为 0；s>1 本砖沿来向回退 (s-1) 格，并且这个回退一直传到后面所有砖。
+        if (cur_radius_scale != 1.0f) {
+            const double e_rad = entry_deg * (PI / 180.0);
+            const double back = -(static_cast<double>(cur_radius_scale) - 1.0);
+            scale_off_x += std::cos(e_rad) * back;
+            scale_off_y += std::sin(e_rad) * back;
+        }
+
         const bool is_mid = (i < N) && (raw_angles[i] == 999.0);
         const double exit_deg = (i < N)
             ? (is_mid ? entry_deg : raw_angles[i])
@@ -3530,8 +3544,8 @@ std::vector<HoldEv> holds;
             : entry_deg;
 
         Tile& t = out.tiles[i];
-        t.x = cur_x + just_dx;
-        t.y = cur_y + just_dy;
+        t.x = cur_x + scale_off_x + just_dx;
+        t.y = cur_y + scale_off_y + just_dy;
         t.bpm = sign * bpm;
         t.t_ns = cur_t_ns;
         t.dt_ns = dt_ns;
@@ -3584,7 +3598,6 @@ std::vector<HoldEv> holds;
         prev_bpm = bpm;
         prev_sign = sign;
         prev_planets = planets;
-        prev_radius_scale = cur_radius_scale;
         prev_hold_length = cur_hold_length;
         prev_hold_dist = cur_hold_dist;
         prev_pause_beats = pause_beats;
@@ -3594,8 +3607,8 @@ std::vector<HoldEv> holds;
 
     if (EngineConfig::get().tdbg) {
         for (size_t i = 0; i < out.tiles.size(); ++i)
-            std::fprintf(stderr, "[Tdbg] %zu t=%.3f dt=%.3f x=%.3f pe=%u pparts=%u pbeh=%u ms=%.3f\n", i,
-                         out.tiles[i].t_ns / 1e9, out.tiles[i].dt_ns / 1e9, out.tiles[i].x,
+            std::fprintf(stderr, "[Tdbg] %zu t=%.3f dt=%.3f x=%.3f y=%.3f pe=%u pparts=%u pbeh=%u ms=%.3f\n", i,
+                         out.tiles[i].t_ns / 1e9, out.tiles[i].dt_ns / 1e9, out.tiles[i].x, out.tiles[i].y,
                          static_cast<unsigned>(out.tiles[i].planet_ease),
                          static_cast<unsigned>(out.tiles[i].planet_ease_parts),
                          static_cast<unsigned>(out.tiles[i].planet_ease_behavior),

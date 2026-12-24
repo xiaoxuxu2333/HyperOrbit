@@ -20,8 +20,8 @@
 - **滤镜源码自动导出（6.563/6.564）**：`tools\dxbc2asm.py`（`D3DDisassemble`）把 `.dxbc` 反汇编成 asm，
   `tools\asm2hlsl.py` 再转成 `src\shaders\gen_filters\` 的 **799 个可读 HLSL**（481 PS + 318 VS，42396 行），
   `fxc ps_4_0/vs_4_0` **799/799** 编译过；cb 还原成 `cbuffer`，`icb[]`/`indexableTemp` 还原成数组。
-- **6.565-6.571 验穿通路**：`filter_asset_map.py` 配素材（76 条缩写别名，只扫 `temp\evidence`）；`gen_vs_post_audit.py` 改正向映射后 71 个 gk case
-  **差分全 0**（并反查出 `asm2hlsl` 的 `movc` 对调）。**6.571 更正：「5 支无素材」是漏扫 `temp\rdc\ps`（RenderDoc 抓帧）**，Sepia/Funk/EightiesTV/MotionBlur/BlurHole 逐个核过、实现与注释一致 ⇒ **代码 176/176、真值依据 176/176**。
+- **6.565-6.571 验穿通路**：`filter_asset_map.py` 配素材（76 条缩写别名）；`gen_vs_post_audit.py` 71 个 gk case **差分全 0**（反查出 `movc` 对调）；**6.571 更正「5 支无素材」是漏扫 `temp\rdc\ps`** ⇒ 代码 176/176、真值依据 176/176。
+- **6.573 砖块几何**：ScaleRadius 改「本砖 s 沿 entry 回退 (s−1) + 累积」，旧实现用前一块 s ⇒ **缩放错位一格**（s=100% 时恒等，故对拍看不见）；合成谱 9/9 对拍（`temp\geo\check_geo.py` 按 IL 独立实现），影响 35/335 谱；`HYPERORBIT_TDBG` 现同时打 y。
 - **6.570/6.572 生效性矩阵**：`grep EXACT` 只 47 行是记号口径（另有逐指令 / 全 N 条 / 三档帧量化）；常数对拍假阳性 100% 已删。
   口径 = 同谱三版（删滤镜 / SetFilter+I=0·50·100）逐像素 diff、**任一段非 0 即生效**；已验 5 支，**Arcade 37 点全时段零差异**（FDBG `arcade=1` 但 `arcade_d=0`，疑「读 intensity」与原版「不读」矛盾，待 asm 定案）。DigitalMatrix 字符位图仍近似。
 - **验收口径与门禁**：刺激图目检 + 参数真值（`docs\工程记忆.md` §59）；`check.ps1`/`verify4.ps1` 已停用，`temp\baselines*` 只作历史。门禁真源是 `tools\dev_check.ps1`，6.565 起**全绿**（`backup.adofai` 已移出 `check_charts` 守卫）。
