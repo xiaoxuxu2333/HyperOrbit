@@ -1,6 +1,6 @@
 #include "systems/track/chart.h"
-#include "systems/events/parse_temps.h"
-#include "systems/events/deco_temps.h"
+#include "events/parse_temps.h"
+#include "events/deco_temps.h"
 #include "systems/time/time.h"
 #include "localization.h"
 

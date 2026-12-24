@@ -101,20 +101,20 @@ $srcs = [ordered]@{
     'renderer_build'  = 'src\systems\render\renderer_build.cpp'
     'renderer_record' = 'src\systems\render\renderer_record.cpp'
 }
-# 事件 TU：src\systems\events\*.cpp，一个事件一个文件，文件名即 TU 名。新增事件不用改本脚本。
+# 事件 TU：src\events\*.cpp，一个事件一个文件，文件名即 TU 名。新增事件不用改本脚本。
 $tuRel = [ordered]@{}
 foreach ($name in $srcs.Keys) { $tuRel[$name] = $srcs[$name] }
-$eventDir = Join-Path $root 'src\systems\events'
+$eventDir = Join-Path $root 'src\events'
 if (Test-Path -LiteralPath $eventDir) {
     foreach ($f in (Get-ChildItem -LiteralPath $eventDir -Filter '*.cpp' | Sort-Object Name)) {
-        $tuRel[$f.BaseName] = "src\systems\events\$($f.Name)"
+        $tuRel[$f.BaseName] = "src\events\$($f.Name)"
     }
 }
-# 滤镜 TU：src\systems\post\filters\*.cpp，一个滤镜一个文件，文件名即 FilterType 名（6.559）。
-$filterDir = Join-Path $root 'src\systems\post\filters'
+# 滤镜 TU：src\filters\*.cpp，一个滤镜一个文件，文件名即 FilterType 名（6.559）。
+$filterDir = Join-Path $root 'src\filters'
 if (Test-Path -LiteralPath $filterDir) {
     foreach ($f in (Get-ChildItem -LiteralPath $filterDir -Filter '*.cpp' | Sort-Object Name)) {
-        $tuRel[$f.BaseName] = "src\systems\post\filters\$($f.Name)"
+        $tuRel[$f.BaseName] = "src\filters\$($f.Name)"
     }
 }
 

@@ -1,10 +1,10 @@
 #include "systems/post/vfx.h"
 #include "config.h"
 
-#include "systems/post/filters/filter_temps.h"   // 6.559：滤镜求值体在 src\filters 下，一个滤镜一个 TU
+#include "filters/filter_temps.h"   // 6.559：滤镜求值体在 src\filters 下，一个滤镜一个 TU
 
-#include "systems/events/ev_common.h"
-#include "systems/events/events.h"
+#include "events/ev_common.h"
+#include "events/events.h"
 
 #include <algorithm>
 #include <cmath>
