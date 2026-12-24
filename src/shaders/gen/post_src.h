@@ -487,7 +487,7 @@ float3 SceneColAber(float2 p) {
     float3 c = SceneColAt(p);
     if (abs(aberration) > 1e-6 && !(chroma_on > 0.5 && chroma_a >= 0.0)) {
         c.r = SceneColAt(p + float2(aberration, 0.0)).r;
-        c.b = SceneColAt(p + float2(0.0, aberration)).b;
+        c.b = SceneColAt(p - float2(0.0, aberration)).b;
     }
     return c;
 }
