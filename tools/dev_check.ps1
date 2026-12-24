@@ -1,4 +1,4 @@
-﻿# HyperOrbit 一键开发自检（构建 + 滤镜门禁 + PostCB + shader 同步 + 谱面守卫 + --snap 烟测）
+﻿# HyperOrbit 一键开发自检（构建 + 滤镜门禁 + PostCB + shader 同步 + 谱面守卫 + 注释指针 + --snap 烟测）
 #   .\tools\dev_check.ps1            Fast -NoEmbed 快速自检
 #   .\tools\dev_check.ps1 -Release   Release 完整嵌入包自检
 #   .\tools\dev_check.ps1 -NoBuild   跳过编译直接复测
@@ -35,6 +35,11 @@ try {
     # 2026-12-24：谱面守卫。charts/ 未被 git 跟踪，靠内容哈希清单兜住"手改 .adofai"。
     & '.\tools\check_charts.ps1'
     if ($LASTEXITCODE -ne 0) { throw 'check_charts failed: 已存在谱面被改动' }
+
+    # 2026-12-24：注释指针闸门。注释里的台账编号/文档路径/文件行号/§章节必须是能落地的坐标，
+    # 否则文档一归档、文件一拆分，读者就照着空指针找。（白名单 tools\comment_links_allow.txt，只许减不许增）
+    python tools\comment_links_check.py
+    if ($LASTEXITCODE -ne 0) { throw 'comment_links_check failed: 注释里有指向不存在对象的地方' }
 
     $exe = if ($Release) { 'build\HyperOrbit.exe' } else { 'build\HyperOrbit_fast.exe' }
     if (-not (Test-Path $exe)) { throw "missing exe: $exe" }

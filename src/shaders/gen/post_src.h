@@ -628,7 +628,7 @@ float filmGrain(float2 uv) {
     float tx = fmod(time_sec, 100.0);
     return (hash21(uv * 512.0 + frac(tx * 37.0)) * 2.0 - 1.0) * (0.16 * grain);
 }
-// SRC: temp\adofai_src\VideoBloom.cs（ffxBloomPlus 只改 Threshold / MasterAmount / Tint，
+// SRC: temp\evidence\adofai_src\VideoBloom.cs（ffxBloomPlus 只改 Threshold / MasterAmount / Tint，
 //      其余字段保持类默认：MediumAmount=1、LargeAmount=0、KernelSize=50、MediumKernelScale=1、
 //      BlendMode=Add）。OnRenderImage 的算法逐步为：
 //        num = 198/sourceHeight          → 中间靶 = (num*W, num*H)，1080p 即 352×198
@@ -907,7 +907,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //     `_ScreenResolution` 虽在 propinfo 里，但 PS 未取 ⇒ 不参与计算。
     //   ⚠ 内部变量名与 Unity 属性名的对应是「名字不同、值同」，例如 bh_radius 装的是 Size、bh_spot 装的是 Smooth。
     // 6.535 ②：center 的**方向/空间**判词（证据 temp\audit\evidence_6535_bh_center_branch.md §②，
-    //   IL 转储 il_6535_bh_center.txt:37-123）：
+    //   IL 转储 temp\audit\il_6535_bh_center.txt:37-123）：
     //     · 组件 OnRenderImage 里 `_CenterX/_CenterY/_Radius/_SpotSize/_Alpha/_Alpha2` 全是
     //       `SetFloat("_CenterX", _CenterX)` **字段原值直送**：IL 内没有 `1−y`、没有除以分辨率；
     //       `_ScreenResolution` 是 `SetVector(Screen.W, Screen.H, 0, 0)`。
@@ -1039,14 +1039,14 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         //   即原版 bloom 吃的是被 Arcade「+0.05 白底 ×m×sc×2.66」抬到 0.048 的画面，
         //   0.048 全部越过 thr=0.01 ⇒ 整帧进靶 ⇒ med≈整帧 ⇒ 加回 +1.11 倍 = 翻倍。
         //   我方旧实现在 raw scene（≈0.016）上先门限，绝大多数像素被砍成 0，于是只加了 +0.3。
-        //   ⇒ 门限之前必须把 Arcade 的颜色段做进来（与 renderer.cpp:1349 同式）。
+        //   ⇒ 门限之前必须把 Arcade 的颜色段做进来（与 post.hlsl:2713 的 CRT 非线性+增益同式）。
         if (arcade_on > 0.5) {
             float3 ac = (acc + 0.05) + acc * float3(0.08, 0.05, 0.08);
             ac = saturate(ac * 0.6 + 0.4 * ac * ac);
             // 6.173b：**不乘**边缘遮罩 m 与扫描线 sc（那两步只作用在最终合成上），只留增益段。
             //   实证：86.5 nofilter=1 时 bloom 只加 +1.4 G，nofilter=0 时加 +25.4 G
             //   ⇒ bloom 的源确实是滤镜之后的画面；而 25.4/(1.11*0.639*0.0526)=2.7 ≈ arcade 的 2.66 增益
-            //   ⇒ 源里含有增益、不含 mask/sc（mask/sc 在 renderer.cpp:1349 的最终合成里再乘一次）。
+            //   ⇒ 源里含有增益、不含 mask/sc（mask/sc 在 post.hlsl:2728 的最终合成里再乘一次）。
             ac *= float3(2.66, 2.94, 2.66);
             acc = lerp(acc, ac, saturate(arcade_d));
         }
@@ -2570,7 +2570,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         col = lerp(col, sep * vig, om2_fade);
     }
 
-    // Invert（§38：6.168 / 6.307 的 0.70 为 OrbitProbe 漏隐藏 UMM blocking UI 黑罩所致，恢复纯 1.0 - col）
+    // Invert（归档 §38：6.168 / 6.307 的 0.70 为 OrbitProbe 漏隐藏 UMM blocking UI 黑罩所致，恢复纯 1.0 - col）
     if (invert > 0.01) {
         col = lerp(col, 1.0 - col, saturate(invert));
     }
@@ -4885,7 +4885,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             float3 fc = float3(float((fp >> 8) & 255u), float((fp >> 16) & 255u), float((fp >> 24) & 255u)) / 255.0;
             col.rgb = lerp(col.rgb, fc, fa);
         }
-        // 6.374：原 6.307 的 0.70 显示压暗已按 §38 判定为 UMM 黑罩伪影，位已回收给 EQ Speed/X/Y
+        // 6.374：原 6.307 的 0.70 显示压暗已按归档 §38 判定为 UMM 黑罩伪影，位已回收给 EQ Speed/X/Y
     }
 
     //  0.64：末尾品红哨兵——若回读图全品红，证明"最后这一段"的输出确实落进了回读靶

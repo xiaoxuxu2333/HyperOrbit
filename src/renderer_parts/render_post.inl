@@ -1010,7 +1010,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                         one.scroll_x = 0.0f;
                         one.scroll_y = 0.0f;
                     }
-                    // 6.629：gen_kind 是"单槽广播"（build_pc 取唯一 on 的槽写 CB）。非目标 gen 趟把
+                    // gen_kind 是"单槽广播"（build_pc 取唯一 on 的槽写 CB）。非目标 gen 趟把
                     //   其余槽 on 清零后，目标槽之外不应再有广播；上面循环已把非目标槽 on/p 归零，这里不再重复。
                     // EXTRA_Rotation 是"采背景层时的 uv 变形"（6.379，挂 BGMovingCam），
                     //   只在**第一次采 gScene**的那趟生效；后面各趟的输入已经是含变形的合成图，

@@ -611,7 +611,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 out.deco_move_events[di].push_back(static_cast<uint32_t>(mi));
             }
         }
-        // 6.629：按 tag 归并"被可见性事件开关"的装饰。只有 mask bit0（visible）命中的事件才
+        // 按 tag 归并"被可见性事件开关"的装饰。只有 mask bit0（visible）命中的事件才
         //   纳入；纯位移/旋转/颜色事件不改变可见性，不需要进这个索引。
         {
             std::unordered_map<std::string, std::vector<uint32_t>> tag_vis;
@@ -1068,7 +1068,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                                  kCloudScale == 1.0f);
     const double cam_bound = half_w + half_h;
     const size_t n_decos = out.work_decos.size();
-    // 6.629：tag 可见性粗筛。谱面把装饰按 part 分组、用 MoveDecorations 开关可见性；未被任何
+    // tag 可见性粗筛。谱面把装饰按 part 分组、用 MoveDecorations 开关可见性；未被任何
     //   可见性事件命中的装饰，其 visible 就是谱面初值（常为 false），直接跳过整段求值。
     //   只对"被可见性事件管理"的 tag 组做 fast-path；带调试 flag / 依赖可见性统计的路径保持全量。
     const bool vis_fast_path = (img_dims != nullptr && !kDecoList && !kDecoDbg && !kDecoStat &&
@@ -2392,7 +2392,7 @@ static void eval_filters_from_list(const std::vector<FilterEvent>& events, int64
         //   t=0 → 恒等），而 intensity=0 落地 Distortion=0 → t=-0.5 仍有枕形畸变。
         //   原版实测（charts\filters\all_filters.adofoi）：I=0 meanabs=68.50、I=50 与基准逐字节相同。
         //   ⇒ 关闭态必须回到 0.5，否则"关滤镜"会变成"上滤镜"。
-        // 6.351：Waves 同理——wave_1.asm 里 W=WaveIntensity 直接进 sin/cos 相位，
+        // Waves 同理——wave_1.asm 里 W=WaveIntensity 直接进 sin/cos 相位，
         //   W=0 仍产生 0.005*cos(-10*(0.10tx+v)) 的位移（原版 I=0 段 meanabs=4.93），所以用 -1 表示关闭。
         // 6.523：LightWater 同理，但真值来源是**组件开关**而不是强度——Light_Water2.OnRenderImage
         //   （temp\evidence\lightwater_il.txt）没有任何强度哨兵，只有 `SCShader != null` 就无条件 Blit；
@@ -2552,7 +2552,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         if (fe.disable_others && (target_plane >= 0 || fe.plane == 1)) {
             for (size_t i = 0; i < static_cast<size_t>(FilterType::Count); ++i) {
                 // 6.276：重置方向必须朝"恒等值"而不是 0（Fisheye 的恒等值是 0.5，见上面 init 注释）。
-                // 6.352：Waves 的"关"是 -1（wave_1.asm 里 W=0 仍产生 0.005*sin 位移，见 init 注释），
+                // Waves 的"关"是 -1（wave_1.asm 里 W=0 仍产生 0.005*sin 位移，见 init 注释），
                 //   重置到 0 会让 Waves 在从未启用过的时段被当成"已启用、强度 0"整屏抖动 ±0.014 UV。
                 // 6.523：LightWater 的"关"也是 -1（组件 disabled 即关闭，见 init 注释）。
                 float n = (i == static_cast<size_t>(FilterType::Fisheye)) ? 0.5f
@@ -4354,7 +4354,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                     // wave_1.asm：W 只进 sin/cos 相位，振幅恒 0.009 / 0.005 UV：
                     //   uv.x += 0.005*sin((W-10)*(0.10*tx+v)) + 0.009*cos(W*(0.07*tx+v))
                     // 所以 2121211 → W=212121 → 每屏上万周期，混叠成细噪（82 s 满屏噪的真身）
-                    // 6.352：Waves 的写入是瞬时的（原版直接 SetFloat，没有补间）；组件 en=0 时
+                    // Waves 的写入是瞬时的（原版直接 SetFloat，没有补间）；组件 en=0 时
                     //   立即不再渲染 ⇒ 关态直接落到 -1（跳过），不做指数逼近，
                     //   否则残留的正值会让 W≈0 的 cos(0)=1 变成整屏 17 px 平移（SUPERMIX t=3 实测）。
                     out.filter_val[fe.filter_id] = fe.enabled ? fe.intensity * 0.1f : -1.0f;

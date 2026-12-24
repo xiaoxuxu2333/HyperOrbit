@@ -341,7 +341,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
         const bool no_planet = EngineConfig::get().raw("HYPERORBIT_NOPLANET") != nullptr;
         [[maybe_unused]] const float orb_r = vfx_.orbit_radius;
 
-        // 原版 scrRing（temp\adofai_src\scrRing.cs）：每颗行星自己带一圈 LineRenderer 细虚线环
+        // 原版 scrRing（temp\evidence\adofai_src\scrRing.cs）：每颗行星自己带一圈 LineRenderer 细虚线环
         // （white-ring.png，24 段、gap 0.4），颜色 = 该行星颜色，alpha = 1 × 0.4。
         // 它不是画在双星枢轴上的实心圆 —— 旧的枢轴环整段删掉，改到 add_planet 里逐行星画。
 

@@ -573,7 +573,7 @@ c.t_vfx = prof ? prof_now_ms() : 0.0;
 
     // 后处理链（全屏 PBR/滤镜/泛光/屏幕砖/镜像）只在真正需要时启用。
     // 否则直接渲染到后备缓冲，省掉一次全屏写 + 一次全屏读（1080p 约 2x2MP 带宽）。
-    // §38：原版 scrCamera/Quad 自身无 0.70 压暗（6.307 实测为 UMM blocking UI 0.30 黑罩伪影），默认恢复 1.0f
+    // 归档 §38：原版 scrCamera/Quad 自身无 0.70 压暗（6.307 实测为 UMM blocking UI 0.30 黑罩伪影），默认恢复 1.0f
     c.kDisplayDim = [] {   // 原声明跨行，初始化式原样续下
         const char* s = EngineConfig::get().raw("HYPERORBIT_DISPLAY_DIM");
         return (s && *s) ? std::strtof(s, nullptr) : 1.0f;

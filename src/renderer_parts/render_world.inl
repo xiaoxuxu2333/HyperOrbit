@@ -1205,7 +1205,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             //   在那之前保持原状：0 轴 ⇒ 零面积 ⇒ 不画，视觉上与 `HYPERORBIT_DECOZ1=0` 等价。
             float eff_sx = d.scale_x;
             float eff_sy = d.scale_y;
-            // 6.267 受控实验开关：HYPERORBIT_DECOZ_EQ=1 时按「百分比 + 单轴0等比 + 双轴0不画」解释，
+            // 受控实验开关：HYPERORBIT_DECOZ_EQ=1 时按「百分比 + 单轴0等比 + 双轴0不画」解释，
             //   配合 HYPERORBIT_ONLYIMG=<贴图> 单画一条装饰，直接量它自己的像素尺寸/亮度，不掺别的层。
             static const bool kZEq = [] {
                 const char* s = EngineConfig::get().raw("HYPERORBIT_DECOZ_EQ");

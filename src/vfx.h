@@ -719,7 +719,7 @@ struct VfxState : VfxPostScalars {
     std::vector<uint32_t> dirty_decos;
     std::vector<uint8_t> dirty_deco_mark;
     std::vector<uint32_t> sorted_deco_order;
-    // 6.629：tag 可见性快速索引——每个 tag 一组被 MoveDecorations 按可见性开关的装饰
+    // tag 可见性快速索引——每个 tag 一组被 MoveDecorations 按可见性开关的装饰
     //   （未被任何可见性事件命中的装饰，其 visible 就是谱面初值，不归入）。
     //   每帧 eval_vfx 只遍历"当前时间戳可见性事件落在其上"的 tag 组，而不是 250 条全量。
     struct TagVisGroup {
@@ -728,7 +728,7 @@ struct VfxState : VfxPostScalars {
         int64_t last_event_t_ns = INT64_MIN; // 该组最近一次可见性事件时间戳（粗筛用）
     };
     std::vector<TagVisGroup> tag_vis_groups;
-    // 6.629：未被任何可见性事件管理、谱面初值就是 false 的装饰下标集合（fast-path 直接跳过）
+    // 未被任何可见性事件管理、谱面初值就是 false 的装饰下标集合（fast-path 直接跳过）
     std::vector<uint32_t> deco_init_hidden;
     bool settled_depth_dirty = false;
     std::vector<DecoRenderItem> sort_deco_tmp;

@@ -23,6 +23,12 @@ C++20 + D3D12 ADOFIA 播放器（LLVM-MinGW `clang++`）。开工读 `docs\CURRE
 - `PostConstants` 与 `post.hlsl` 的 cbuffer 对齐 → `tools\check_postcb.py`
 - `src\shaders\gen\` 与 `.hlsl` 同步 → `scripts\embed_shaders.py --check`；缺 python 时 build 直接失败，不再静默用旧头文件
 - 已存在的 `.adofai` 不许改 → `tools\check_charts.ps1`（charts/ 未被 git 跟踪，靠内容哈希清单；新增谱面不受限，确需改谱面要显式 `-Freeze` 重冻）
+- 注释里引用的坐标必须能落地 → `tools\comment_links_check.py`（台账编号 6.xxx / `docs\`·`tools\` 路径 / `文件:行号` / `§章节` 逐个存在性校验；历史欠账在 `tools\comment_links_allow.txt`，只许减不许增）
+
+## 归档在哪（2026-12-24 瘦身）
+
+台账 6.0–6.490 在 `docs\archive\原版对齐台账_归档_6.0-6.490.md`；`工程记忆` §9–§59 的流水在 `docs\archive\工程记忆_归档_流水.md`。
+src 注释引用这些旧编号是正常的，别当断链。
 
 ## 还剩需要判断的
 
@@ -30,4 +36,4 @@ C++20 + D3D12 ADOFIA 播放器（LLVM-MinGW `clang++`）。开工读 `docs\CURRE
 - 删文件一律永久删除（`Remove-Item -Force` / `os.remove`），不丢回收站。
 - 改 `.horb` 结构必须升 magic；不动 `FrameConstants` CB 的字节布局。
 - 渲染是 3 个 TU：`renderer.cpp`（设备/资源）、`renderer_build.cpp`（CPU 帧构建）、`renderer_record.cpp`（GPU 录制），共享 `renderer_parts\renderer_shared.h`；其余 `renderer_parts\*.inl` 首行自带职责。
-- 大文档（`原版对齐台账.md` 237 KB 等）先按 `6.xxx` grep 或查 `docs\目录索引.md`，勿整读。
+- 大文档（`docs\原版对齐台账.md` 等）先按 `6.xxx` grep 或查 `docs\目录索引.md`，勿整读。

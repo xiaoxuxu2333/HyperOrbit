@@ -1697,7 +1697,6 @@ void build_tile_blocks(Chart& c) {
     c.tile_density = (area > 1e-6) ? (static_cast<double>(n) / area) : 1.0;
 }
 
-// 只读 dump：HYPERORBIT_BLOOMDUMP=1 打印 75-95 s 的 Bloom 事件（定位"事件没触发/时刻偏晚"用）
 // Unity 富文本标签剥离（<b>/<i>/<size=..>/<color=..> 等）。源码里 decText 的显示由 Unity Text 解析 RichTag，
 // 本渲染器不支持富文本，只能先剥成纯文本；`[[键]]` 本地化替换需要 RDString 表，暂不处理（保留原样）。
 static std::string strip_rich_tags(const std::string& s) {
@@ -2441,7 +2440,7 @@ std::vector<HoldEv> holds;
                         else if (key == "lockRotation") { spc_lrot = 1; spc_lrot_v = sc.read_bool() ? 1 : 0; }
                         else if (key == "lockScale") { spc_lscale = 1; spc_lscale_v = sc.read_bool() ? 1 : 0; }
                         else if (key == "visible") { d_vis = sc.read_bool() ? 1 : 0; md_mask |= (1u << 0); }
-                        // 6.514：pivotOffset（SUPERMIX 34 处）——scrVisualDecoration 的旋转/缩放支点，
+                        // 6.513：pivotOffset（SUPERMIX 34 处）——scrVisualDecoration 的旋转/缩放支点，
                         //   ffxMoveDecorationsPlus.cs:235-271 按绝对量补间后写回 dec.pivotOffset。
                         else if (key == "pivotOffset" && et == "MoveDecorations") {
                             double vx = 0.0, vy = 0.0; uint8_t hx = 0, hy = 0;
