@@ -48,3 +48,5 @@
   Aberration / Contrast / Grayscale / Sepia / Invert）走 O3 迷你入口，须先过零差异；③ Bloom 趟数/分辨率复核。
 - **逐趟 GPU 成本目前不可测**：源码无时间戳查询，`[Prof]` 只到整帧五段；要定量单趟得先跑埋点。
 - **未完成**：Release 全量 `.\build.ps1`、刺激图目检、本谱半分辨率/粗筛的画面验收。
+- **系统分层计划在 `src\systems\README.md`**：11 个系统的排序理由 + 今天各自落在哪些文件 + 迁移纪律（一次一个、按序号、
+  搬完过 143 帧 `different=0`）。目前只有这份说明，没有空壳。
