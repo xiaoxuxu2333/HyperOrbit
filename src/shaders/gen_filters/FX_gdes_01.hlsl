@@ -14,7 +14,7 @@ float4 FX_gdes_01(float4 v0)
     float4 T_r0;
     float4 T_r1;
     float4 T_r2;
-    T_r0.xz = float2(-0.7, 0.0);
+    T_r0.xz = float2(-0.7, -0.0);
     T_r1.xy = v0.xy * cb0[4].xy + cb0[4].zw;
     T_r1.xyzw = t0.Sample(s0, T_r1.xy);
     T_r0.w = dot(T_r1.xyz, float3(0.2126, 0.7152, 0.0722));

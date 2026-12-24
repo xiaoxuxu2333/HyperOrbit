@@ -18,10 +18,10 @@
   缺口：FreeRoam 三件未实装，Bookmark/EditorComment/AutoPlayTiles 原版无播放侧效果。全量地图见台账 6.557/6.558。
 - **滤镜求值在 `src\filters\`，一滤镜一 TU（6.559 起 79 个）**：文件名 = `FilterType` 枚举名；骨架 `eval.cpp`，
   接线表 `filter_temps.h`（`FilterTemps` 39 个成员），元数据 `gen_meta.h`。切法见 6.559。
-- **滤镜源码自动导出（6.563）**：`tools\asm2hlsl.py` 把 `temp\evidence\shaders\*.asm` 转成 `src\shaders\gen_filters\` 的
-  **178 个可读 HLSL**（180 个 asm = 150 ps + 30 vs，2 个动态索引卡住；cb 走 `cbuffer CBn : register(bn)`，VS 按签名块出 struct），
-  `fxc` **178/178** 编译过（ps_4_0 / vs_4_0 分开）；**尚未接进 `post.hlsl`**，接一条就得按 §59 走刺激图目检。
-  生成器与产物都不参与 `build.ps1` / `embed_shaders`。
+- **滤镜源码自动导出（6.563/6.564）**：`tools\dxbc2asm.py`（`D3DDisassemble`）把 `.dxbc` 反汇编成 asm，
+  `tools\asm2hlsl.py` 再转成 `src\shaders\gen_filters\` 的 **799 个可读 HLSL**（481 PS + 318 VS，42396 行），
+  `fxc ps_4_0/vs_4_0` **799/799** 编译过；cb 走 `cbuffer CBn : register(bn)`，`icb[]` 与 `indexableTemp` 都还原成数组。
+  **尚未接进 `post.hlsl`**，接一条就得按 §59 走刺激图目检；337 条里只有 70 条有真名可编译版。两者都不参与 `build.ps1` / `embed_shaders`。
 - **验收口径**：刺激图目检 + 参数真值（`docs\工程记忆.md` §59）；`tools\check.ps1`、`verify4.ps1` 已停用，`temp\baselines*` 只作历史。
 - **门禁**：`tools\dev_check.ps1`（真源是脚本，本文不复述）；唯一恒失败是 `check_charts.ps1` 的两张 `backup.adofai`，等 `-Freeze` 决定。
 - **本轮任务**：`charts\N by 土豆(original ver.)\…\level.adofai`（1916 砖 / 1801 事件）对标竞品 ~1000 fps，**未达标**。

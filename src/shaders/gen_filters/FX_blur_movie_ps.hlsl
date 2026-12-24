@@ -20,7 +20,7 @@ float4 FX_blur_movie_ps(float4 v0)
     float4 T_r6;
     float4 T_r7;
     T_r0.xy = v0.xy * cb0[5].xy + cb0[5].zw;
-    T_r0.zw = cb0[4].yy / cb0[3].yy;
+    T_r0.zw = float2(cb0[4].y, cb0[4].x) / float2(cb0[3].y, cb0[3].x);
     T_r0.z = T_r0.z * 64.0;
     T_r0.w = T_r0.w + T_r0.w;
     T_r1.xy = float2(1.0, 1.0) / cb0[3].xy;

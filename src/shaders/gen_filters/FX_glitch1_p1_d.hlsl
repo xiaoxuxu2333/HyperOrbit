@@ -18,7 +18,7 @@ float4 FX_glitch1_p1_d(float4 v0)
     T_r0.xy = cb0[2].xx * float2(4.0, 8.0);
     T_r0.xy = round(T_r0.xy);
     T_r0.xy = T_r0.xy * float2(37.5, 0.125);
-    T_r0.zw = v0.xx * cb0[4].xx + cb0[4].zz;
+    T_r0.zw = v0.xy * cb0[4].xy + cb0[4].zw;
     T_r1.x = T_r0.w * 16.0;
     T_r1.x = round(T_r1.x);
     T_r0.x = T_r1.x * 0.0625 + T_r0.x;
@@ -65,10 +65,10 @@ float4 FX_glitch1_p1_d(float4 v0)
     T_r2.xy = T_r1.yy * float2(0.1, 0.125);
     T_r1.x = (-T_r1.z) * T_r1.x + 1.0;
     T_r2.z = 0.0;
-    T_r3.xy = saturate(T_r0.zw + T_r2.xz);
+    T_r3.xy = saturate(T_r0.zw + float2(T_r2.x, T_r2.z));
     T_r0.z = (-T_r3.y) + 1.0;
     T_r3.z = T_r0.y != 0 ? T_r3.y : T_r0.z;
-    T_r3.xyzw = t0.Sample(s0, T_r3.xz);
+    T_r3.xyzw = t0.Sample(s0, float2(T_r3.x, T_r3.z));
     T_r0.y = dot(T_r3.xyz, float3(-0.14713, -0.28886, 0.436));
     T_r1.x = T_r0.y / T_r1.x;
     T_r0.y = dot(T_r3.xyz, float3(0.615, -0.51499, -0.10001));
@@ -77,7 +77,7 @@ float4 FX_glitch1_p1_d(float4 v0)
     T_r0.y = dot(T_r3.xyz, float3(0.299, 0.587, 0.114));
     T_o0.w = T_r3.w;
     T_o0.y = T_r0.x + T_r0.y;
-    T_o0.xz = T_r1.yy * float2(1.13983, 0.0) + T_r0.yy;
+    T_o0.xz = float2(T_r1.y, T_r1.x) * float2(1.13983, 2.03211) + T_r0.yy;
 
     return T_o0;
 }

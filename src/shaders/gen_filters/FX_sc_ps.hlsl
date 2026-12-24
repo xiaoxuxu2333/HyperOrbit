@@ -23,7 +23,7 @@ float4 FX_sc_ps(float4 v0)
     T_r0.xy = v0.xy * cb0[9].xy + cb0[9].zw;
     T_r1.xyzw = t0.Sample(s0, T_r0.xy);
     T_r0.xy = T_r0.xy + float2(-0.5, -0.5);
-    T_r0.zw = T_r0.xx + T_r0.xx;
+    T_r0.zw = T_r0.xy + T_r0.xy;
     T_r2.xy = cb0[2].xx * float2(1.3, 3048.656006);
     T_r1.w = round(T_r2.x);
     T_r2.x = frac(T_r2.y);
@@ -42,22 +42,22 @@ float4 FX_sc_ps(float4 v0)
         T_r3.x = (asint(T_r2.w) >= 3) ? 1.0 : 0.0;
         if (T_r3.x != 0) break;
         T_r3.xy = T_r0.zw * T_r2.zz;
-        T_r3.zw = T_r0.zz * T_r2.zz + float2(0.0, 0.0);
-        T_r3.zw = round(T_r3.zz);
+        T_r3.zw = T_r0.zw * T_r2.zz + float2(5.0, 5.0);
+        T_r3.zw = round(T_r3.zw);
         T_r4.xy = frac(T_r3.xy);
-        T_r4.zw = float2(0.0, 0.0);
-        T_r5.x = -1.0;
+        T_r4.zw = float2(8.0, 8.0);
+        T_r5.x = asfloat(-1);
         for (;;) {   // loop
             T_r5.y = (1 < asint(T_r5.x)) ? 1.0 : 0.0;
             if (T_r5.y != 0) break;
             T_r6.y = (float)(asint(T_r5.x));
-            T_r5.yz = T_r4.zz;
-            T_r5.w = -1.0;
+            T_r5.yz = T_r4.zw;
+            T_r5.w = asfloat(-1);
             for (;;) {   // loop
                 T_r6.z = (1 < asint(T_r5.w)) ? 1.0 : 0.0;
                 if (T_r6.z != 0) break;
                 T_r6.x = (float)(asint(T_r5.w));
-                T_r6.zw = (-T_r4.xx) + T_r6.xx;
+                T_r6.zw = (-T_r4.xy) + T_r6.xy;
                 T_r7.xy = T_r3.zw + T_r6.xy;
                 T_r6.x = dot(T_r7.xy, float2(591.320007, 154.076996));
                 T_r6.x = T_r6.x + cb0[2].x;
@@ -67,15 +67,15 @@ float4 FX_sc_ps(float4 v0)
                 T_r7.x = cos(T_r7.x);
                 T_r8.x = frac(T_r6.x);
                 T_r8.y = frac(T_r7.x);
-                T_r6.xz = T_r8.xx * cb0[4].zz + T_r6.zz;
+                T_r6.xz = T_r8.xy * cb0[4].zz + T_r6.zw;
                 T_r7.x = max(abs(T_r6.z), abs(T_r6.x));
-                T_r6.xz = T_r7.xx < T_r5.yy ? 1.0 : 0.0;
+                T_r6.xz = T_r7.xx < T_r5.yz ? 1.0 : 0.0;
                 T_r7.z = T_r6.z != 0 ? T_r5.z : T_r7.x;
                 T_r7.y = T_r5.y;
-                T_r5.yz = T_r6.xx != 0 ? T_r7.yy : T_r7.xx;
+                T_r5.yz = T_r6.xx != 0 ? T_r7.yz : T_r7.xy;
                 T_r5.w = asfloat(asint(T_r5.w) + 1);
             }   // endloop
-            T_r4.zw = T_r5.yy;
+            T_r4.zw = T_r5.yz;
             T_r5.x = asfloat(asint(T_r5.x) + 1);
         }   // endloop
         T_r3.z = (-T_r4.z) * cb0[4].y + T_r4.w;
@@ -85,19 +85,19 @@ float4 FX_sc_ps(float4 v0)
             T_r4.xy = T_r3.xy + float2(50.0, 50.0);
             T_r4.xy = round(T_r4.xy);
             T_r3.xy = frac(T_r3.xy);
-            T_r5.xw = float2(8.0, 0.0);
-            T_r3.w = -1.0;
+            T_r5.xw = float2(8.0, 8.0);
+            T_r3.w = asfloat(-1);
             for (;;) {   // loop
                 T_r6.x = (1 < asint(T_r3.w)) ? 1.0 : 0.0;
                 if (T_r6.x != 0) break;
                 T_r6.y = (float)(asint(T_r3.w));
-                T_r6.zw = T_r5.xx;
-                T_r7.x = -1.0;
+                T_r6.zw = float2(T_r5.x, T_r5.w);
+                T_r7.x = asfloat(-1);
                 for (;;) {   // loop
                     T_r7.y = (1 < asint(T_r7.x)) ? 1.0 : 0.0;
                     if (T_r7.y != 0) break;
                     T_r6.x = (float)(asint(T_r7.x));
-                    T_r7.yz = (-T_r3.xx) + T_r6.xx;
+                    T_r7.yz = (-T_r3.xy) + T_r6.xy;
                     T_r8.xy = T_r4.xy + T_r6.xy;
                     T_r6.x = dot(T_r8.xy, float2(591.320007, 154.076996));
                     T_r6.x = T_r6.x + cb0[2].x;
@@ -107,15 +107,15 @@ float4 FX_sc_ps(float4 v0)
                     T_r7.w = cos(T_r7.w);
                     T_r8.x = frac(T_r6.x);
                     T_r8.y = frac(T_r7.w);
-                    T_r7.yz = T_r8.xx * cb0[4].zz + T_r7.yy;
+                    T_r7.yz = T_r8.xy * cb0[4].zz + T_r7.yz;
                     T_r8.x = max(abs(T_r7.z), abs(T_r7.y));
-                    T_r7.yz = T_r8.xx < T_r6.zz ? 1.0 : 0.0;
+                    T_r7.yz = T_r8.xx < T_r6.zw ? 1.0 : 0.0;
                     T_r8.z = T_r7.z != 0 ? T_r6.w : T_r8.x;
                     T_r8.y = T_r6.z;
-                    T_r6.zw = T_r7.yy != 0 ? T_r8.yy : T_r8.xx;
+                    T_r6.zw = T_r7.yy != 0 ? T_r8.yz : T_r8.xy;
                     T_r7.x = asfloat(asint(T_r7.x) + 1);
                 }   // endloop
-                T_r5.xw = T_r6.zz;
+                T_r5.xw = T_r6.zw;
                 T_r3.w = asfloat(asint(T_r3.w) + 1);
             }   // endloop
             T_r3.x = (-T_r5.x) * cb0[4].y + T_r5.w;
@@ -150,7 +150,7 @@ float4 FX_sc_ps(float4 v0)
         T_r3.y = T_r3.y * T_r1.w + T_r2.x;
         T_r3.x = T_r2.y * T_r3.x + T_r2.x;
         T_r2.x = T_r2.w != 0 ? T_r3.y : T_r3.x;
-        T_r2.yz = T_r2.yy * float2(0.0, 0.7);
+        T_r2.yz = T_r2.yz * float2(0.7, 3.0);
         T_r2.w = asfloat(asint(T_r2.w) + 1);
     }   // endloop
     T_r0.z = dot(T_r0.zw, T_r0.zw);
@@ -173,7 +173,7 @@ float4 FX_sc_ps(float4 v0)
     T_r0.y = T_r0.x * -2.0 + 3.0;
     T_r0.x = T_r0.x * T_r0.x;
     T_r0.x = (-T_r0.y) * T_r0.x + 1.0;
-    T_r0.yzw = T_r0.zzz * cb0[5].xxy + T_r1.xxy;
+    T_r0.yzw = T_r0.zzz * cb0[5].xyz + T_r1.xyz;
     T_r2.xyz = (-T_r0.yzw) + T_r1.xyz;
     T_r0.xyz = T_r0.xxx * T_r2.xyz + T_r0.yzw;
     T_r0.w = (-cb0[6].x) + 1.0;

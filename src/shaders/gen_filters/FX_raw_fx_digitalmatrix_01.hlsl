@@ -1,0 +1,143 @@
+// raw_fx_digitalmatrix_01 —— tools\asm2hlsl.py 从 temp\evidence\shaders\raw_fx_digitalmatrix_01.asm 自动导出（ps_4_0）
+// **未经人工核对**：接入 post.hlsl 前必须逐行对照 asm 与真值截图。
+// 输入：TEXCOORD0(xy) = v0, SV_POSITION(xyzw) = v1, COLOR0(xyzw) = v2
+// 输出：SV_Target(xyzw) = o0
+// 常量缓冲：float4 cb0[4]（按 dcl_constantbuffer 原编号 + 原 register 绑定，未命名参数）
+// 纹理/采样器：t0/s0
+Texture2D t0 : register(t0);
+SamplerState s0 : register(s0);
+cbuffer CB0 : register(b0) { float4 cb0[4]; };
+
+float4 FX_raw_fx_digitalmatrix_01(float4 v0)
+{
+    float4 T_o0;
+    float4 T_r0;
+    float4 T_r1;
+    float4 T_r2;
+    T_r0.x = cb0[2].y * 0.5;
+    T_r0.x = 24.0 / T_r0.x;
+    T_r0.yzw = T_r0.xxx * float3(v0.x, v0.y, v0.x);
+    T_r1.xy = ceil(T_r0.ww);
+    T_r0.yzw = frac(T_r0.yzw);
+    T_r0.yzw = T_r0.yzw * float3(6.0, 6.0, 6.0) + float3(-0.5, -0.5, -2.0);
+    T_r1.x = dot(T_r1.xx, float2(12.0, 7.0));
+    T_r1.x = sin(T_r1.x);
+    T_r1.x = T_r1.x * 4000.0;
+    T_r1.w = T_r1.x >= (-T_r1.x) ? 1.0 : 0.0;
+    T_r1.x = frac(abs(T_r1.x));
+    T_r1.x = T_r1.w != 0 ? (-T_r1.x) : T_r1.x;
+    T_r1.w = dot(cb0[2].xx, cb0[3].yy);
+    T_r1.x = T_r1.w * T_r1.x;
+    T_r1.x = T_r1.x * 5.0;
+    T_r1.x = ceil(T_r1.x);
+    T_r0.x = v0.y * T_r0.x + T_r1.x;
+    T_r1.z = ceil(T_r0.x);
+    T_r0.x = dot(T_r1.yz, float2(12.0, 7.0));
+    T_r0.x = sin(T_r0.x);
+    T_r0.x = T_r0.x * 4000.0;
+    T_r1.x = T_r0.x >= (-T_r0.x) ? 1.0 : 0.0;
+    T_r0.x = frac(abs(T_r0.x));
+    T_r0.x = T_r1.x != 0 ? (-T_r0.x) : T_r0.x;
+    T_r0.x = T_r0.x * 10.0;
+    T_r0.x = round(T_r0.x);
+    T_r0.y = ceil(T_r0.y);
+    T_r0.y = (-T_r0.y) + 30.0;
+    T_r0.x = (-T_r0.x) * 3.0 + T_r0.y;
+    T_r0.x = exp2(T_r0.x);
+    T_r0.xy = asfloat((int)(float2(T_r0.x, T_r0.z)));
+    T_r0.z = 1.1 < abs(T_r0.w) ? 1.0 : 0.0;
+    T_r0.w = (asint(T_r0.y) == 1) ? 1.0 : 0.0;
+    T_r2.xyzw = (asint(T_r0.yyyy) == int4(5, 4, 3, 2)) ? 1.0 : 0.0;
+    T_r0.y = asfloat(asint(T_r0.w) & asint(0.00048254799912683666));
+    T_r0.y = T_r2.w != 0 ? T_r0.y : 0.0;
+    T_r0.y = T_r2.z != 0 ? T_r0.y : 0.0;
+    T_r0.y = T_r2.y != 0 ? T_r0.y : 0.0;
+    T_r0.y = T_r2.x != 0 ? T_r0.y : 0.000485;
+    T_r0.y = T_r0.z != 0 ? T_r0.y : 0.0;
+    T_r0.z = asfloat(asint(T_r0.x) ^ asint(T_r0.y));
+    T_r0.x = asfloat(max(asint(T_r0.x), (-asint(T_r0.x))));
+    T_r0.x = asfloat(asuint(T_r0.y) / asuint(T_r0.x));   // udiv 商
+    T_r0.y = asfloat(asint(T_r0.z) & asint(-0.0));
+    T_r0.z = asfloat(-asint(T_r0.x));
+    T_r0.x = T_r0.y != 0 ? T_r0.x : T_r0.z;
+    T_r0.y = asfloat(asint(T_r0.x) ^ asint(asfloat(2)));
+    T_r0.y = asfloat(asint(T_r0.y) & asint(-0.0));
+    T_r0.z = asfloat(max(asint(T_r0.x), (-asint(T_r0.x))));
+    T_r0.z = asfloat(asuint(T_r0.z) >> 1);
+    T_r0.w = asfloat(-asint(T_r0.z));
+    T_r0.y = T_r0.y != 0 ? T_r0.z : T_r0.w;
+    T_r0.y = asfloat(asuint(T_r0.y) << 1);
+    T_r0.x = (asint(T_r0.y) < asint(T_r0.x)) ? 1.0 : 0.0;
+    T_r0.y = 24.0 / cb0[2].y;
+    T_r1.xy = T_r0.yy * v0.xy;
+    T_r2.xy = ceil(T_r1.xx);
+    T_r0.z = dot(T_r2.xx, float2(12.0, 7.0));
+    T_r0.z = sin(T_r0.z);
+    T_r0.z = T_r0.z * 4000.0;
+    T_r0.w = T_r0.z >= (-T_r0.z) ? 1.0 : 0.0;
+    T_r0.z = frac(abs(T_r0.z));
+    T_r0.z = T_r0.w != 0 ? (-T_r0.z) : T_r0.z;
+    T_r0.z = T_r1.w * T_r0.z;
+    T_r0.z = T_r0.z * 10.0;
+    T_r0.z = ceil(T_r0.z);
+    T_r1.z = v0.y * T_r0.y + T_r0.z;
+    T_r2.z = ceil(T_r1.z);
+    T_r0.yz = float2(T_r1.x, T_r1.z) + float2(1.0, 1.0);
+    T_r1.xyz = frac(float3(T_r1.x, T_r1.y, T_r1.x));
+    T_r1.xyz = T_r1.xyz * float3(6.0, 6.0, 6.0) + float3(-0.5, -0.5, -2.0);
+    T_r0.yz = ceil(T_r0.yz);
+    T_r0.y = dot(T_r0.yz, float2(12.0, 7.0));
+    T_r0.y = sin(T_r0.y);
+    T_r0.z = dot(T_r2.yz, float2(12.0, 7.0));
+    T_r0.z = sin(T_r0.z);
+    T_r0.yz = T_r0.yz * float2(4000.0, 4000.0);
+    T_r0.w = T_r0.z >= (-T_r0.z) ? 1.0 : 0.0;
+    T_r0.z = frac(abs(T_r0.z));
+    T_r0.z = T_r0.w != 0 ? (-T_r0.z) : T_r0.z;
+    T_r0.z = T_r0.z * 10.0;
+    T_r0.z = round(T_r0.z);
+    T_r0.w = ceil(T_r1.x);
+    T_r0.w = (-T_r0.w) + 30.0;
+    T_r0.z = (-T_r0.z) * 3.0 + T_r0.w;
+    T_r0.z = exp2(T_r0.z);
+    T_r0.z = asfloat((int)(T_r0.z));
+    T_r0.w = asfloat((int)(T_r1.y));
+    T_r1.x = 1.1 < abs(T_r1.z) ? 1.0 : 0.0;
+    T_r1.y = (asint(T_r0.w) == 1) ? 1.0 : 0.0;
+    T_r2.xyzw = (asint(T_r0.wwww) == int4(5, 4, 3, 2)) ? 1.0 : 0.0;
+    T_r0.w = asfloat(asint(T_r1.y) & asint(0.00048254799912683666));
+    T_r0.w = T_r2.w != 0 ? T_r0.w : 0.0;
+    T_r0.w = T_r2.z != 0 ? T_r0.w : 0.0;
+    T_r0.w = T_r2.y != 0 ? T_r0.w : 0.0;
+    T_r0.w = T_r2.x != 0 ? T_r0.w : 0.000485;
+    T_r0.w = T_r1.x != 0 ? T_r0.w : 0.0;
+    T_r1.x = asfloat(asint(T_r0.z) ^ asint(T_r0.w));
+    T_r0.z = asfloat(max(asint(T_r0.z), (-asint(T_r0.z))));
+    T_r0.z = asfloat(asuint(T_r0.w) / asuint(T_r0.z));   // udiv 商
+    T_r0.w = asfloat(asint(T_r1.x) & asint(-0.0));
+    T_r1.x = asfloat(-asint(T_r0.z));
+    T_r0.z = T_r0.w != 0 ? T_r0.z : T_r1.x;
+    T_r0.w = asfloat(asint(T_r0.z) ^ asint(asfloat(2)));
+    T_r0.w = asfloat(asint(T_r0.w) & asint(-0.0));
+    T_r1.x = asfloat(max(asint(T_r0.z), (-asint(T_r0.z))));
+    T_r1.x = asfloat(asuint(T_r1.x) >> 1);
+    T_r1.y = asfloat(-asint(T_r1.x));
+    T_r0.w = T_r0.w != 0 ? T_r1.x : T_r1.y;
+    T_r0.w = asfloat(asuint(T_r0.w) << 1);
+    T_r0.z = (asint(T_r0.w) < asint(T_r0.z)) ? 1.0 : 0.0;
+    T_r0.w = T_r0.y >= (-T_r0.y) ? 1.0 : 0.0;
+    T_r0.y = frac(abs(T_r0.y));
+    T_r0.y = T_r0.w != 0 ? (-T_r0.y) : T_r0.y;
+    T_r0.y = T_r0.y < 0.99 ? 1.0 : 0.0;
+    T_r0.yw = T_r0.yy != 0 ? float2(1.0, 0.0) : float2(2.0, 1.0);
+    T_r0.yz = asfloat(asint(float2(T_r0.y, T_r0.w)) & asint(T_r0.zz));
+    T_r1.xy = T_r0.yz + float2(1.0, 0.0);
+    T_r0.xy = T_r0.xx != 0 ? T_r0.yz : T_r1.xy;
+    T_r1.xy = T_r0.xy * cb0[2].zw;
+    T_r1.z = T_r0.y * cb0[3].x;
+    T_r1.w = T_r0.x;
+    T_r0.xyzw = t0.Sample(s0, v0.xy);
+    T_o0.xyzw = T_r1.xyzw + T_r0.xyzw;
+
+    return T_o0;
+}

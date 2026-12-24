@@ -25,7 +25,7 @@ float4 FX_q_Colors_NewPosterize_01(float4 v0)
     T_r0.xyz = T_r0.xyz * T_r0.www;
     T_r0.xyz = exp2(T_r0.xyz);
     T_o0.y = T_r0.y * cb0[2].w;
-    T_o0.xz = T_r0.xx * float2(0.399, 0.0);
+    T_o0.xz = float2(T_r0.x, T_r0.z) * float2(0.399, 0.314);
     T_o0.w = 1.0;
 
     return T_o0;

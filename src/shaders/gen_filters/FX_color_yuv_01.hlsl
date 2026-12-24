@@ -19,7 +19,7 @@ float4 FX_color_yuv_01(float4 v0)
     T_r1.x = T_r0.x * -0.147 + (-T_r1.x);
     T_r1.x = T_r0.z * 0.436 + T_r1.x;
     T_r1.y = dot(T_r0.xyz, float3(0.299, 0.587, 0.114));
-    T_r1.xy = T_r1.xy + cb0[2].yx;
+    T_r1.xy = T_r1.xy + float2(cb0[2].y, cb0[2].x);
     T_r1.z = (-T_r1.x) * 0.395 + T_r1.y;
     T_o0.z = T_r1.x * 2.032 + T_r1.y;
     T_r0.y = T_r0.y * 0.515;

@@ -14,7 +14,7 @@ float4 FX_dl_01(float4 v0)
     float4 T_r0;
     float4 T_r1;
     T_r0.x = cb0[2].z + 345.678009;
-    T_r0.yz = v0.xx * cb0[4].xx + cb0[4].zz;
+    T_r0.yz = v0.xy * cb0[4].xy + cb0[4].zw;
     T_r0.w = T_r0.z + T_r0.y;
     T_r1.xyzw = t0.Sample(s0, T_r0.yz);
     T_r0.y = T_r0.w + 500.0;

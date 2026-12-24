@@ -16,10 +16,10 @@ float4 FX_rgbclamp_p1(float4 v0)
     T_r0.xy = v0.xy * cb0[6].xy + cb0[6].zw;
     T_r0.xyzw = t0.Sample(s0, T_r0.xy);
     T_r0.z = max(T_r0.z, cb0[3].y);
-    T_r0.xy = max(T_r0.xy, cb0[2].yw);
+    T_r0.xy = max(T_r0.xy, float2(cb0[2].y, cb0[2].w));
     T_o0.w = T_r0.w;
     T_r1.x = min(T_r0.x, cb0[2].z);
-    T_r1.yz = min(T_r0.yy, cb0[3].xx);
+    T_r1.yz = min(T_r0.yz, float2(cb0[3].x, cb0[3].z));
     T_r0.xyz = max(T_r1.xyz, cb0[3].www);
     T_o0.xyz = min(T_r0.xyz, cb0[4].xxx);
 

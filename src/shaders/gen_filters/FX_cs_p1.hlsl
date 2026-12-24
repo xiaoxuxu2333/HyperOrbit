@@ -30,7 +30,7 @@ float4 FX_cs_p1(float4 v0)
     if (T_r1.w != 0) {   // if_nz
         T_r2.xyzw = t0.Sample(s0, T_r0.xy);
     }   // endif
-    T_r0.zw = cb0[2].yy == float2(0.0, 0.0) ? 1.0 : 0.0;
+    T_r0.zw = cb0[2].yy == float2(4.0, 5.0) ? 1.0 : 0.0;
     if (T_r0.z != 0) {   // if_nz
         T_r2.xyzw = t0.Sample(s0, T_r0.xy);
     }   // endif

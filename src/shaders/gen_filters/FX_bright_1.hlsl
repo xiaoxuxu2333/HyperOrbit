@@ -14,7 +14,7 @@ float4 FX_bright_1(float4 v0)
     float4 T_r0;
     float4 T_r1;
     T_r0.x = cb0[2].x + -1.0;
-    T_r0.yz = v0.xx * cb0[3].xx + cb0[3].zz;
+    T_r0.yz = v0.xy * cb0[3].xy + cb0[3].zw;
     T_r1.xyzw = t0.Sample(s0, T_r0.yz);
     T_r0.xyz = T_r0.xxx + T_r1.xyz;
     T_r1.xyz = T_r1.xyz * cb0[2].xxx;

@@ -14,7 +14,7 @@ float4 FX_fx_spot_01(float4 v0)
     float4 T_r0;
     float4 T_r1;
     T_r0.xy = v0.xy * cb0[5].xy + cb0[5].zw;
-    T_r0.zw = (-T_r0.xx) + cb0[2].zz;
+    T_r0.zw = (-T_r0.xy) + cb0[2].zw;
     T_r1.xyzw = t0.Sample(s0, T_r0.xy);
     T_r0.x = dot(T_r0.zw, T_r0.zw);
     T_r0.x = sqrt(T_r0.x);

@@ -15,8 +15,8 @@ float4 FX_distortion_twist_01(float4 v0)
     float4 T_r1;
     float4 T_r2;
     T_r0.x = sin(cb0[2].y);
-    T_r0.yz = v0.xx * cb0[5].xx + cb0[5].zz;
-    T_r0.yz = T_r0.yy + (-cb0[4].xx);
+    T_r0.yz = v0.xy * cb0[5].xy + cb0[5].zw;
+    T_r0.yz = T_r0.yz + (-cb0[4].xy);
     T_r0.w = dot(T_r0.yz, T_r0.yz);
     T_r0.w = sqrt(T_r0.w);
     T_r1.x = cb0[4].z * 0.5 + (-T_r0.w);
@@ -31,8 +31,8 @@ float4 FX_distortion_twist_01(float4 v0)
     T_r2.x = (-T_r0.x);
     T_r2.y = T_r1.x;
     T_r2.z = T_r0.x;
-    T_r1.y = dot(T_r0.zy, T_r2.yz);
-    T_r1.x = dot(T_r0.zy, T_r2.xy);
+    T_r1.y = dot(float2(T_r0.z, T_r0.y), T_r2.yz);
+    T_r1.x = dot(float2(T_r0.z, T_r0.y), T_r2.xy);
     T_r0.xy = T_r0.ww != 0 ? T_r0.yz : T_r1.xy;
     T_r0.xy = T_r0.xy + cb0[4].xy;
     T_o0.xyzw = t0.Sample(s0, T_r0.xy);

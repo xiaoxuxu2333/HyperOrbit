@@ -28,11 +28,11 @@ float4 FX_oldfilm_cutting1_01(float4 v0)
     T_r0.x = sin(T_r0.y);
     T_r0.x = T_r0.x * 43758.546875;
     T_r1.x = frac(T_r0.x);
-    T_r0.xy = v0.yx * cb0[6].yx + cb0[6].wz;
-    T_r0.zw = T_r1.xx * float2(0.0, 0.0) + T_r0.yy;
+    T_r0.xy = float2(v0.y, v0.x) * float2(cb0[6].y, cb0[6].x) + float2(cb0[6].w, cb0[6].z);
+    T_r0.zw = T_r1.xy * float2(-0.008, 0.004) + float2(T_r0.y, T_r0.x);
     T_r2.xyzw = t0.Sample(s0, T_r0.zw);
     T_r0.z = T_r0.y * 16.0;
-    T_r1.xz = (-T_r0.xx) + float2(1.0, 0.0);
+    T_r1.xz = (-T_r0.xy) + float2(1.0, 1.0);
     T_r0.z = T_r0.z * T_r1.z;
     T_r0.z = T_r0.x * T_r0.z;
     T_r0.z = T_r1.x * T_r0.z;
@@ -51,8 +51,8 @@ float4 FX_oldfilm_cutting1_01(float4 v0)
     T_r2.x = cb0[2].x * cb0[2].y + T_r0.y;
     T_r2.y = T_r1.y * 0.01 + T_r0.x;
     T_r1.xyzw = t1.Sample(s1, T_r2.xy);
-    T_r0.xyw = T_r1.xyx * float3(4.0, 4.0, 0.0);
-    T_o0.xyz = T_r0.zzz / T_r0.xyw;
+    T_r0.xyw = T_r1.xyz * float3(4.0, 4.0, 4.0);
+    T_o0.xyz = T_r0.zzz / float3(T_r0.x, T_r0.y, T_r0.w);
     T_o0.w = 1.0;
 
     return T_o0;

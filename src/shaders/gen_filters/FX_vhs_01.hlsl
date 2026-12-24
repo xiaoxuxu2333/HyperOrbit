@@ -24,13 +24,13 @@ float4 FX_vhs_01(float4 v0)
     T_r1.x = T_r1.x * 43528.148438;
     T_r0.z = frac(T_r1.x);
     T_r2.w = cb0[2].x + 1.0;
-    T_r1.x = dot(T_r2.yw, float2(11.9898, 75.133003));
+    T_r1.x = dot(float2(T_r2.y, T_r2.w), float2(11.9898, 75.133003));
     T_r1.x = sin(T_r1.x);
     T_r1.x = T_r1.x * 43528.148438;
     T_r0.y = frac(T_r1.x);
     T_r2.z = cb0[2].x;
     T_r1.x = dot(T_r2.yz, float2(11.9898, 75.133003));
-    T_r1.y = dot(T_r2.zy, float2(11.9898, 75.133003));
+    T_r1.y = dot(float2(T_r2.z, T_r2.y), float2(11.9898, 75.133003));
     T_r1.xy = sin(T_r1.xy);
     T_r1.xy = T_r1.xy * float2(43528.148438, 43528.148438);
     T_r1.y = frac(T_r1.y);
@@ -54,7 +54,7 @@ float4 FX_vhs_01(float4 v0)
     T_r1.x = T_r1.x * 80.0;
     T_r1.x = round(T_r1.x);
     T_r2.xyzw = t0.Sample(s0, T_r3.xy);
-    T_r1.zw = (-T_r3.yy) * float2(0.0, 0.0) + float2(0.0, 0.0);
+    T_r1.zw = (-T_r3.yy) * float2(30.0, 5.0) + float2(11.5, 1.5);
     T_r3.x = T_r3.x * 50.0;
     T_r1.y = round(T_r3.x);
     T_r0.xyzw = T_r0.xyzw * float4(0.1, 0.1, 0.1, 0.1) + T_r2.xyzw;
@@ -68,7 +68,7 @@ float4 FX_vhs_01(float4 v0)
     T_r1.x = frac(T_r1.x);
     T_r1.y = T_r1.z < T_r1.x ? 1.0 : 0.0;
     T_r1.x = T_r1.x < T_r1.w ? 1.0 : 0.0;
-    T_r1.x = (T_r1.x != 0 || T_r1.y != 0) ? 1.0 : 0.0   /* 近似：位掩码→布尔 */;
+    T_r1.x = asfloat(asint(T_r1.x) | asint(T_r1.y));
     T_o0.xyzw = T_r1.xxxx != 0 ? T_r2.xyzw : T_r0.xyzw;
 
     return T_o0;

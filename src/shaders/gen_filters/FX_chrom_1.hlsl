@@ -25,8 +25,8 @@ float4 FX_chrom_1(float4 v0)
     T_r0.y = T_r0.x * T_r0.x;
     T_r0.x = T_r0.y * T_r0.x;
     T_r0.x = T_r0.x * 0.05;
-    T_r1.zw = v0.xx * cb0[5].xx + cb0[5].zz;
-    T_r0.yz = T_r1.zz + float2(0.0, -0.5);
+    T_r1.zw = v0.xy * cb0[5].xy + cb0[5].zw;
+    T_r0.yz = T_r1.zw + float2(-0.5, -0.5);
     T_r0.y = dot(T_r0.yz, T_r0.yz);
     T_r0.y = sqrt(T_r0.y);
     T_r0.z = T_r0.y * cb0[2].y;
@@ -34,15 +34,15 @@ float4 FX_chrom_1(float4 v0)
     T_r0.z = T_r0.z * cb0[2].z;
     T_r1.y = T_r0.x * T_r0.z + T_r1.z;
     T_r1.x = (-T_r0.x) * T_r0.z + T_r1.z;
-    T_r2.xyzw = t0.Sample(s0, T_r1.xw);
-    T_r3.xyzw = t0.Sample(s0, T_r1.yw);
+    T_r2.xyzw = t0.Sample(s0, float2(T_r1.x, T_r1.w));
+    T_r3.xyzw = t0.Sample(s0, float2(T_r1.y, T_r1.w));
     T_r2.x = T_r3.x;
     T_r0.x = T_r1.w * 800.0;
     T_r1.xyzw = t0.Sample(s0, T_r1.zw);
     T_r0.x = sin(T_r0.x);
     T_r2.y = T_r1.y;
-    T_r0.xzw = (-T_r0.xxx) * float3(0.04, 0.0, 0.04) + T_r2.xxy;
-    T_r0.xyz = T_r0.xzw * T_r0.yyy + (-T_r1.xyz);
+    T_r0.xzw = (-T_r0.xxx) * float3(0.04, 0.04, 0.04) + T_r2.xyz;
+    T_r0.xyz = float3(T_r0.x, T_r0.z, T_r0.w) * T_r0.yyy + (-T_r1.xyz);
     T_o0.xyz = cb0[2].yyy * T_r0.xyz + T_r1.xyz;
     T_o0.w = 1.0;
 

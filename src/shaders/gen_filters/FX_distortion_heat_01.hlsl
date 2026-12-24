@@ -15,7 +15,7 @@ float4 FX_distortion_heat_01(float4 v0)
     float4 T_r1;
     T_r0.xy = v0.xy * cb0[4].xy + cb0[4].zw;
     T_r1.xyzw = t0.Sample(s0, T_r0.xy);
-    T_r0.zw = T_r1.xx / cb0[2].yy;
+    T_r0.zw = T_r1.xy / cb0[2].yy;
     T_r0.xy = T_r0.zw + T_r0.xy;
     T_o0.xyzw = t0.Sample(s0, T_r0.xy);
 

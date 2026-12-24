@@ -14,8 +14,8 @@ float4 FX_df_01(float4 v0)
     float4 T_r0;
     float4 T_r1;
     float4 T_r2;
-    T_r0.xy = v0.yx * cb0[4].yx + cb0[4].wz;
-    T_r0.zw = T_r0.xx + cb0[2].xx;
+    T_r0.xy = float2(v0.y, v0.x) * float2(cb0[4].y, cb0[4].x) + float2(cb0[4].w, cb0[4].z);
+    T_r0.zw = T_r0.xy + cb0[2].xx;
     T_r1.xy = T_r0.ww * float2(10.0, 30.0);
     T_r2.xyzw = T_r0.zzzz * float4(4.0, 8.0, 40.0, 5.0);
     T_r2.xyzw = sin(T_r2.xyzw);
@@ -24,7 +24,7 @@ float4 FX_df_01(float4 v0)
     T_r0.z = T_r2.w * 0.05 + T_r0.z;
     T_r0.z = T_r0.w * 0.004 + T_r0.z;
     T_r1.y = cb0[2].y * T_r0.z + T_r0.x;
-    T_r0.xz = T_r2.xx * float2(0.0266, 0.0);
+    T_r0.xz = T_r2.xy * float2(0.0266, 0.003);
     T_r0.x = T_r0.z + T_r0.x;
     T_r0.x = T_r2.z * 0.0025 + T_r0.x;
     T_r1.x = cb0[2].y * T_r0.x + T_r0.y;

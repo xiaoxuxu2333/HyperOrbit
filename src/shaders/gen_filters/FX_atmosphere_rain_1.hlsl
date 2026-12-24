@@ -52,7 +52,7 @@ float4 FX_atmosphere_rain_1(float4 v0)
     T_r0.z = T_r1.x * cb0[2].z;
     T_r0.x = T_r0.z * 0.9 + T_r0.x;
     T_r0.x = T_r0.y * 0.9 + T_r0.x;
-    T_r0.yz = T_r0.xx * cb0[3].zz + v0.xx;
+    T_r0.yz = T_r0.xx * cb0[3].zz + v0.xy;
     T_r1.xyzw = t1.Sample(s0, T_r0.yz);
     T_r0.xyzw = T_r0.xxxx + T_r1.xyzw;
     T_r1.xyzw = t1.Sample(s0, v0.xy);

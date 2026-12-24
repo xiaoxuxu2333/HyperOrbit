@@ -23,7 +23,7 @@ float4 FX_hue_1(float4 v0)
     T_r2.xyzw = T_r0.xxxx * float4(0.168, 0.33, -0.497, -0.328) + T_r2.xyzw;
     T_r3.xyzw = T_r1.xxxx * float4(0.413, -0.114, -0.3, -0.588) + float4(0.587, 0.114, 0.299, 0.587);
     T_r3.xyzw = T_r0.xxxx * float4(0.035, 0.292, 1.25, -1.05) + T_r3.xyzw;
-    T_r0.yz = v0.xx * cb0[5].xx + cb0[5].zz;
+    T_r0.yz = v0.xy * cb0[5].xy + cb0[5].zw;
     T_r4.xyzw = t0.Sample(s0, T_r0.yz);
     T_r0.y = T_r3.x * T_r4.y;
     T_r0.y = T_r4.x * T_r2.w + T_r0.y;

@@ -14,8 +14,8 @@ float4 FX_dd2_01(float4 v0)
     float4 T_r0;
     float4 T_r1;
     T_r0.xy = v0.xy * cb0[4].xy + cb0[4].zw;
-    T_r0.zw = T_r0.xx * cb0[2].yy;
-    T_r0.zw = cb0[2].zz * cb0[2].xx + T_r0.zz;
+    T_r0.zw = T_r0.xy * cb0[2].yy;
+    T_r0.zw = cb0[2].zz * cb0[2].xx + T_r0.zw;
     T_r0.w = cos(T_r0.w);
     T_r0.z = sin(T_r0.z);
     T_r0.z = T_r0.z * 0.5 + 1.0;

@@ -16,12 +16,12 @@ float4 FX_noise_tv3_p1(float4 v0)
     float4 T_r0;
     float4 T_r1;
     float4 T_r2;
-    T_r0.yz = v0.xx * cb0[4].xx + cb0[4].zz;
+    T_r0.yz = v0.xy * cb0[4].xy + cb0[4].zw;
     T_r1.xy = cb0[2].xx * float2(10.0, 0.5) + T_r0.yz;
     T_r1.xyzw = t0.Sample(s1, T_r1.xy);
     T_r0.w = T_r1.x * cb0[2].w;
     T_r0.x = T_r0.w * 0.03125 + T_r0.y;
-    T_r0.xyzw = t1.Sample(s0, T_r0.xz);
+    T_r0.xyzw = t1.Sample(s0, float2(T_r0.x, T_r0.z));
     T_r2.xyzw = (-T_r0.xyzw) + T_r1.xyzw;
     T_r0.xyzw = cb0[2].yyyy * T_r2.xyzw + T_r0.xyzw;
     T_o0.xyzw = cb0[2].zzzz * T_r1.xyzw + T_r0.xyzw;

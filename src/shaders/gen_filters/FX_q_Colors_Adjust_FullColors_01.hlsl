@@ -14,7 +14,7 @@ float4 FX_q_Colors_Adjust_FullColors_01(float4 v0)
     float4 T_r0;
     float4 T_r1;
     T_r0.x = cb0[3].w;
-    T_r0.yz = cb0[4].xx;
+    T_r0.yz = cb0[4].xy;
     T_r1.xy = v0.xy * cb0[7].xy + cb0[7].zw;
     T_r1.xyzw = t0.Sample(s0, T_r1.xy);
     T_r0.x = dot(T_r1.xyz, T_r0.xyz);

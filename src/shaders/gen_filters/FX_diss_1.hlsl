@@ -26,7 +26,7 @@ float4 FX_diss_1(float4 v0)
     T_r0.z = T_r0.z * T_r0.z;
     T_r1.xyz = float3(0.0, 0.0, 0.0);
     T_r2.xy = T_r0.xy;
-    T_r0.w = 1.0;
+    T_r0.w = asfloat(1);
     for (;;) {   // loop
         T_r1.w = (asint(T_r0.w) >= 10) ? 1.0 : 0.0;
         if (T_r1.w != 0) break;
@@ -43,14 +43,14 @@ float4 FX_diss_1(float4 v0)
             T_r4.xyzw = t0.Sample(s0, T_r4.xy);
             T_r4.xy = T_r4.xy + float2(-0.5, -0.5);
             T_r4.xy = T_r4.xy / T_r2.ww;
-            T_r3.zw = T_r3.zz + T_r4.xx;
+            T_r3.zw = T_r3.zw + T_r4.xy;
             T_r1.w = asfloat(asint(T_r1.w) + 1);
         }   // endloop
         T_r3.xy = T_r0.zz * T_r3.zw;
         T_r3.xy = T_r3.xy * float2(0.01, 0.01);
         T_r1.w = (float)(asint(T_r0.w));
         T_r3.xy = T_r3.xy / T_r1.ww;
-        T_r2.xz = T_r2.xx + T_r3.xx;
+        T_r2.xz = T_r2.xy + T_r3.xy;
         T_r2.y = (-T_r0.z) * 0.003 + T_r2.z;
         T_r4.xyzw = t0.Sample(s0, T_r2.xy);
         T_r1.xyz = T_r1.xyz + T_r4.xyz;

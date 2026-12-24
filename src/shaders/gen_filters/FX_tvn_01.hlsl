@@ -16,11 +16,11 @@ float4 FX_tvn_01(float4 v0)
     float4 T_r2;
     T_r0.x = cb0[2].x * 20.0;
     T_r0.x = round(T_r0.x);
-    T_r0.yz = v0.xx * cb0[4].xx + cb0[4].zz;
+    T_r0.yz = v0.xy * cb0[4].xy + cb0[4].zw;
     T_r1.xy = T_r0.yz * float2(1280.0, 720.0);
     T_r2.xyzw = t0.Sample(s0, T_r0.yz);
-    T_r0.yz = round(T_r1.xx);
-    T_r0.yz = T_r0.yy * float2(0.0, 0.000781);
+    T_r0.yz = round(T_r1.xy);
+    T_r0.yz = T_r0.yz * float2(0.000781, 0.001389);
     T_r0.xy = T_r0.xx * T_r0.yz;
     T_r0.x = dot(T_r0.xy, float2(12.9898, 78.233002));
     T_r0.x = sin(T_r0.x);

@@ -18,32 +18,32 @@ float4 FX_esig_01(float4 v0)
     float4 T_r4;
     float4 T_r5;
     T_r0.xy = v0.xy * cb0[5].xy + cb0[5].zw;
-    T_r0.zw = float2(1.0, 1.0) / cb0[3].xx;
-    T_r1.xyzw = float4(0.0, 0.0, 0.0, -1.0);
+    T_r0.zw = float2(1.0, 1.0) / cb0[3].xy;
+    T_r1.xyzw = float4(0.0, 0.0, 0.0, asfloat(-1));
     for (;;) {   // loop
         T_r2.x = (float)(asint(T_r1.w));
         T_r2.y = 1.0 < T_r2.x ? 1.0 : 0.0;
         if (T_r2.y != 0) break;
         T_r2.x = T_r2.x == 0.0 ? 1.0 : 0.0;
         T_r3.yw = (float)(asint(T_r1.ww));
-        T_r2.yzw = T_r1.xxy;
-        T_r4.x = -1.0;
+        T_r2.yzw = T_r1.xyz;
+        T_r4.x = asfloat(-1);
         for (;;) {   // loop
             T_r4.y = (float)(asint(T_r4.x));
             T_r4.z = 1.0 < T_r4.y ? 1.0 : 0.0;
             if (T_r4.z != 0) break;
             T_r4.y = T_r4.y == 0.0 ? 1.0 : 0.0;
-            T_r4.y = (T_r2.x != 0 && T_r4.y != 0) ? 1.0 : 0.0   /* 近似：位掩码→布尔 */;
+            T_r4.y = asfloat(asint(T_r2.x) & asint(T_r4.y));
             if (T_r4.y != 0) {   // if_nz
                 T_r3.x = (float)(asint(T_r4.x));
-                T_r4.yz = T_r0.zz * T_r3.xx + T_r0.xx;
+                T_r4.yz = T_r0.zw * T_r3.xy + T_r0.xy;
                 T_r5.xyzw = t0.SampleLevel(s0, T_r4.yz, 0.0);
-                T_r2.yzw = T_r5.xxy * float3(0.0, 8.0, 8.0) + T_r2.yyz;
+                T_r2.yzw = T_r5.xyz * float3(8.0, 8.0, 8.0) + T_r2.yzw;
             } else {
                 T_r3.z = (float)(asint(T_r4.x));
-                T_r3.xz = T_r0.zz * T_r3.zz + T_r0.xx;
-                T_r5.xyzw = t0.SampleLevel(s0, T_r3.xz, 0.0);
-                T_r2.yzw = T_r2.yyz + (-T_r5.xxy);
+                T_r3.xz = T_r0.zw * T_r3.zw + T_r0.xy;
+                T_r5.xyzw = t0.SampleLevel(s0, float2(T_r3.x, T_r3.z), 0.0);
+                T_r2.yzw = T_r2.yzw + (-T_r5.xyz);
             }   // endif
             T_r4.x = asfloat(asint(T_r4.x) + 1);
         }   // endloop

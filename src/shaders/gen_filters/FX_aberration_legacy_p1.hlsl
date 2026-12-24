@@ -15,13 +15,13 @@ float4 FX_aberration_legacy_p1(float4 v0)
     float4 T_r1;
     T_r0.y = cb0[2].y;
     T_r0.x = 0.0;
-    T_r0.xyzw = T_r0.yxxy + v0.xyxy;
+    T_r0.xyzw = float4(T_r0.y, T_r0.x, T_r0.x, T_r0.y) + float4(v0.x, v0.y, v0.x, v0.y);
     T_r1.xyzw = t0.Sample(s0, T_r0.xy);
     T_r0.xyzw = t0.Sample(s0, T_r0.zw);
     T_o0.z = T_r0.z;
     T_o0.x = T_r1.x;
     T_r0.xyzw = t0.Sample(s0, v0.xy);
-    T_o0.yw = T_r0.yy;
+    T_o0.yw = float2(T_r0.y, T_r0.w);
 
     return T_o0;
 }

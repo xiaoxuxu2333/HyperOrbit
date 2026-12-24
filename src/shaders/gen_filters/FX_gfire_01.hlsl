@@ -22,8 +22,8 @@ float4 FX_gfire_01(float4 v0)
     T_r0.w = T_r0.w * 1.02;
     T_r0.w = min(T_r0.w, 1.0);
     T_r0.w = log2(T_r0.w);
-    T_r1.yzw = T_r0.www * float3(0.0, 1.7, 25.0);
-    T_r1.yzw = exp2(T_r1.yyz);
+    T_r1.yzw = T_r0.www * float3(1.7, 25.0, 100.0);
+    T_r1.yzw = exp2(T_r1.yzw);
     T_r0.w = abs(T_r1.x) + 1.0;
     T_r0.w = max(T_r0.w, 0.0);
     T_r1.x = T_r0.w * T_r0.w;

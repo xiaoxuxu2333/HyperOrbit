@@ -5,8 +5,9 @@
         & 'D:\HyperOrbit\tools\fidelity_check.ps1' -NoStrict   # 只报告，不失败
         & 'D:\HyperOrbit\tools\fidelity_check.ps1' -List       # 额外打印扫描到的文件
 
-  扫描范围: src 下递归的 *.cpp / *.h / *.inl / *.hlsl，排除 src\shaders\gen\
-            （gen\ 是 .hlsl 的逐字节复制品，扫它只会重复报同一支滤镜）
+  扫描范围: src 下递归的 *.cpp / *.h / *.inl / *.hlsl，排除 src\shaders\gen\ 与 src\shaders\gen_filters\
+            （gen\ 是 .hlsl 的逐字节复制品；gen_filters\ 是 tools\asm2hlsl.py 的自动导出物，
+            扫它只会把"证据可读化"当成"已实现滤镜"重复报）
   资源名排除: CameraFilterPack_*_1024x1024 这类贴图资源名不是滤镜，不计入
   白名单: tools\fidelity_allow.txt —— 历史欠账，只许减不许增
 
@@ -32,7 +33,7 @@ if (-not (Test-Path $ledgerPath)) {
 $ledger = Get-Content $ledgerPath -Raw
 
 $files = @(Get-ChildItem -Path $srcDir -Recurse -File -Include *.cpp, *.h, *.inl, *.hlsl |
-    Where-Object { $_.FullName -notmatch '\\gen\\' })
+    Where-Object { $_.FullName -notmatch '\\gen\\' -and $_.FullName -notmatch '\\gen_filters\\' })
 if ($files.Count -eq 0) {
     Write-Output "FAIL: 在 $srcDir 下没扫到任何源文件（路径或过滤条件错了）"
     exit 1
@@ -60,7 +61,7 @@ $unregistered = @($used | Where-Object { $ledger -notmatch [regex]::Escape($_) }
 $missing = @($unregistered | Where-Object { $allow -notcontains $_ })
 $stale = @($allow | Where-Object { $used -notcontains $_ })
 
-Write-Output ("扫描文件: {0} 个（src 递归 cpp/h/inl/hlsl，排除 gen\）" -f $files.Count)
+Write-Output ("扫描文件: {0} 个（src 递归 cpp/h/inl/hlsl，排除 gen\ 与 gen_filters\）" -f $files.Count)
 Write-Output ("代码里出现的滤镜: {0} 支" -f @($used).Count)
 Write-Output ("台账 SRC 标记: {0} 处, APPROX 标记: {1} 处" -f $srcCount, $approxCount)
 Write-Output ("白名单放行: {0} 支（台账未登记但已知欠账）" -f $allow.Count)

@@ -28,16 +28,16 @@ float4 FX_inver_ps(float4 v0)
     T_r1.y = T_r0.w * T_r1.x;
     T_r1.y = T_r1.y * -2.0 + 1.570796;
     T_r1.z = abs(T_r0.y) < abs(T_r0.x) ? 1.0 : 0.0;
-    T_r1.y = (T_r1.z != 0 && T_r1.y != 0) ? 1.0 : 0.0   /* 近似：位掩码→布尔 */;
+    T_r1.y = asfloat(asint(T_r1.z) & asint(T_r1.y));
     T_r0.w = T_r0.w * T_r1.x + T_r1.y;
     T_r1.x = T_r0.y < (-T_r0.y) ? 1.0 : 0.0;
-    T_r1.x = (T_r1.x != 0 && -3.1415927410125732 != 0) ? 1.0 : 0.0   /* 近似：位掩码→布尔 */;
+    T_r1.x = asfloat(asint(T_r1.x) & asint(-3.1415927410125732));
     T_r0.w = T_r0.w + T_r1.x;
     T_r1.x = min(T_r0.y, T_r0.x);
     T_r1.x = T_r1.x < (-T_r1.x) ? 1.0 : 0.0;
     T_r1.y = max(T_r0.y, T_r0.x);
     T_r1.y = T_r1.y >= (-T_r1.y) ? 1.0 : 0.0;
-    T_r1.x = (T_r1.y != 0 && T_r1.x != 0) ? 1.0 : 0.0   /* 近似：位掩码→布尔 */;
+    T_r1.x = asfloat(asint(T_r1.y) & asint(T_r1.x));
     T_r1.y = T_r1.x != 0 ? T_r0.w : (-T_r0.w);
     T_r0.w = T_r1.y * 0.63662;
     T_r0.x = T_r0.y + T_r0.x;
@@ -47,7 +47,7 @@ float4 FX_inver_ps(float4 v0)
     T_r2.x = cos(T_r0.x);
     T_r0.y = T_r2.x * 0.5 + 0.5;
     T_r0.x = T_r0.x * 0.5 + 0.5;
-    T_r1.xz = T_r0.yy * T_r0.ww;
+    T_r1.xz = float2(T_r0.y, T_r0.x) * T_r0.ww;
     T_o0.xyz = T_r1.xyz * float3(2.0, 0.127324, 2.0);
     T_o0.w = 1.0;
 

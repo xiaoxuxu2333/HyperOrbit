@@ -13,7 +13,7 @@ float4 FX_wave_1(float4 v0)
     float4 T_o0;
     float4 T_r0;
     T_r0.x = cb0[4].x + -10.0;
-    T_r0.yz = cb0[2].xx * float2(0.0, 0.07) + v0.yy;
+    T_r0.yz = cb0[2].xx * float2(0.07, 0.1) + v0.yy;
     T_r0.x = T_r0.x * T_r0.z;
     T_r0.y = T_r0.y * cb0[4].x;
     T_r0.xy = sin(T_r0.xy);

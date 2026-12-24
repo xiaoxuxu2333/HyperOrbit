@@ -15,7 +15,7 @@ float4 FX_vig_tunnel_1(float4 v0)
     float4 T_r1;
     float4 T_r2;
     T_r0.xy = v0.xy * cb0[4].xy + cb0[4].zw;
-    T_r0.zw = T_r0.yy * float2(0.0, 0.0) + float2(0.0, 0.0);
+    T_r0.zw = float2(T_r0.y, T_r0.x) * float2(2.0, 2.0) + float2(-1.0, -1.0);
     T_r1.x = max(abs(T_r0.w), abs(T_r0.z));
     T_r1.x = 1.0 / T_r1.x;
     T_r1.y = min(abs(T_r0.w), abs(T_r0.z));
@@ -28,10 +28,10 @@ float4 FX_vig_tunnel_1(float4 v0)
     T_r1.z = T_r1.y * T_r1.x;
     T_r1.z = T_r1.z * -2.0 + 1.570796;
     T_r1.w = abs(T_r0.w) < abs(T_r0.z) ? 1.0 : 0.0;
-    T_r1.z = (T_r1.w != 0 && T_r1.z != 0) ? 1.0 : 0.0   /* 近似：位掩码→布尔 */;
+    T_r1.z = asfloat(asint(T_r1.w) & asint(T_r1.z));
     T_r1.x = T_r1.x * T_r1.y + T_r1.z;
     T_r1.y = T_r0.w < (-T_r0.w) ? 1.0 : 0.0;
-    T_r1.y = (T_r1.y != 0 && -3.1415927410125732 != 0) ? 1.0 : 0.0   /* 近似：位掩码→布尔 */;
+    T_r1.y = asfloat(asint(T_r1.y) & asint(-3.1415927410125732));
     T_r1.x = T_r1.y + T_r1.x;
     T_r1.y = min(T_r0.w, T_r0.z);
     T_r1.y = T_r1.y < (-T_r1.y) ? 1.0 : 0.0;
@@ -39,7 +39,7 @@ float4 FX_vig_tunnel_1(float4 v0)
     T_r0.z = dot(T_r0.zw, T_r0.zw);
     T_r0.z = sqrt(T_r0.z);
     T_r0.w = T_r1.z >= (-T_r1.z) ? 1.0 : 0.0;
-    T_r0.w = (T_r0.w != 0 && T_r1.y != 0) ? 1.0 : 0.0   /* 近似：位掩码→布尔 */;
+    T_r0.w = asfloat(asint(T_r0.w) & asint(T_r1.y));
     T_r0.w = T_r0.w != 0 ? T_r1.x : (-T_r1.x);
     T_r0.w = T_r0.w * 0.318309;
     T_r1.x = T_r0.w / cb0[2].w;
@@ -58,7 +58,7 @@ float4 FX_vig_tunnel_1(float4 v0)
     T_r0.x = dot(T_r0.xy, T_r0.xy);
     T_r0.x = sqrt(T_r0.x);
     T_r0.x = T_r0.x + (-cb0[2].y);
-    T_r0.yzw = T_r1.xxy * T_r0.zzz + (-T_r2.xxy);
+    T_r0.yzw = T_r1.xyz * T_r0.zzz + (-T_r2.xyz);
     T_r1.x = cb0[2].y + -0.05;
     T_r1.x = T_r1.x + (-cb0[2].z);
     T_r1.x = T_r1.x + (-cb0[2].y);

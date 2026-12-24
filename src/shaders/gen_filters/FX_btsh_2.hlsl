@@ -28,7 +28,7 @@ float4 FX_btsh_2(float4 v0)
     T_r0.x = T_r0.x * T_r0.y;
     T_r1.xyzw = t0.Sample(s0, v0.xy);
     T_r2.xyzw = t1.Sample(s1, v0.xy);
-    T_r0.yzw = T_r1.xxy + (-T_r2.xxy);
+    T_r0.yzw = T_r1.xyz + (-T_r2.xyz);
     T_o0.xyz = T_r0.xxx * T_r0.yzw + T_r2.xyz;
     T_o0.w = 1.0;
 

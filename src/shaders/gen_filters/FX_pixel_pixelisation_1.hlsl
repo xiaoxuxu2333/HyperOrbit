@@ -16,10 +16,10 @@ float4 FX_pixel_pixelisation_1(float4 v0)
     T_r0.xyz = float3(512.0, 512.0, 512.0) / cb0[2].xyz;
     T_r1.xy = T_r0.xx * v0.xy;
     T_r1.xy = round(T_r1.xy);
-    T_r0.xw = T_r1.xx / T_r0.xx;
-    T_r0.xw = T_r0.yy * T_r0.xx;
-    T_r0.xw = round(T_r0.xx);
-    T_r0.xy = T_r0.xw / T_r0.yz;
+    T_r0.xw = T_r1.xy / T_r0.xx;
+    T_r0.xw = T_r0.yz * float2(T_r0.x, T_r0.w);
+    T_r0.xw = round(float2(T_r0.x, T_r0.w));
+    T_r0.xy = float2(T_r0.x, T_r0.w) / T_r0.yz;
     T_r0.xyzw = t0.Sample(s0, T_r0.xy);
     T_o0.xyz = T_r0.xyz;
     T_o0.w = 1.0;

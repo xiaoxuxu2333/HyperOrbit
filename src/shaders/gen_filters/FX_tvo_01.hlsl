@@ -19,7 +19,7 @@ float4 FX_tvo_01(float4 v0)
     T_r0.z = T_r0.z * T_r0.x;
     T_r0.z = T_r0.z * 200.0;
     T_r1.x = round(T_r0.z);
-    T_r0.zw = T_r0.yy * float2(0.0, 0.0);
+    T_r0.zw = T_r0.yy * float2(6.0, 200.0);
     T_r1.y = round(T_r0.w);
     T_r0.z = cb0[2].x * 5.6 + T_r0.z;
     T_r0.z = sin(T_r0.z);
@@ -31,7 +31,7 @@ float4 FX_tvo_01(float4 v0)
     T_r0.w = T_r0.w * 43758.546875;
     T_r0.w = frac(T_r0.w);
     T_r0.w = T_r0.w + 0.5;
-    T_r0.zw = min(T_r0.zz, float2(0.0, 0.0));
+    T_r0.zw = min(T_r0.zw, float2(1.0, 1.0));
     T_r1.x = T_r0.w + -0.75;
     T_r0.w = T_r0.w + (-T_r1.x);
     T_r0.z = T_r0.z * T_r0.w + T_r1.x;

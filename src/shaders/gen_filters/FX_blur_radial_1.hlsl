@@ -20,8 +20,8 @@ float4 FX_blur_radial_1(float4 v0)
     T_r1.xyzw = t0.Sample(s0, T_r0.xy);
     T_r0.xy = T_r0.xy + (-cb0[2].zw);
     T_r2.xyzw = cb0[2].yyyy * float4(0.075, 0.15, 0.225, 0.3) + float4(1.0, 1.0, 1.0, 1.0);
-    T_r3.xyzw = T_r0.xyxy * T_r2.xxyy + cb0[2].zwzw;
-    T_r2.xyzw = T_r0.xyxy * T_r2.zzww + cb0[2].zwzw;
+    T_r3.xyzw = float4(T_r0.x, T_r0.y, T_r0.x, T_r0.y) * float4(T_r2.x, T_r2.x, T_r2.y, T_r2.y) + float4(cb0[2].z, cb0[2].w, cb0[2].z, cb0[2].w);
+    T_r2.xyzw = float4(T_r0.x, T_r0.y, T_r0.x, T_r0.y) * float4(T_r2.z, T_r2.z, T_r2.w, T_r2.w) + float4(cb0[2].z, cb0[2].w, cb0[2].z, cb0[2].w);
     T_r4.xyzw = t0.Sample(s0, T_r3.xy);
     T_r3.xyzw = t0.Sample(s0, T_r3.zw);
     T_r1.xyzw = T_r1.xyzw + T_r4.xyzw;
@@ -31,8 +31,8 @@ float4 FX_blur_radial_1(float4 v0)
     T_r1.xyzw = T_r1.xyzw + T_r3.xyzw;
     T_r1.xyzw = T_r2.xyzw + T_r1.xyzw;
     T_r2.xyzw = cb0[2].yyyy * float4(0.375, 0.45, 0.525, 0.6) + float4(1.0, 1.0, 1.0, 1.0);
-    T_r3.xyzw = T_r0.xyxy * T_r2.xxyy + cb0[2].zwzw;
-    T_r2.xyzw = T_r0.xyxy * T_r2.zzww + cb0[2].zwzw;
+    T_r3.xyzw = float4(T_r0.x, T_r0.y, T_r0.x, T_r0.y) * float4(T_r2.x, T_r2.x, T_r2.y, T_r2.y) + float4(cb0[2].z, cb0[2].w, cb0[2].z, cb0[2].w);
+    T_r2.xyzw = float4(T_r0.x, T_r0.y, T_r0.x, T_r0.y) * float4(T_r2.z, T_r2.z, T_r2.w, T_r2.w) + float4(cb0[2].z, cb0[2].w, cb0[2].z, cb0[2].w);
     T_r4.xyzw = t0.Sample(s0, T_r3.xy);
     T_r3.xyzw = t0.Sample(s0, T_r3.zw);
     T_r1.xyzw = T_r1.xyzw + T_r4.xyzw;
@@ -42,8 +42,8 @@ float4 FX_blur_radial_1(float4 v0)
     T_r1.xyzw = T_r1.xyzw + T_r3.xyzw;
     T_r1.xyzw = T_r2.xyzw + T_r1.xyzw;
     T_r2.xyzw = cb0[2].yyyy * float4(0.675, 0.75, 0.825, 0.9) + float4(1.0, 1.0, 1.0, 1.0);
-    T_r3.xyzw = T_r0.xyxy * T_r2.xxyy + cb0[2].zwzw;
-    T_r2.xyzw = T_r0.xyxy * T_r2.zzww + cb0[2].zwzw;
+    T_r3.xyzw = float4(T_r0.x, T_r0.y, T_r0.x, T_r0.y) * float4(T_r2.x, T_r2.x, T_r2.y, T_r2.y) + float4(cb0[2].z, cb0[2].w, cb0[2].z, cb0[2].w);
+    T_r2.xyzw = float4(T_r0.x, T_r0.y, T_r0.x, T_r0.y) * float4(T_r2.z, T_r2.z, T_r2.w, T_r2.w) + float4(cb0[2].z, cb0[2].w, cb0[2].z, cb0[2].w);
     T_r4.xyzw = t0.Sample(s0, T_r3.xy);
     T_r3.xyzw = t0.Sample(s0, T_r3.zw);
     T_r1.xyzw = T_r1.xyzw + T_r4.xyzw;
@@ -53,7 +53,7 @@ float4 FX_blur_radial_1(float4 v0)
     T_r1.xyzw = T_r1.xyzw + T_r3.xyzw;
     T_r1.xyzw = T_r2.xyzw + T_r1.xyzw;
     T_r2.xyz = cb0[2].yyy * float3(0.975, 1.05, 1.125) + float3(1.0, 1.0, 1.0);
-    T_r3.xyzw = T_r0.xyxy * T_r2.xxyy + cb0[2].zwzw;
+    T_r3.xyzw = float4(T_r0.x, T_r0.y, T_r0.x, T_r0.y) * float4(T_r2.x, T_r2.x, T_r2.y, T_r2.y) + float4(cb0[2].z, cb0[2].w, cb0[2].z, cb0[2].w);
     T_r0.xy = T_r0.xy * T_r2.zz + cb0[2].zw;
     T_r0.xyzw = t0.Sample(s0, T_r0.xy);
     T_r2.xyzw = t0.Sample(s0, T_r3.xy);

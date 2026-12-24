@@ -17,7 +17,7 @@ float4 FX_CameraFilterPackLegacy_Film_Grain_p1(float4 v0)
     T_r0.x = T_r0.y * T_r0.x;
     T_r0.x = T_r0.x * cb0[2].x;
     T_r0.xyz = T_r0.xxx * float3(10.0, 0.769231, 0.081301);
-    T_r0.yz = round(T_r0.yy);
+    T_r0.yz = round(T_r0.yz);
     T_r0.xy = (-T_r0.yz) * float2(13.0, 123.0) + T_r0.xx;
     T_r0.xy = T_r0.xy + float2(1.0, 1.0);
     T_r0.x = T_r0.y * T_r0.x;

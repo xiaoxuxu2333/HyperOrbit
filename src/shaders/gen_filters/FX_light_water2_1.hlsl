@@ -16,7 +16,7 @@ float4 FX_light_water2_1(float4 v0)
     float4 T_r2;
     float4 T_r3;
     T_r0.x = cb0[2].x * 1.3;
-    T_r0.yz = T_r0.xx * cb0[2].zz;
+    T_r0.yz = T_r0.xx * cb0[2].zw;
     T_r0.w = 0.0;
     T_r1.x = 0.0;
     for (;;) {   // loop
@@ -97,7 +97,7 @@ float4 FX_light_water2_1(float4 v0)
     T_r0.x = T_r0.x * 0.008333 + -0.012;
     T_r0.w = 0.0 < T_r0.z ? 1.0 : 0.0;
     T_r1.x = 0.0 < T_r0.x ? 1.0 : 0.0;
-    T_r0.w = (T_r0.w != 0 && T_r1.x != 0) ? 1.0 : 0.0   /* 近似：位掩码→布尔 */;
+    T_r0.w = asfloat(asint(T_r0.w) & asint(T_r1.x));
     T_r0.x = T_r0.x * T_r0.z;
     T_r0.x = T_r0.x * 200000.0;
     T_r0.z = log2(T_r0.y);

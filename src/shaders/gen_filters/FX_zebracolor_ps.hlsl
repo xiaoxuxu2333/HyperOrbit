@@ -30,16 +30,16 @@ float4 FX_zebracolor_ps(float4 v0)
     T_r1.w = T_r0.w * T_r0.z;
     T_r1.w = T_r1.w * -2.0 + 1.570796;
     T_r2.x = abs(T_r1.y) < abs(T_r1.x) ? 1.0 : 0.0;
-    T_r1.w = (T_r1.w != 0 && T_r2.x != 0) ? 1.0 : 0.0   /* 近似：位掩码→布尔 */;
+    T_r1.w = asfloat(asint(T_r1.w) & asint(T_r2.x));
     T_r0.z = T_r0.z * T_r0.w + T_r1.w;
     T_r0.w = T_r1.y < (-T_r1.y) ? 1.0 : 0.0;
-    T_r0.w = (T_r0.w != 0 && -3.1415927410125732 != 0) ? 1.0 : 0.0   /* 近似：位掩码→布尔 */;
+    T_r0.w = asfloat(asint(T_r0.w) & asint(-3.1415927410125732));
     T_r0.z = T_r0.w + T_r0.z;
     T_r0.w = min(T_r1.y, T_r1.x);
     T_r0.w = T_r0.w < (-T_r0.w) ? 1.0 : 0.0;
     T_r1.w = max(T_r1.y, T_r1.x);
     T_r1.w = T_r1.w >= (-T_r1.w) ? 1.0 : 0.0;
-    T_r0.w = (T_r0.w != 0 && T_r1.w != 0) ? 1.0 : 0.0   /* 近似：位掩码→布尔 */;
+    T_r0.w = asfloat(asint(T_r0.w) & asint(T_r1.w));
     T_r0.z = T_r0.w != 0 ? T_r0.z : (-T_r0.z);
     T_r0.z = T_r0.z * cb0[4].x;
     T_r0.z = T_r0.z * 0.63662;
@@ -63,7 +63,7 @@ float4 FX_zebracolor_ps(float4 v0)
     T_r0.x = (-T_r0.x) * 0.5 + 0.5;
     T_r0.y = dot(T_r1.xyz, T_r1.xyz);
     T_r0.y = sqrt(T_r0.y);
-    T_r0.yzw = T_r1.xxy / T_r0.yyy;
+    T_r0.yzw = T_r1.xyz / T_r0.yyy;
     T_o0.xyz = T_r0.yzw * T_r0.xxx;
     T_o0.w = 1.0;
 

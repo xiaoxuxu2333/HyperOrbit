@@ -19,7 +19,7 @@ float4 FX_bnoise_01(float4 v0)
     float4 T_r5;
     T_r0.xy = v0.xy * cb0[6].xy + cb0[6].zw;
     T_r0.z = frac(cb0[2].x);
-    T_r0.zw = T_r0.zz + T_r0.xx;
+    T_r0.zw = T_r0.zz + T_r0.xy;
     T_r0.z = dot(T_r0.zw, float2(12.9898, 78.233002));
     T_r0.z = sin(T_r0.z);
     T_r0.z = T_r0.z * 43758.546875;
@@ -27,17 +27,17 @@ float4 FX_bnoise_01(float4 v0)
     T_r0.z = T_r0.z + -0.5;
     T_r0.w = asfloat((int)(cb0[4].x));
     T_r1.x = trunc(cb0[4].x);
-    T_r1.yz = cb0[5].xx / cb0[3].xx;
+    T_r1.yz = cb0[5].xy / cb0[3].xy;
     T_r2.xy = (-T_r1.yz) * float2(0.5, 0.5) + T_r0.xy;
     T_r0.xy = T_r1.yz * float2(0.5, 0.5) + T_r0.xy;
     T_r0.xy = (-T_r2.xy) + T_r0.xy;
     T_r1.y = T_r1.x + -1.0;
     T_r0.xy = T_r0.xy / T_r1.yy;
-    T_r1.yz = T_r0.zz * T_r0.xx + T_r2.xx;
+    T_r1.yz = T_r0.zz * T_r0.xy + T_r2.xy;
     T_r2.xyzw = t0.SampleLevel(s0, T_r1.yz, 0.0);
     T_r3.xyzw = T_r2.xyzw;
     T_r4.xy = T_r1.yz;
-    T_r0.z = 1.0;
+    T_r0.z = asfloat(1);
     for (;;) {   // loop
         T_r1.w = (asint(T_r0.z) >= asint(T_r0.w)) ? 1.0 : 0.0;
         if (T_r1.w != 0) break;

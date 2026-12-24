@@ -15,10 +15,10 @@ float4 FX_light_water_1(float4 v0)
     float4 T_r1;
     float4 T_r2;
     T_r0.xy = v0.xy * cb0[5].xy + cb0[5].zw;
-    T_r0.zw = T_r0.xx + float2(0.0, 0.0);
-    T_r0.zw = T_r0.zz * cb0[4].yy + float2(0.0, 0.0);
+    T_r0.zw = T_r0.xy + float2(-1.2, -1.2);
+    T_r0.zw = T_r0.zw * cb0[4].yy + float2(-10.0, -10.0);
     T_r1.xy = cb0[2].xx * float2(-2.0, -2.0) + (-T_r0.zw);
-    T_r1.zw = cb0[2].xx * float2(0.0, 0.0) + T_r0.ww;
+    T_r1.zw = cb0[2].xx * float2(-2.0, -2.0) + float2(T_r0.w, T_r0.z);
     T_r1.yz = sin(T_r1.yy);
     T_r1.xw = cos(T_r1.xx);
     T_r2.xy = T_r1.zw + T_r1.xy;

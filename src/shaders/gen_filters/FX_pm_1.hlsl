@@ -22,9 +22,9 @@ float4 FX_pm_1(float4 v0)
     T_r1.x = T_r1.y * 2.583297 + T_r1.x;
     T_r2.xyz = T_r0.www * float3(0.616473, 3.369681, 0.169123) + float3(0.860118, 1.0, 0.317399);
     T_r0.w = T_r0.w * cb0[2].y;
-    T_r1.zw = T_r0.ww * float2(0.0, 0.0);
-    T_r1.zw = T_r1.zz * T_r1.zz;
-    T_r1.zw = T_r1.zz * T_r1.zz;
+    T_r1.zw = T_r0.ww * float2(2.4, 1.6);
+    T_r1.zw = T_r1.zw * T_r1.zw;
+    T_r1.zw = T_r1.zw * T_r1.zw;
     T_r2.xyz = T_r1.yyy * float3(2.058259, 11.330322, 0.672771) + T_r2.xyz;
     T_r0.w = T_r2.z / T_r1.x;
     T_r1.x = T_r2.x / T_r2.y;

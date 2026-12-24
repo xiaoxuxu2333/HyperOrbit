@@ -16,7 +16,7 @@ float4 FX_tv_videoflip_01(float4 v0)
     T_r0.y = T_r0.y + cb0[2].x;
     T_r0.w = round(T_r0.y);
     T_r0.z = (-T_r0.w) + T_r0.y;
-    T_o0.xyzw = t0.Sample(s0, T_r0.xz);
+    T_o0.xyzw = t0.Sample(s0, float2(T_r0.x, T_r0.z));
 
     return T_o0;
 }

@@ -24,11 +24,11 @@ float4 FX_colors_hsv_01(float4 v0)
     T_r0.x = T_r0.x * T_r0.y;
     T_r1.xyzw = T_r0.zzzz * float4(0.413, 0.3, 0.588, 0.886);
     T_r2.xyzw = T_r0.zzzz * float4(0.701, 0.587, 0.114, 0.299);
-    T_r0.yz = cb0[2].zz * float2(0.0, 0.299) + (-T_r1.yy);
-    T_r1.xy = cb0[2].zz * float2(0.587, 0.114) + T_r1.xw;
+    T_r0.yz = cb0[2].zz * float2(0.299, 0.587) + (-T_r1.yz);
+    T_r1.xy = cb0[2].zz * float2(0.587, 0.114) + float2(T_r1.x, T_r1.w);
     T_r0.y = T_r0.x * 1.25 + T_r0.y;
     T_r0.z = (-T_r0.x) * 1.05 + T_r0.z;
-    T_r1.zw = v0.xx * cb0[3].xx + cb0[3].zz;
+    T_r1.zw = v0.xy * cb0[3].xy + cb0[3].zw;
     T_r3.xyzw = t0.Sample(s0, T_r1.zw);
     T_r0.z = T_r0.z * T_r3.y;
     T_r0.y = T_r0.y * T_r3.x + T_r0.z;
@@ -41,7 +41,7 @@ float4 FX_colors_hsv_01(float4 v0)
     T_r0.z = T_r0.x * 0.33 + T_r1.x;
     T_r0.z = T_r3.y * T_r0.z;
     T_r0.y = T_r0.y * T_r3.x + T_r0.z;
-    T_r1.xz = (-T_r0.xx) * float2(0.497, 0.0) + T_r1.yy;
+    T_r1.xz = (-T_r0.xx) * float2(0.497, 0.328) + T_r1.yz;
     T_r0.x = T_r0.x * 0.292 + T_r1.y;
     T_o0.x = T_r1.x * T_r3.z + T_r0.y;
     T_r0.y = T_r3.x * T_r1.z;

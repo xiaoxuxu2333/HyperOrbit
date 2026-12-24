@@ -22,8 +22,8 @@ float4 FX_sharpen_sharpen_1(float4 v0)
     T_r0.y = cb0[2].y * 9.0;
     T_r1.y = cb0[2].z / cb0[3].x;
     T_r1.x = 0.0;
-    T_r2.xyzw = T_r1.yxxy + v0.xyxy;
-    T_r1.xyzw = (-T_r1.yxxy) + v0.xyxy;
+    T_r2.xyzw = float4(T_r1.y, T_r1.x, T_r1.x, T_r1.y) + float4(v0.x, v0.y, v0.x, v0.y);
+    T_r1.xyzw = (-float4(T_r1.y, T_r1.x, T_r1.x, T_r1.y)) + float4(v0.x, v0.y, v0.x, v0.y);
     T_r3.xyzw = t0.Sample(s0, T_r2.xy);
     T_r2.xyzw = t0.Sample(s0, T_r2.zw);
     T_r4.xyzw = t0.Sample(s0, T_r1.xy);

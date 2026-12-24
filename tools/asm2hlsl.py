@@ -62,7 +62,8 @@ def strip_sat(op):
 
 
 _REG_RE = re.compile(r"^(r|v|o|t)(\d+)(?:\.([xyzw]{1,4}))?$")
-_XARR_RE = re.compile(r"^x(\d+)\[(\d+)\]\.([xyzw]{1,4})$")
+_XARR_RE = re.compile(r"^x(\d+)\[(.+?)\]\.([xyzw]{1,4})$")
+_ICB_RE = re.compile(r"^icb\[(.+?)\]\.([xyzw]{1,4})$")
 _CB_RE = re.compile(r"^cb(\d+)\[(\d+)\]\.([xyzw]{1,4})$")
 _LIT_RE = re.compile(r"^l\(([^)]*)\)$")
 
@@ -79,17 +80,38 @@ def vec_expr(parts):
     return "float4(%s, %s, %s, %s)" % tuple(parts)
 
 
+def _int_vec(parts):
+    """整数版本的分量拼接：int2/int3/int4，避免被隐式提升成 float 再位重解释。"""
+    n = len(parts)
+    if n == 1:
+        return parts[0]
+    return "int%d(%s)" % (n, ", ".join(parts))
+
+
 def swz_chain(base, sw):
     """base 上套 swizzle：长度相同就 .sw，否则按 sw 逐分量拼 floatN。"""
     return "%s.%s" % (base, sw)
 
 
-def sw_take(base, sw, n):
-    """按 DXBC 语义取源操作数的前 n 个分量：swizzle 长度 ≥ n 截前 n，长度 1 则广播。"""
-    if n == 1:
-        return "%s.%s" % (base, sw[0])
+def sw_take(base, sw, n, mask="xyzw"):
+    """按 DXBC 语义取源操作数的 n 个分量。
+
+    - 长度 1 → 广播（`r0.z` 用于 4 分量 dst 就是 zzzz）。
+    - 长度 ≥4 → 完整 swizzle，**分量由 dst 的 mask 位置决定**：
+      `iadd r3.zw, r0.wwww, l(0,0,-1,1)` 里 dst.z 取的是第 3 个立即数，不是第 1 个。
+    - 长度 2–3 → 反汇编只写了前 n 位，按前 n 个取。
+    """
     if len(sw) == 1:
         return vec_expr(["%s.%s" % (base, sw[0])] * n)
+    if len(sw) >= 4:
+        comps = [sw[SWZ.index(c)] for c in mask[:n]]
+        if len(set(comps)) == 1:
+            return "%s.%s" % (base, comps[0] * n)
+        if len(comps) > 1:
+            i0 = SWZ.index(comps[0])
+            if comps == list(SWZ[i0:i0 + len(comps)]):
+                return "%s.%s" % (base, "".join(comps))
+        return vec_expr(["%s.%s" % (base, c) for c in comps])
     return "%s.%s" % (base, sw[:n])
 
 
@@ -112,7 +134,10 @@ class Gen:
         self.regs = set()      # 需要声明的 rN / oN
         self.vin = set()       # 用到的 vN 输入
         self.cbs = {}          # CB 号 -> 行数（dcl_constantbuffer CB1[21] ⇒ {1: 21}）
+        self.xarr = {}         # dcl_indexableTemp x0[6] ⇒ {0: 6}
+        self.icb = []          # dcl_immediateConstantBuffer 的向量表（shader 内嵌真值）
         self.v_prefix = ""     # vs 里 vN 落在局部 T_vN；ps 里 vN 就是参数
+        self.cur_mask = "xyzw" # 当前指令 dst 的 mask（决定源操作数取哪几个分量）
         self.warn = []
         self.textures = []     # (dst, uv, tex, samp, kind, lod)
         self.tex = set()       # 用到的 Texture2D 名（t0…）
@@ -140,17 +165,28 @@ class Gen:
 
         m = _LIT_RE.match(op)
         if m:
-            vals = [parse_imm(x) for x in split_operands(m.group(1))]
-            if len(vals) == 1:              # 标量立即数 ⇒ 广播
-                return done(repr(vals[0]) if n == 1 else vec_expr([repr(vals[0])] * n))
-            vals += [0.0] * (4 - len(vals))
-            return done(vec_expr([repr(v) for v in vals[:n]]))
+            # fxc 反汇编的显示约定：float 立即数带小数点（l(1.000000)），整数不带（l(-2) / l(2,1,0,0)）。
+            # 整数常量的位模式就是它的补码，写 1.0 会得到一个完全不同的浮点值（0x3F800000 vs 0x00000001），
+            # 所以这里必须 asfloat(int) 还原位模式；只有 0 例外（两种解释同值）。
+            parts = []
+            for tok in split_operands(m.group(1)):
+                tok = tok.strip()
+                if re.fullmatch(r"-?\d+", tok):
+                    iv = int(tok)
+                    parts.append("0.0" if iv == 0 else "asfloat(%d)" % iv)
+                else:
+                    parts.append(repr(parse_imm(tok)))
+            if len(parts) == 1:             # 标量立即数 ⇒ 广播
+                return done(parts[0] if n == 1 else vec_expr([parts[0]] * n))
+            parts += ["0.0"] * (4 - len(parts))
+            # 4 分量立即数与 dst mask 按位置对齐：dst.z 取第 3 个，不是第 1 个
+            return done(vec_expr([parts[SWZ.index(c)] for c in self.cur_mask[:n]]))
 
         m = _CB_RE.match(op)
         if m:
             idx, row, sw = m.groups()
             self.cbs.setdefault(int(idx), int(row) + 1)
-            return done(sw_take("cb%s[%s]" % (idx, row), sw, n))
+            return done(sw_take("cb%s[%s]" % (idx, row), sw, n, self.cur_mask))
 
         m = _REG_RE.match(op)
         if m:
@@ -164,19 +200,25 @@ class Gen:
             else:
                 base = "T_%s%s" % (reg, num)
                 self.regs.add("%s%s" % (reg, num))
-            return done(sw_take(base, sw, n))
+            return done(sw_take(base, sw, n, self.cur_mask))
 
-        m = _XARR_RE.match(op)          # 索引临时数组 x0[0].x
+        m = _ICB_RE.match(op)          # dcl_immediateConstantBuffer 的动态索引
+        if m:
+            idx, sw = m.groups()
+            return done(sw_take("icb[%s]" % self.idx_expr(idx), sw, n, self.cur_mask))
+
+        m = _XARR_RE.match(op)          # 索引临时数组 x0[r3.x+0].x（dcl_indexableTemp）
         if m:
             slot, idx, sw = m.groups()
-            key = "x%s_%s" % (slot, idx)
-            self.regs.add(key)
-            return done(sw_take("T_%s" % key, sw, n))
+            self.xarr.setdefault(int(slot), 0)
+            return done(sw_take("T_x%s[%s]" % (slot, self.idx_expr(idx)), sw, n, self.cur_mask))
         raise Unsupported("无法解析操作数: %s" % op)
 
-    def int_operand(self, op, n):
-        """整数上下文取操作数：立即数按**整数值**用（不是位模式），寄存器则 asint 还原。"""
+    def int_operand(self, op, n, conv="asint"):
+        """整数上下文取操作数：立即数按**整数值**用（不是位模式），寄存器则 conv 还原。"""
         op = op.strip()
+        if re.match(r"^-?\d+$", op):     # 裸整数（数组下标里的 `x0[5]`）
+            return op
         neg = False
         if op.startswith("-"):
             neg = True
@@ -186,10 +228,23 @@ class Gen:
             vals = [parse_imm(x) for x in split_operands(m.group(1))]
             if len(vals) == 1:
                 vals = vals * 4
-            ints = [str(int(round(v))) for v in vals[:n]]
-            return ("-" if neg else "") + vec_expr(ints)
+            else:
+                vals = vals + [0.0] * (4 - len(vals))
+            # 与 operand 同一规则：4 分量立即数按 dst mask 位置取（dst.z ← 第 3 个）
+            ints = [str(int(round(v))) for v in
+                    (vals[SWZ.index(c)] for c in self.cur_mask[:n])]
+            return ("-" if neg else "") + _int_vec(ints)
         e = self.operand(op, n)
-        return ("(-asint(%s))" % e) if neg else ("asint(%s)" % e)
+        return ("(-%s(%s))" % (conv, e)) if neg else ("%s(%s)" % (conv, e))
+
+    def idx_expr(self, s):
+        """`icb[r4.y + 0]` / `x0[r3.x + 0]` 的索引部分 → 整数表达式（裸数字原样保留）。"""
+        out = []
+        for p in (x.strip() for x in s.split("+")):
+            if not p:
+                continue
+            out.append(p if re.match(r"^-?\d+$", p) else self.int_operand(p, 1))
+        return " + ".join(out) or "0"
 
     def dst(self, op):
         op = op.strip()
@@ -202,9 +257,8 @@ class Gen:
         m = _XARR_RE.match(op)
         if m:
             slot, idx, sw = m.groups()
-            key = "x%s_%s" % (slot, idx)
-            self.regs.add(key)
-            return "T_%s" % key, (sw or "xyzw")
+            self.xarr.setdefault(int(slot), 0)
+            return "T_x%s[%s]" % (slot, self.idx_expr(idx)), (sw or "xyzw")
         raise Unsupported("无法解析目标: %s" % op)
 
     # ---------- 一条指令 ----------
@@ -213,12 +267,17 @@ class Gen:
         opcode = toks[0]
         rest = toks[1] if len(toks) > 1 else ""
         base, sat = strip_sat(opcode)
+        base = base.lower()      # asm 里是 dcl_indexableTemp / dcl_immediateConstantBuffer 这种混合大小写
 
         if base.startswith("dcl_"):
             m = re.match(r"CB(\d+)\[(\d+)\]", rest)
             if m:
                 # cb0 与 cb1 是**两个不同的常量缓冲**，必须分开成两个数组参数，不能都映射成 cN
                 self.cbs[int(m.group(1))] = max(self.cbs.get(int(m.group(1)), 0), int(m.group(2)))
+            # dcl_indexableTemp x0[6], 4 —— 可索引临时数组，行数记下来当 HLSL 数组长度
+            m = re.match(r"x(\d+)\[(\d+)\]", rest)
+            if m and "indexabletemp" in base:
+                self.xarr[int(m.group(1))] = max(self.xarr.get(int(m.group(1)), 0), int(m.group(2)))
             m = re.search(r"\b(t\d+)\b", rest) if "texture" in base else None
             if m:
                 self.tex.add(m.group(1))
@@ -267,6 +326,27 @@ class Gen:
             return
 
         ops = split_operands(rest)
+
+        # udiv/idiv 有两个目标：商和余数，任一可为 null
+        if base in ("udiv", "idiv"):
+            conv = "asuint" if base == "udiv" else "asint"
+            q_raw, rem_raw = ops[0], ops[1]
+            n = 1
+            for t in (q_raw, rem_raw):
+                if t.strip() != "null":
+                    _, m0 = self.dst(t)
+                    n = len(m0)
+                    break
+            a = self.int_operand(ops[2], n, conv)
+            b = self.int_operand(ops[3], n, conv)
+            if q_raw.strip() != "null":
+                dq, mq = self.dst(q_raw)
+                self.emit("%s.%s = asfloat(%s / %s);   // %s 商" % (dq, mq, a, b, base))
+            if rem_raw.strip() != "null":
+                dr, mr = self.dst(rem_raw)
+                self.emit("%s.%s = asfloat(%s %% %s);   // %s 余数" % (dr, mr, a, b, base))
+            return
+
         dst_raw, args = ops[0], ops[1:]
 
         # `sincos null, r0.w, r0.w` —— 只要 cos，正弦结果丢弃
@@ -280,6 +360,7 @@ class Gen:
 
         d, mask = self.dst(dst_raw)
         n = len(mask)
+        self.cur_mask = mask
 
         def sat_wrap(e):
             return "saturate(%s)" % e if sat else e
@@ -298,11 +379,15 @@ class Gen:
             put("%s * %s + %s" % (a, b, c))
         elif base in ("dp2", "dp3", "dp4"):
             k = int(base[-1])
+            keep, self.cur_mask = self.cur_mask, "xyzw"   # 点积取源的前 k 分量，与 dst mask 无关
             a, b = self.operand(args[0], k), self.operand(args[1], k)
+            self.cur_mask = keep
             put("dot(%s, %s)" % (a, b))
         elif base == "sincos":
             # 语法：sincos dst_sin, dst_cos|null, src —— 对 src 的**每个分量**分别求 sin/cos
+            keep, self.cur_mask = self.cur_mask, "xyzw"
             src = self.operand(args[1], n)
+            self.cur_mask = keep
             self.emit("%s.%s = sin(%s);" % (d, mask, src))
             if args[0].strip() != "null":
                 d2, m2 = self.dst(args[0])
@@ -324,14 +409,28 @@ class Gen:
             a, b = self.operand(args[0], n), self.operand(args[1], n)
             sym = {"lt": "<", "ge": ">=", "eq": "==", "ne": "!="}[base]
             put("%s %s %s ? 1.0 : 0.0" % (a, sym, b))
-        elif base in ("and", "or"):
+        elif base in ("ineg", "not"):
+            a = self.int_operand(args[0], n)
+            put("asfloat(%s%s)" % ("~" if base == "not" else "-", a))
+        elif base in ("ushr", "ishl"):
+            # 位移（digitalmatrix 的 hash / 算法用）
+            a = self.int_operand(args[0], n, "asuint")
+            b = self.int_operand(args[1], n)
+            put("asfloat(%s %s %s)" % (a, ">>" if base == "ushr" else "<<", b))
+        elif base in ("imax", "imin"):
+            a = self.int_operand(args[0], n)
+            b = self.int_operand(args[1], n)
+            put("asfloat(%s(%s, %s))" % ("max" if base == "imax" else "min", a, b))
+        elif base in ("and", "or", "xor"):
+            # DXBC 的 and/or/xor 是**对 float 寄存器的按位**运算（0xFFFFFFFF 掩码语义），
+            # 这里按位忠实翻译：立即数取位模式（asint(0.75) = 0x3F400000），不是布尔近似。
             a, b = self.operand(args[0], n), self.operand(args[1], n)
-            # 近似：DXBC 是 0xFFFFFFFF/0 掩码的**位**与或，这里按布尔语义出 1.0/0.0。
-            # 只在「结果当条件/计数用」时等价；若拿它去乘数值，需要人改成掩码运算。
-            put("(%s != 0 %s %s != 0) ? 1.0 : 0.0   /* 近似：位掩码→布尔 */"
-                % (a, "&&" if base == "and" else "||", b))
+            op = {"and": "&", "or": "|", "xor": "^"}[base]
+            put("asfloat(asint(%s) %s asint(%s))" % (a, op, b))
         elif base in ("sample", "sample_l", "sample_b"):
+            keep, self.cur_mask = self.cur_mask, "xyzw"   # uv 固定取 xy
             uv = self.operand(args[0], 2)
+            self.cur_mask = keep
             tex = args[1].split(".")[0]
             samp = args[2].split(".")[0]
             if base == "sample_l":
@@ -356,17 +455,14 @@ class Gen:
             a, b = self.int_operand(args[0], n), self.int_operand(args[1], n)
             sym = {"ige": ">=", "ilt": "<", "ieq": "==", "ine": "!="}[base]
             put("(%s %s %s) ? 1.0 : 0.0" % (a, sym, b))
-        elif base in ("iadd", "imad", "iand", "ior"):
+        elif base in ("iadd", "imad"):
             a = self.int_operand(args[0], n)
             b = self.int_operand(args[1], n)
             if base == "iadd":
                 e = "asfloat(%s + %s)" % (a, b)
-            elif base == "imad":
+            else:
                 c = self.int_operand(args[2], n)
                 e = "asfloat(%s * %s + %s)" % (a, b, c)
-            else:
-                op = "&" if base == "iand" else "|"
-                e = "asfloat(%s %s %s)" % (a, op, b)
             put(e)
         else:
             raise Unsupported("未知指令 %s" % opcode)
@@ -404,6 +500,40 @@ def parse_signature(asm):
     return ins, outs
 
 
+def parse_icb(asm):
+    """解析 `dcl_immediateConstantBuffer { {...}, {...} }` 的数据 → [(x,y,z,w), …]。
+
+    这是 shader 里**内嵌的真值表**（比如 12-tap 采样偏移），比任何外部证据都可靠，
+    所以生成成 `static const float4 icb[N]`，动态索引直接查表。
+    """
+    i = asm.find("dcl_immediateConstantBuffer")
+    if i < 0:
+        return []
+    j = asm.find("{", i)
+    if j < 0:
+        return []
+    depth, k = 0, j
+    while k < len(asm):
+        if asm[k] == "{":
+            depth += 1
+        elif asm[k] == "}":
+            depth -= 1
+            if depth == 0:
+                break
+        k += 1
+    body = asm[j:k + 1]
+    rows = []
+    for row in re.findall(r"\{([^{}]*)\}", body):
+        vals = [v.strip() for v in row.split(",") if v.strip()]
+        if len(vals) != 4:
+            continue
+        try:
+            rows.append(tuple(parse_imm(v) for v in vals))
+        except (Unsupported, ValueError):
+            return []
+    return rows
+
+
 def _sem(name, idx, sysval):
     """语义名：SV_* 直接用，其余 Name+Index。"""
     return name if name.startswith("SV_") else "%s%d" % (name, idx)
@@ -421,6 +551,7 @@ def gen_one(path, name=None):
             profile = s
             break
     g.v_prefix = "T_" if profile.startswith("vs_") else ""
+    g.icb = parse_icb(asm)
     for raw in asm.splitlines():
         s = raw.strip()
         if not s or s.startswith("//") or s.startswith("#"):
@@ -468,7 +599,13 @@ def gen_one(path, name=None):
     for k in sorted(g.cbs):
         L.append("cbuffer CB%d : register(b%d) { float4 cb%d[%d]; };"
                  % (k, k, k, g.cbs[k]))
-    if g.tex or g.cbs:
+    if g.icb:
+        # 内嵌立即常量缓冲：原版把采样偏移/权重直接编译进 shader，这里原样落地成常量表
+        L.append("static const float4 icb[%d] = {" % len(g.icb))
+        for ri, row in enumerate(g.icb):
+            L.append("    float4(%s),   // icb[%d]" % (", ".join(repr(v) for v in row), ri))
+        L.append("};")
+    if g.tex or g.cbs or g.icb:
         L.append("")
 
     if is_vs and ins and outs:
@@ -500,6 +637,8 @@ def gen_one(path, name=None):
             L.append("    float4 T_v%d = i.v%d;" % (v, v))
         for k in decls:
             L.append("    float4 T_%s;" % k)
+        for slot, cnt in sorted(g.xarr.items()):
+            L.append("    float4 T_x%d[%d];   // dcl_indexableTemp" % (slot, max(cnt, 4)))
         L.extend(g.out)
         L.append("")
         L.append("    VSOut o;")
@@ -519,6 +658,8 @@ def gen_one(path, name=None):
     L.append("{")
     for k in decls:
         L.append("    float4 T_%s;" % k)
+    for slot, cnt in sorted(g.xarr.items()):
+        L.append("    float4 T_x%d[%d];   // dcl_indexableTemp" % (slot, max(cnt, 4)))
     L.extend(g.out)
     L.append("")
     L.append("    return T_%s;" % o)

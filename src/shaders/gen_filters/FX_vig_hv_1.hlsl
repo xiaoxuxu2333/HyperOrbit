@@ -14,7 +14,7 @@ float4 FX_vig_hv_1(float4 v0)
     float4 T_r0;
     float4 T_r1;
     T_r0.xy = v0.xy * cb0[4].xy + cb0[4].zw;
-    T_r0.zw = (-T_r0.xx) + float2(0.0, 0.0);
+    T_r0.zw = (-T_r0.xy) + float2(0.5, 0.5);
     T_r1.xyzw = t0.Sample(s0, T_r0.xy);
     T_r0.x = dot(T_r0.zz, T_r0.zz);
     T_r0.y = dot(T_r0.ww, T_r0.ww);

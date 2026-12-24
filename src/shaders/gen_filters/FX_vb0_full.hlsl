@@ -40,10 +40,10 @@ VSOut FX_vb0_full(VSIn i)
     T_r1.xyzw = cb2[17].xyzw * T_r0.xxxx + T_r1.xyzw;
     T_r1.xyzw = cb2[19].xyzw * T_r0.zzzz + T_r1.xyzw;
     T_o0.xyzw = cb2[20].xyzw * T_r0.wwww + T_r1.xyzw;
-    T_o1.zw = cb0[2].xx * cb0[3].xx + T_v1.xx;
+    T_o1.zw = cb0[2].xy * cb0[3].xy + T_v1.xy;
     T_o1.xy = T_v1.xy;
     T_o2.xy = (-cb0[2].xy) * cb0[3].xy + T_v1.xy;
-    T_o2.zw = cb0[2].xx * cb0[3].zz + T_v1.xx;
+    T_o2.zw = cb0[2].xy * cb0[3].zw + T_v1.xy;
     T_o3.xy = (-cb0[2].xy) * cb0[3].zw + T_v1.xy;
 
     VSOut o;

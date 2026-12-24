@@ -14,14 +14,14 @@ float4 FX_fxg_01(float4 v0)
     float4 T_r0;
     float4 T_r1;
     float4 T_r2;
-    T_r0.zw = v0.xx * cb0[3].xx + cb0[3].zz;
+    T_r0.zw = v0.xy * cb0[3].xy + cb0[3].zw;
     T_r1.xy = T_r0.zw * float2(60.0, 35.299999);
-    T_r1.zw = round(T_r1.xx);
-    T_r1.xy = frac(T_r1.yx);
+    T_r1.zw = round(T_r1.xy);
+    T_r1.xy = frac(float2(T_r1.y, T_r1.x));
     T_r1.xy = (-cb0[2].yy) * float2(0.15, 0.15) + T_r1.xy;
     T_r0.xy = T_r1.zw * float2(0.016667, 0.028329);
-    T_r2.xyzw = t0.Sample(s0, T_r0.zy);
-    T_r0.xyzw = t0.Sample(s0, T_r0.xw);
+    T_r2.xyzw = t0.Sample(s0, float2(T_r0.z, T_r0.y));
+    T_r0.xyzw = t0.Sample(s0, float2(T_r0.x, T_r0.w));
     T_r0.x = dot(T_r0.xyz, float3(0.33, 0.33, 0.33));
     T_r0.y = dot(T_r2.xyz, float3(0.33, 0.33, 0.33));
     T_r0.z = (-cb0[2].y) * 0.3 + 1.0;
@@ -30,14 +30,14 @@ float4 FX_fxg_01(float4 v0)
     T_r0.x = (-T_r0.z) * T_r0.x + T_r1.y;
     T_r0.y = T_r0.y * 0.5;
     T_r0.z = cb0[2].y * 0.15;
-    T_r0.xw = abs(T_r0.xx) < T_r0.zz ? 1.0 : 0.0;
-    T_r0.x = (T_r0.x != 0 || T_r0.w != 0) ? 1.0 : 0.0   /* 近似：位掩码→布尔 */;
+    T_r0.xw = abs(float2(T_r0.x, T_r0.w)) < T_r0.zz ? 1.0 : 0.0;
+    T_r0.x = asfloat(asint(T_r0.x) | asint(T_r0.w));
     T_r0.z = T_r0.x != 0 ? 1.0 : 0.0;
-    T_r0.x = (T_r0.x != 0 && 1.0 != 0) ? 1.0 : 0.0   /* 近似：位掩码→布尔 */;
+    T_r0.x = asfloat(asint(T_r0.x) & asint(1.0));
     T_r0.z = T_r0.y * T_r0.z;
     T_r0.z = T_r0.z * 0.3;
     T_o0.y = T_r0.x * T_r0.y + T_r0.z;
-    T_o0.xzw = float3(0.0, 0.0, 0.0);
+    T_o0.xzw = float3(0.0, 0.0, 1.0);
 
     return T_o0;
 }

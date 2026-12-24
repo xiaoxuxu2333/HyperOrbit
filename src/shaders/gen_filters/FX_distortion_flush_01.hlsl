@@ -18,7 +18,7 @@ float4 FX_distortion_flush_01(float4 v0)
     T_r0.x = frac(abs(T_r0.x));
     T_r0.x = T_r0.y != 0 ? (-T_r0.x) : T_r0.x;
     T_r0.x = T_r0.x * 10.0 + cb0[2].y;
-    T_r0.yz = v0.xx * cb0[4].xx + cb0[4].zz;
+    T_r0.yz = v0.xy * cb0[4].xy + cb0[4].zw;
     T_r1.xy = T_r0.yz + float2(-0.5, -0.5);
     T_r0.w = dot(T_r1.xy, T_r1.xy);
     T_r0.w = sqrt(T_r0.w);

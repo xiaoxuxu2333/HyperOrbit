@@ -20,11 +20,11 @@ float4 FX_bleach_ps(float4 v0)
     T_r1.y = (-T_r1.x) + 1.0;
     T_r1.y = T_r1.y + T_r1.y;
     T_r2.xyz = (-T_r0.xyz) + float3(1.0, 1.0, 1.0);
-    T_r1.yzw = (-T_r1.yyy) * T_r2.xxy + float3(0.0, 1.0, 1.0);
+    T_r1.yzw = (-T_r1.yyy) * T_r2.xyz + float3(1.0, 1.0, 1.0);
     T_r2.xyz = T_r0.xyz * T_r1.xxx;
     T_r1.x = T_r1.x + -0.45;
     T_r1.x = saturate(T_r1.x * 10.0);
-    T_r1.yzw = (-T_r2.xxy) * float3(0.0, 2.0, 2.0) + T_r1.yyz;
+    T_r1.yzw = (-T_r2.xyz) * float3(2.0, 2.0, 2.0) + T_r1.yzw;
     T_r2.xyz = T_r2.xyz + T_r2.xyz;
     T_r1.xyz = T_r1.xxx * T_r1.yzw + T_r2.xyz;
     T_r1.w = (-cb0[2].y) * T_r0.w + 1.0;

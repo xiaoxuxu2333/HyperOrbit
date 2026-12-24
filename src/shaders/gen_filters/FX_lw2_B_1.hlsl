@@ -42,7 +42,7 @@ float4 FX_lw2_B_1(float4 v0)
         T_r1.z = asfloat(asint(T_r1.z) + 1);
     }   // endloop
     T_r0.w = cos(T_r0.w);
-    T_r1.zw = T_r0.xx + float2(0.0, 0.0);
+    T_r1.zw = T_r0.xy + float2(8.53, 8.53);
     T_r2.xy = float2(0.0, 0.0);
     for (;;) {   // loop
         T_r2.z = (asint(T_r2.y) >= 8) ? 1.0 : 0.0;
@@ -99,7 +99,7 @@ float4 FX_lw2_B_1(float4 v0)
     T_r0.z = T_r0.z * 0.008333 + -0.012;
     T_r0.w = 0.0 < T_r0.y ? 1.0 : 0.0;
     T_r1.z = 0.0 < T_r0.z ? 1.0 : 0.0;
-    T_r0.w = (T_r0.w != 0 && T_r1.z != 0) ? 1.0 : 0.0   /* 近似：位掩码→布尔 */;
+    T_r0.w = asfloat(asint(T_r0.w) & asint(T_r1.z));
     T_r0.y = T_r0.z * T_r0.y;
     T_r0.y = T_r0.y * 200000.0;
     T_r0.z = log2(T_r0.x);

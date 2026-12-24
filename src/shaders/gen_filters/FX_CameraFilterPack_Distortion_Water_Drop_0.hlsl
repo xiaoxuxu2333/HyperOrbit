@@ -1,0 +1,48 @@
+// CameraFilterPack_Distortion_Water_Drop_0 —— tools\asm2hlsl.py 从 temp\evidence\shaders\CameraFilterPack_Distortion_Water_Drop_0.asm 自动导出（vs_4_0）
+// **未经人工核对**：这是**顶点着色器**，接入管线前必须逐行对照 asm 与真值截图。
+// 输入：POSITION0(xyzw) = v0, COLOR0(xyzw) = v1, TEXCOORD0(xy) = v2
+// 输出：TEXCOORD0(xy) = o0, SV_POSITION(xyzw) = o1, COLOR0(xyzw) = o2
+// 常量缓冲：float4 cb0[4], float4 cb1[21]（按 dcl_constantbuffer 原编号 + 原 register 绑定，未命名参数）
+// 纹理/采样器：无
+cbuffer CB0 : register(b0) { float4 cb0[4]; };
+cbuffer CB1 : register(b1) { float4 cb1[21]; };
+
+struct VSIn {
+    float4 v0 : POSITION0;   // mask xyzw
+    float4 v1 : COLOR0;   // mask xyzw
+    float4 v2 : TEXCOORD0;   // mask xy
+};
+
+struct VSOut {
+    float2 o0 : TEXCOORD0;   // 源 o0，mask xy
+    float4 o1 : SV_POSITION;   // 源 o1，mask xyzw
+    float4 o2 : COLOR0;   // 源 o2，mask xyzw
+};
+
+VSOut FX_CameraFilterPack_Distortion_Water_Drop_0(VSIn i)
+{
+    float4 T_v0 = i.v0;
+    float4 T_v1 = i.v1;
+    float4 T_v2 = i.v2;
+    float4 T_o0;
+    float4 T_o1;
+    float4 T_o2;
+    float4 T_r0;
+    float4 T_r1;
+    T_o0.xy = T_v2.xy;
+    T_r0.xyzw = T_v0.yyyy * cb0[1].xyzw;
+    T_r0.xyzw = cb0[0].xyzw * T_v0.xxxx + T_r0.xyzw;
+    T_r0.xyzw = cb0[2].xyzw * T_v0.zzzz + T_r0.xyzw;
+    T_r0.xyzw = T_r0.xyzw + cb0[3].xyzw;
+    T_r1.xyzw = T_r0.yyyy * cb1[18].xyzw;
+    T_r1.xyzw = cb1[17].xyzw * T_r0.xxxx + T_r1.xyzw;
+    T_r1.xyzw = cb1[19].xyzw * T_r0.zzzz + T_r1.xyzw;
+    T_o1.xyzw = cb1[20].xyzw * T_r0.wwww + T_r1.xyzw;
+    T_o2.xyzw = T_v1.xyzw;
+
+    VSOut o;
+    o.o0 = T_o0.xy;
+    o.o1 = T_o1.xyzw;
+    o.o2 = T_o2.xyzw;
+    return o;
+}

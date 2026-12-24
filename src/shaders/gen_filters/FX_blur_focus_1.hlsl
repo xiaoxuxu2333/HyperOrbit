@@ -15,10 +15,10 @@ float4 FX_blur_focus_1(float4 v0)
     float4 T_r1;
     float4 T_r2;
     T_r0.x = cb0[4].w * 5.0;
-    T_r0.yz = cb0[4].xx * float2(0.0, 0.5) + float2(0.0, 0.5);
-    T_r0.yz = (-T_r0.yy) + v0.xx;
+    T_r0.yz = cb0[4].xy * float2(0.5, 0.5) + float2(0.5, 0.5);
+    T_r0.yz = (-T_r0.yz) + v0.xy;
     T_r0.w = dot(T_r0.yz, T_r0.yz);
-    T_r0.yz = T_r0.ww * T_r0.yy;
+    T_r0.yz = T_r0.ww * T_r0.yz;
     T_r1.xyz = float3(0.0, 0.0, 0.0);
     T_r0.w = 0.0;
     for (;;) {   // loop

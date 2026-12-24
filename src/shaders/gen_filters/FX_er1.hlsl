@@ -18,7 +18,7 @@ float4 FX_er1(float4 v0)
     T_r0.x = sin(T_r0.x);
     T_r1.x = cos(T_r0.x);
     T_r2.z = T_r0.x;
-    T_r0.yz = v0.xx + (-cb0[2].zz);
+    T_r0.yz = v0.xy + (-cb0[2].zw);
     T_r2.y = T_r1.x;
     T_r2.x = (-T_r0.x);
     T_r1.y = dot(T_r0.yz, T_r2.xy);

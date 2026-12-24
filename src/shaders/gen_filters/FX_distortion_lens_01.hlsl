@@ -15,8 +15,8 @@ float4 FX_distortion_lens_01(float4 v0)
     float4 T_r1;
     T_r0.x = cb0[4].x * 0.5 + 0.5;
     T_r0.z = (-cb0[4].y) * 0.5 + 0.5;
-    T_r0.xy = (-T_r0.xz);
-    T_r0.zw = v0.xx * cb0[5].xx + cb0[5].zz;
+    T_r0.xy = (-float2(T_r0.x, T_r0.z));
+    T_r0.zw = v0.xy * cb0[5].xy + cb0[5].zw;
     T_r0.xy = T_r0.xy + T_r0.zw;
     T_r1.x = dot(T_r0.xy, T_r0.xy);
     T_r1.x = rsqrt(T_r1.x);

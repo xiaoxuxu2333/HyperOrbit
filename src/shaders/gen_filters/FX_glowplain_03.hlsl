@@ -18,7 +18,7 @@ float4 FX_glowplain_03(float4 v0)
     T_r0.xyzw = t0.Sample(s0, v0.xy);
     T_r1.x = cb0[2].y / cb1[6].y;
     T_r1.y = 0.0;
-    T_r1.zw = (-T_r1.xx) + v0.xx;
+    T_r1.zw = (-T_r1.xy) + v0.xy;
     T_r1.xy = T_r1.xy + v0.xy;
     T_r2.xyzw = t0.Sample(s0, T_r1.xy);
     T_r1.xyzw = t0.Sample(s0, T_r1.zw);

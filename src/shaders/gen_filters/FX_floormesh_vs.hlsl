@@ -46,7 +46,7 @@ VSOut FX_floormesh_vs(VSIn i)
     T_o1.xyz = T_r0.xyz * T_v1.xyz;
     T_o1.w = T_v1.w * cb0[5].w;
     T_o2.xy = T_v2.xy;
-    T_o2.zw = T_v3.xx;
+    T_o2.zw = T_v3.xy;
 
     VSOut o;
     o.o0 = T_o0.xyzw;

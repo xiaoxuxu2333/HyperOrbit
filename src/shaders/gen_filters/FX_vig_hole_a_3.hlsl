@@ -27,7 +27,7 @@ float4 FX_vig_hole_a_3(float4 v0)
     T_r0.y = cb0[2].y / cb1[6].y;
     T_r0.x = T_r0.x * T_r0.y;
     T_r0.y = 0.0;
-    T_r0.zw = (-T_r0.xx) + v0.xx;
+    T_r0.zw = (-T_r0.xy) + v0.xy;
     T_r0.xy = T_r0.xy + v0.xy;
     T_r1.xyzw = t0.Sample(s0, T_r0.xy);
     T_r0.xyzw = t0.Sample(s0, T_r0.zw);

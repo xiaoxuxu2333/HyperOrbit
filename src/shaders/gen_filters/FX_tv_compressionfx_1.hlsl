@@ -13,7 +13,7 @@ float4 FX_tv_compressionfx_1(float4 v0)
     float4 T_o0;
     float4 T_r0;
     float4 T_r1;
-    T_r0.xyzw = v0.xyxy * float4(24.0, 19.0, 38.0, 14.0);
+    T_r0.xyzw = float4(v0.x, v0.y, v0.x, v0.y) * float4(24.0, 19.0, 38.0, 14.0);
     T_r0.xyzw = round(T_r0.xyzw);
     T_r0.xyzw = T_r0.xyzw * float4(4.0, 4.0, 4.0, 4.0);
     T_r1.x = cb0[2].x * 12.0;

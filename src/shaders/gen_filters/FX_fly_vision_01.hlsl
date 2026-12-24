@@ -16,14 +16,14 @@ float4 FX_fly_vision_01(float4 v0)
     float4 T_r0;
     float4 T_r1;
     T_r0.xy = v0.xy * cb0[4].xy + cb0[4].zw;
-    T_r0.zw = T_r0.xx + float2(0.0, 0.0);
-    T_r0.zw = T_r0.zz / cb0[2].yy;
+    T_r0.zw = T_r0.xy + float2(-0.5, -0.5);
+    T_r0.zw = T_r0.zw / cb0[2].yy;
     T_r1.xyzw = t0.Sample(s1, T_r0.zw);
-    T_r0.zw = T_r1.yy * float2(0.0, 0.0) + float2(0.0, 0.0);
+    T_r0.zw = float2(T_r1.y, T_r1.x) * float2(-1.0, 1.0) + float2(1.0, 0.0);
     T_r1.xyzw = t0.Sample(s1, T_r0.xy);
     T_r1.x = (-T_r1.z) + 1.0;
     T_r1.x = cb0[2].w * T_r1.x + T_r1.z;
-    T_r0.zw = T_r0.zz * T_r1.xx + (-T_r0.xx);
+    T_r0.zw = T_r0.zw * T_r1.xx + (-T_r0.xy);
     T_r0.xy = cb0[2].zz * T_r0.zw + T_r0.xy;
     T_o0.xyzw = t1.Sample(s0, T_r0.xy);
 

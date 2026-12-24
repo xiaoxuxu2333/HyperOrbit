@@ -23,7 +23,7 @@ float4 FX_eq_p1(float4 v0)
     T_r0.y = sin(T_r0.y);
     T_r0.y = T_r0.y * 43758.546875;
     T_r0.xy = frac(T_r0.xy);
-    T_r0.zw = v0.xx * cb0[4].xx + cb0[4].zz;
+    T_r0.zw = v0.xy * cb0[4].xy + cb0[4].zw;
     T_r0.y = cb0[2].w * T_r0.y + T_r0.w;
     T_r0.x = cb0[2].z * T_r0.x + T_r0.z;
     T_r1.x = (-cb0[2].z) * 0.5 + T_r0.x;

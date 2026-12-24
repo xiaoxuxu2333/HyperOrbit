@@ -14,9 +14,9 @@ float4 FX_egold_01(float4 v0)
     float4 T_r0;
     float4 T_r1;
     float4 T_r2;
-    T_r0.xyzw = v0.xyxy * cb0[4].xyxy + cb0[4].zwzw;
-    T_r1.xyzw = float4(1.0, 1.0, 1.0, 1.0) / cb0[3].xyxy;
-    T_r2.xyzw = T_r1.zwzw * float4(-1.5, -1.5, 1.5, -1.5) + T_r0.zwzw;
+    T_r0.xyzw = float4(v0.x, v0.y, v0.x, v0.y) * float4(cb0[4].x, cb0[4].y, cb0[4].x, cb0[4].y) + float4(cb0[4].z, cb0[4].w, cb0[4].z, cb0[4].w);
+    T_r1.xyzw = float4(1.0, 1.0, 1.0, 1.0) / float4(cb0[3].x, cb0[3].y, cb0[3].x, cb0[3].y);
+    T_r2.xyzw = float4(T_r1.z, T_r1.w, T_r1.z, T_r1.w) * float4(-1.5, -1.5, 1.5, -1.5) + float4(T_r0.z, T_r0.w, T_r0.z, T_r0.w);
     T_r0.xyzw = T_r1.xyzw * float4(-1.5, 1.5, 1.5, 1.5) + T_r0.xyzw;
     T_r1.xyzw = t0.Sample(s0, T_r2.xy);
     T_r2.xyzw = t0.Sample(s0, T_r2.zw);
@@ -26,7 +26,7 @@ float4 FX_egold_01(float4 v0)
     T_r0.xyzw = t0.Sample(s0, T_r0.xy);
     T_r0.x = dot(T_r0.xyz, float3(0.333333, 0.333333, 0.333333));
     T_r0.y = dot(T_r2.xyz, float3(0.333333, 0.333333, 0.333333));
-    T_r0.xy = (-T_r0.xy) + T_r1.wx;
+    T_r0.xy = (-T_r0.xy) + float2(T_r1.w, T_r1.x);
     T_r0.x = max(abs(T_r0.x), abs(T_r0.y));
     T_r0.x = rsqrt(T_r0.x);
     T_r0.x = 1.0 / T_r0.x;

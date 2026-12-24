@@ -17,7 +17,7 @@ float4 FX_cd_01(float4 v0)
     T_r0.x = sin(T_r0.x);
     T_r1.x = cos(T_r0.x);
     T_r0.y = T_r1.x;
-    T_r0.zw = v0.xx * cb0[3].xx + cb0[3].zz;
+    T_r0.zw = v0.xy * cb0[3].xy + cb0[3].zw;
     T_r0.xy = T_r0.xy + T_r0.zw;
     T_r0.xy = T_r0.xy * cb0[2].yy;
     T_r0.xy = T_r0.xy * float2(0.15, 0.15);
