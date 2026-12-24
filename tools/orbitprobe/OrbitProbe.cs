@@ -300,6 +300,29 @@ public class Probe : MonoBehaviour
     static bool srgbEncode = true;
     static bool capturing = false;
     static bool rawFormat = false;
+    // nodisk=1：只推进帧、不读像素不落文件。数据档（framedump）用得上——
+    // 60fps 全谱 14800 帧 × 6 MB raw = 89 GB，磁盘根本放不下，而数据档要的是 CSV 不是像素。
+    internal static bool NoDisk = false;
+
+    // 7.1 全量逐帧取证（framedump=1）：不绑定任何时间驱动方。
+    // 判据只有一条——scrConductor.songposition_minusi 变了就落一组数据，
+    // 所以同一份代码在「FrameDriver 定帧」「第三方渲染器的强制时钟」「实时播放」下语义一致，
+    // 一次启动即可把整首谱面的砖/装饰/相机/滤镜逐帧取完，不必为每个采样点重启游戏。
+    static bool frameDump = false;
+    static int fdStride = 1;         // 降采样步长（60fps 源 -> 10fps 图上就是 6）
+    static int fdTileHalf = 24;      // 逐帧砖窗口半宽（±N 砖）
+    static int fdDecoStride = 1;     // 装饰落盘步长（装饰行 30 KB/帧，60fps 全量会吃掉磁盘；10fps 足够对拍）
+    static int fdRows = 0;
+    static int fdTick = 0;
+    static double fdLastT = double.NaN;
+    static bool sceneInv = false;    // sceneinv=1：首帧顺带导出全场景清单（谁画了什么）
+    // 窗口/步长闸门：只收「捕获窗口内、且两次采样间隔恰为一帧」的样本。
+    // 不加这道闸，快推（0.25 s/帧）和预热阶段的过渡帧会一起进 CSV——实测 181 帧录出 1285 行。
+    static double fdFrom = -1.0, fdTo = -1.0;
+    static double fdDtMin = 0.4 / 60.0, fdDtMax = 2.5 / 60.0;
+    static bool fdGateReady = false;
+    static System.IO.StreamWriter fdFrames = null, fdTiles = null, fdDecos = null, fdFilters = null;
+    static System.Collections.Generic.List<SpriteRenderer> fdTileSrs = null;
 
     // 连续录制模式：recstart>0 时按 recfps 均匀抓帧直到 recend
     static double recStart = -1.0;
@@ -617,6 +640,12 @@ public class Probe : MonoBehaviour
             else if (k == "rlist") rListFile = v;
             else if (k == "rpre") double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out rPre);
             else if (k == "rtcp") rTcp = v;
+            else if (k == "framedump") frameDump = (v == "1" || v.ToLowerInvariant() == "true");
+            else if (k == "fdstride") int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out fdStride);
+            else if (k == "fdtiles") int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out fdTileHalf);
+            else if (k == "fddeco") int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out fdDecoStride);
+            else if (k == "nodisk") NoDisk = (v == "1" || v.ToLowerInvariant() == "true");
+            else if (k == "sceneinv") sceneInv = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "paint") paintMode = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "killglow") killGlow = (v == "1" || v.ToLowerInvariant() == "true");
                 else if (k == "killsprite") killSprite = (v == "1" || v.ToLowerInvariant() == "true");
@@ -1333,6 +1362,17 @@ public class Probe : MonoBehaviour
 
     void OnApplicationQuit()
     {
+        // 逐帧 CSV 必须在这里关：Application.Quit 之后进程结束，没 Close 的 StreamWriter
+        // 会留下「文件长度 0 / 尾部截断」的假象（实测 temp\offline_test2 的四个 csv）
+        try
+        {
+            if (fdFrames != null) { fdFrames.Flush(); fdFrames.Close(); fdFrames = null; }
+            if (fdTiles != null) { fdTiles.Flush(); fdTiles.Close(); fdTiles = null; }
+            if (fdDecos != null) { fdDecos.Flush(); fdDecos.Close(); fdDecos = null; }
+            if (fdFilters != null) { fdFilters.Flush(); fdFilters.Close(); fdFilters = null; }
+            Log("framedump closed rows=" + fdRows);
+        }
+        catch { }
         if (prefsSaved)
         {
             try
@@ -1882,6 +1922,228 @@ public class Probe : MonoBehaviour
         Log("dumped ui text -> " + Path.Combine(outdir, "uidump.txt"));
     }
 
+    // ===== 7.1 全量逐帧取证实现 =====
+    void OpenFrameDump()
+    {
+        try { Directory.CreateDirectory(outdir); } catch { }
+        fdFrames = new StreamWriter(Path.Combine(outdir, "frames.csv"), false);
+        fdFrames.WriteLine("# n,t,camx,camy,camrot,ortho,zoomSize,sizeTweenTime,userMul,curFloor,state,planetx,planety,playerx,playery,timeScale,capFps,flashTimer,flashDur,camFov");
+        fdFrames.Flush();
+        fdTiles = new StreamWriter(Path.Combine(outdir, "tiles.csv"), false);
+        fdTiles.WriteLine("# n,idx,worldx,worldy,rotz,scalex,scaley,sr_r,sr_g,sr_b,sr_a,so,enabled");
+        fdTiles.Flush();
+        fdDecos = new StreamWriter(Path.Combine(outdir, "decos.csv"), false);
+        fdDecos.WriteLine("# n,idx,kind,tag,sprite,wx,wy,rotz,scalex,scaley,r,g,b,a,so,enabled");
+        fdDecos.Flush();
+        fdFilters = new StreamWriter(Path.Combine(outdir, "filters.csv"), false);
+        fdFilters.WriteLine("# n,comp,enabled,params");
+        fdFilters.Flush();
+        Log("framedump open dir=" + outdir + " stride=" + fdStride + " tileHalf=" + fdTileHalf);
+    }
+
+    void FrameDumpTick()
+    {
+        scrConductor c = scrConductor.instance;
+        if (c == null) return;
+        if (!fdGateReady)
+        {
+            fdGateReady = true;
+            double f = (rFps > 0) ? (double)rFps : 60.0;
+            fdFrom = (rFrom >= 0.0) ? rFrom : 0.0;
+            fdTo = (rTo > 0.0) ? rTo : 1e9;
+            fdDtMin = 0.4 / f; fdDtMax = 2.5 / f;
+            Log("framedump gate [" + F(fdFrom) + "," + F(fdTo) + "] dt=[" + F(fdDtMin) + "," + F(fdDtMax) + "]");
+        }
+        double t = (double)c.songposition_minusi;
+        if (t < fdFrom - 1e-6 || t > fdTo + 1e-6) { fdLastT = t; return; }
+        if (!double.IsNaN(fdLastT))
+        {
+            double d = t - fdLastT;
+            if (Math.Abs(d) < 1e-7) return;                 // 时钟没推进，不重复落
+            if (d < fdDtMin || d > fdDtMax) { fdLastT = t; return; }   // 快推/回跳/卡帧：不是正常一帧，丢弃
+        }
+        fdLastT = t;
+        string st = "-";
+        try { if (scrController.instance != null) st = scrController.instance.state.ToString(); } catch { }
+        if (!st.StartsWith("PlayerControl")) { return; }     // 只取可玩段（Countdown/Start/Pause 的画面不是真值）
+        fdTick++;
+        if (fdStride > 1 && (fdTick % fdStride) != 0) return;
+        if (fdFrames == null) OpenFrameDump();
+        if (sceneInv && fdRows == 0)
+        {
+            try
+            {
+                DumpAll(Path.Combine(outdir, "sceneinv_all.txt"));
+                DumpFilters(Path.Combine(outdir, "sceneinv_filters.txt"), t);
+                DumpCamera(Path.Combine(outdir, "sceneinv_camera.txt"), t);
+                DumpDecos(Path.Combine(outdir, "sceneinv_decos.txt"), t);
+                Log("sceneinv written at t=" + F(t));
+            }
+            catch (Exception e) { Log("sceneinv FAIL " + e.Message); }
+        }
+        DumpFrameSet(t);
+        fdRows++;
+        if ((fdRows % 300) == 0) Log("framedump rows=" + fdRows + " t=" + F(t));
+    }
+
+    void DumpFrameSet(double t)
+    {
+        var ci = CultureInfo.InvariantCulture;
+        // --- 相机与玩家 ---
+        scrCamera sc = null;
+        try { sc = scrCamera.instance; } catch { }
+        Vector3 cp = Vector3.zero; float rotz = 0f, ortho = -1f, fov = -1f;
+        float zs = -1f, stt = -1f, um = -1f;
+        if (sc != null)
+        {
+            Transform tr = sc.transform;
+            cp = tr.position; rotz = tr.eulerAngles.z;
+            Camera cc = null;
+            try { cc = sc.GetComponent<Camera>(); } catch { }
+            if (cc != null) { ortho = cc.orthographicSize; fov = cc.fieldOfView; }
+            try { zs = sc.zoomSize; um = sc.userSizeMultiplier; } catch { }
+            try
+            {
+                System.Reflection.FieldInfo fst = typeof(scrCamera).GetField("sizeTweenTime", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                if (fst != null) stt = (float)fst.GetValue(sc);
+            }
+            catch { }
+        }
+        int curFl = -1; string state = "-";
+        try { if (scrController.instance != null) { curFl = scrController.instance.currentFloorID; state = scrController.instance.state.ToString(); } } catch { }
+        // 编辑器 Play 里 currentFloorID 恒 0，用 entryTime 求当前砖（与 DumpTileWin 同法）
+        var fl = (scrLevelMaker.instance != null) ? scrLevelMaker.instance.listFloors : null;
+        if (fl != null)
+        {
+            int byT = -1;
+            for (int i = 0; i < fl.Count; i++) { if ((double)fl[i].entryTime <= t) byT = i; else break; }
+            if (byT >= 0) curFl = byT;
+        }
+        float ppx = 0f, ppy = 0f, plx = 0f, ply = 0f;
+        try
+        {
+            scrPlanet pl = (ADOBase.controller != null) ? ADOBase.controller.chosenPlanet : null;
+            if (pl != null) { Vector3 p = pl.transform.position; ppx = p.x; ppy = p.y; }
+        }
+        catch { }
+        try
+        {
+            if (ADOBase.playerManager != null && ADOBase.playerManager.players != null && ADOBase.playerManager.players.Length > 0)
+            { Vector3 lp = ADOBase.playerManager.players[0].transform.position; plx = lp.x; ply = lp.y; }
+        }
+        catch { }
+        float flashTimer = -1f, flashDur = -1f;
+        // scrFlash 的状态是静态字段（temp\evidence\adofai_src\scrFlash.cs：colortimer/colorduration），没有实例属性
+        try { flashTimer = scrFlash.colortimer; flashDur = scrFlash.colorduration; } catch { }
+
+        fdFrames.WriteLine(fdRows.ToString(ci) + "," + F(t) + "," + F(cp.x) + "," + F(cp.y) + "," + F(rotz) + ","
+            + F(ortho) + "," + F(zs) + "," + F(stt) + "," + F(um) + "," + curFl.ToString(ci) + "," + state + ","
+            + F(ppx) + "," + F(ppy) + "," + F(plx) + "," + F(ply) + "," + F(Time.timeScale) + "," + Time.captureFramerate.ToString(ci)
+            + "," + F(flashTimer) + "," + F(flashDur) + "," + F(fov));
+        fdFrames.Flush();
+
+        // --- 砖（窗口） ---
+        if (fl != null && fl.Count > 0)
+        {
+            if (fdTileSrs == null || fdTileSrs.Count != fl.Count)
+            {
+                fdTileSrs = new System.Collections.Generic.List<SpriteRenderer>(fl.Count);
+                for (int i = 0; i < fl.Count; i++)
+                {
+                    SpriteRenderer s = null;
+                    try { s = fl[i].GetComponentInChildren<SpriteRenderer>(); } catch { }
+                    fdTileSrs.Add(s);
+                }
+            }
+            int a = Math.Max(0, curFl - fdTileHalf), b = Math.Min(fl.Count - 1, curFl + fdTileHalf);
+            for (int i = a; i <= b && i >= 0; i++)
+            {
+                Transform tr = fl[i].transform;
+                Vector3 p = tr.position, ls = tr.lossyScale;
+                SpriteRenderer sr = (i < fdTileSrs.Count) ? fdTileSrs[i] : null;
+                float r = -1f, g = -1f, bb = -1f, al = -1f; int so = -9999; int en = -1;
+                if (sr != null)
+                {
+                    Color col = sr.color; r = col.r; g = col.g; bb = col.b; al = col.a;
+                    so = sr.sortingOrder; en = sr.enabled ? 1 : 0;
+                }
+                fdTiles.WriteLine(fdRows.ToString(ci) + "," + i.ToString(ci) + "," + F(p.x) + "," + F(p.y) + "," + F(tr.eulerAngles.z) + ","
+                    + F(ls.x) + "," + F(ls.y) + "," + F(r) + "," + F(g) + "," + F(bb) + "," + F(al) + "," + so.ToString(ci) + "," + en.ToString(ci));
+            }
+            fdTiles.Flush();
+        }
+
+        // --- 装饰（全量：装饰会随 MoveDecorations/动画改位置，不能只拍一次；默认按 fddeco 降采样） ---
+        if (fdDecoStride <= 1 || (fdRows % fdDecoStride) == 0)
+        try
+        {
+            scrDecorationManager dm = scrDecorationManager.instance;
+            if (dm != null && dm.allDecorations != null)
+            {
+                for (int i = 0; i < dm.allDecorations.Count; i++)
+                {
+                    scrVisualDecoration v = dm.allDecorations[i] as scrVisualDecoration;
+                    if (v == null)
+                    {
+                        scrObjectDecoration od = dm.allDecorations[i] as scrObjectDecoration;
+                        if (od == null) { fdDecos.WriteLine(fdRows.ToString(ci) + "," + i.ToString(ci) + ",?,?,-,0,0,0,0,0,0,0,0,0,0,-1"); continue; }
+                        Vector3 ow = od.transform.position, ol = od.transform.localScale;
+                        fdDecos.WriteLine(fdRows.ToString(ci) + "," + i.ToString(ci) + ",obj," + SafeTag(od.decorationTag) + "," + od.objectType.ToString() + ","
+                            + F(ow.x) + "," + F(ow.y) + "," + F(od.transform.eulerAngles.z) + "," + F(ol.x) + "," + F(ol.y)
+                            + ",0,0,0,0,-1,-1");
+                        continue;
+                    }
+                    SpriteRenderer sr = v.spriteRenderer;
+                    if (sr == null) { fdDecos.WriteLine(fdRows.ToString(ci) + "," + i.ToString(ci) + ",vis," + SafeTag(v.decorationTag) + ",-,0,0,0,0,0,0,0,0,0,0,-1"); continue; }
+                    Vector3 wp = sr.transform.position, ws = sr.transform.lossyScale;
+                    Color col = sr.color;
+                    string sp = (sr.sprite != null) ? ((sr.sprite.texture != null) ? sr.sprite.texture.name : sr.sprite.name) : "-";
+                    fdDecos.WriteLine(fdRows.ToString(ci) + "," + i.ToString(ci) + ",vis," + SafeTag(v.decorationTag) + "," + sp + ","
+                        + F(wp.x) + "," + F(wp.y) + "," + F(sr.transform.rotation.eulerAngles.z) + "," + F(ws.x) + "," + F(ws.y) + ","
+                        + F(col.r) + "," + F(col.g) + "," + F(col.b) + "," + F(col.a) + "," + sr.sortingOrder.ToString(ci) + "," + (sr.enabled ? "1" : "0"));
+                }
+                fdDecos.Flush();
+            }
+        }
+        catch (Exception e) { if (fdRows < 3) Log("framedump decos FAIL " + e.Message); }
+
+        // --- 相机上的滤镜栈（CameraFilterPack）：名字 + 开关 + 亮度类关键参 ---
+        try
+        {
+            Camera cam = PickCam();
+            if (cam != null)
+            {
+                MonoBehaviour[] comps = cam.GetComponents<MonoBehaviour>();
+                for (int i = 0; i < comps.Length; i++)
+                {
+                    MonoBehaviour mb = comps[i];
+                    if (mb == null) continue;
+                    string tn = mb.GetType().Name;
+                    if (tn.IndexOf("CameraFilter", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    StringBuilder ps = new StringBuilder();
+                    FieldInfo[] fs = mb.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance);
+                    for (int k = 0; k < fs.Length; k++)
+                    {
+                        string fn = fs[k].Name.ToLowerInvariant();
+                        if (fn.IndexOf("intensity") < 0 && fn.IndexOf("exposure") < 0 && fn.IndexOf("bright") < 0
+                            && fn.IndexOf("gamma") < 0 && fn.IndexOf("threshold") < 0 && fn.IndexOf("fade") < 0) continue;
+                        object val = null;
+                        try { val = fs[k].GetValue(mb); } catch { }
+                        if (val == null) continue;
+                        string sv = "";
+                        try { sv = Convert.ToDouble(val, ci).ToString("R", ci); } catch { sv = val.ToString(); }
+                        ps.Append(fs[k].Name).Append('=').Append(sv).Append(';');
+                    }
+                    fdFilters.WriteLine(fdRows.ToString(ci) + "," + tn + "," + (mb.enabled ? "1" : "0") + "," + ps.ToString());
+                }
+                fdFilters.Flush();
+            }
+        }
+        catch (Exception e) { if (fdRows < 3) Log("framedump filters FAIL " + e.Message); }
+    }
+
+    static string SafeTag(string s) { return string.IsNullOrEmpty(s) ? "-" : s.Replace(',', ' ').Replace('\t', ' '); }
+
     // 逐帧记录相机轨迹（rottrace=1）：单帧截图只能看相位，运镜对不对必须看连续轨迹
     void TraceRot()
     {
@@ -2270,6 +2532,7 @@ public class Probe : MonoBehaviour
             }
         }
         frameN++;
+        if (frameDump) { try { FrameDumpTick(); } catch (Exception e) { if (fdRows < 3) Log("framedump FAIL " + e.Message); } }
         if (rotTrace) TraceRot();
         if (dumpPortalTime > 0f && !portalLiveDumped) { try { DumpPortalLive(); } catch (Exception e) { Log("DumpPortalLive FAILED: " + e); } }
         if (nohud && !hudApplied) ApplyHud();
@@ -4707,6 +4970,15 @@ public class FrameDriver : MonoBehaviour
         try { if (scrController.instance != null) grabSeq = scrController.instance.currentSeqID; } catch (Exception) { }
         double tA = Time.realtimeSinceStartup;
         int w = Screen.width, h = Screen.height;
+        if (Probe.NoDisk)
+        {
+            // 数据档：像素不要，只要时钟按 1/fps 推进（推进在 Update 里做），这里直接放行
+            busy = false;
+            written = idx + 1;
+            if ((idx % 600) == 0)
+                Log("RENDER nodisk frame " + idx + " t=" + vt.ToString("F3", CultureInfo.InvariantCulture));
+            yield break;
+        }
         if (w != reqW || h != reqH) Log("WARN grab at " + w + "x" + h + " != req " + reqW + "x" + reqH);
         try {
             foreach (Camera mc in Camera.allCameras) {
