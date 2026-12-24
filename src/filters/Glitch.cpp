@@ -18,8 +18,18 @@ void apply_Glitch(FilterTemps& F) {
             //   50/100 走 0.5/1.0。故单独记 on 位，数值仍落 filter_val。
             if (fe.enabled) {
                 out.glitch_on = true;
-                float fi = fe.intensity / 100.0f;
-                out.filter_val[fe.filter_id] = (fi > 0.001f) ? fi : 0.25f;
+                // 6.596：强度是**常量 0.75**，谱面 intensity 根本不参与。
+                //   证据链：① 原版 ffxSetFilterPlus.cs:211 `case Filter.Glitch: break;` 是空分支
+                //   （同组 Invert/EightiesTV/Arcade/Neon/Handheld/NightVision/Funk/Tunnel/Weird3D/
+                //   EdgeBlackLine/SuperDot 都在这组），SetFilter 的 switch 里不给这支写任何参数；
+                //   ② 组件 IL（temp\evidence\glitch_il.txt：`TYPE .CameraFilterPackLegacy_FX_Glitch1`）只有
+                //   TimeX / Value / ChangeValue 三个字段，OnRenderImage 只 SetFloat("_TimeX")、
+                //   SetFloat("_Value")、SetVector("_ScreenResolution")，**从没有 _Intensity**；
+                //   ③ 于是 shader cb0[2].y 只能是 Properties 默认值 ⇒ 恒定。
+                //   数值用真值帧反推：glitch1_p1_d.asm 里位移 = 0.1*shift*cb0[2].y，
+                //   真值 f5 的 y=150 块位移 −145 px、shift 上限 1.0 ⇒ 192*FI ≈ 145 ⇒ FI ≈ 0.75。
+                //   （旧实现写 intensity/100 ⇒ 1.0，位移上限 192 px，比原版大 33%，块数也多 55%。）
+                out.filter_val[fe.filter_id] = 0.75f;
             } else {
                 out.glitch_on = false;
                 out.filter_val[fe.filter_id] = 0.0f;
