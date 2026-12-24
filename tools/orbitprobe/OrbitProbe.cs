@@ -225,6 +225,9 @@ public class Probe : MonoBehaviour
     static bool killFlash = false;
     static bool killQuad = false;
     static bool dumpFloor = false;
+    static bool dumpFx = false;      // 6.544：一次性 dump 每砖 plusEffects（MoveTrack 的 start/end/positionUsed/…）
+    static bool dumpFxDone = false;
+    static int dumpFxAttempts = 0;
     static bool dumpMesh = false;   // 折角真值：逐砖 dump FloorMesh 字段 + 网格顶点
     static bool dumpUv = false;     // 6.470：随 meshdump 一起把每顶点 uv/uv2 打出来
     static bool dumpUvOff = false;  // 6.483：dump 每块砖的 _UV2Offset（原版逐砖随机 uv 相位）
@@ -667,6 +670,7 @@ public class Probe : MonoBehaviour
             else if (k == "offcomp") { foreach (string s0 in v.Split(',')) if (s0.Trim().Length > 0) offComp.Add(s0.Trim()); }
             else if (k == "dumpbig") { float db2; if (float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out db2)) { killBig = db2; killBigDumpOnly = true; } }
             else if (k == "dumpfloor") dumpFloor = (v == "1" || v.ToLowerInvariant() == "true");
+            else if (k == "dumpfx") dumpFx = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "meshdump") dumpMesh = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "uvdump") dumpUv = (v == "1" || v.ToLowerInvariant() == "true");
         else if (k == "uvoffdump") dumpUvOff = (v == "1" || v.ToLowerInvariant() == "true");
@@ -2544,6 +2548,112 @@ public class Probe : MonoBehaviour
         Log("refwhite created cam=" + cam.name + " ortho=" + F(cam.orthographicSize));
     }
 
+    // dumpfx=1（台账 6.544）：一次性把每砖 plusEffects 的 MoveTrack 真值 dump 出来。
+    // 判点：原版这批 positionOffset [-4,-4] 到底有没有落地（positionUsed），以及 start/end 指向哪块砖。
+    void DumpPlusFx()
+    {
+        scrLevelMaker lm = scrLevelMaker.instance;
+        if (lm == null || lm.listFloors == null || lm.listFloors.Count < 2) return;
+        var fl = lm.listFloors;
+        int n = fl.Count;
+        if (n < 100) return;                    // 摆砖还没走完，等下一帧
+        if (fl[n - 1] == null) return;
+        if (!(fl[n - 1].entryTime > 0.0)) return;  // 末砖还没算拍长，说明仍在加载
+        // 事件是摆砖之后另一趟才贴上去的：先探一遍，没有就下一帧再来（最多 900 帧）
+        int probe = 0;
+        for (int i = 0; i < n; i++)
+        {
+            scrFloor f0 = fl[i];
+            if (f0 == null) continue;
+            if (f0.plusEffects != null && f0.plusEffects.Count > 0) { probe = f0.plusEffects.Count; break; }
+            var c0 = f0.GetComponents<ffxPlusBase>();
+            if (c0 != null && c0.Length > 0) { probe = c0.Length; break; }
+        }
+        if (probe == 0)
+        {
+            dumpFxAttempts++;
+            if (dumpFxAttempts < 900) return;
+        }
+        dumpFxDone = true;
+        var ci = CultureInfo.InvariantCulture;
+        StringBuilder sb = new StringBuilder();
+        sb.Append("# floors=").Append(n).Append(" tileSize=").Append(ADOBase.controller.tileSize.ToString(ci)).Append('\n');
+        sb.Append("# floor,type,floorID,start,end,posUsed,rotUsed,scaleUsed,opUsed,dur,startTime,degOff,gap,srcFloor,tgtX,tgtY,tgtRot,srcDisabled\n");
+        int cnt = 0;
+        for (int i = 0; i < n; i++)
+        {
+            scrFloor f = fl[i];
+            if (f == null) continue;
+            var comps = f.GetComponents<ffxPlusBase>();
+            if (comps == null || comps.Length == 0)
+            {
+                // 兜底：plusEffects 列表里的对象（组件可能挂在子物体上）
+                if (f.plusEffects == null || f.plusEffects.Count == 0) continue;
+                comps = f.plusEffects.ToArray();
+            }
+            foreach (var comp in comps)
+            {
+                if (comp == null) continue;
+                cnt++;
+                ffxMoveFloorPlus m = comp as ffxMoveFloorPlus;
+                object src = FxField(comp, "sourceLevelEvent");
+                string srcFloor = (src != null) ? FxStr(FxField(src, "floor")) : "";
+                string srcDis = (src != null) ? FxDisabled(src) : "";
+                sb.Append(i.ToString(ci)).Append(',').Append(comp.GetType().Name).Append(',')
+                  .Append(FxStr(FxField(comp, "floorID"))).Append(',');
+                if (m != null)
+                {
+                    sb.Append(m.start.ToString(ci)).Append(',').Append(m.end.ToString(ci)).Append(',')
+                      .Append(m.positionUsed ? "1" : "0").Append(',').Append(m.rotationUsed ? "1" : "0").Append(',')
+                      .Append(m.scaleUsed ? "1" : "0").Append(',').Append(m.opacityUsed ? "1" : "0").Append(',')
+                      .Append(m.duration.ToString("F4", ci)).Append(',').Append(comp.startTime.ToString("F4", ci)).Append(',')
+                      .Append(comp.degreeOffset.ToString("F2", ci)).Append(',').Append(m.gapLength.ToString(ci)).Append(',')
+                      .Append(srcFloor).Append(',')
+                      .Append(m.targetPos.x.ToString("F3", ci)).Append(',').Append(m.targetPos.y.ToString("F3", ci)).Append(',')
+                      .Append(m.targetRot.ToString("F2", ci)).Append(',');
+                }
+                else
+                {
+                    sb.Append(",,,,,,,,,,,").Append(srcFloor).Append(",,,,");
+                }
+                sb.Append(srcDis).Append('\n');
+            }
+        }
+        sb.Append("# components=").Append(cnt).Append('\n');
+        File.WriteAllText(Path.Combine(outdir, "plusfx.csv"), sb.ToString());
+        Log("dumpfx written comps=" + cnt + " floors=" + n);
+    }
+
+    static object FxField(object o, string name)
+    {
+        if (o == null) return null;
+        try
+        {
+            var t = o.GetType();
+            var fi = t.GetField(name, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            if (fi != null) return fi.GetValue(o);
+            var pi = t.GetProperty(name, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            if (pi != null) return pi.GetValue(o);
+        }
+        catch { }
+        return null;
+    }
+
+    static string FxStr(object v) { return (v == null) ? "" : v.ToString(); }
+
+    static string FxDisabled(object src)
+    {
+        var dict = FxField(src, "disabled") as System.Collections.IDictionary;
+        if (dict == null) return "";
+        StringBuilder sb = new StringBuilder();
+        foreach (System.Collections.DictionaryEntry e in dict)
+        {
+            if (sb.Length > 0) sb.Append(';');
+            sb.Append(e.Key).Append('=').Append(e.Value);
+        }
+        return sb.ToString();
+    }
+
     void Update()
     {
         ApplySetProps();
@@ -2560,6 +2670,7 @@ public class Probe : MonoBehaviour
         }
         frameN++;
         if (frameDump) { try { FrameDumpTick(); } catch (Exception e) { if (fdRows < 3) Log("framedump FAIL " + e.Message); } }
+        if (dumpFx && !dumpFxDone) { try { DumpPlusFx(); } catch (Exception e) { Log("dumpfx FAIL " + e.Message); } }
         if (rotTrace) TraceRot();
         if (dumpPortalTime > 0f && !portalLiveDumped) { try { DumpPortalLive(); } catch (Exception e) { Log("DumpPortalLive FAILED: " + e); } }
         if (nohud && !hudApplied) ApplyHud();
