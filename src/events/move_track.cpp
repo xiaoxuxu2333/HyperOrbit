@@ -1,0 +1,113 @@
+// MoveTrack（SRC: ffxMoveFloorPlus.cs:98-148）
+//
+// 语义要点（台账 6.547 / 6.554）：
+//   · 起算时刻取事件砖的 entryTime（不是事件挂的那一帧），再整体晚 kMoveStartLatencyNs；
+//   · 同一砖上多条事件是**覆盖**关系：后开始的那条 Kill(complete:true) 掉前一条，
+//     任一时刻只有「最晚开始」那条在动；
+//   · settled 缓存 = 已收尾那批事件的目标值（等价 DOTween Kill(complete:true) 的落点），
+//     逐帧**增量**推进 settled_move_track_idx，只有 tag 触发的一次性事件会让它整体回退。
+#include "events/events.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+#include "events/ev_common.h"
+
+namespace ho::events {
+
+void ev_move_track(EvCtx& c) {
+    const Chart& chart = c.chart;
+    const int64_t t_ns = c.t_ns;
+    const int32_t vs = c.vis_start;
+    const int32_t ve = c.vis_end;
+    VfxState& out = c.out;
+
+    // 一次性 tag 事件（SetConditionalEvents / SetInputEvent）已经往 active_moves 里塞过东西时，
+    //   本轮不做 settled 增量（那批事件是「此刻重放」，与静态时间轴的游标不能混）。
+    bool has_one_shot_mt = false;
+    for (const auto& mv : out.active_moves) {
+        (void)mv;
+        has_one_shot_mt = true;
+        break;
+    }
+    if (out.cached_chart != &chart || t_ns < out.prev_eval_t_ns) {
+        out.settled_tile_moves.assign(chart.tiles.size(), VfxState::SettledTileMove{});
+        out.settled_move_track_idx = 0;
+        out.settled_move_max_pad = 0.0;
+        out.settled_move_min_floor = INT32_MAX;
+        out.settled_move_max_floor = INT32_MIN;
+        out.has_settled_tile_moves = false;
+    }
+    if (!has_one_shot_mt && !out.settled_tile_moves.empty()) {
+        const int32_t n_fl = static_cast<int32_t>(out.settled_tile_moves.size());
+        while (out.settled_move_track_idx < chart.move_track_events.size()) {
+            const auto& mv = chart.move_track_events[out.settled_move_track_idx];
+            if (mv.t_ns > t_ns || mv.t_ns + std::max<int64_t>(0, mv.duration_ns) > t_ns) break;
+            const int32_t f0 = (std::max<int32_t>)(0, mv.start_floor);
+            const int32_t f1 = (std::min<int32_t>)(n_fl - 1, mv.end_floor);
+            if (f0 <= f1) {
+                out.has_settled_tile_moves = true;
+                out.settled_move_min_floor = (std::min)(out.settled_move_min_floor, mv.start_floor);
+                out.settled_move_max_floor = (std::max)(out.settled_move_max_floor, mv.end_floor);
+                out.settled_move_max_pad = std::max(out.settled_move_max_pad,
+                    std::hypot(static_cast<double>(mv.dx), static_cast<double>(mv.dy)));
+                if (mv.gap_length > 0) {
+                    for (int32_t f = f0; f <= f1; ++f) {
+                        if (!move_hits_floor(f, mv.start_floor, mv.end_floor, mv.gap_length)) continue;
+                        auto& s = out.settled_tile_moves[static_cast<size_t>(f)];
+                        s.has_move = 1;
+                        if (mv.has_dx) s.dx = static_cast<double>(mv.dx);
+                        if (mv.has_dy) s.dy = static_cast<double>(mv.dy);
+                        if (mv.has_rot) s.drot_deg = static_cast<double>(mv.rot_deg);
+                        if (mv.has_scale) { s.scale = mv.scale; s.has_scale = 1; }
+                        if (mv.has_opacity) { s.opacity = mv.opacity; s.has_opacity = 1; }
+                    }
+                } else {
+                    for (int32_t f = f0; f <= f1; ++f) {
+                        auto& s = out.settled_tile_moves[static_cast<size_t>(f)];
+                        s.has_move = 1;
+                        if (mv.has_dx) s.dx = static_cast<double>(mv.dx);
+                        if (mv.has_dy) s.dy = static_cast<double>(mv.dy);
+                        if (mv.has_rot) s.drot_deg = static_cast<double>(mv.rot_deg);
+                        if (mv.has_scale) { s.scale = mv.scale; s.has_scale = 1; }
+                        if (mv.has_opacity) { s.opacity = mv.opacity; s.has_opacity = 1; }
+                    }
+                }
+            }
+            ++out.settled_move_track_idx;
+        }
+    }
+    const size_t mt_start = has_one_shot_mt ? 0 : out.settled_move_track_idx;
+    for (size_t mi = mt_start; mi < chart.move_track_events.size(); ++mi) {
+        const auto& mv = chart.move_track_events[mi];
+        if (mv.t_ns > t_ns) break;
+        if (mv.end_floor < vs || mv.start_floor >= ve) continue;
+        float u = eval_progress(t_ns - kMoveStartLatencyNs, mv.t_ns, mv.duration_ns, mv.ease);
+        // HYPERORBIT_MTDBG：逐条打印本帧参与求值的 MoveTrack（起算时刻/时长/影响砖/位移/缓动/进度）。
+        // 排查"砖位对不上"时用来确认某块砖到底是哪条事件在动它、起算时刻取的是哪块砖。
+        if (const char* mtdbg = std::getenv("HYPERORBIT_MTDBG")) {
+            std::fprintf(stderr, "[MTdbg] t=%.3f ev=%zu t_ns=%.3f dur=%.3f fl=[%d,%d] d=(%.3f,%.3f) ease=%d u=%.4f\n",
+                t_ns / 1e9, mi, mv.t_ns / 1e9, mv.duration_ns / 1e9,
+                mv.start_floor, mv.end_floor, static_cast<double>(mv.dx), static_cast<double>(mv.dy),
+                static_cast<int>(mv.ease), static_cast<double>(u));
+            (void)mtdbg;
+        }
+        out.active_moves.push_back({
+            mv.start_floor, mv.end_floor, mv.dx, mv.dy, mv.rot_deg, mv.scale, mv.opacity,
+            mv.has_dx, mv.has_dy, mv.has_rot, mv.has_scale, mv.has_opacity, u, mv.gap_length
+        });
+    }
+
+    // 本帧受 MoveTrack 影响的砖窗口：渲染端据此决定要不要走逐砖 check_mv 路径。
+    out.move_min_floor = has_one_shot_mt ? INT32_MAX : out.settled_move_min_floor;
+    out.move_max_floor = has_one_shot_mt ? INT32_MIN : out.settled_move_max_floor;
+    for (const auto& mv : out.active_moves) {
+        out.move_min_floor = (std::min)(out.move_min_floor, mv.start_floor);
+        out.move_max_floor = (std::max)(out.move_max_floor, mv.end_floor);
+    }
+}
+
+}  // namespace ho::events

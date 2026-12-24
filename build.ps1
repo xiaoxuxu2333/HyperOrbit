@@ -87,6 +87,15 @@ if ($Fast) {
 $libs = @('-ld3d12', '-ldxgi', '-ld3dcompiler', '-lole32', '-lcomdlg32', '-luuid', '-lgdi32', '-luser32',
     '-lshell32', '-lwindowscodecs', '-lwinmm', '-lpdh', '-lpsapi')
 $srcs = @('main', 'chart', 'camera', 'audio', 'keyviewer', 'vfx', 'renderer', 'renderer_build', 'renderer_record', 'sysmon', 'assets')
+# 事件 TU：src\events\*.cpp，一个事件一个文件，文件名即 TU 名。新增事件不用改本脚本。
+$tuRel = [ordered]@{}
+foreach ($name in $srcs) { $tuRel[$name] = "src\$name.cpp" }
+$eventDir = Join-Path $root 'src\events'
+if (Test-Path -LiteralPath $eventDir) {
+    foreach ($f in (Get-ChildItem -LiteralPath $eventDir -Filter '*.cpp' | Sort-Object Name)) {
+        $tuRel[$f.BaseName] = "src\events\$($f.Name)"
+    }
+}
 
 Write-Host "HyperOrbit build | preset=$preset | jobs=$jobs | compiler=$clang"
 if ($ccachePath) { Write-Host "ccache: $ccachePath  (dir=$cacheDir, max=5G, depend=1)" } else { Write-Host "ccache: OFF" }
@@ -219,8 +228,8 @@ if ($usePch) {
 }
 
 $need = @()
-foreach ($name in $srcs) {
-    $src = Join-Path $root "src\$name.cpp"
+foreach ($name in $tuRel.Keys) {
+    $src = Join-Path $root $tuRel[$name]
     $obj = Join-Path $objDir "$name.o"
     $dep = Join-Path $objDir "$name.d"
     if (Test-NeedRebuild -Obj $obj -Dep $dep) {
@@ -228,7 +237,7 @@ foreach ($name in $srcs) {
     }
 }
 
-$skipped = $srcs.Count - $need.Count
+$skipped = $tuRel.Count - $need.Count
 
 # ---------------------------------------------------------------- 并行编译
 $filtered = @()
@@ -239,6 +248,7 @@ foreach ($task in $need) {
     if ($ccachePath) { $argList += $clang }     # ccache 包在 clang 前面
     $argList += $compileFlags
     if ($usePch -and ($task.Name -in @('renderer', 'renderer_build', 'renderer_record'))) { $argList += @('-include-pch', $pchOut) }
+    $argList += @('-I', (Join-Path $root 'src'))   # 事件 TU 在 src\events\ 下，统一按 src 根寻址
     $argList += @('-MMD', '-MF', $task.Dep, '-MT', $task.Obj, '-c', $task.Src, '-o', $task.Obj)
     $task | Add-Member -NotePropertyName ArgList -NotePropertyValue $argList -Force
     $task | Add-Member -NotePropertyName LogOut -NotePropertyValue $logOut -Force
@@ -296,7 +306,7 @@ if ($failed) { throw "Build failed" }
 
 # ---------------------------------------------------------------- 链接（有变更才做）
 $objs = @()
-foreach ($name in $srcs) { $objs += (Join-Path $objDir "$name.o") }
+foreach ($name in $tuRel.Keys) { $objs += (Join-Path $objDir "$name.o") }
 if (Test-Path $resObj) { $objs += $resObj }
 if ((-not $NoEmbed) -and (Test-Path $pakObj)) { $objs += $pakObj }
 
