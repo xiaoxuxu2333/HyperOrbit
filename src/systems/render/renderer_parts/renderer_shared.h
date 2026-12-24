@@ -22,7 +22,7 @@ inline thread_local bool g_par_worker = false;
 
 inline constexpr double PI = 3.14159265358979323846;
 
-inline double wrap360(double a) { a = std::fmod(a, 360.0); return a < 0.0 ? a + 360.0 : a; }
+// 6.561：wrap360 已归行星系统（systems\planet\planet.h，经 renderer.h 传递进来）
 
 // ---- optional per-stage frame profiling: HYPERORBIT_PROF=1 ----
 inline double prof_now_ms() {

@@ -13,10 +13,10 @@
 - **遗留画面差（另立，非 MoveTrack）**：行星 + 蓝/红环明显比真值大、真值该区间几乎看不到环，量级 = `tileSize`（Long=1.5）。
 - **`[TilePos]` 是半盲探针**：打在动画层之前，只覆盖 MoveTrack 位置；动画/散开必须看像素（6.551 的教训）。原版散开用
   `Random.Range`、我方用 `anim_hash01` 复现 ⇒ 该层 mid-flight 天生不可逐值对拍。
-- **事件代码在 `src\events\<事件>.cpp`，一个事件一个 TU（6.558 起是 53 个）**：`events.h` 只放 `EvCtx` + 运行侧入口，
+- **事件代码在 `src\systems\events\<事件>.cpp`，一个事件一个 TU（6.558 起是 53 个）**：`events.h` 只放 `EvCtx` + 运行侧入口，
   读谱落库在 `parse_temps.h` 的 `store_<事件>()` + `deco_temps.h` 的 `store_add_*()`；读谱产物结构体在 `raw_events.h`，
   共用小工具在 `parse_helpers.h`。目录里 54 个 cpp = **53 个事件 + `one_shots.cpp`（调度器）**；`chart.cpp` 两个落库链
-  每分支只剩一行调用（4615 行）。缺口：FreeRoam 三件未实装，Bookmark/EditorComment/AutoPlayTiles 原版无播放侧效果。
+  每分支只剩一行调用（4630 行）。缺口：FreeRoam 三件未实装，Bookmark/EditorComment/AutoPlayTiles 原版无播放侧效果。
   全量地图与切法见台账 6.557 / 6.558。
 - **滤镜求值在 `src\systems\post\filters\`，一个滤镜一个 TU（6.559 起 79 个）**：文件名 = `FilterType` 枚举名；
   骨架在 `eval.cpp`，接线表 `filter_temps.h`（`FilterTemps` 39 个引用成员），元数据 `gen_meta.h`。切法见台账 6.559。
@@ -45,6 +45,6 @@
   Aberration / Contrast / Grayscale / Sepia / Invert）走 O3 迷你入口，须先过零差异；③ Bloom 趟数/分辨率复核。
 - **逐趟 GPU 成本目前不可测**：源码无时间戳查询，`[Prof]` 只到整帧五段；要定量单趟得先跑埋点。
 - **未完成**：Release 全量 `.\build.ps1`、刺激图目检、本谱半分辨率/粗筛的画面验收。
-- **系统分层在 `src\systems\`（6.560 起）**：`events\ track\ flow\ render\ camera\ post\ input\ audio\` 八个目录已归位，
-  公共层（assets/config/easing/hud_font/filter_order/sysmon）+ `shaders\` 留 `src\` 根。`time\ planet\ judge\` 未建——
-  `chart.cpp` 仍混装时间轴与行星角、`main.cpp` 仍含窗口过程、判定一行没有。顺序与缺口见 `src\systems\README.md`。
+- **系统分层在 `src\systems\`（6.560/6.561）**：`events\ track\ flow\ render\ camera\ post\ input\ audio\ time\ planet\` 十个目录已归位，
+  公共层 + `shaders\` 留 `src\` 根。`time\`＝倒计时/扫过时长/进度三式（`now_ns()` 未接主循环），`planet\`＝`AutoPlayState`+`eval_autoplay`，
+  `judge\` 仍空（判定一行没有）；`chart.cpp` 建砖循环里三者仍交错、`main.cpp` 仍含窗口过程。见 `src\systems\README.md`。

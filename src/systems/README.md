@@ -28,7 +28,9 @@ src\
 ├─ shaders\                                                       ← GPU 侧（post.hlsl 等 11 个文件 + gen\）
 └─ systems\
    ├─ events\   60 个文件：53 个事件一文件 + one_shots.cpp 调度器 + 4 个公共头 + 2 个 temps 头
-   ├─ track\    chart.cpp（4628 行）/ chart.h                        ← 谱面解析 + 轨道几何（时间轴、行星角目前也在这一个 TU 里）
+   ├─ track\    chart.cpp（4630 行）/ chart.h                        ← 谱面解析 + 轨道几何（建砖循环里时间/行星状态仍交错）
+   ├─ time\     time.h / time.cpp                                   ← 倒计时 + 每砖扫过时长 + 事件进度 + now_ns（6.561）
+   ├─ planet\   planet.h / planet.cpp                               ← AutoPlayState + eval_autoplay + wrap360（6.561）
    ├─ flow\     main.cpp（1117 行）                                  ← 主循环 + 播放器外壳（窗口过程也还在这个 TU 里）
    ├─ render\   renderer.cpp / renderer_build.cpp / renderer_record.cpp / renderer.h + renderer_parts\ 18 个 .inl（15315 行）
    ├─ camera\   camera.cpp（475）/ camera.h
@@ -39,9 +41,9 @@ src\
 
 | # | 系统 | 目录 | 状态 |
 | --- | --- | --- | --- |
-| 1 | 时间 | `systems\track\chart.cpp`（BPM / 段落 / 进度）+ `systems\flow\main.cpp` 的 `steady_clock`；SetSpeed 在 `systems\events\SetSpeed.cpp`，`eval_progress` 在 `events\ev_common.h` | 代码还在 track/flow 两个 TU 里，**未独立成 `systems\time\`** |
+| 1 | 时间 | `systems\time\`（6.561：`countdown_ns` / `sweep_step_ns` / `eval_progress` / `now_ns`）+ `chart.cpp` 建砖循环调用；SetSpeed 在 `systems\events\SetSpeed.cpp` | 部分归位：三个式子已独立，`now_ns()` 还没接主循环，建砖循环结构未动 |
 | 2 | 轨道 | `systems\track\` + `systems\render\renderer_parts\render_tiles.inl` / `tiles.inl`（几何） | 已归位；`chart.cpp` 仍混装时间轴与行星角 |
-| 3 | 行星 | `systems\post\vfx.cpp` 的行星段 + `chart.cpp` 的 `eval_autoplay` | 代码散在 post/track，**未独立成 `systems\planet\`** |
+| 3 | 行星 | `systems\planet\`（6.561：`AutoPlayState` + `eval_autoplay` + `wrap360`）；绘制在 `render\renderer_parts\render_world.inl` | 已归位：行星角只有 planet.cpp 一个实现；尺寸偏大仍开放 |
 | 4 | 事件 | `systems\events\` | 已归位。35 个事件的运行侧代码仍散（台账 6.557） |
 | 5 | 输入 | `systems\input\keyviewer.*`；窗口过程 `WM_KEYDOWN` 仍在 `systems\flow\main.cpp` | 部分归位，**无异步按键缓冲 / 输入延迟补偿** |
 | 6 | 判定 | —— | **缺**：没有判定窗口、连击、准确率。目录都不建，因为没有一行代码 |
@@ -59,5 +61,6 @@ src\
    加四项门禁（`check_postcb` / `embed_shaders --check` / `fidelity_check` / `comment_links_check`）。
 4. include 一律**从 `src` 根寻址**（`-I src`）：`#include "systems/track/chart.h"`。不要写 `../`。
 5. 新增 TU 只改 `build.ps1` 的 `$srcs` / 目录通配；不动 `FrameConstants` CB 的字节布局、不动 `.horb` magic。
-6. 还差的拆分（`time` / `planet` / `judge`）要**真拆代码**，不是建目录：`chart.cpp` 那个 3580 行的巨型解析函数
-   得先按「解析 / 时间轴 / 行星角」切开，`main.cpp` 得先把窗口过程拆出去。
+6. 还差的拆分：`judge`（判定，一行代码都没有）与 `chart.cpp` 那个约 3580 行解析函数里的建砖循环 ——
+   时间 / 轨道 / 行星三者的状态更新写在**同一个循环体**里交错执行，要真拆得重写建砖流程，单独立项再动。
+   `main.cpp` 的窗口过程同理（拆去 `input`）。

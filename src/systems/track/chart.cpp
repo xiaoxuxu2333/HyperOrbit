@@ -1,6 +1,7 @@
 #include "systems/track/chart.h"
 #include "systems/events/parse_temps.h"
 #include "systems/events/deco_temps.h"
+#include "systems/time/time.h"
 #include "localization.h"
 
 #include "config.h"
@@ -3214,7 +3215,9 @@ std::vector<HoldEv> holds;
     if (!std::is_sorted(raw_cams.begin(), raw_cams.end(), cmp_floor)) std::stable_sort(raw_cams.begin(), raw_cams.end(), cmp_floor);
 
     const double pitch_mul = std::max(0.1, static_cast<double>(out.settings.song_pitch));
-    out.countdown_ns = static_cast<int64_t>(out.settings.countdown_ticks * (60.0 / (out.settings.bpm * pitch_mul)) * 1e9);
+    // 6.561：倒计时长度归时间系统（systems\time\time.cpp），算式与原来逐位一致
+    out.countdown_ns = ho::time::countdown_ns(static_cast<double>(out.settings.bpm), pitch_mul,
+                                              static_cast<double>(out.settings.countdown_ticks));
 
     // 严格按 scrLevelMaker.cs:505-557 & 625-650 建 N+1 块地板（floor[0]..floor[N]）：
     //   - floor[0] 在原点、t=0、entry_deg=180
@@ -3299,10 +3302,8 @@ std::vector<HoldEv> holds;
                     ? wrap360_pos(prev_start_deg - prev_exit_deg)
                     : wrap360_pos(prev_exit_deg - prev_start_deg);
                 if (deg <= 1e-4) deg = 360.0;
-                const double safe_bpm = std::max(1e-6, prev_bpm);
-                const double beat_s = 60.0 / (safe_bpm * pitch_mul);
-                const double extra_beats = (prev_hold_length > 0 ? static_cast<double>(prev_hold_length) * 2.0 : 0.0) + prev_pause_beats;
-                dt_ns = static_cast<int64_t>(std::llround(((deg / 180.0) + extra_beats) * beat_s * 1e9));
+                // 6.561：扫过时长归时间系统（systems\time\time.cpp），算式与原来逐位一致
+                dt_ns = ho::time::sweep_step_ns(deg, prev_bpm, pitch_mul, prev_hold_length, prev_pause_beats);
                 cur_t_ns += dt_ns;
             }
 

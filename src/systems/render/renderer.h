@@ -22,26 +22,11 @@
 #include "systems/camera/camera.h"
 #include "systems/track/chart.h"
 #include "systems/post/vfx.h"
+#include "systems/planet/planet.h"
 #include "systems/input/keyviewer.h"
 
-struct AutoPlayState {
-    size_t cur_tile = 0;
-    double pivot_x = 0.0;
-    double pivot_y = 0.0;
-    // 行星绕转的圆心 = 当前砖心（蓝球所在位置），红球绕它转。
-    double orbit_cx = 0.0;
-    double orbit_cy = 0.0;
-    double orbit_deg = 0.0;
-    double hold_off_x = 0.0;
-    double hold_off_y = 0.0;
-    double bpm = 100.0;
-    uint8_t planets = 2;
-    uint8_t pivot_parity = 0;
-    float orbit_radius = 1.0f;
-};
+// 6.561：AutoPlayState / eval_autoplay 归行星系统，见 systems\planet\planet.h
 
-// Evaluated per frame in O(log N)
-AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns);
 
 struct HudStats {
     double fps = 0.0;

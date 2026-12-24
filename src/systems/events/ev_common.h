@@ -5,8 +5,13 @@
 #include <cstdint>
 
 #include "easing.h"
+#include "systems/time/time.h"
 
 namespace ho::events {
+
+// 6.561：事件进度（时间语义）归时间系统，实现只有一份 —— systems\time\time.h 的 ho::time::eval_progress。
+//   80 个事件 TU 仍按 eval_progress(...) 调用，这里只做名字传递，不另写实现。
+using ho::time::eval_progress;
 
 // 6.547：MoveTrack 的 DOTween 不是从 startTime 那一帧就开跑——原版在 startTime 之后的第一个
 //   Update 才 ApplyEvent（平均晚 0.5 帧），DOTween 又从再下一帧起才第一次 tick（再晚 1 帧），
@@ -29,13 +34,6 @@ inline uint32_t pack_col(float r, float g, float b, float a) {
         return static_cast<uint32_t>(iv);
     };
     return (cl(a) << 24) | (cl(b) << 16) | (cl(g) << 8) | cl(r);
-}
-
-inline float eval_progress(int64_t t_ns, int64_t start_ns, int64_t dur_ns, EaseType ease) {
-    if (t_ns <= start_ns) return 0.0f;
-    if (dur_ns <= 0) return 1.0f;
-    double raw = std::clamp(static_cast<double>(t_ns - start_ns) / static_cast<double>(dur_ns), 0.0, 1.0);
-    return static_cast<float>(eval_ease(ease, raw));
 }
 
 inline bool move_hits_floor(int32_t floor, int32_t start_floor, int32_t end_floor, int32_t gap_length) {
