@@ -22,8 +22,7 @@
   `fxc ps_4_0/vs_4_0` **799/799** 编译过；cb 还原成 `cbuffer`，`icb[]`/`indexableTemp` 还原成数组。
 - **6.565-6.571 验穿通路**：`filter_asset_map.py` 配素材（76 条缩写别名）；`gen_vs_post_audit.py` 71 个 gk case **差分全 0**（反查出 `movc` 对调）；**6.571 更正「5 支无素材」是漏扫 `temp\rdc\ps`** ⇒ 代码 176/176、真值依据 176/176。
 - **6.573 砖块几何**：ScaleRadius 改「本砖 s 沿 entry 回退 (s−1) + 累积」，旧实现用前一块 s ⇒ **缩放错位一格**（s=100% 时恒等，故对拍看不见）；合成谱 9/9 对拍（`temp\geo\check_geo.py` 按 IL 独立实现），影响 35/335 谱；`HYPERORBIT_TDBG` 现同时打 y。
-- **6.570/6.572 生效性矩阵**：`grep EXACT` 只 47 行是记号口径（另有逐指令 / 全 N 条 / 三档帧量化）；常数对拍假阳性 100% 已删。
-  口径 = 同谱三版（删滤镜 / SetFilter+I=0·50·100）逐像素 diff、**任一段非 0 即生效**；已验 5 支，**Arcade 37 点全时段零差异**（FDBG `arcade=1` 但 `arcade_d=0`，疑「读 intensity」与原版「不读」矛盾，待 asm 定案）。DigitalMatrix 字符位图仍近似。
+- **6.570/6.572/6.574 生效性矩阵（口径两次推翻）**：`SetFilter` 只认 41 条登记（`filterToComp`，`ffxSetFilterPlus.cs:89` 拦）；`SetFilterAdvanced` 走**反射** `Type.GetType(filterName)`、任意组件名可生效（黑名单 3 条）。Advanced 的强度走组件字段而非 `intensity`，所以 `int_6572.py` 的改写会埋掉效果（`gradients_ansi` 0→137）⇒ 最终口径 = **raw（谱面原样 vs 删滤镜）**，136 谱后台跑 `temp\mtx2\run_raw.txt`；`arcade` 两种口径都 0，待 asm 定案。
 - **验收口径与门禁**：刺激图目检 + 参数真值（`docs\工程记忆.md` §59）；`check.ps1`/`verify4.ps1` 已停用，`temp\baselines*` 只作历史。门禁真源是 `tools\dev_check.ps1`，6.565 起**全绿**（`backup.adofai` 已移出 `check_charts` 守卫）。
 - **本轮任务**：`charts\N by 土豆(original ver.)\…\level.adofai`（1916 砖 / 1801 事件）对标竞品 ~1000 fps，**未达标**。
 - **探针与取证**：`HYPERORBIT_TILEPOS=lo,hi`、`MTLIST`、`MTDBG`、`NOANIM`、`NOVISWIN`；`tools\orbitprobe`（`framedump=1` 落
