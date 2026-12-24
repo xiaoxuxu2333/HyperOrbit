@@ -18,7 +18,8 @@
 
 1. **Bloom 乒乓链 P/Q 靶降半分辨率**（`renderer.h`、`core.inl:683-684`、`render_post.inl:430-447`）：`bloom_pw_/bloom_ph_ = width/2×height/2`，乒乓趟 viewport/texel 同步半分辨率；B/D（med/lrg 293×165）与 AddBloom 双线性采样不变。
 2. **装饰初值可见性粗筛**（`vfx.h`、`vfx.cpp:1074-1083`）：缓存期构建 `tag_vis_groups` 与 `deco_init_hidden`；eval fast-path 跳过 `deco_init_hidden`。本谱 250 装饰 / 225 relTo=Tile、24 relTo=Camera，CPU 侧收益有限（vfx max 0.116ms）。
-3. **逐砖 MoveTrack 起算时刻**（`chart.cpp` 的 `move_track_events`）：`(-1,'ThisTile')` 形状（272/348 条）起跑改用被移动砖的 `entry`。真值来自 `tools\orbitprobe` 的 `tilewin.csv` 四帧；t=14.975 的 34–45 号砖最大位置误差 1.022 格 → 0.170 格。另新增 `HYPERORBIT_MTDBG=1` 打印每帧参与求值的 MoveTrack。
+3. **逐砖 MoveTrack 起算时刻**（`chart.cpp` 的 `move_track_events`）：`(-1,'ThisTile')` 形状（272/348 条）起跑改用被移动砖的 `entry`。真值来自 `tools\orbitprobe` 的 `tilewin.csv` 四帧；对齐到原版 `song_t` 后 35–55 号砖差 0.000–0.048 格，**48–52 号 0.000**。另新增 `HYPERORBIT_MTDBG=1` 打印每帧参与求值的 MoveTrack。
+4. **对拍边界**：原版播放头前方 ≥10 块（本谱 #58 起）每次启动位置随机 1.5–5.8 格（Scatter 的 `Random.Range`），**不可对拍**；只比已安定砖与播放头 ±10 块内的飞行砖。
 
 **6 点快照验收结论（2026-12-21，历史口径，判据已换），基准 `temp\baselines_cur\`，对比脚本 `temp\audit\cmp2.py`）**：当前重建源码对旧基线 5/6 逐像素一致（midspin_0 / arche_15 / arche_182 / mm2_20 / mm2_362 均 0/0）；F1/F2 在这 6 点无可测画面改动。旧记录中 arche/mm2 四点低幅差异来自过期 9:08 二进制，重建后已消解。唯一未解释差异：`coal_10` MAE 8.6171/max255，F1/F2 已排除，根因 unknown，待原版 `.raw` 探针分层取证；定位前不动默认背景/轨道砖渲染。完整归因/剖面/优化评估见 `temp\audit\worker_reports\FINAL_integrated.md`。
 
