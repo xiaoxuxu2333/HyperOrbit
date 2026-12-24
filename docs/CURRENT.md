@@ -20,10 +20,10 @@
 - **滤镜源码自动导出（6.563/6.564）**：`tools\dxbc2asm.py`（`D3DDisassemble`）把 `.dxbc` 反汇编成 asm，
   `tools\asm2hlsl.py` 再转成 `src\shaders\gen_filters\` 的 **799 个可读 HLSL**（481 PS + 318 VS，42396 行），
   `fxc ps_4_0/vs_4_0` **799/799** 编译过；cb 还原成 `cbuffer`，`icb[]`/`indexableTemp` 还原成数组。
-- **6.565-6.567 验穿通路**：生成物可当真值（`tools\gen_vs_post_audit.py`，146 真名里 138 支可对拍），已校手写侧 20 支
-  31 处 `floor`→`round`（565 CellShading 1 / 566 Crosshatch 4 / 567 的 16 支 27 处），反查出 `asm2hlsl.py` 的 `movc`
-  分支对调（已修，799 重生成仍 799/799）；337 条里 70 条有真名可编译版，余 3 支（FXAscii 格宽 ×8 / Snow8bits
-  对称小数 + 双 scale / DigitalMatrix 十档量化）整段不同待重写。
+- **6.565-6.568 验穿通路**：生成物可当真值（`tools\gen_vs_post_audit.py`，146 真名里 138 支可对拍），已校手写侧 18 支
+  34 处 `floor`→`round`（565 CellShading 1 / 566 Crosshatch 4 / 567 十六支 27 处 / 568 Ascii 2 处），反查出 `asm2hlsl.py` 的
+  `movc` 分支对调（已修，799 重生成仍 799/799）；6.568 整段重写 Snow8bits（8 层、对称小数、首层 sin），候选清零。
+  仍欠：DigitalMatrixDistortion 的字符位图仍是近似、337 条里只有 70 条有真名可编译版。
 - **验收口径与门禁**：刺激图目检 + 参数真值（`docs\工程记忆.md` §59）；`check.ps1`/`verify4.ps1` 已停用，`temp\baselines*` 只作历史。门禁真源是 `tools\dev_check.ps1`，6.565 起**全绿**（`backup.adofai` 已移出 `check_charts` 守卫）。
 - **本轮任务**：`charts\N by 土豆(original ver.)\…\level.adofai`（1916 砖 / 1801 事件）对标竞品 ~1000 fps，**未达标**。
 - **探针与取证**：`HYPERORBIT_TILEPOS=lo,hi`、`MTLIST`、`MTDBG`、`NOANIM`、`NOVISWIN`；`tools\orbitprobe`（`framedump=1` 落

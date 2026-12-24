@@ -3967,35 +3967,43 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 break;
             }
             case 14: { // Atmosphere_Snow_8bits
-                float vy = (gp2 < 0.0) ? (1.0 - uv_u.y) : uv_u.y;
-                float2 u0 = float2(uv_u.x * 2.0 + vy * 2.0 * gp2 * 1.6, vy * 2.0);
-                float3 sc = col;
-                const float4 L[9] = {
-                    float4(1.01, 2.02, 0.02, 0.501),
-                    float4(1.07, 2.14, 0.05, 0.500),
-                    float4(1.00, 2.00, 0.05, 0.500),
-                    float4(0.90, 1.80, 0.02, 0.510),
-                    float4(0.75, 1.50, 0.07, 0.493),
-                    float4(0.50, 1.00, 0.03, 0.504),
-                    float4(0.30, 0.60, 0.02, 0.497),
-                    float4(0.10, 0.20, 0.00, 0.510),
-                    float4(0.03, 0.06, 0.00, 0.523)
-                };
-                const float thrs[9] = {0.90, 0.90, 0.90, 0.90, 0.90, 0.94, 0.95, 0.96, 0.99};
-                const float mul_s[9] = {10.0, 10.0, 10.0, 10.0, 10.0, 16.666666, 20.0, 25.0, 100.0};
-                [unroll] for (int li = 0; li < 9; ++li) {
-                    float4 p = L[li];
-                    float2 q = u0 * p.xy + gen_time * p.zw;
-                    float2 cell = floor(frac(q) * gp1);
-                    float h = frac(cos(dot(cell, float2(12.9898, 78.233))) * 13758.544922);
-                    float m = smoothstep(0.0, 1.0, saturate((h * gp0 - thrs[li]) * mul_s[li]));
-                    float3 tgt = (li == 1) ? float3(0.1, 1.0, 1.0) : float3(1.0, 1.0, 1.0);
-                    sc = lerp(sc, tgt, m);
-                }
-                col = lerp(col, sc, gp3);
-                break;
-            }
-            case 15: { // Oculus_NightVision1
+        // 6.568：按 asm 整段重写（Atmosphere_Snow_8bits_1.asm）。真值 = 8 层叠加，每层：
+        //   q = u0*scale + t*time  →  s = q - round(q)（对称小数，不是 frac）  →  cell = round(s*Size(gp1))
+        //   →  h = frac(cos|sin(dot(cell,(12.9898,78.233))) * 13758.544922)
+        //   →  w = smoothstep(saturate((h*Threshold(gp0) - thr) * mul))
+        //   细节：第 1 层 sin、其余 cos（第 1 层另一路 cos 被 `mul l(0,0,13758,13758)` 咬成 0，等于废弃）；
+        //         第 1 层目标色 (0.1,1,1)，其余 (1,1,1)；最终 col = lerp(原色, 叠加结果, Fade(gp3))。
+        //   未复刻：真值 vy 翻转读的是全局 cb0[5].y（滤镜参数里没有），此处沿用 gp2<0 近似。
+        float vy = (gp2 < 0.0) ? (1.0 - uv_u.y) : uv_u.y;
+        float2 u0 = float2(uv_u.x * 2.0 + vy * 2.0 * gp2 * 1.6, vy * 2.0);
+        float3 sc = col;
+        const float4 L[8] = {
+            float4(1.07, 2.14, 0.050, 0.500),
+            float4(1.00, 2.00, 0.050, 0.500),
+            float4(0.90, 1.80, 0.020, 0.510),
+            float4(0.75, 1.50, 0.070, 0.493),
+            float4(0.50, 1.00, 0.030, 0.504),
+            float4(0.30, 0.60, 0.020, 0.497),
+            float4(0.10, 0.20, 0.000, 0.510),
+            float4(0.03, 0.06, 0.000, 0.523)
+        };
+        const float thrs[8] = {0.90, 0.90, 0.90, 0.90, 0.94, 0.95, 0.96, 0.99};
+        const float mul_s[8] = {10.0, 10.0, 10.0, 10.0, 16.666666, 19.999996, 24.999987, 100.000099};
+        [unroll] for (int li = 0; li < 8; ++li) {
+            float4 p = L[li];
+            float2 q = u0 * p.xy + gen_time * p.zw;
+            float2 cell = round((q - round(q)) * gp1);
+            float hv = (li == 0) ? sin(dot(cell, float2(12.9898, 78.233)))
+                                 : cos(dot(cell, float2(12.9898, 78.233)));
+            float h = frac(hv * 13758.544922);
+            float m = smoothstep(0.0, 1.0, saturate((h * gp0 - thrs[li]) * mul_s[li]));
+            float3 tgt = (li == 0) ? float3(0.1, 1.0, 1.0) : float3(1.0, 1.0, 1.0);
+            sc = lerp(sc, tgt, m);
+        }
+        col = lerp(col, sc, gp3);
+        break;
+    }
+    case 15: { // Oculus_NightVision1
                 float lc = max(gp2, 1.0);
                 float line_y = round(uv_u.y * lc) / lc;   // 6.567：真值 `round_ni r1.x, uv.y*lc`，非 floor
                 float n = SceneColAt(float2(uv_u.x + gen_time * 9.0, 1.0 - (line_y + gen_time * 7.0))).x;
@@ -4241,7 +4249,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             case 27: { // FX_Ascii
                 float2 pix = uv_u * res;
                 float bs = max(gp1 * 8.0, 1e-4);
-                float2 cell = floor(pix / bs) * bs / res;
+                float2 cell = round(pix / bs) * bs / res;   // 6.568：`round_ni r1.xy, pix/(Size*8)`（bs 已含 8），非 floor
                 float3 s = SceneColAt(float2(cell.x, 1.0 - cell.y));
                 float lum = (s.r + s.b) / max(gp0, 1e-6);
                 uint glyph = 65536u;
@@ -4253,7 +4261,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 else if (lum > 0.3) glyph = 332772u;
                 else if (lum > 0.2) glyph = 65600u;
                 float2 fp = frac(pix * 0.125) * 2.0 - 1.0;
-                float2 gp = floor(fp * float2(4.0, -4.0) + 2.5);
+                float2 gp = round(fp * float2(4.0, -4.0) + 2.5);   // 6.568：`round_ni r0.xy`（字形格 index），非 floor
                 float bit_on = 0.0;
                 if (gp.x >= 0.0 && gp.x <= 4.0 && gp.y >= 0.0 && gp.y <= 4.0) {
                     uint sh = uint(gp.x + gp.y * 5.0);
@@ -4283,7 +4291,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float spd = (gk == 29) ? gp4 : gp2;
                 float s1 = 24.0 / max(gp0 * 0.5, 1e-4);
                 float2 g1 = uv_u * s1;
-                float h1c = frac(cos(floor(g1.x) * 12.0) * 4000.0);
+                float c1 = cos(ceil(g1.x) * 12.0) * 4000.0;   // 6.568：真值 `round_pi(ceil)` 取格 + `ge/frc|.|/movc` 向零取整的小数（负值留符号）
+                float h1c = c1 - trunc(c1);
                 float y1 = uv_u.y * s1 + ceil(gen_time * spd * h1c * 5.0);
                 float h1 = frac(cos(dot(float2(ceil(g1.x), ceil(y1)), float2(12.0, 7.0))) * 4000.0);
                 float2 f1 = frac(float2(g1.x, y1)) * 6.0 - float2(0.5, 0.5);
@@ -4291,7 +4300,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float d1 = (h1 > 0.3) ? bit1 : 0.0;
                 float s2 = 24.0 / max(gp0, 1e-4);
                 float2 g2 = uv_u * s2;
-                float h2c = frac(cos(floor(g2.x) * 12.0) * 4000.0);
+                float c2 = cos(ceil(g2.x) * 12.0) * 4000.0;
+                float h2c = c2 - trunc(c2);
                 float y2 = uv_u.y * s2 + ceil(gen_time * spd * h2c * 10.0);
                 float h2 = frac(cos(dot(float2(ceil(g2.x), ceil(y2)), float2(12.0, 7.0))) * 4000.0);
                 float bit2 = (abs(frac(g2.x) * 6.0 - 2.0) <= 1.1 && h2 > 0.4) ? 1.0 : 0.0;
