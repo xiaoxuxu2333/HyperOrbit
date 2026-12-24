@@ -3,10 +3,12 @@
 
 ## 当前状态
 
-- **基线版本**：6.541（Release 已重建并通过 `dev_check.ps1` 六道闸门；已发 `v0.1.0-pre.6`，main `f5d45ec`）；6.539 = 消失/出现动画位移量纲修正（世界单位 → HO 需 ÷1.5）；6.540 = 注释指针收口（18 处断链）＋ `tools\comment_links_check.py` 立项；6.541 = 逐砖 MoveTrack 起算时刻晚一块砖（`(-1,'ThisTile')` 绑被移动砖）
+- **基线版本**：6.542（分支 `fix/camera-default-zoom`，`cab3249`，未推远端）；6.542 = 无 MoveCamera 的谱默认 zoom 不再随 BPM 变（真值 ortho 恒 7.5）；6.541 = 逐砖 MoveTrack 起算时刻晚一块砖（`(-1,'ThisTile')` 绑被移动砖）
 - **验收口径**：**刺激图目检**（`docs\工程记忆.md` §59，2026-12-24 已在该文件恢复活条目）。`tools\check.ps1`、`tools\verify4.ps1` 均已停用，下文出现的「6 点零差异对拍 / `cmp2.py` / `temp\baselines*`」一律按历史记录读，**不是准入判据**。
 - **门禁（2026-12-24 收紧）**：`dev_check.ps1` 现含 **6 道**闸门——滤镜登记（扫描扩到 cpp/h/inl/hlsl）、PostCB 对齐、`gen\` 与 `.hlsl` 同步、已存在 `.adofai` 不许改、注释指针可落地（`comment_links_check.py`）、`--snap` 烟测。
 - **本轮任务**：新谱子 `charts\N by 土豆(original ver.)\…\level.adofai`（1916 砖 / 250 装饰 / 1801 事件 / 11 条 Bloom）对标竞品 ~1000fps；**尚未达标**。
+- **离线取证管线（2026-12-24 新建）**：`tools\orbitprobe` 的 `framedump=1` 逐帧落 `frames/tiles/decos/filters.csv`（`nodisk=1` 不抓像素，全程 14740 帧 5.5 min）；`tools\orbitprobe\offline_dump.ps1 -Mode data|img`；消融谱 `tools\make_ablation_charts.py`。用户消融谱 `level_filtered_filtered.adofai`（无装饰/无 MoveCamera）是相机与几何的干净真值底。
+- **下一步（未闭合）**：t=200 同帧仍见砖绕行星放射状散开（相机/zoom 已对齐），查 `renderer_parts\render_tiles.inl` 的 `type_disp`。
 - **实测基线**（RTX 3060 1600×900 Fast，`--smoke --start <t> HYPERORBIT_PROF=1`，去前 60 帧）：
   - `t=120`（Bloom+Grain+Contrast 段）：`wait 3.856ms | p50 5.224ms (191.4 FPS) | p90 6.152ms`
   - `t=139`（MotionBlur200+Fisheye47）：`wait 1.360ms | p50 1.798ms (556.2 FPS)`
