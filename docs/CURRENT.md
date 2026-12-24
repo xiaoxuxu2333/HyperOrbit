@@ -21,8 +21,7 @@
 - **滤镜求值在 `src\filters\`，一个滤镜一个 TU（6.559 起 79 个）**：文件名 = `FilterType` 枚举名；
   骨架（初始化 / 事件循环 / 收尾）在 `eval.cpp`，接线表 `filter_temps.h`（`FilterTemps` 39 个引用成员），
   生成类滤镜的元数据在 `gen_meta.h`。`vfx.cpp` 只剩一行转发。切法与没搬的三处理由见台账 6.559。
-- **验收口径**：刺激图目检 + 参数真值（细则 `docs\工程记忆.md` §59）。`tools\check.ps1`、`verify4.ps1` 已停用，
-  `temp\baselines*` 只作历史记录，不是准入闸门。
+- **验收口径**：刺激图目检 + 参数真值（细则 `docs\工程记忆.md` §59）；`tools\check.ps1`、`verify4.ps1` 已停用，`temp\baselines*` 只作历史，不是准入闸门。
 - **门禁**：`tools\dev_check.ps1`（真源就是脚本，本文不复述）。当前唯一恒失败是 `check_charts.ps1`：两张 `backup.adofai`
   被改过，等 `-Freeze` 重冻的决定。
 - **本轮任务**：`charts\N by 土豆(original ver.)\…\level.adofai`（1916 砖 / 1801 事件）对标竞品 ~1000 fps，**未达标**。
@@ -48,5 +47,4 @@
   Aberration / Contrast / Grayscale / Sepia / Invert）走 O3 迷你入口，须先过零差异；③ Bloom 趟数/分辨率复核。
 - **逐趟 GPU 成本目前不可测**：源码无时间戳查询，`[Prof]` 只到整帧五段；要定量单趟得先跑埋点。
 - **未完成**：Release 全量 `.\build.ps1`、刺激图目检、本谱半分辨率/粗筛的画面验收。
-- **系统分层计划在 `src\systems\README.md`**：11 个系统的排序理由 + 今天各自落在哪些文件 + 迁移纪律（一次一个、按序号、
-  搬完过 143 帧 `different=0`）。目前只有这份说明，没有空壳。
+- **系统分层计划在 `src\systems\README.md`**：11 个系统排序理由 + 今天各落在哪些文件 + 迁移纪律；只有说明，没有空壳。
