@@ -1,4 +1,4 @@
-﻿# HyperOrbit AI 协作指南
+# HyperOrbit AI 协作指南
 
 C++20 + D3D12 ADOFIA 播放器（LLVM-MinGW `clang++`）。开工读 `docs\CURRENT.md`，收工更新它（≤ 50 行）。
 

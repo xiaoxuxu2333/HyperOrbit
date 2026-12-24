@@ -1,10 +1,11 @@
-﻿# HyperOrbit 当前基线（交接入口，≤ 50 行）
+# HyperOrbit 当前基线（交接入口，≤ 50 行）
 > 开工读完本文件即开干；收工只更新本文件，细历史在 `docs\原版对齐台账.md`。
 
 ## 当前状态
 
 - **基线 6.551**：MoveTrack 四条语义一致化（6.547）+ RepeatEvents 步长修正（6.548）+ 7 砖闭环几何全等（6.549）+
-  **逐帧 60 fps 对拍 144/144 帧、max|dp| 0.017 砖**（6.550）。一条命令复跑：`tools\repro_60fps.ps1`。
+  **逐帧 60 fps 对拍 143/143 帧、max|dp| 0.013~0.017 砖**（6.550/6.552；帧数每轮抖 2 帧，别写死）。一条命令复跑：`tools\repro_60fps.ps1`
+  （默认 60 fps + 带像素 + 逐帧 PNG，见 6.552）。
 - **当前最大已知画面差（6.551，已定位未修）**：动画层的散开位移**没被 MoveTrack 覆盖** —— `N_intro_1loop` 我方 7 砖全程带
   ±4 世界单位 + 75° 永存偏移（`render_tiles.inl:365` 的 `startD` 被 `beatsBehind:-100` 推到极过去 ⇒ `u≡1`）；原版那层是同一
   `transform` 上的 tween，被后续 MoveTrack `Kill` 掉。对照开关 `HYPERORBIT_NOANIM=1`（关掉整层动画）。
@@ -18,7 +19,7 @@
 - **本轮任务**：`charts\N by 土豆(original ver.)\…\level.adofai`（1916 砖 / 1801 事件）对标竞品 ~1000 fps，**未达标**。
 - **探针开关**：`HYPERORBIT_TILEPOS=lo,hi`、`HYPERORBIT_MTLIST`、`HYPERORBIT_MTDBG`、`HYPERORBIT_NOANIM`、`HYPERORBIT_NOVISWIN`。
 - **取证管线**：`tools\orbitprobe`（`framedump=1` 落 frames/tiles/decos/filters.csv，`nodisk=1` 只推时钟）、`tools\raw2png.py`
-  转帧；比对脚本 `temp\usr_filt\fx\cmp14.py`（同刻配对）、`cmp15.py`（等效时间残差）。
+  转帧、`tools\frame_export.py` 出逐帧 PNG/并排图/联络表/mp4；比对脚本 `temp\usr_filt\fx\cmp14.py`（同刻配对）、`cmp15.py`（等效时间残差）。
 
 ## 实测基线（RTX 3060 / 1600×900 / Fast，去前 60 帧）
 

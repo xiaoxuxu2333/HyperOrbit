@@ -1,36 +1,110 @@
-﻿# repro_60fps.ps1 —— 一键复跑台账 6.550 的 60 fps 逐帧对拍（真值 → 我方 → 同刻配对）
+﻿# repro_60fps.ps1 —— 对拍总入口：60 fps 真值 → 我方逐帧 → 逐帧 PNG → 数值比对
 #
-# 为什么收成脚本：同一串命令曾在台账 6.550 里手抄两遍，改路径就要改两处。
-# 现在台账只留一行指针，命令真源只有这里。
+# 默认（不传任何参数）就是台账 6.552 的口径：
+#   真值 60 Hz、带像素；我方按同一 1/60 网格逐帧渲染；导出每帧 PNG（真值 / 我方 / 并排）+ 联络表 + mp4；
+#   最后跑 cmp14 打印 max|dp| 等数字。
 #
-# 用法：
-#   .\tools\repro_60fps.ps1                # 全流程（真值 + 我方 + 比对）
-#   .\tools\repro_60fps.ps1 -SkipTruth     # 真值已在 temp\Nintro1_60，只重渲我方 + 比对
-#   .\tools\repro_60fps.ps1 -Chart <谱> -Truth <真值目录> -Tiles 0,6
+# 常用开关：
+#   -SkipTruth        真值已在（temp\<Truth>），只重渲我方 + 比对 + 导出
+#   -NoPixels         只要数字：真值 nodisk=1（不读像素）、我方 64×64，快一个数量级
+#   -NoVideo          不出 mp4（没 ffmpeg 时本来也会跳过）
+#   -KeepRaw          保留 6.2 MB/帧的 .raw（默认转完 png 即删）
+#   -Fps 30           换帧率（默认 60；framedump 的 dt 门限会自动跟着变）
+#   -Chart / -Truth / -From / -To / -Tiles   换谱、换区间、换砖范围
 #
-# 前提：build\HyperOrbit_fast.exe 已构建（.\build.ps1 -Fast -NoEmbed）；python 与 PIL 可用。
+# 前提：build\HyperOrbit_fast.exe 已构建（.\build.ps1 -Fast -NoEmbed）；python 带 PIL / numpy。
 param(
     [string]$Chart = 'temp\Nintro_lv\N_intro_1loop.adofai',
-    [string]$Truth = 'temp\Nintro1_60',
-    [string]$Out   = 'temp\usr_filt\fx\out_60b',
-    [string]$Log   = 'temp\usr_filt\fx\o1_60b.log',
+    [string]$Truth = 'Nintro1_60px',
+    [string]$Ours  = 'temp\usr_filt\fx\out_60px',
+    [string]$Log   = 'temp\usr_filt\fx\o1_60px.log',
     [string]$Tiles = '0,6',
-    [switch]$SkipTruth
+    [int]$Fps = 60,
+    [double]$From = 1.0,
+    [double]$To = 3.40,
+    [switch]$SkipTruth,
+    [switch]$NoPixels,
+    [switch]$NoVideo,
+    [switch]$KeepRaw,
+    [switch]$NoCompare
 )
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
+    $tdir = Join-Path 'temp' $Truth
+
     if (-not $SkipTruth) {
-        # 60 Hz 真值：rfps 决定 framedump 的 dt 门限（0.4/rFps…2.5/rFps），nodisk=1 只推时钟不读像素
-        & .\tools\orbitprobe\run_probe.ps1 -Chart $Chart -OutDir (Split-Path -Leaf $Truth) -Start 0 -Shots '' -DumpAll 1 `
-            -TimeoutSec 180 -Extra 'rfps=60','nodisk=1','framedump=1','rfrom=0','rto=3.40','coarse=0'
+        # 逐帧落盘：framedump=1 按 rFps 自适应 dt 门限（0.4…2.5 / rFps），所以 60 Hz 的 1/60 步进不会被丢；
+        # nodisk=1 = 只推时钟不读像素（只要数字时用）。
+        $extra = @("rfps=$Fps", 'framedump=1', "rfrom=$From", "rto=$To", 'coarse=0')
+        if ($NoPixels) { $extra += 'nodisk=1' }
+        & .\tools\orbitprobe\run_probe.ps1 -Chart $Chart -OutDir $Truth -Start 0 -Shots '' -DumpAll 1 `
+            -TimeoutSec 300 -Extra $extra
+
+        # 探针返回时 dump 往往还在落盘（实测返回后 frames.csv/r_* 还会继续长），等文件稳定再往下走，
+        # 否则会按半截的 r_index.txt 渲出少一半帧、并排图对不上。
+        $stable = 0; $last = -1; $t0 = Get-Date
+        while ($stable -lt 3 -and ((Get-Date) - $t0).TotalSeconds -lt 180) {
+            Start-Sleep -Milliseconds 500
+            $n = (Get-ChildItem $tdir -Filter 'r_*.*' -ErrorAction SilentlyContinue).Count
+            $f = Join-Path $tdir 'frames.csv'
+            if (Test-Path $f) { $n += (Get-Content $f).Count }
+            if ($n -eq $last) { $stable++ } else { $stable = 0; $last = $n }
+        }
+        "真值落盘稳定：r_* 文件 $((Get-ChildItem $tdir -Filter 'r_*.*').Count) 个、frames.csv $((Get-Content (Join-Path $tdir 'frames.csv')).Count) 行"
     }
-    # 我方：把真值 144 个 t 串成一次 --snap（64×64 只为跑得快，位置与分辨率无关）
-    $ts = ((Get-Content "$Truth\frames.csv" | Select-Object -Skip 1 | ForEach-Object { ($_ -split ',')[1] }) -join ',')
-    $env:HYPERORBIT_W = '64'; $env:HYPERORBIT_H = '64'; $env:HYPERORBIT_TILEPOS = $Tiles
-    & .\build\HyperOrbit_fast.exe --snap $Chart $ts $Out 2> $Log
-    # 按 log 里的 t 同刻配对（--snap 会在 target 之间继续步进，块序号不可用）
-    python .\temp\usr_filt\fx\cmp14.py $Truth $Log $Tiles 0
+    # 探针自己也会转一批 png，但常漏尾（实测 145 帧只转出 24 张）；这里统一补转一次（幂等），
+    # 之后全流程只认 png，-SkipTruth 复跑也靠这一步把上次剩的 raw 补齐。
+    if (Get-ChildItem $tdir -Filter 'r_*.raw' -ErrorAction SilentlyContinue) { python .\tools\raw2png.py --dir $tdir }
+
+    # 时间轴：有像素时用 r_index.txt 的 vt（真值帧就是按它抓的，含帧驱动晚启动的偏移）；
+    # 只拿数字时用 frames.csv 的 t。两者行数常差 1（首帧 grabSong 提前），别混用。
+    $times = @()
+    $idx = Join-Path $tdir 'r_index.txt'
+    if (-not $NoPixels -and (Test-Path $idx)) {
+        $times = Get-Content $idx | ForEach-Object { $p = $_ -split "`t"; if ($p.Count -ge 2) { $p[1] } } |
+                 Where-Object { $_ -match '^\d+(\.\d+)?$' }
+    }
+    if (-not $times) {
+        $csv = Join-Path $tdir 'frames.csv'
+        if (-not (Test-Path $csv)) { throw "真值缺 $csv" }
+        $times = Get-Content $csv | Select-Object -Skip 1 | ForEach-Object { ($_ -split ',')[1] }
+    }
+    $ts = ($times -join ',')
+
+    # 我方分辨率：有像素时跟真值一致（否则并排图两边缩放不同），只要数字时 64×64 足够
+    $w = 64; $h = 64
+    if (-not $NoPixels) {
+        $res = $null
+        $idx = Join-Path $tdir 'r_index.txt'
+        if (Test-Path $idx) {
+            $res = (Get-Content $idx | Select-Object -First 1) -split "`t" | Where-Object { $_ -match '^\d+x\d+$' } | Select-Object -First 1
+        }
+        if ($res) { $w, $h = $res -split 'x' } else { $w = 1920; $h = 1080 }
+        $free = [math]::Round((Get-PSDrive D).Free / 1GB, 1)
+        if (-not $SkipTruth -and $free -lt 3) { throw "D 盘只剩 $free GB，不够落像素（每帧≈6 MB）；先清 temp 或加 -NoPixels" }
+    }
+
+    $env:HYPERORBIT_W = "$w"; $env:HYPERORBIT_H = "$h"; $env:HYPERORBIT_TILEPOS = $Tiles
+    New-Item -ItemType Directory -Force -Path $Ours | Out-Null
+    # 上次多渲的帧留着会跟这一轮的真值帧数对不上（真值帧数每轮有 1~2 帧抖动），先清干净
+    Get-ChildItem $Ours -Filter 'snap_*' -ErrorAction SilentlyContinue | Remove-Item -Force
+    $timesCsv = Join-Path $Ours 'times.csv'
+    Set-Content -LiteralPath $timesCsv -Value $ts -Encoding utf8 -NoNewline
+    # 两个流都收进日志：cmp14 要 stderr 的 [TilePos]，每帧的 t 在 stdout 的 Captured/snap 行
+    & .\build\HyperOrbit_fast.exe --snap $Chart $ts $Ours *> $Log
+    "我方渲染: ${w}x${h}, 目标帧数 $(($ts -split ',').Count), 输出 $Ours"
+
+    if (-not $NoCompare) {
+        # 按 log 里的 t 同刻配对（--snap 会在 target 之间继续步进，块序号不可用）
+        python .\temp\usr_filt\fx\cmp14.py $tdir $Log $Tiles 0
+    }
+
+    # --times 给 4 位小数的目标 t（日志只有 2 位），index.csv / 并排图顶栏用它
+    $expArgs = @('.\tools\frame_export.py', '--truth', $tdir, '--ours', $Ours, '--log', $Log, '--times', $timesCsv)
+    if ($NoVideo) { $expArgs += '--no-video' }
+    if ($KeepRaw) { $expArgs += '--keep-raw' }
+    python @expArgs
 } finally {
     Pop-Location
 }

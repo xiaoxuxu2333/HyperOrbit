@@ -1,4 +1,4 @@
-outdir=D:\HyperOrbit\temp\Nintro1_60px
+outdir=D:\HyperOrbit\temp\Nintro1_60p
 chart=D:\HyperOrbit\temp\Nintro_lv\N_intro_1loop.adofai
 start=0
 shots=
@@ -12,6 +12,6 @@ encode=none
 exit=1
 rfps=60
 framedump=1
-rfrom=1.0
-rto=3.40
+rfrom=1
+rto=3.4
 coarse=0
