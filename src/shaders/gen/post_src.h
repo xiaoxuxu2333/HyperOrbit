@@ -1255,14 +1255,28 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     // 6.373：Glitch 的采样位移改在下方滤镜链里整体重做（真值 glitch1_p1_d.asm 有 YUV 域色差，
     //   不能只挪 uv）。这里不动 uv，保证 gScene 的基准采样不被旧近似污染。
 
-    // Pixelate —— 真值 temp\evidence\shaders\pixel_pixelisation_1.asm:27-32
-    //   ps: r0 = 512/_Pixelisation；r1 = floor(v0 * r0.x)；r0.xw = r1 / r0.x * (512/_SizeX,512/_SizeY)
-    //       round_ni；r0.xy = r0.xw / (512/_SizeX,512/_SizeY)
-    //   ⇒ 等价 uv = floor(uv * B) / B，B = 512/_Pixelisation（与 _SizeX/_SizeY 无关，二者在推导中抵消）
-    //   真值 _Pixelisation = 4*fI（_SizeX=_SizeY=1）：I=50 → 2 → B=256；I=100 → 4 → B=128
+    // Pixelate —— 真值 temp\evidence\shaders_asm\camerafilterpacklegacy_pixel_pixelisation_1.asm:24-32
+    //   div  r0.xyz, (512,512,512), cb0[2].xyz     // A = 512/_Pixelisation，(512/_SizeX, 512/_SizeY)
+    //   mul  r1.xy, r0.x, v0.xy
+    //   round_ni r1.xy
+    //   div  r0.xw, r1.xy, r0.x                    // uv1 = round_ni(uv*A)/A
+    //   mul  r0.xw, r0.yz, r0.xw
+    //   round_ni r0.xw
+    //   div  r0.xy, r0.xw, r0.yz                   // uv2 = round_ni(uv1*B)/B
+    // ⇒ _SizeX=_SizeY=1 时第二级恒等（uv1 是 1/A 的倍数，乘 512 必为 4k 整数），等价 uv = round_ni(uv*A)/A
+    // 2026-12-25 逐像素定案（四组合穷举 + 真跑，都用 temp\px_ours 正确目录比对）：
+    //   真值 _Pixelisation=4 ⇒ A=128 ⇒ 横格 1920/128=15px、纵格 1080/128=8.4375px（非方形，原版就是这么切的）。
+    //   x 方向：truth 在 x=90..104 为背景灰(128,128,128)、x=105 起纯红(255,0,0) ⇒ floor（块6=[90,105) 采 90=灰）。
+    //   y 方向：x=600 纵向跳变 truth=50/168/176/218…，floor 给 58/176/185/227（整体 +8px ≈ 一格），
+    //           ceil 给 50/168/176/218（逐位一致）。基线穷举四组合，只有 **floor x + ceil y** 两轴同时命中真值。
+    //   为什么两轴相反：原版 Unity 的 v0.y 向上、我方 D3D 的 uv.y 向下。原版在 Unity 空间做 floor(v_u*128)，
+    //           代入 v_u = 1 − v_d3d 得 floor(128 − v_d3d·128) = 128 − ceil(v_d3d·128)，采样点再映回屏幕时
+    //           恰好等价于 ceil(v_d3d·128) —— 数学推得，非凑参。
+    //   注：repro_60fps.ps1 的 -Ours **不加 temp\ 前缀**，传 "px_ours" 会写到仓库根，只看 temp\px_ours 旧文件
+    //       会误判「改动不生效」。必须传 "temp\px_ours"。
     if (pixelate > 0.01) {
         float blocks = 128.0 / max(pixelate, 1e-4);
-        uv = floor(uv * blocks) / blocks;
+        uv = float2(floor(uv.x * blocks) / blocks, ceil(uv.y * blocks) / blocks);
     }
 
     // 6.379：EXTRA_Rotation。plane=Background(BGMovingCam) 只转背景层；plane=Foreground(主相机 Camera)
