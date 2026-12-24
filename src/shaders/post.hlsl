@@ -903,8 +903,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   注意：cb0[2].x 在该资产的 m_VectorParams 里**没有条目** ⇒ 死分量（PS 不读）得到资产级确认；
     //     `_ScreenResolution` 虽在 propinfo 里，但 PS 未取 ⇒ 不参与计算。
     //   ⚠ 内部变量名与 Unity 属性名的对应是「名字不同、值同」，例如 bh_radius 装的是 Size、bh_spot 装的是 Smooth。
-    // 6.535 ②：center 的**方向/空间**判词（证据 temp\audit\evidence_6535_bh_center_branch.md §②，
-    //   IL 转储 temp\audit\il_6535_bh_center.txt:37-123）：
+    // 6.535 ②：center 的**方向/空间**判词（证据见台账 6.535 ②；IL 转储原件在 temp\audit\，随 6.553 清理 temp 一并删除）：
     //     · 组件 OnRenderImage 里 `_CenterX/_CenterY/_Radius/_SpotSize/_Alpha/_Alpha2` 全是
     //       `SetFloat("_CenterX", _CenterX)` **字段原值直送**：IL 内没有 `1−y`、没有除以分辨率；
     //       `_ScreenResolution` 是 `SetVector(Screen.W, Screen.H, 0, 0)`。

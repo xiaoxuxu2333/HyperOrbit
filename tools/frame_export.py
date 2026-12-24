@@ -86,7 +86,11 @@ def ours_frames(d):
 
 
 def read_index(d):
-    """r_index.txt: idx<TAB>vt<TAB>res<TAB>grabSong=... → {idx: (vt, res)}"""
+    """r_index.txt: idx<TAB>vt<TAB>res<TAB>grabSong=...
+
+    时间取 **grabSong**（实际抓帧的歌内时间，等于 frames.csv 的 t），不是 vt（请求时间）；
+    两者首帧差 ~10 ms，混用会让并排图与数字对拍整体错位。
+    """
     vts, res = {}, None
     p = os.path.join(d, "r_index.txt")
     if os.path.exists(p):
@@ -95,10 +99,16 @@ def read_index(d):
                 parts = line.rstrip("\n").split("\t")
                 if len(parts) < 2:
                     continue
+                t = None
                 try:
-                    vts[int(parts[0])] = float(parts[1])
+                    t = float(parts[1])
                 except ValueError:
                     pass
+                m = re.search(r"grabSong=([\d.]+)", line)
+                if m:
+                    t = float(m.group(1))
+                if t is not None:
+                    vts[int(parts[0])] = t
                 if res is None and len(parts) >= 3 and re.match(r"^\d+x\d+$", parts[2].strip()):
                     res = parts[2].strip()
     return vts, res

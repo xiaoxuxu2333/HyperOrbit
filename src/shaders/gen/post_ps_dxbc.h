@@ -1,5 +1,5 @@
 // 自动生成，请勿手改。源 = src/shaders/post.hlsl (PostPS, fxc /Od 预编译 dxbc)。
-// src-md5: 973dde4a369e2325a833cd03f6c88451
+// src-md5: a6fe2539a7510cac0e421b33d837f3f6
 #pragma once
 static const unsigned char POST_PS_DXBC[] = {
   0x44,0x58,0x42,0x43,0x6d,0x04,0x17,0xd0,0x4e,0xc3,0x6e,0xf7,0xe9,0xc4,0x00,0xcc,

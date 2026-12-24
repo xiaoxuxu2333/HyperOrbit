@@ -19,7 +19,7 @@
 - **本轮任务**：`charts\N by 土豆(original ver.)\…\level.adofai`（1916 砖 / 1801 事件）对标竞品 ~1000 fps，**未达标**。
 - **探针开关**：`HYPERORBIT_TILEPOS=lo,hi`、`HYPERORBIT_MTLIST`、`HYPERORBIT_MTDBG`、`HYPERORBIT_NOANIM`、`HYPERORBIT_NOVISWIN`。
 - **取证管线**：`tools\orbitprobe`（`framedump=1` 落 frames/tiles/decos/filters.csv，`nodisk=1` 只推时钟）、`tools\raw2png.py`
-  转帧、`tools\frame_export.py` 出逐帧 PNG/并排图/联络表/mp4；比对脚本 `temp\usr_filt\fx\cmp14.py`（同刻配对）、`cmp15.py`（等效时间残差）。
+  转帧、`tools\frame_export.py` 出逐帧 PNG/并排图/联络表/mp4；比对脚本 `tools\cmp_tiles.py`（同刻配对，读真值目录自带的 `tiles.csv`）。
 
 ## 实测基线（RTX 3060 / 1600×900 / Fast，去前 60 帧）
 

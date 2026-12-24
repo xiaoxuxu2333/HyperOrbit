@@ -57,13 +57,15 @@ try {
     # 之后全流程只认 png，-SkipTruth 复跑也靠这一步把上次剩的 raw 补齐。
     if (Get-ChildItem $tdir -Filter 'r_*.raw' -ErrorAction SilentlyContinue) { python .\tools\raw2png.py --dir $tdir }
 
-    # 时间轴：有像素时用 r_index.txt 的 vt（真值帧就是按它抓的，含帧驱动晚启动的偏移）；
-    # 只拿数字时用 frames.csv 的 t。两者行数常差 1（首帧 grabSong 提前），别混用。
+    # 时间轴：有像素时用 r_index.txt 的 grabSong（= 实际抓帧的歌内时间，等于 frames.csv 的 t）；
+    # 用 vt（请求时间）会让首帧差 ~10 ms、整段对拍系统性错位。只拿数字时用 frames.csv 的 t。
     $times = @()
     $idx = Join-Path $tdir 'r_index.txt'
     if (-not $NoPixels -and (Test-Path $idx)) {
-        $times = Get-Content $idx | ForEach-Object { $p = $_ -split "`t"; if ($p.Count -ge 2) { $p[1] } } |
-                 Where-Object { $_ -match '^\d+(\.\d+)?$' }
+        $times = Get-Content $idx | ForEach-Object {
+            if ($_ -match 'grabSong=([\d.]+)') { $Matches[1] }
+            else { $p = $_ -split "`t"; if ($p.Count -ge 2) { $p[1] } }
+        } | Where-Object { $_ -match '^\d+(\.\d+)?$' }
     }
     if (-not $times) {
         $csv = Join-Path $tdir 'frames.csv'
@@ -97,7 +99,7 @@ try {
 
     if (-not $NoCompare) {
         # 按 log 里的 t 同刻配对（--snap 会在 target 之间继续步进，块序号不可用）
-        python .\temp\usr_filt\fx\cmp14.py $tdir $Log $Tiles 0
+        python .\tools\cmp_tiles.py $tdir $Log $Tiles 0
     }
 
     # --times 给 4 位小数的目标 t（日志只有 2 位），index.csv / 并排图顶栏用它
