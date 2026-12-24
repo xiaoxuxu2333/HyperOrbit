@@ -17,6 +17,9 @@ assets/
 tools/*
 !tools/*.ps1
 !tools/*.py
+# 门禁数据文件：缺了它们 dev_check 会当场 FAIL（白名单/谱面哈希基线），必须进 git
+!tools/fidelity_allow.txt
+!tools/charts_manifest.txt
 !tools/analysis/
 !tools/orbitprobe/
 tools/orbitprobe/*.dll

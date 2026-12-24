@@ -1,0 +1,63 @@
+﻿# HyperOrbit 一键开发自检（构建 + 滤镜门禁 + PostCB + shader 同步 + 谱面守卫 + --snap 烟测）
+#   .\tools\dev_check.ps1            Fast -NoEmbed 快速自检
+#   .\tools\dev_check.ps1 -Release   Release 完整嵌入包自检
+#   .\tools\dev_check.ps1 -NoBuild   跳过编译直接复测
+param(
+    [switch]$Release,
+    [switch]$NoBuild
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+Push-Location $root
+$t0 = Get-Date
+try {
+    if (-not $NoBuild) {
+        if ($Release) {
+            & '.\build.ps1'
+        } else {
+            & '.\build.ps1' -Fast -NoEmbed
+        }
+        if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+    }
+
+    & '.\tools\fidelity_check.ps1'
+    if ($LASTEXITCODE -ne 0) { throw 'fidelity_check failed' }
+
+    # 6.533：PostConstants <-> post.hlsl cbuffer PostCB 静态校验（字段名/顺序/宽度/偏移/字节数）
+    python tools\check_postcb.py
+    if ($LASTEXITCODE -ne 0) { throw 'check_postcb failed' }
+
+    # 2026-12-24：生成物同步守卫。build 会重生成 gen\，但 -NoBuild 时看不出来，--check 才判过期。
+    python scripts\embed_shaders.py --check
+    if ($LASTEXITCODE -ne 0) { throw 'embed_shaders --check failed: src\shaders\gen\ 与 .hlsl 不同步' }
+
+    # 2026-12-24：谱面守卫。charts/ 未被 git 跟踪，靠内容哈希清单兜住"手改 .adofai"。
+    & '.\tools\check_charts.ps1'
+    if ($LASTEXITCODE -ne 0) { throw 'check_charts failed: 已存在谱面被改动' }
+
+    $exe = if ($Release) { 'build\HyperOrbit.exe' } else { 'build\HyperOrbit_fast.exe' }
+    if (-not (Test-Path $exe)) { throw "missing exe: $exe" }
+
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $snapOut = & $exe --snap D:\HyperOrbit\charts\1_midspin.adofai 0.0 temp\smoke 2>&1
+    $snapExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($snapExit -ne 0) {
+        $snapOut | ForEach-Object { Write-Host $_ }
+        throw "snap failed (exit $snapExit)"
+    }
+    $text = ($snapOut | Out-String)
+    foreach ($needle in @('Loaded 64/64 original ADOFAI sprites', 'VHS texture loaded', 'Captured')) {
+        if ($text -notmatch [regex]::Escape($needle)) {
+            $snapOut | ForEach-Object { Write-Host $_ }
+            throw "snap output missing expected marker: $needle"
+        }
+    }
+
+    $sec = ((Get-Date) - $t0).TotalSeconds
+    Write-Host ("DEV_CHECK PASS ({0}, {1:N2}s)" -f (Split-Path -Leaf $exe), $sec) -ForegroundColor Green
+} finally {
+    Pop-Location
+}

@@ -1,4 +1,4 @@
-# HyperOrbit 增量并行构建（逐个 TU + .d 依赖 + ccache）
+﻿# HyperOrbit 增量并行构建（逐个 TU + .d 依赖 + ccache）
 #   .\build.ps1            Release（-O3 -march=native -static -flto，与单命令构建逐字一致），默认走 ccache
 #   .\build.ps1 -Fast      Fast 迭代（-O2，无 LTO / 无 -static），产物 build\HyperOrbit_fast.exe，不覆盖 Release
 #   .\build.ps1 -Clean     永久删除 build\obj\<preset>（Test-Path 复核）后全量构建
@@ -75,16 +75,18 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 # 预设参数：release 与原单命令构建逐字一致
 if ($Fast) {
     $compileFlags = @('-std=c++20', '-O2', '-march=native', '-DNDEBUG', '-Wall', '-Wextra', '-Wno-unused-parameter')
+    $linkFlags = $compileFlags
     $outExe = Join-Path $outDir 'HyperOrbit_fast.exe'
 } else {
-    $compileFlags = @('-std=c++20', '-O3', '-march=native', '-DNDEBUG', '-static', '-flto', '-Wall', '-Wextra', '-Wno-unused-parameter')
+    $compileFlags = @('-std=c++20', '-O3', '-march=native', '-DNDEBUG', '-static', '-flto=thin', '-Wall', '-Wextra', '-Wno-unused-parameter')
+    $ltoCacheDir = Join-Path $root 'temp\lto_cache'
+    New-Item -ItemType Directory -Force -Path $ltoCacheDir | Out-Null
+    $linkFlags = $compileFlags + @("-Wl,--thinlto-cache-dir=$ltoCacheDir")
     $outExe = Join-Path $outDir 'HyperOrbit.exe'
 }
-# 链接期沿用同一组参数（LTO 后端的优化级别/目标由链接命令行决定，缺 -O3 会生成不同产物）
-$linkFlags = $compileFlags
 $libs = @('-ld3d12', '-ldxgi', '-ld3dcompiler', '-lole32', '-lcomdlg32', '-luuid', '-lgdi32', '-luser32',
     '-lshell32', '-lwindowscodecs', '-lwinmm', '-lpdh', '-lpsapi')
-$srcs = @('main', 'chart', 'camera', 'audio', 'keyviewer', 'vfx', 'renderer', 'sysmon', 'assets')
+$srcs = @('main', 'chart', 'camera', 'audio', 'keyviewer', 'vfx', 'renderer', 'renderer_build', 'renderer_record', 'sysmon', 'assets')
 
 Write-Host "HyperOrbit build | preset=$preset | jobs=$jobs | compiler=$clang"
 if ($ccachePath) { Write-Host "ccache: $ccachePath  (dir=$cacheDir, max=5G, depend=1)" } else { Write-Host "ccache: OFF" }
@@ -106,7 +108,8 @@ if (Test-Path $embed) {
         & python $embed
         if ($LASTEXITCODE -ne 0) { throw "shader 生成失败（exit $LASTEXITCODE）" }
     } else {
-        Write-Host "警告：未找到 python，使用已提交的 src\shaders\gen\*_src.h（改 .hlsl 后需手动同步）"
+        # 2026-12-24：缺 python 时不再静默用旧 gen\*_src.h —— 那会让「改了 .hlsl 却没同步」变成隐形错误。
+        throw "缺 python：无法同步 src\shaders\gen\（改过 .hlsl 就会编译到旧 shader）。装 python 后重试，或删掉 scripts\embed_shaders.py 显式放弃同步。"
     }
 }
 
@@ -139,7 +142,7 @@ if ((Test-Path $rcFile) -and (Test-Path $windres)) {
 }
 
 $pakObj = Join-Path $objDir 'assets_res.o'
-if ((Test-Path $pakFile) -and (Test-Path $windres)) {
+if ((-not $NoEmbed) -and (Test-Path $pakFile) -and (Test-Path $windres)) {
     $pakRc = Join-Path $pakDir 'assets_res.rc'
     Set-Content -LiteralPath $pakRc -Value 'ASSETPAK RCDATA "assets.pak"' -Encoding ascii
     $needPak = (-not (Test-Path $pakObj)) -or ((Get-Item $pakFile -Force).LastWriteTimeUtc -gt (Get-Item $pakObj -Force).LastWriteTimeUtc)
@@ -197,18 +200,20 @@ if ($usePch) {
     $pchH = Join-Path $pchDir 'pch.h'
     $pchOut = Join-Path $pchDir 'pch.pch'
     $pchDep = Join-Path $pchDir 'pch.d'
-    $oldPchH = if (Test-Path $pchH) { (Get-Content $pchH -Raw) } else { '' }
-    if ($oldPchH.TrimEnd() -ne $pchBody.TrimEnd()) { Set-Content -Path $pchH -Value $pchBody -Encoding utf8NoBOM }
+    $oldPchH = if (Test-Path $pchH) { [IO.File]::ReadAllText($pchH, [System.Text.Encoding]::UTF8) } else { '' }
+    if ($oldPchH.TrimEnd() -ne $pchBody.TrimEnd()) { [IO.File]::WriteAllText($pchH, $pchBody, (New-Object System.Text.UTF8Encoding($false))) }
     if (Test-NeedRebuild -Obj $pchOut -Dep $pchDep) {
         # PCH 生成直连 clang（不走 ccache）：-x c++-header 的输出 ccache 无法缓存，
         # 且 ccache 进程在 4~7 s 内会与并行的 vfx/renderer 抢同一缓存目录锁，
         # 实测让 vfx 从 0.2 s 命中退化成 4 s 真编
+        $pargs = @()
         $pargs += $compileFlags
         $pargs += @('-I', (Join-Path $root 'src'), '-MMD', '-MF', $pchDep, '-MT', $pchOut, '-x', 'c++-header', $pchH, '-o', $pchOut)
         $pex = $clang
         $script:pchStart = Get-Date
         $pchProc = Start-Process -FilePath $pex -ArgumentList $pargs -NoNewWindow -PassThru `
             -RedirectStandardOutput (Join-Path $logDir 'pch.out.log') -RedirectStandardError (Join-Path $logDir 'pch.err.log')
+        $null = $pchProc.Handle
         Write-Host "  PCH   rebuild (async; renderer waits for it)"
     }
 }
@@ -233,7 +238,7 @@ foreach ($task in $need) {
     $argList = @()
     if ($ccachePath) { $argList += $clang }     # ccache 包在 clang 前面
     $argList += $compileFlags
-    if ($usePch -and $task.Name -eq 'renderer') { $argList += @('-include-pch', $pchOut) }
+    if ($usePch -and ($task.Name -in @('renderer', 'renderer_build', 'renderer_record'))) { $argList += @('-include-pch', $pchOut) }
     $argList += @('-MMD', '-MF', $task.Dep, '-MT', $task.Obj, '-c', $task.Src, '-o', $task.Obj)
     $task | Add-Member -NotePropertyName ArgList -NotePropertyValue $argList -Force
     $task | Add-Member -NotePropertyName LogOut -NotePropertyValue $logOut -Force
@@ -248,7 +253,7 @@ $failed = $false
 while ($i -lt $need.Count -or $running.Count -gt 0) {
     while ($running.Count -lt $jobs -and $i -lt $need.Count) {
         $task = $need[$i]; $i++
-        if ($pchProc -and $task.Name -eq 'renderer') {
+        if ($pchProc -and ($task.Name -in @('renderer', 'renderer_build', 'renderer_record'))) {
             $pchProc.WaitForExit()
             if ($pchProc.ExitCode -ne 0) {
                 Get-Content (Join-Path $logDir 'pch.err.log') -ErrorAction SilentlyContinue | Select-Object -Last 20 | ForEach-Object { Write-Host "    $_" }
@@ -261,6 +266,7 @@ while ($i -lt $need.Count -or $running.Count -gt 0) {
         $exe = if ($ccachePath) { $ccachePath } else { $clang }
         $p = Start-Process -FilePath $exe -ArgumentList $task.ArgList -NoNewWindow -PassThru `
             -RedirectStandardOutput $task.LogOut -RedirectStandardError $task.LogErr
+        $null = $p.Handle
         $running += [pscustomobject]@{ Name = $task.Name; Proc = $p; Start = (Get-Date); LogErr = $task.LogErr; LogOut = $task.LogOut }
     }
     if ($running.Count -eq 0) { break }
@@ -268,6 +274,7 @@ while ($i -lt $need.Count -or $running.Count -gt 0) {
     $still = @()
     foreach ($r in $running) {
         if ($r.Proc.HasExited) {
+            $r.Proc.WaitForExit()
             $sec = ((Get-Date) - $r.Start).TotalSeconds
             if ($r.Proc.ExitCode -ne 0) {
                 Write-Host ("  FAIL  {0}  {1:N1} s" -f $r.Name, $sec) -ForegroundColor Red
@@ -291,7 +298,7 @@ if ($failed) { throw "Build failed" }
 $objs = @()
 foreach ($name in $srcs) { $objs += (Join-Path $objDir "$name.o") }
 if (Test-Path $resObj) { $objs += $resObj }
-if (Test-Path $pakObj) { $objs += $pakObj }
+if ((-not $NoEmbed) -and (Test-Path $pakObj)) { $objs += $pakObj }
 
 $needLink = $true
 if ((Test-Path $outExe) -and ($compiled.Count -eq 0) -and ($need.Count -eq 0)) {
@@ -300,6 +307,9 @@ if ((Test-Path $outExe) -and ($compiled.Count -eq 0) -and ($need.Count -eq 0)) {
     foreach ($o in $objs) {
         if (-not (Test-Path -LiteralPath $o)) { $needLink = $true; break }
         if ((Get-Item -LiteralPath $o -Force).LastWriteTimeUtc -gt $exeTime) { $needLink = $true; break }
+    }
+    if ((-not $needLink) -and $NoEmbed -and ((Get-Item -LiteralPath $outExe -Force).Length -ge 20MB)) {
+        $needLink = $true
     }
 }
 if ($need.Count -gt 0) { $needLink = $true }

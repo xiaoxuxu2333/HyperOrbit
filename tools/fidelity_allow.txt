@@ -1,0 +1,29 @@
+# 滤镜登记白名单（历史欠账，只许减不许增）
+# fidelity_check.ps1：扫描范围内出现 CameraFilterPack_* 但台账未登记时，命中本文件才放行。
+# 新增项一律不接受——新滤镜必须先写进 docs\原版对齐台账.md（带 SRC/APPROX 出处）。
+# 2026-12-24 建立：此前闸门只扫 src\*.cpp|*.h，漏掉 src\renderer_parts\*.inl 与 src\shaders\post.hlsl，
+# 现有 24 支历史滤镜因此未登记。逐条补台账后从本文件删除。
+CameraFilterPack_Distortion_BigFace
+CameraFilterPack_Distortion_Flush
+CameraFilterPack_Distortion_Heat
+CameraFilterPack_Distortion_Lens
+CameraFilterPack_Edge_Neon
+CameraFilterPack_eyes_vision_1
+CameraFilterPack_eyes_vision_2
+CameraFilterPack_Film_ColorPerfection
+CameraFilterPack_FX_Dot_Circle
+CameraFilterPack_FX_Spot
+CameraFilterPack_OldFilm1
+CameraFilterPack_OldFilm2
+CameraFilterPack_Paper1
+CameraFilterPack_Paper2
+CameraFilterPack_Paper3
+CameraFilterPack_Paper4
+CameraFilterPack_Sharpen_Sharpen
+CameraFilterPack_TV_BrokenGlass_2
+CameraFilterPack_TV_BrokenGlass1
+CameraFilterPack_TV_CompressionFX
+CameraFilterPack_TV_HorrorFX
+CameraFilterPack_TV_Videoflip
+CameraFilterPack_VHS2
+CameraFilterPack_WaterDrop
