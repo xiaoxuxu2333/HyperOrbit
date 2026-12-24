@@ -302,6 +302,8 @@ float4 PSMain(PSIn i) : SV_TARGET {
         float along = 0.0;
         bool use_cap = false;   // true = 折角分支，条带端头用「端面平面距离」裁；false = 走 |along| <= L
         float cap_d = 0.0;
+        float cap_lo = -1e9;    // 6.575：D 形掉头砖的两端（阴影条带不许越过去）
+        float cap_hi = 1e9;
         float dm = 0.0;         // 折角的斜接偏移场（半空间求交），直砖不用      // 到最近「端面平面」的距离（折角砖用；直砖走 |along| <= L）
         if (mid_cap) {
             // 中旋砖 = 整块砖面换成原版的 arrMidspin 尖头砖（不是叠加标记）。
@@ -341,12 +343,29 @@ float4 PSMain(PSIn i) : SV_TARGET {
                 float2 td = d1; d1 = d2; d2 = td;
                 ang = 6.2831853 - ang;
             }
-            if (ang < 0.08726646) {   // A5 = 5°（下面五段表里同一个值）
-                // SRC: FloorMesh.cs:604-665 —— shortAngle<5° 的砖在**原版就是一块普通直砖**：
-                //   探针 meshdump 实测 F1/F13（shortAngle=0.00000）顶点 = ±0.7500 / ±0.4125 的
-                //   1.5×0.825 矩形，既没有中旋尖头也没有圆弧。
-                //   旧代码把它送进折角分支：交换后 ang=0 ⇒ n6=1、rr=w、cwCenter=0，
-                //   退化成一枚半径 w 的圆盘（画面里那两个孤立白圆点就是它们）。
+            if (ang < 0.0001) {
+                // 6.575：shortAngle == 0（entry == exit）是**掉头砖**，原版走 FloorMesh.cs:604-612
+                //   的 zeroAngle 分支：origin 沿出口方向回移 length*0.3333/4、length *= 2/3，
+                //   多边形 = 矩形 + 出口端半圆（半径 = 半宽）⇒ 一端圆头、一端平头的 D 形。
+                //   探针 meshdump F2（width=0.4125 length=0.75 世界单位）实测：
+                //     矩形 y ∈ [-0.4375, +0.0625]、半圆圆心 (0, +0.0625) 半径 0.4125，
+                //     即 平端 = -0.58333L、圆头中心 = +0.08333L、圆头半径 = w、总长 0.9125 世界 = 0.608 格。
+                //   旧写法把 F0/F4 的 piAngle 数据（±0.7500 矩形）错当成 zeroAngle 的实测值，
+                //   于是掉头砖被画成满格方砖，2/3 长度和圆头一起丢了。
+                //   朝向：d2 = 出口方向（指向下一块砖）。原版那块砖的圆头在**进入端**
+                //   （F2 局部 +y 与出口方向反号），所以圆头取 −d2 侧、平端取 +d2 侧。
+                float a2 = dot(p, d2);
+                float b2 = abs(dot(p, float2(-d2.y, d2.x)));
+                const float z_hi =  0.5833333 * L;     // 平端（出口侧）
+                const float z_a1 = -0.0833333 * L;     // 圆头圆心（进入侧）
+                const float z_c  = 0.5 * (z_hi + z_a1);
+                const float z_h  = 0.5 * (z_hi - z_a1);
+                float dzr = sd_box(float2(a2 - z_c, b2), float2(z_h, w), 0.0);
+                float dzc = length(float2(a2 - z_a1, b2)) - w;
+                d = min(dzr, dzc);
+                along = a2; strip_ok = true; cap_hi = z_hi;
+            } else if (ang < 0.08726646) {   // A5 = 5°（下面五段表里同一个值）
+                // shortAngle 在 (0, 5°) 的微小折角：像素上看不出弧，仍按普通直砖处理。
                 float a2 = dot(p, d2);
                 float b2 = abs(dot(p, float2(-d2.y, d2.x)));
                 d = sd_box(float2(a2, b2), float2(L, w), 0.0);
@@ -463,7 +482,8 @@ float4 PSMain(PSIn i) : SV_TARGET {
             //   把 pow(...,1.3) 的衰减尾巴也算进宽度里了；剖面本身由 pow + _ShadowColor.a 决定。
             float S = 0.07333 * sc;
             float sa = 0.0;
-            bool end_ok = use_cap ? (cap_d >= d) : (abs(along) <= L);
+            bool end_ok = use_cap ? (cap_d >= d)
+                                  : (along >= cap_lo && along <= cap_hi && abs(along) <= L);
             float dd = use_cap ? dm : d;     // 折角走斜接偏移场（SRC: :908-915 顶点法线外扩），直砖走欧氏距离
             if (!is_shadow && strip_ok && dd > 0.0 && dd < S && end_ok)
                 sa = pow(1.0 - dd / S, 1.3) * gFrame.shadow_rgba.a * i.col.a;
