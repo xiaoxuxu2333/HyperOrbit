@@ -293,6 +293,13 @@ if (has("FX_superDot") || has("SuperDot")) return FilterType::FXSuperDot;
     if (has("TV_BrokenGlass2")) return FilterType::TVBrokenGlass2;
     if (has("TV_BrokenGlass")) return FilterType::TVBrokenGlass;
     if (has("TV_Horror")) return FilterType::TVHorror;
+    // 6.585：CameraFilterPack_TV_Vignetting（SetFilterAdvanced 写的是 shader 名）。
+    //   组件 CameraFilterPack_TV_Vignetting.Start 里 Resources.Load("CameraFilterPack_TV_Vignetting1")，
+    //   但我方资源清单（all_camerafilterpack.txt，337 条）里只有不带 1 的 `CameraFilterPack_TV_Vignetting`
+    //   ⇒ 暗角遮罩贴图取到 null，原版真实效果取决于平台对未绑定纹理的返回值，不是可复刻真值。
+    //   组件本身三处都有保护（Shader.Find 为 null 时直通 Blit；SetTexture 传 null 不抛；类存在不会 NRE），
+    //   所以不是硬崩溃，而是「效果不可信」。⇒ 显式落 None，与 6.394 那两支同性质：不拿推测值冒充原版。
+    if (has("TV_Vignetting")) return FilterType::None;
     if (has("Tunnel") || has("Tilt_Shift")) return FilterType::Vignette;
     if (has("Blur_Radial_Fast")) return FilterType::RadialBlur;
     if (has("Blur_Radial")) return FilterType::RadialBlur16;
