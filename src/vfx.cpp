@@ -32,6 +32,12 @@ inline float eval_progress(int64_t t_ns, int64_t start_ns, int64_t dur_ns, EaseT
     return static_cast<float>(eval_ease(ease, raw));
 }
 
+inline bool move_hits_floor(int32_t floor, int32_t start_floor, int32_t end_floor, int32_t gap_length) {
+    if (floor < start_floor || floor > end_floor) return false;
+    if (gap_length > 0 && ((floor - start_floor) % (1 + gap_length)) != 0) return false;
+    return true;
+}
+
 // SRC: UnityEngine.Color.HSVToRGB —— AddObject-Floor 的 Rainbow 轨道色要用它（scrFloor.cs:1261）
 inline void hsv_to_rgb(float h, float s, float v, float out[3]) {
     h = h - std::floor(h);
@@ -71,7 +77,8 @@ static void eval_filters_for_plane(const Chart& chart, int64_t t_ns, uint8_t tar
 
 void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end,
               double cam_x, double cam_y, double half_w, double half_h, VfxState& out,
-              double red_x, double red_y, double blue_x, double blue_y) {
+              double red_x, double red_y, double blue_x, double blue_y,
+              const std::vector<std::pair<uint32_t, uint32_t>>* img_dims) {
     unpack_col(chart.settings.bg_color, out.bg_color);
     bool has_bg_img = chart.settings.bg_has_image;
     // 6.315：settings.bgImage 的图像（scnGame.cs:1905-1912 开局 SetCustomBG）
@@ -96,22 +103,23 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         out.floor_icon_outline = chart.settings.floor_icon_outlines;
     }
     if (!chart.bg_color_events.empty()) {
-        auto it = std::upper_bound(chart.bg_color_events.begin(), chart.bg_color_events.end(), t_ns,
-                                   [](int64_t t, const auto& e) { return t < e.t_ns; });
-        if (it != chart.bg_color_events.begin()) {
-            const auto& ev = *(it - 1);
+        for (const auto& ev : chart.bg_color_events) {
+            if (ev.t_ns > t_ns) break;
             unpack_col(ev.color, out.bg_color);
-            has_bg_img = (ev.flags & 1u) != 0;
-            // CustomBackground 同一 floor 可连续多条：后一条没给图时沿用上一张（image_id < 0）
-            if (ev.image_id >= 0) {
-                out.bg_img_id = ev.image_id;
-                unpack_col(ev.image_color, out.bg_img_color);
-                out.bg_img_lock_rot = ev.bg_lock_rot;
-                out.bg_img_mode = ev.bg_display_mode;
-                out.bg_img_scaling = ev.bg_scaling;
+            if (ev.flags & 1u) {
+                if (ev.image_id >= 0) {
+                    out.bg_img_id = ev.image_id;
+                    unpack_col(ev.image_color, out.bg_img_color);
+                    out.bg_img_lock_rot = ev.bg_lock_rot;
+                    out.bg_img_mode = ev.bg_display_mode;
+                    out.bg_img_scaling = ev.bg_scaling;
+                    out.bg_img_loop = ev.bg_loop;
+                } else {
+                    out.bg_img_id = -1;
+                }
             }
-            has_bg_img = out.bg_img_id >= 0;
         }
+        has_bg_img = out.bg_img_id >= 0;
     }
     const bool has_bg_vid = !chart.settings.bg_video.empty();
     const bool any_default_part = chart.settings.bg_default_tile || (chart.settings.bg_default_shape_type != 2);
@@ -171,8 +179,15 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     // ShakeScreen
     out.shake_dx = 0.0;
     out.shake_dy = 0.0;
+    if (t_ns < out.prev_eval_t_ns || out.cached_chart != &chart) out.settled_shake_idx = 0;
+    while (out.settled_shake_idx < chart.shake_events.size()) {
+        const auto& sh = chart.shake_events[out.settled_shake_idx];
+        if (sh.t_ns > t_ns || sh.t_ns + std::max<int64_t>(0, sh.duration_ns) >= t_ns) break;
+        ++out.settled_shake_idx;
+    }
     double sec = static_cast<double>(t_ns) / 1e9;
-    for (const auto& sh : chart.shake_events) {
+    for (size_t si = out.settled_shake_idx; si < chart.shake_events.size(); ++si) {
+        const auto& sh = chart.shake_events[si];
         if (sh.t_ns > t_ns) break;
         if (sh.duration_ns <= 0 || t_ns > sh.t_ns + sh.duration_ns) continue;
         double u = std::clamp(static_cast<double>(t_ns - sh.t_ns) / static_cast<double>(sh.duration_ns), 0.0, 1.0);
@@ -189,11 +204,15 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     out.bloom_color[0] = out.bloom_color[1] = out.bloom_color[2] = 1.0f;
     for (const auto& bl : chart.bloom_events) {
         if (bl.t_ns > t_ns) break;
+        if (!bl.enabled) {
+            out.bloom_intensity = 0.0f;
+            continue;
+        }
         float u = eval_progress(t_ns, bl.t_ns, bl.duration_ns, bl.ease);
         // ffxBloomPlus.cs:58-59 —— threshold = GetFloat("threshold")/100、intensity = GetFloat("intensity")/100，
         // 两者都**不截断**，直接写进 VideoBloom.Threshold / MasterAmount（DOTween 原值）。
         // 谱面里 Bloom(777) 就是 7.77；旧代码把 intensity 硬钳在 4.0，导致 84 s 的红泛光只有原版一半。
-        float target_i = bl.enabled ? std::max(0.0f, bl.intensity / 100.0f) : 0.0f;
+        float target_i = std::max(0.0f, bl.intensity / 100.0f);
         float target_t = std::max(0.0f, bl.threshold / 100.0f);
         float bc[4];
         unpack_col(bl.color, bc);
@@ -249,6 +268,11 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         for (size_t i = 0; i < chart.scroll_events.size(); ++i) {
             const auto& se = chart.scroll_events[i];
             if (se.t_ns > t_ns) break;
+            if (se.x == 0.0f && se.y == 0.0f) {
+                out.scroll_x = 0.0f;
+                out.scroll_y = 0.0f;
+                continue;
+            }
             int64_t seg_end = (i + 1 < chart.scroll_events.size()) ? chart.scroll_events[i + 1].t_ns : t_ns;
             seg_end = std::min(seg_end, t_ns);
             double dt = static_cast<double>(seg_end - se.t_ns) / 1e9;
@@ -301,12 +325,15 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     out.cam_dy = 0.0f;
     if (!out.one_shots.empty()) {
         out.one_shots.erase(std::remove_if(out.one_shots.begin(), out.one_shots.end(),
-                                           [&](const VfxState::OneShot& o) { return o.t1 + 5000000000LL < t_ns; }),
+                                           [&](const VfxState::OneShot& o) {
+                                               if (o.kind == TFX_SHAKE) return t_ns > o.t1;
+                                               if (o.kind == TFX_FLASH && o.f[1] <= 0.001f) return o.t1 + 5000000000LL < t_ns;
+                                               return false;
+                                           }),
                             out.one_shots.end());
     }
     for (const auto& o : out.one_shots) {
         if (t_ns < o.t0) continue;
-        bool live = (t_ns <= o.t1) || (o.t1 <= o.t0);
         float u = eval_progress(t_ns, o.t0, o.t1 - o.t0, o.ease);
         float prog = (o.t1 <= o.t0) ? 1.0f : u;
         switch (o.kind) {
@@ -326,8 +353,9 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             break;
         }
         case TFX_SHAKE:
-            if (live) {
-                double env = o.i[0] ? (1.0 - eval_ease(o.ease, u)) : 1.0;
+            if (o.t1 > o.t0 && t_ns <= o.t1) {
+                double raw_u = std::clamp(static_cast<double>(t_ns - o.t0) / static_cast<double>(o.t1 - o.t0), 0.0, 1.0);
+                double env = o.i[0] ? (1.0 - eval_ease(o.ease, raw_u)) : 1.0;
                 double amp = (o.f[0] / 100.0) * 0.45 * env;
                 double freq = 45.0 + std::clamp(static_cast<double>(o.f[1]), 0.0, 200.0) * 0.6;
                 out.shake_dx += std::sin(sec * freq * 6.2831853 + 0.7) * amp;
@@ -335,16 +363,27 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             }
             break;
         case TFX_BLOOM: {
-            float target_i = o.i[0] ? std::clamp(o.f[1] / 100.0f, 0.0f, 4.0f) : 0.0f;
+            if (!o.i[0]) {
+                out.bloom_intensity = 0.0f;
+                break;
+            }
+            float target_i = std::max(0.0f, o.f[1] / 100.0f);
+            float target_t = std::max(0.0f, o.f[0] / 100.0f);
             float bc[4];
             unpack_col(o.color, bc);
             out.bloom_intensity += (target_i - out.bloom_intensity) * prog;
+            out.bloom_threshold += (target_t - out.bloom_threshold) * prog;
             out.bloom_color[0] += (bc[0] - out.bloom_color[0]) * prog;
             out.bloom_color[1] += (bc[1] - out.bloom_color[1]) * prog;
             out.bloom_color[2] += (bc[2] - out.bloom_color[2]) * prog;
             break;
         }
         case TFX_FILTER:
+            if (o.i[2]) {
+                for (size_t fi = 1; fi < static_cast<size_t>(FilterType::Count); ++fi) {
+                    if (fi != o.i[0]) out.filter_val[fi] = 0.0f;
+                }
+            }
             if (o.i[0] > 0 && o.i[0] < static_cast<uint8_t>(FilterType::Count)) {
                 float target = o.i[1] ? std::clamp(o.f[0] / 100.0f, 0.0f, 3.0f) : 0.0f;
                 out.filter_val[o.i[0]] += (target - out.filter_val[o.i[0]]) * prog;
@@ -358,6 +397,16 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         case TFX_SCREENTILE:
             out.screen_tile_x += (o.f[0] - out.screen_tile_x) * prog;
             out.screen_tile_y += (o.f[1] - out.screen_tile_y) * prog;
+            break;
+        case TFX_SCROLL:
+            if (o.f[0] == 0.0f && o.f[1] == 0.0f) {
+                out.scroll_x = 0.0f;
+                out.scroll_y = 0.0f;
+            } else {
+                const double dt_s = std::max(0.0, static_cast<double>(t_ns - o.t0) / 1e9);
+                out.scroll_x += o.f[0] * static_cast<float>(dt_s);
+                out.scroll_y += o.f[1] * static_cast<float>(dt_s);
+            }
             break;
         case TFX_HALL:
             out.hall_of_mirrors = (o.i[0] != 0);
@@ -373,28 +422,81 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             break;
         }
         case TFX_MOVETRACK:
-            if (live && o.b >= vs && o.a < ve) {
+            if (o.b >= vs && o.a < ve) {
                 out.active_moves.push_back({o.a, o.b, o.f[0], o.f[1], o.f[2], o.f[3], o.f[4],
-                                            o.i[0], o.i[1], o.i[2], o.i[3], o.i[4], u});
+                                            o.i[0], o.i[1], o.i[2], o.i[3], o.i[4], prog, o.gap_length});
             }
             break;
         case TFX_RECOLOR:
-            if (live && o.b >= vs && o.a < ve) {
-                out.active_recolors.push_back({o.a, o.b, o.color, o.i[2], o.i[0], o.i[1], u});
+            if (o.b >= vs && o.a < ve) {
+                out.active_recolors.push_back({o.a, o.b, o.color, o.i[2], o.i[0], o.i[1], prog, 100.0f, 0, 0, o.gap_length});
             }
             break;
         default: break;
         }
     }
 
-    // MoveTrack (only events overlapping visible floor window)
-    for (const auto& mv : chart.move_track_events) {
+    // MoveTrack (incremental settled cache + in-flight active_moves)
+    bool has_one_shot_mt = false;
+    for (const auto& mv : out.active_moves) {
+        (void)mv;
+        has_one_shot_mt = true;
+        break;
+    }
+    if (out.cached_chart != &chart || t_ns < out.prev_eval_t_ns) {
+        out.settled_tile_moves.assign(chart.tiles.size(), VfxState::SettledTileMove{});
+        out.settled_move_track_idx = 0;
+        out.settled_move_max_pad = 0.0;
+        out.settled_move_min_floor = INT32_MAX;
+        out.settled_move_max_floor = INT32_MIN;
+        out.has_settled_tile_moves = false;
+    }
+    if (!has_one_shot_mt && !out.settled_tile_moves.empty()) {
+        const int32_t n_fl = static_cast<int32_t>(out.settled_tile_moves.size());
+        while (out.settled_move_track_idx < chart.move_track_events.size()) {
+            const auto& mv = chart.move_track_events[out.settled_move_track_idx];
+            if (mv.t_ns > t_ns || mv.t_ns + std::max<int64_t>(0, mv.duration_ns) > t_ns) break;
+            const int32_t f0 = (std::max<int32_t>)(0, mv.start_floor);
+            const int32_t f1 = (std::min<int32_t>)(n_fl - 1, mv.end_floor);
+            if (f0 <= f1) {
+                out.has_settled_tile_moves = true;
+                out.settled_move_min_floor = (std::min)(out.settled_move_min_floor, mv.start_floor);
+                out.settled_move_max_floor = (std::max)(out.settled_move_max_floor, mv.end_floor);
+                out.settled_move_max_pad = std::max(out.settled_move_max_pad,
+                    std::hypot(static_cast<double>(mv.dx), static_cast<double>(mv.dy)));
+                if (mv.gap_length > 0) {
+                    for (int32_t f = f0; f <= f1; ++f) {
+                        if (!move_hits_floor(f, mv.start_floor, mv.end_floor, mv.gap_length)) continue;
+                        auto& s = out.settled_tile_moves[static_cast<size_t>(f)];
+                        if (mv.has_dx) s.dx = static_cast<double>(mv.dx);
+                        if (mv.has_dy) s.dy = static_cast<double>(mv.dy);
+                        if (mv.has_rot) s.drot_deg = static_cast<double>(mv.rot_deg);
+                        if (mv.has_scale) { s.scale = mv.scale; s.has_scale = 1; }
+                        if (mv.has_opacity) { s.opacity = mv.opacity; s.has_opacity = 1; }
+                    }
+                } else {
+                    for (int32_t f = f0; f <= f1; ++f) {
+                        auto& s = out.settled_tile_moves[static_cast<size_t>(f)];
+                        if (mv.has_dx) s.dx = static_cast<double>(mv.dx);
+                        if (mv.has_dy) s.dy = static_cast<double>(mv.dy);
+                        if (mv.has_rot) s.drot_deg = static_cast<double>(mv.rot_deg);
+                        if (mv.has_scale) { s.scale = mv.scale; s.has_scale = 1; }
+                        if (mv.has_opacity) { s.opacity = mv.opacity; s.has_opacity = 1; }
+                    }
+                }
+            }
+            ++out.settled_move_track_idx;
+        }
+    }
+    const size_t mt_start = has_one_shot_mt ? 0 : out.settled_move_track_idx;
+    for (size_t mi = mt_start; mi < chart.move_track_events.size(); ++mi) {
+        const auto& mv = chart.move_track_events[mi];
         if (mv.t_ns > t_ns) break;
         if (mv.end_floor < vs || mv.start_floor >= ve) continue;
         float u = eval_progress(t_ns, mv.t_ns, mv.duration_ns, mv.ease);
         out.active_moves.push_back({
             mv.start_floor, mv.end_floor, mv.dx, mv.dy, mv.rot_deg, mv.scale, mv.opacity,
-            mv.has_dx, mv.has_dy, mv.has_rot, mv.has_scale, mv.has_opacity, u
+            mv.has_dx, mv.has_dy, mv.has_rot, mv.has_scale, mv.has_opacity, u, mv.gap_length
         });
     }
 
@@ -404,8 +506,20 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         if (rc.end_floor < vs || rc.start_floor >= ve) continue;
         float u = eval_progress(t_ns, rc.t_ns, rc.duration_ns, rc.ease);
         out.active_recolors.push_back({
-            rc.start_floor, rc.end_floor, rc.color, rc.style, rc.has_color, rc.has_style, u, rc.glow, rc.has_glow
+            rc.start_floor, rc.end_floor, rc.color, rc.style, rc.has_color, rc.has_style, u, rc.glow, rc.has_glow, rc.color_seg, rc.gap_length
         });
+    }
+
+    out.move_min_floor = has_one_shot_mt ? INT32_MAX : out.settled_move_min_floor;
+    out.move_max_floor = has_one_shot_mt ? INT32_MIN : out.settled_move_max_floor;
+    for (const auto& mv : out.active_moves) {
+        out.move_min_floor = (std::min)(out.move_min_floor, mv.start_floor);
+        out.move_max_floor = (std::max)(out.move_max_floor, mv.end_floor);
+    }
+    out.recolor_min_floor = INT32_MAX; out.recolor_max_floor = INT32_MIN;
+    for (const auto& rc : out.active_recolors) {
+        out.recolor_min_floor = (std::min)(out.recolor_min_floor, rc.start_floor);
+        out.recolor_max_floor = (std::max)(out.recolor_max_floor, rc.end_floor);
     }
 
     // Decorations + MoveDecorations
@@ -423,6 +537,17 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     out.hud_title.shadow = chart.settings.hud_text_shadow;
     if (chart.decorations.empty() && chart.hud_text_events.empty()) return;
 
+    static const bool eqdepth_rev = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_EQDEPTH");
+        if (!s || !*s) return true;
+        if (s[0] == 'a' || s[0] == 'A' || s[0] == '0') return false;
+        if (s[0] == 'b' || s[0] == 'B') return false;
+        return true;
+    }();
+    static const bool eqdepth_bgrev = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_EQDEPTH");
+        return s && *s && (s[0] == 'b' || s[0] == 'B');
+    }();
     if (out.cached_chart != &chart) {
         out.cached_chart = &chart;
         out.move_targets.assign(chart.move_deco_events.size(), {});
@@ -430,6 +555,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         std::unordered_map<std::string_view, std::vector<uint32_t>> tag_index;
         for (uint32_t di = 0; di < chart.decorations.size(); ++di) {
             std::string_view ts = chart.decorations[di].tag;
+            if (ts == "NO TAG") continue;
             size_t i = 0;
             while (i < ts.size()) {
                 while (i < ts.size() && (ts[i] == ' ' || ts[i] == '\t')) ++i;
@@ -454,9 +580,69 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 }
                 i = j;
             }
+        }
+        // Pre-sort decorations once by (depth desc, eqdepth_rev / eqdepth_bgrev) and store
+        // base_work_decos / settled_work_decos / work_decos sequentially in that order.
+        const size_t n_deco_total = chart.decorations.size();
+        out.sorted_deco_order.resize(n_deco_total);
+        for (size_t i = 0; i < n_deco_total; ++i) out.sorted_deco_order[i] = static_cast<uint32_t>(i);
+        std::sort(out.sorted_deco_order.begin(), out.sorted_deco_order.end(), [&](uint32_t a, uint32_t b) {
+            const int32_t da = chart.decorations[a].depth;
+            const int32_t db = chart.decorations[b].depth;
+            if (da != db) return da > db;
+            if (eqdepth_rev) return a > b;
+            if (eqdepth_bgrev && da >= 0) return a > b;
+            return a < b;
+        });
+        std::vector<uint32_t> orig_to_sorted(n_deco_total);
+        for (size_t si = 0; si < n_deco_total; ++si) {
+            orig_to_sorted[out.sorted_deco_order[si]] = static_cast<uint32_t>(si);
+        }
+        for (size_t mi = 0; mi < chart.move_deco_events.size(); ++mi) {
+            for (uint32_t& di : out.move_targets[mi]) di = orig_to_sorted[di];
             if (out.move_targets[mi].size() > 1) {
                 std::sort(out.move_targets[mi].begin(), out.move_targets[mi].end());
                 out.move_targets[mi].erase(std::unique(out.move_targets[mi].begin(), out.move_targets[mi].end()), out.move_targets[mi].end());
+            }
+        }
+        out.deco_move_events.assign(n_deco_total, {});
+        for (size_t mi = 0; mi < chart.move_deco_events.size(); ++mi) {
+            for (uint32_t di : out.move_targets[mi]) {
+                out.deco_move_events[di].push_back(static_cast<uint32_t>(mi));
+            }
+        }
+        // 6.629：按 tag 归并"被可见性事件开关"的装饰。只有 mask bit0（visible）命中的事件才
+        //   纳入；纯位移/旋转/颜色事件不改变可见性，不需要进这个索引。
+        {
+            std::unordered_map<std::string, std::vector<uint32_t>> tag_vis;
+            std::unordered_map<std::string, int64_t> tag_vis_t;
+            for (size_t mi = 0; mi < chart.move_deco_events.size(); ++mi) {
+                const auto& md = chart.move_deco_events[mi];
+                if ((md.mask & (1u << 0)) == 0) continue;
+                for (uint32_t di : out.move_targets[mi]) {
+                    tag_vis[md.tag].push_back(di);
+                    tag_vis_t[md.tag] = std::max(tag_vis_t[md.tag], md.t_ns);
+                }
+            }
+            out.tag_vis_groups.clear();
+            for (auto& kv : tag_vis) {
+                auto& g = out.tag_vis_groups.emplace_back();
+                g.tag = kv.first;
+                g.deco_idx = std::move(kv.second);
+                std::sort(g.deco_idx.begin(), g.deco_idx.end());
+                g.deco_idx.erase(std::unique(g.deco_idx.begin(), g.deco_idx.end()), g.deco_idx.end());
+                g.last_event_t_ns = tag_vis_t[kv.first];
+            }
+            // 未被可见性事件管理、初值即 false 的装饰：fast-path 直接跳过整段求值。
+            out.deco_init_hidden.clear();
+            {
+                std::vector<uint8_t> managed(n_deco_total, 0);
+                for (const auto& g : out.tag_vis_groups)
+                    for (uint32_t di : g.deco_idx) managed[di] = 1;
+                for (size_t si = 0; si < n_deco_total; ++si) {
+                    if (!managed[si] && !chart.decorations[out.sorted_deco_order[si]].visible)
+                        out.deco_init_hidden.push_back(static_cast<uint32_t>(si));
+                }
             }
         }
         for (size_t si = 0; si < chart.set_text_events.size(); ++si) {
@@ -469,7 +655,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 if (j > i) {
                     auto it = tag_index.find(ms.substr(i, j - i));
                     if (it != tag_index.end()) {
-                        for (uint32_t di : it->second) out.set_text_targets[si].push_back(di);
+                        for (uint32_t di : it->second) out.set_text_targets[si].push_back(orig_to_sorted[di]);
                     }
                 }
                 i = j;
@@ -479,7 +665,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 out.set_text_targets[si].erase(std::unique(out.set_text_targets[si].begin(), out.set_text_targets[si].end()), out.set_text_targets[si].end());
             }
         }
-        out.base_work_decos.resize(chart.decorations.size());
+        out.base_work_decos.resize(n_deco_total);
         // SRC: ffxSetObjectPlus.cs:104-236 —— 与 MoveDecorations 同一套 tag 命中表；
         //   原版目标限定 scrObjectDecoration（AddObject 生成），故这里也照走 tag（类型在套用时按 kind 判）。
         out.set_obj_targets.assign(chart.set_object_events.size(), {});
@@ -526,22 +712,27 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             st.red_swirl = of.track_red_swirl;
             st.gray_ss = of.track_gray_set_speed;
             st.icon_angle = of.track_icon_angle;
+            st.sync_floor_depth = of.sync_floor_depth;
         }
-        for (size_t di = 0; di < chart.decorations.size(); ++di) {
-            const Decoration& src = chart.decorations[di];
-            VfxState::DecoWork& dst = out.base_work_decos[di];
+        for (size_t si = 0; si < n_deco_total; ++si) {
+            const uint32_t orig_di = out.sorted_deco_order[si];
+            const Decoration& src = chart.decorations[orig_di];
+            VfxState::DecoWork& dst = out.base_work_decos[si];
             dst.floor = src.floor;
             dst.image_id = src.image_id;
+            dst.orig_idx = orig_di;
             dst.tag = src.tag;
             dst.rel_to = src.rel_to;
             dst.visible = src.visible;
             dst.blend_mode = src.blend_mode;
             dst.lock_rot = src.lock_rot;
             dst.lock_scale = src.lock_scale;
+            dst.stick_to_floor = src.stick_to_floor;
             dst.masking_type = src.masking_type;
             dst.use_mask_depth = src.use_mask_depth;
             dst.mask_front_depth = src.mask_front_depth;
             dst.mask_back_depth = src.mask_back_depth;
+            dst.mask_target_tag = src.mask_target_tag;
             dst.pos_x = src.pos_x; dst.pos_y = src.pos_y;
             dst.pivot_x = src.pivot_x; dst.pivot_y = src.pivot_y;
             dst.rot_deg = src.rot_deg;
@@ -554,6 +745,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             dst.depth = src.depth;
             dst.kind = src.kind;
             dst.text_align = src.text_align;
+            dst.font_id = src.font_id;
             dst.text_ptr = &src.text;
             dst.font_size = src.font_size;
             dst.p_rate = src.p_rate;
@@ -570,68 +762,54 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             dst.p_start = src.p_start;
             dst.p_stop = src.p_stop;
         }
+        out.settled_work_decos = out.base_work_decos;
+        out.work_decos = out.settled_work_decos;
+        out.dirty_decos.clear();
+        out.dirty_deco_mark.assign(out.work_decos.size(), 0);
+        out.settled_depth_dirty = false;
+        out.settled_move_idx = 0;
+        out.settled_obj_states = out.base_obj_states;
+        out.settled_obj_idx = 0;
+        out.settled_text_idx = 0;
+        out.prev_eval_t_ns = INT64_MIN;
     }
 
-    out.work_decos = out.base_work_decos;
-    for (size_t mi = 0; mi < chart.move_deco_events.size(); ++mi) {
+    if (t_ns < out.prev_eval_t_ns) {
+        out.settled_work_decos = out.base_work_decos;
+        out.work_decos = out.settled_work_decos;
+        out.dirty_decos.clear();
+        out.dirty_deco_mark.assign(out.work_decos.size(), 0);
+        out.settled_depth_dirty = false;
+        out.settled_move_idx = 0;
+        out.settled_obj_states = out.base_obj_states;
+        out.settled_obj_idx = 0;
+        out.settled_text_idx = 0;
+    } else {
+        for (uint32_t di : out.dirty_decos) {
+            out.work_decos[di] = out.settled_work_decos[di];
+            out.dirty_deco_mark[di] = 0;
+        }
+        out.dirty_decos.clear();
+    }
+    out.prev_eval_t_ns = t_ns;
+
+    auto apply_move_deco = [&](size_t mi, float u, std::vector<VfxState::DecoWork>& work_vec, bool track_dirty) {
         const auto& md = chart.move_deco_events[mi];
-        if (const char* mt0 = EngineConfig::get().raw("HYPERORBIT_MVTEST")) {
-            if (*mt0) {
-                static int k0 = 0;
-                if (k0 < 6) {
-                    ++k0;
-                    std::fprintf(stderr, "[MVT0] mi=%zu tag='%s' t=%.3f now=%.3f dur=%.3f\n",
-                                 mi, std::string(md.tag).c_str(), md.t_ns / 1e9, t_ns / 1e9,
-                                 md.duration_ns / 1e9);
-                }
-            }
-        }
-        if (md.t_ns > t_ns) break;
-        float u = eval_progress(t_ns, md.t_ns, md.duration_ns, md.ease);
-        // 调试：HYPERORBIT_MVTEST=<子串> 打印该 tag 的 MoveDecorations 命中情况（6.269）
-        if (const char* mt = EngineConfig::get().raw("HYPERORBIT_MVTEST")) {
-            if (*mt && md.tag.find(mt) != std::string_view::npos) {
-                std::fprintf(stderr, "[MVT] tag='%s' t=%.3f dur=%.3f mask=%u tgts=%zu sx=%.1f sy=%.1f u=%.3f\n",
-                             std::string(md.tag).c_str(), md.t_ns / 1e9, md.duration_ns / 1e9,
-                             md.mask, out.move_targets[mi].size(),
-                             static_cast<double>(md.scale_x), static_cast<double>(md.scale_y),
-                             static_cast<double>(u));
-            }
-        }
-        if (EngineConfig::get().decdrop && md.tag.find("2024bg") != std::string_view::npos) {
-            std::fprintf(stderr, "[MD] tag='%s' t=%.3f now=%.3f dur=%.3f mask=%u targets=%zu vis=%d op=%.1f\n",
-                         std::string(md.tag).c_str(), md.t_ns / 1e9, t_ns / 1e9,
-                         md.duration_ns / 1e9, md.mask, out.move_targets[mi].size(),
-                         static_cast<int>(md.visible), static_cast<double>(md.opacity));
-        }
         for (uint32_t di : out.move_targets[mi]) {
-            const Decoration& orig = chart.decorations[di];
-            VfxState::DecoWork& d = out.work_decos[di];
+            if (track_dirty && !out.dirty_deco_mark[di]) {
+                out.dirty_deco_mark[di] = 1;
+                out.dirty_decos.push_back(di);
+            }
+            VfxState::DecoWork& d = work_vec[di];
+            const Decoration& orig = chart.decorations[d.orig_idx];
             if (md.mask & (1u << 0)) d.visible = md.visible;
-            // DOTween 语义（ffxMoveDecorationsPlus.cs:146-188）：每条 MoveDecorations 的补间是
-            //   value(u) = value_at_event_start + (target - value_at_event_start) * u，
-            // 不是"从当前值向目标做指数逼近"。这里逐帧从 base 重放，事件开始值就是应用本事件
-            // 之前的状态，所以必须先取快照再插值，否则中途帧会系统性落后（t5 云差 5px 即此）。
-            // 6.516：relativeTo —— 先换参照系，再决定位置基线。
-            //   SRC ffxMoveDecorationsPlus.cs:436-441 `movementType=(DecPlacementType)evnt["relativeTo"]`；
-            //       :139-141 非 LastPosition 调 `dec.SetPlacementType(...)`（scrDecoration.cs:521-550 按新类型重算 startPos）；
-            //       :148 `startPos = (movementType==LastPosition) ? dec.pivotPosVec : dec.startPos`。
-            //   基线因此分两种：LastPosition 从"当前位"起步（pivotPosVec）；其余（含未指定 relativeTo）从谱面 startPos 起步。
-            //   ⇒ 上一版无差别写成"当前位 + 增量"是错的（1224 条事件没有 relativeTo，走的都是 startPos 基线）。
             const bool rel_used = (md.mask & (1u << 20)) != 0;
-            const bool rel_last = rel_used && md.rel_to == 3;
-            if (rel_used && md.rel_to < 3) d.rel_to = md.rel_to; // 0=Tile 1=Camera 2=Global 与我方编码一致
+            const bool rel_last = rel_used && md.rel_to == 6;
+            if (rel_used && md.rel_to <= 4) d.rel_to = md.rel_to;
             const float pos_mul = (d.rel_to == 1) ? chart.settings.tile_size : 1.0f;
             if (md.mask & (1u << 1)) { const float x0 = d.pos_x; const float bx = rel_last ? x0 : orig.pos_x; d.pos_x = x0 + (bx + md.pos_x * pos_mul - x0) * u; }
             if (md.mask & (1u << 2)) { const float y0 = d.pos_y; const float by = rel_last ? y0 : orig.pos_y; d.pos_y = y0 + (by + md.pos_y * pos_mul - y0) * u; }
-            // 6.515：rotationOffset 是**相对基值的偏移**（名字没骗人）。
-            //   SRC: ffxMoveDecorationsPlus.cs:459 `targetRot = evnt.GetFloat("rotationOffset")`
-            //        → :286-292 `dec.SetRotation(targetRot)`
-            //        → scrDecoration.cs:283-296 `rotAngle = angle; pivotTrans.rotation = Euler(0,0,startRot + angle)`
-            //   即最终角 = 谱面 startRot + rotationOffset，必须叠加。
-            //   反证（用了就错）：13.5 s `pxd_ye` 命中 startRot=180 的 deco，rotationOffset=180 ⇒ 原版 360（正字）；
-            //   按"绝对角"实现只会得 180，画面上下颠倒 —— 上一轮误判源于拿上下翻转的 raw 当基准。
-            if (md.mask & (1u << 3)) { const float r0 = d.rot_deg; const float br = rel_last ? r0 : orig.rot_deg; d.rot_deg = r0 + (br + md.rot_deg - r0) * u; }
+            if (md.mask & (1u << 3)) { const float r0 = d.rot_deg; d.rot_deg = r0 + (orig.rot_deg + md.rot_deg - r0) * u; }
             if (md.mask & (1u << 4)) { const float sx0 = d.scale_x; d.scale_x = sx0 + (md.scale_x - sx0) * u; }
             if (md.mask & (1u << 5)) { const float sy0 = d.scale_y; d.scale_y = sy0 + (md.scale_y - sy0) * u; }
             if (md.mask & (1u << 6)) {
@@ -656,17 +834,44 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             if (md.mask & (1u << 15)) d.use_mask_depth = md.use_mask_depth;
             if (md.mask & (1u << 16)) d.mask_front_depth = md.mask_front_depth;
             if (md.mask & (1u << 17)) d.mask_back_depth = md.mask_back_depth;
-            // 6.514：pivotOffset 绝对量补间（ffxMoveDecorationsPlus.cs:235-271）
             if (md.mask & (1u << 18)) { const float q0 = d.pivot_x; d.pivot_x = q0 + (md.pivot_x - q0) * u; }
             if (md.mask & (1u << 19)) { const float q0 = d.pivot_y; d.pivot_y = q0 + (md.pivot_y - q0) * u; }
+            if (md.mask & (1u << 21)) d.mask_target_tag = md.mask_target_tag;
         }
+    };
+
+    while (out.settled_move_idx < chart.move_deco_events.size()) {
+        const auto& md = chart.move_deco_events[out.settled_move_idx];
+        if (md.t_ns > t_ns || md.t_ns + std::max<int64_t>(0, md.duration_ns) > t_ns) break;
+        if (md.mask & (1u << 8)) out.settled_depth_dirty = true;
+        apply_move_deco(out.settled_move_idx, 1.0f, out.settled_work_decos, false);
+        for (uint32_t di : out.move_targets[out.settled_move_idx]) {
+            out.work_decos[di] = out.settled_work_decos[di];
+        }
+        ++out.settled_move_idx;
+    }
+    while (out.settled_text_idx < chart.set_text_events.size()) {
+        const auto& st = chart.set_text_events[out.settled_text_idx];
+        if (st.t_ns > t_ns) break;
+        for (uint32_t di : out.set_text_targets[out.settled_text_idx]) {
+            if (di < out.settled_work_decos.size() && out.settled_work_decos[di].kind == 1) {
+                out.settled_work_decos[di].text_ptr = &st.text;
+                out.work_decos[di].text_ptr = &st.text;
+            }
+        }
+        ++out.settled_text_idx;
+    }
+    bool frame_depth_dirty = out.settled_depth_dirty;
+    for (size_t mi = out.settled_move_idx; mi < chart.move_deco_events.size(); ++mi) {
+        const auto& md = chart.move_deco_events[mi];
+        if (md.t_ns > t_ns) break;
+        if (md.mask & (1u << 8)) frame_depth_dirty = true;
+        float u = eval_progress(t_ns, md.t_ns, md.duration_ns, md.ease);
+        apply_move_deco(mi, u, out.work_decos, true);
     }
 
     // ---- SetObject：对象装饰运行态（SRC: ffxSetObjectPlus.cs:104-236）----
-    //   逐帧从谱面初值回落再重放事件，与 MoveDecorations 同一套"取快照再插值"的 DOTween 语义。
-    //   目标限定 scrObjectDecoration（AddObject 生成，kind==3），按 obj.type 分 Planet(1)/Floor(0)。
     if (!chart.set_object_events.empty()) {
-        out.obj_states = out.base_obj_states;
         auto lp_col = [](uint32_t a, uint32_t b, float u) -> uint32_t {
             uint32_t o = 0;
             for (int s = 0; s < 4; ++s) {
@@ -678,40 +883,32 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             }
             return o;
         };
-        for (size_t oi = 0; oi < chart.set_object_events.size(); ++oi) {
+        auto apply_set_obj = [&](size_t oi, float u, std::vector<VfxState::ObjState>& states) {
             const SetObjectEv& e = chart.set_object_events[oi];
-            if (e.t_ns > t_ns) break;
-            const float u = eval_progress(t_ns, e.t_ns, e.dur_ns, e.ease);
             for (uint32_t di : out.set_obj_targets[oi]) {
                 const Decoration& dc = chart.decorations[di];
-                if (dc.kind != 3) continue;            // 原版只命中 scrObjectDecoration
-                VfxState::ObjState& st = out.obj_states[di];
+                if (dc.kind != 3) continue;
+                VfxState::ObjState& st = states[di];
+                if (e.has_sync_floor_depth) st.sync_floor_depth = e.sync_floor_depth;
                 if (dc.obj.type == 1) {
-                    // scrObjectDecoration.cs:236-241 —— SetPlanetColor/SetPlanetTailColor 只在
-                    //   planetColorType == Custom 时改色，预设配色会被直接 return 掉
                     if (dc.obj.planet_color_type == 4) {
                         if (e.has_planet_color)      st.color = lp_col(st.color, e.planet_color, u);
                         if (e.has_planet_tail_color) st.tail = lp_col(st.tail, e.planet_tail_color, u);
                     }
                 } else if (dc.obj.type == 0) {
-                    // scrObjectDecoration.cs:243-330
                     if (e.has_track_angle) st.angle = st.angle + (e.track_angle - st.angle) * u;
-                    // SetFloorColor（scrObjectDecoration.cs:262-277 → scrFloor.ColorFloor）：
-                    //   colorType / specialColor2 / animDuration 是**瞬设**；主色分两条路——
-                    //   Single/Stripes 走 TweenColor（时长/缓动补间），其余类型直接赋值后由
-                    //   scrFloor.cs:1244-1288 每帧按类型重算（所以补间对它们没有可见效果）。
                     if (e.has_track_color_type) st.color_type = e.track_color_type;
                     if (e.has_track_color_anim) st.anim = e.track_color_anim;
                     if (e.has_sec_track_color) st.color2 = e.sec_track_color;
                     if (e.has_track_color) {
-                        if (st.color_type == 0 || st.color_type == 1)   // Single / Stripes
+                        if (st.color_type == 0)   // Single 走补间
                             st.color = lp_col(st.color, e.track_color, u);
                         else
                             st.color = e.track_color;
                     }
                     if (e.has_track_opacity) st.opacity = st.opacity + (e.track_opacity * 100.0f - st.opacity) * u;
-                    if (e.has_track_style) st.style = e.track_style;             // SetFloorStyle：瞬设
-                    if (e.has_track_glow_enabled) st.glow_on = e.track_glow_enabled;  // 瞬设
+                    if (e.has_track_style) st.style = e.track_style;
+                    if (e.has_track_glow_enabled) st.glow_on = e.track_glow_enabled;
                     if (e.has_track_glow_color) st.glow = lp_col(st.glow, e.track_glow_color, u);
                     if (e.has_track_icon) st.icon = e.track_icon;
                     if (e.has_track_icon_angle) st.icon_angle = st.icon_angle + (e.track_icon_angle - st.icon_angle) * u;
@@ -721,16 +918,19 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     if (e.has_track_gray_ss) st.gray_ss = e.track_gray_ss;
                 }
             }
+        };
+        while (out.settled_obj_idx < chart.set_object_events.size()) {
+            const SetObjectEv& e = chart.set_object_events[out.settled_obj_idx];
+            if (e.t_ns > t_ns || e.t_ns + std::max<int64_t>(0, e.dur_ns) > t_ns) break;
+            apply_set_obj(out.settled_obj_idx, 1.0f, out.settled_obj_states);
+            ++out.settled_obj_idx;
         }
-    }
-
-    for (size_t si = 0; si < chart.set_text_events.size(); ++si) {
-        const auto& st = chart.set_text_events[si];
-        if (st.t_ns > t_ns) break;
-        for (uint32_t di : out.set_text_targets[si]) {
-            if (di < out.work_decos.size() && out.work_decos[di].kind == 1) {
-                out.work_decos[di].text_ptr = &st.text;
-            }
+        out.obj_states = out.settled_obj_states;
+        for (size_t oi = out.settled_obj_idx; oi < chart.set_object_events.size(); ++oi) {
+            const SetObjectEv& e = chart.set_object_events[oi];
+            if (e.t_ns > t_ns) break;
+            const float u = eval_progress(t_ns, e.t_ns, e.dur_ns, e.ease);
+            apply_set_obj(oi, u, out.obj_states);
         }
     }
 
@@ -768,8 +968,9 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             out.hud_title.off_y = lp(out.hud_title.off_y, e.pos_y);
         }
     }
-    if (const char* hd = EngineConfig::get().raw("HYPERORBIT_HUDDBG")) {
-        if (*hd) {
+    static const char* kHudDbg = EngineConfig::get().raw("HYPERORBIT_HUDDBG");
+    if (kHudDbg) {
+        if (*kHudDbg) {
             std::fprintf(stderr, "[HudTitle] now=%.3f ev=%zu text='%s' color=%08x shadow=%08x off=%.1f/%.1f\n",
                          static_cast<double>(t_ns) / 1e9, chart.hud_text_events.size(),
                          out.hud_title.text.c_str(), out.hud_title.color, out.hud_title.shadow,
@@ -788,11 +989,101 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         const char* s = EngineConfig::get().raw("HYPERORBIT_NODECO");
         return s && s[0] == '1';
     }();
-    for (size_t dci = 0; dci < out.work_decos.size(); ++dci) {
-        const auto& d = out.work_decos[dci];
-        const Decoration& dc = chart.decorations[dci];   // 只读真值源（SetParticle 补间/EmitParticle 爆发）
+    static const char* kSkipImgDeco = EngineConfig::get().raw("HYPERORBIT_SKIPIMG");
+    static const char* kSetObjDbg = EngineConfig::get().raw("HYPERORBIT_SETOBJDBG");
+    const bool kDecoDrop = EngineConfig::get().decdrop;
+    static const bool kTiledKeep = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_TILEDKEEP");
+        return s && *s && s[0] != '0';
+    }();
+    static const double kTiledBig = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_TILEDBIG");
+        return (s && *s) ? std::atof(s) : 0.0;
+    }();
+    static const std::string kZeroNameA = [] {
+        const char* s2 = EngineConfig::get().raw("HYPERORBIT_DECOZERO_NAME");
+        return std::string(s2 ? s2 : "");
+    }();
+    static const bool kDecoZ1 = [] {
+        const char* s3 = EngineConfig::get().raw("HYPERORBIT_DECOZ1");
+        return !(s3 && *s3 == '0');
+    }();
+    static const bool kHasDecoZ1 = EngineConfig::get().has("HYPERORBIT_DECOZ1");
+    static const double kCloudPar = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_CLOUDPAR");
+        return (s && *s) ? std::atof(s) : -1.0;
+    }();
+    static const bool kCloudAbs = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_CLOUDANCHOR");
+        return s && std::string(s) == "abs";
+    }();
+    static const char* kDecoTag = EngineConfig::get().raw("HYPERORBIT_DECOTAG");
+    static const char* kBMZero = EngineConfig::get().raw("HYPERORBIT_BMZERO");
+    static const double kPivotMode = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_PIVOT");
+        return (s && *s) ? std::atof(s) : 2.0;
+    }();
+    static const bool kZeroAsOne = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_DECOZERO");
+        return (s && s[0] == '1');
+    }();
+    static const bool kScaleYSX = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_SCALEYSX");
+        return (s && s[0] == '1');
+    }();
+    static const float kCloudScale = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_CLOUDSCALE");
+        return (s && *s) ? static_cast<float>(std::atof(s)) : 1.0f;
+    }();
+    static const float kCloudAlpha = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_CLOUDALPHA");
+        return (s && *s) ? static_cast<float>(std::atof(s)) : 1.0f;
+    }();
+    static const bool kLayerFlip = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_LAYERFLIP");
+        return s && *s && s[0] == '1';
+    }();
+    static const double kBgEnv = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_BGSCALE");
+        return (s && *s) ? std::atof(s) : -1.0;
+    }();
+    static const double kDepthFg = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_DEPTHFG");
+        return (s && *s) ? std::atof(s) : 1.0e9;
+    }();
+    static const float kDecoPpu = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_PPU");
+        return (s && *s) ? static_cast<float>(std::atof(s)) : 150.0f;
+    }();
+    static const bool kDecoList = EngineConfig::get().raw("HYPERORBIT_DECOLIST") != nullptr;
+    static const bool kDecoDbg = EngineConfig::get().raw("HYPERORBIT_DECODBG") != nullptr;
+    static const bool kDecoStat = EngineConfig::get().raw("HYPERORBIT_DECOSTAT") != nullptr;
+    static const bool kDecoScreen = EngineConfig::get().raw("HYPERORBIT_DECOSCREEN") != nullptr;
+    static const bool kZEq = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_DECOZ_EQ");
+        return s && *s == '1';
+    }();
+    const bool can_early_cull = (img_dims != nullptr && !kDecoList && !kDecoDbg && !kDecoStat && !kDecoScreen &&
+                                 !kZEq && !kZeroAsOne && !kScaleYSX && !kDecoDrop && kDecoTag == nullptr &&
+                                 kCloudScale == 1.0f);
+    const double cam_bound = half_w + half_h;
+    const size_t n_decos = out.work_decos.size();
+    // 6.629：tag 可见性粗筛。谱面把装饰按 part 分组、用 MoveDecorations 开关可见性；未被任何
+    //   可见性事件命中的装饰，其 visible 就是谱面初值（常为 false），直接跳过整段求值。
+    //   只对"被可见性事件管理"的 tag 组做 fast-path；带调试 flag / 依赖可见性统计的路径保持全量。
+    const bool vis_fast_path = (img_dims != nullptr && !kDecoList && !kDecoDbg && !kDecoStat &&
+                                !kDecoScreen && !kDecoDrop && kDecoTag == nullptr);
+    std::vector<uint8_t> init_hidden;
+    if (vis_fast_path) {
+        init_hidden.assign(n_decos, 0);
+        for (uint32_t di : out.deco_init_hidden) init_hidden[di] = 1;
+    }
+    for (size_t si = 0; si < n_decos; ++si) {
         if (kNoDeco) break;
-        const int32_t cur_seq = deco_seq++;
+        if (vis_fast_path && init_hidden[si]) continue;
+        const auto& d = out.work_decos[si];
+        const size_t orig_di = static_cast<size_t>(d.orig_idx);
+        const int32_t cur_seq = static_cast<int32_t>(orig_di);
         ++stat_total;
         if (d.visible) ++stat_vis;
         if (d.visible && d.opacity > 0.1f) ++stat_op;
@@ -802,10 +1093,16 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             if (!d.visible || !d.text_ptr || d.text_ptr->empty() || d.opacity <= 0.1f) continue;
             if (std::fabs(d.scale_x) < 1e-3f || std::fabs(d.scale_y) < 1e-3f) continue;
             double ax = 0.0, ay = 0.0;
+            TileMoveEval fm{};
             if (d.rel_to == 0 && n_tiles > 0) {
                 size_t fl = static_cast<size_t>(std::clamp<int32_t>(d.floor, 0, static_cast<int32_t>(n_tiles - 1)));
                 ax = chart.tiles[fl].x;
                 ay = chart.tiles[fl].y;
+                if (d.stick_to_floor) {
+                    fm = eval_tile_move_vfx(out, static_cast<int32_t>(fl), chart.tiles[fl].scale, chart.tiles[fl].opacity);
+                    ax += fm.dx;
+                    ay += fm.dy;
+                }
             } else if (d.rel_to == 3) {
                 ax = red_x;
                 ay = red_y;
@@ -822,9 +1119,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 rx = cam_x + (sx - 0.5) * 2.0 * half_w + d.parallax_ox;
                 ry = cam_y + (sy - 0.5) * 2.0 * half_h + d.parallax_oy;
             } else {
-                // Tile(0) 走谱面视差；Global(2) 视差系数为 0（世界绝对坐标）
-                const double pxf = (d.rel_to == 0) ? d.parallax_x / 100.0 : 0.0;
-                const double pyf = (d.rel_to == 0) ? d.parallax_y / 100.0 : 0.0;
+                const double pxf = d.parallax_x / 100.0;
+                const double pyf = d.parallax_y / 100.0;
                 rx = cam_x * pxf + (ax + d.pos_x) * (1.0 - pxf) + d.parallax_ox;
                 ry = cam_y * pyf + (ay + d.pos_y) * (1.0 - pyf) + d.parallax_oy;
             }
@@ -834,12 +1130,13 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             ti.x = static_cast<float>(rx);
             ti.y = static_cast<float>(ry);
             ti.size_px = d.font_size;
-            ti.rot_deg = d.rot_deg;
-            ti.scale_x = d.scale_x / 100.0f;
-            ti.scale_y = d.scale_y / 100.0f;
+            ti.rot_deg = d.rot_deg + static_cast<float>(fm.drot_deg);
+            ti.scale_x = (d.scale_x / 100.0f) * fm.scale;
+            ti.scale_y = (d.scale_y / 100.0f) * fm.scale;
             ti.r = col[0]; ti.g = col[1]; ti.b = col[2];
-            ti.a = col[3] * std::clamp(d.opacity / 100.0f, 0.0f, 1.0f);
+            ti.a = col[3] * std::clamp(d.opacity / 100.0f, 0.0f, 1.0f) * fm.opacity;
             ti.align = d.text_align;
+            ti.font_id = d.font_id;
             ti.rel_to = d.rel_to;
             ti.lock_rot = d.lock_rot;
             ti.lock_scale = d.lock_scale;
@@ -852,11 +1149,18 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         // ---- 粒子装饰（AddParticle）：按时间确定性地撒点，无状态 ----
         if (d.kind == 2) {
             if (!d.visible || d.opacity <= 0.1f || d.p_rate <= 0.0f || d.p_life <= 0.0f) continue;
+            const Decoration& dc = chart.decorations[orig_di];
             double ax = 0.0, ay = 0.0;
+            TileMoveEval fm{};
             if (d.rel_to == 0 && n_tiles > 0) {
                 size_t fl = static_cast<size_t>(std::clamp<int32_t>(d.floor, 0, static_cast<int32_t>(n_tiles - 1)));
                 ax = chart.tiles[fl].x;
                 ay = chart.tiles[fl].y;
+                if (d.stick_to_floor) {
+                    fm = eval_tile_move_vfx(out, static_cast<int32_t>(fl), chart.tiles[fl].scale, chart.tiles[fl].opacity);
+                    ax += fm.dx;
+                    ay += fm.dy;
+                }
             } else if (d.rel_to == 3) {
                 ax = red_x;
                 ay = red_y;
@@ -873,16 +1177,14 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 rx = cam_x + (sx - 0.5) * 2.0 * half_w + d.parallax_ox;
                 ry = cam_y + (sy - 0.5) * 2.0 * half_h + d.parallax_oy;
             } else {
-                // Tile(0) 走谱面视差；Global(2) 视差系数为 0（世界绝对坐标）
-                const double pxf = (d.rel_to == 0) ? d.parallax_x / 100.0 : 0.0;
-                const double pyf = (d.rel_to == 0) ? d.parallax_y / 100.0 : 0.0;
+                const double pxf = d.parallax_x / 100.0;
+                const double pyf = d.parallax_y / 100.0;
                 rx = cam_x * pxf + (ax + d.pos_x) * (1.0 - pxf) + d.parallax_ox;
                 ry = cam_y * pyf + (ay + d.pos_y) * (1.0 - pyf) + d.parallax_oy;
             }
             float col[4];
             unpack_col(d.color, col);
             const double t0 = static_cast<double>(d.p_start);
-            const double t1 = static_cast<double>(d.p_stop);
             if (now_sec < t0) continue;   // 还没被 SetParticle 点火的发射器不发粒子
             // ---- HORB0078：SetParticle 的参数补间 + 三态开关 + EmitParticle 爆发 ----
             // SRC: ffxSetParticlePlus.cs:128-241 —— 每个参数各自一条 DOTween，起点=事件时刻的当前值。
@@ -914,9 +1216,10 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 }
             }
             if (now_sec < t0) continue;
-            (void)t1;
+            // World space 发射器：需要按 birth 时刻重放该装饰的位置与旋转
             // 6.415 诊断：列出此刻真正在发射的粒子发射器（本轮 68s 粒子贡献 +43 mean 的来源定位）
-            if (EngineConfig::get().raw("HYPERORBIT_PARTDBG")) {
+            static const bool kPartDbg = EngineConfig::get().raw("HYPERORBIT_PARTDBG") != nullptr;
+            if (kPartDbg) {
                 std::fprintf(stderr, "[Part] '%.*s' fl=%d vis=%d op=%.1f t0=%.2f on=%d since=%.2f rate=%.1f life=%.3f sz=%.1f sol=%.2f spread=%.1f a=%.3f max=%.0f sim=%.2f\n",
                              static_cast<int>(d.tag.size()), d.tag.data(), static_cast<int>(d.floor), static_cast<int>(d.visible), d.opacity,
                              t0, on ? 1 : 0, since, tw_at(PF_RATE, d.p_rate, now_sec), tw_at(PF_LIFE, d.p_life, now_sec),
@@ -927,78 +1230,134 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                              static_cast<double>(col[0]), static_cast<double>(col[1]), static_cast<double>(col[2]));
             }
             const float sz_big = std::max(d.p_size, d.p_size_end);
-            if (sz_big <= 0.002f) continue;   // 直径 <0.2% 砖距 = 亚像素，原版也看不见
+            bool has_size_tw = false;
+            bool has_life_or_sim_tw = false;
+            for (const auto& tw : dc.p_twens) {
+                if (tw.field == PF_SIZE_LO || tw.field == PF_SIZE_HI) has_size_tw = true;
+                if (tw.field == PF_LIFE || tw.field == PF_SIM) has_life_or_sim_tw = true;
+            }
+            if (sz_big <= 0.002f && !has_size_tw) continue;   // 直径 <0.2% 砖距 = 亚像素，原版也看不见
             const int kill_limit = 3000;
             const int max_p = std::max(1, static_cast<int>(tw_at(PF_MAX, dc.p_max, now_sec)));
             int emitted_this = 0;
-            // 单颗粒子的生成：birth 已知，其余参数取 birth 时刻的值
-            int seq = 0;
-            auto spawn = [&](double birth, uint32_t seed) {
-                if (emitted_this >= max_p) return;
-                if (static_cast<int>(out.particles.size()) > kill_limit) return;
-                const double sim = std::max(0.0, tw_at(PF_SIM, dc.p_sim, birth));
+            struct BirthEval {
+                bool valid = false;
+                double age = 0.0;
+                double life = 0.0;
+                float u = 0.0f;
+                double spread = 0.0;
+                double arc_rad = 0.0;
+                double eff_t = 0.0;
+                double vxm = 0.0, vxh = 0.0, vym = 0.0, vyh = 0.0;
+                double emit_rx = 0.0, emit_ry = 0.0;
+                double cs = 1.0, sn = 0.0;
+                double rlo = 0.0, rhi = 0.0;
+                double size_lo = 0.0, size_hi = 0.0;
+                double curve = 1.0;
+                float r_base = 1.0f, g_base = 1.0f, b_base = 1.0f, a_base = 1.0f;
+                double grav_dy = 0.0;
+            };
+            const double ts = std::max(0.1, static_cast<double>(chart.settings.tile_size));
+            const double r_spd = 5.0 / ts;
+            const float op_norm = std::clamp(d.opacity / 100.0f, 0.0f, 1.0f);
+            static const char* kSkipImg = EngineConfig::get().raw("HYPERORBIT_SKIPIMG");
+            const bool has_skip_img = (kSkipImg && *kSkipImg && static_cast<size_t>(d.image_id) < chart.image_names.size() &&
+                                       chart.image_names[static_cast<size_t>(d.image_id)].find(kSkipImg) != std::string::npos);
+
+            auto eval_birth = [&](double birth) -> BirthEval {
+                BirthEval be{};
+                const double sim = std::max(0.0, tw_at(PF_SIM, dc.p_sim, birth)) * static_cast<double>(chart.settings.song_pitch);
                 const double life = tw_at(PF_LIFE, d.p_life, birth);
-                if (life <= 1e-6) return;
+                if (life <= 1e-6) return be;
                 const double age_real = now_sec - birth;
-                if (age_real < 0.0) return;
-                const double age = age_real * sim;      // 仿真时间（simulationSpeed 缩放）
-                if (age > life) return;
-                uint32_t h = seed * 2654435761u ^ (static_cast<uint32_t>(seq) * 2246822519u);
-                auto rnd = [&](int k) {
-                    uint32_t v = h + static_cast<uint32_t>(k) * 374761393u;
-                    v = (v ^ (v >> 13)) * 1274126177u;
-                    return static_cast<double>((v ^ (v >> 16)) & 0xFFFF) / 65535.0;
-                };
-                const double spread = tw_at(PF_SPREAD, d.p_spread, birth);
-                double sx = 0.0, sy = 0.0;
-                double radial_vx = 0.0, radial_vy = 0.0;
-                if (d.p_shape == 1) {
-                    // Rectangle：shape.scale = scale/100 砖宽（rx,ry 已为砖距单位），半宽 = scale/100 * 0.5（SRC: scrParticleDecoration.cs:169）
-                    const double hx = std::fabs(static_cast<double>(d.scale_x)) / 100.0 * 0.5;
-                    const double hy = std::fabs(static_cast<double>(d.scale_y)) / 100.0 * 0.5;
-                    sx = (rnd(1) * 2.0 - 1.0) * hx;
-                    sy = (rnd(2) * 2.0 - 1.0) * hy;
-                } else {
-                    const double ang = (d.p_arc_mode == 1) ? 0.0 : (rnd(1) * 6.283185307179586);
-                    const double rad = std::sqrt(rnd(5)) * spread;
-                    sx = std::cos(ang) * rad;
-                    sy = std::sin(ang) * rad;
-                    // Unity ParticleSystem 默认 main.startSpeed = 5.0 世界单位/秒（scrParticleDecoration.cs 未改写）；
-                    // Circle 在 XY 平面沿径向 ang 发射，Rectangle 沿 +Z（2D 中 XY 速度为 0）。
-                    const double r_spd = 5.0 / std::max(0.1, static_cast<double>(chart.settings.tile_size));
-                    radial_vx = std::cos(ang) * r_spd;
-                    radial_vy = std::sin(ang) * r_spd;
-                }
-                const double vxm = tw_at(PF_VX_MEAN, d.p_vx, birth), vxh = tw_at(PF_VX_HALF, d.p_vx2, birth);
-                const double vym = tw_at(PF_VY_MEAN, d.p_vy, birth), vyh = tw_at(PF_VY_HALF, d.p_vy2, birth);
-                const double vx = vxm + (rnd(3) * 2.0 - 1.0) * vxh + radial_vx;
-                const double vy = vym + (rnd(4) * 2.0 - 1.0) * vyh + radial_vy;
-                const double pr = static_cast<double>(d.rot_deg) * 0.017453292519943295;
-                const double cs = std::cos(pr), sn = std::sin(pr);
-                const double lx = sx + vx * age + ((d.rel_to == 0) ? static_cast<double>(d.pivot_x) : 0.0);
-                const double ly = sy + vy * age + ((d.rel_to == 0) ? static_cast<double>(d.pivot_y) : 0.0);
-                ParticleItem pi{};
-                pi.x = static_cast<float>(rx + cs * lx - sn * ly);
-                pi.y = static_cast<float>(ry + sn * lx + cs * ly + 0.5 * d.p_gravity * age * age);
+                if (age_real < 0.0) return be;
+                const double age = age_real * sim;
+                if (age > life) return be;
+                be.valid = true;
+                be.age = age;
+                be.life = life;
                 const float u = static_cast<float>(age / life);
-                // SRC: scrParticleDecoration.cs:160 + 186 —— startSize 是**世界单位直径**，
-                //   sizeOverLifetime 曲线按 u 线性插值，实际直径 = startSize * curve(u)。
-                const double size0 = tw_at(PF_SIZE_LO, dc.p_size_lo, birth)
-                                   + (tw_at(PF_SIZE_HI, dc.p_size_hi, birth) - tw_at(PF_SIZE_LO, dc.p_size_lo, birth)) * rnd(7);
+                be.u = u;
+                be.spread = tw_at(PF_SPREAD, d.p_spread, birth);
+                if (d.p_shape != 1) {
+                    be.arc_rad = std::clamp(tw_at(PF_ARC, dc.p_arc, birth), 0.0, 360.0) * (3.14159265358979323846 / 180.0);
+                }
+                const double d_avg = std::max(0.0, static_cast<double>(dc.p_drag0) + 0.5 * static_cast<double>(dc.p_drag1 - dc.p_drag0) * static_cast<double>(u));
+                be.eff_t = (d_avg > 1e-5) ? ((1.0 - std::exp(-d_avg * age)) / d_avg) : age;
+                be.vxm = tw_at(PF_VX_MEAN, d.p_vx, birth);
+                be.vxh = tw_at(PF_VX_HALF, d.p_vx2, birth);
+                be.vym = tw_at(PF_VY_MEAN, d.p_vy, birth);
+                be.vyh = tw_at(PF_VY_HALF, d.p_vy2, birth);
+                be.emit_rx = rx;
+                be.emit_ry = ry;
+                double emit_rot_deg = static_cast<double>(d.rot_deg) + fm.drot_deg;
+                if (dc.p_sim_space == 1) {
+                    const int64_t b_ns = static_cast<int64_t>(birth * 1e9);
+                    VfxState::DecoWork bw = out.base_work_decos[si];
+                    for (uint32_t mi : out.deco_move_events[si]) {
+                        const auto& md = chart.move_deco_events[mi];
+                        if (md.t_ns > b_ns) break;
+                        const float mu = eval_progress(b_ns, md.t_ns, md.duration_ns, md.ease);
+                        const bool r_used = (md.mask & (1u << 20)) != 0;
+                        const bool r_last = r_used && md.rel_to == 6;
+                        if (r_used && md.rel_to <= 4) bw.rel_to = md.rel_to;
+                        const float pmul = (bw.rel_to == 1) ? chart.settings.tile_size : 1.0f;
+                        if (md.mask & (1u << 1)) { const float x0 = bw.pos_x; const float bx = r_last ? x0 : dc.pos_x; bw.pos_x = x0 + (bx + md.pos_x * pmul - x0) * mu; }
+                        if (md.mask & (1u << 2)) { const float y0 = bw.pos_y; const float by = r_last ? y0 : dc.pos_y; bw.pos_y = y0 + (by + md.pos_y * pmul - y0) * mu; }
+                        if (md.mask & (1u << 3)) { const float r0 = bw.rot_deg; bw.rot_deg = r0 + (dc.rot_deg + md.rot_deg - r0) * mu; }
+                        if (md.mask & (1u << 9)) { const double p0 = bw.parallax_x; bw.parallax_x = static_cast<float>(p0 + (md.parallax_x - p0) * mu); }
+                        if (md.mask & (1u << 10)) { const double p0 = bw.parallax_y; bw.parallax_y = static_cast<float>(p0 + (md.parallax_y - p0) * mu); }
+                        if (md.mask & (1u << 11)) { const double p0 = bw.parallax_ox; bw.parallax_ox = static_cast<float>(p0 + (md.parallax_ox - p0) * mu); }
+                        if (md.mask & (1u << 12)) { const double p0 = bw.parallax_oy; bw.parallax_oy = static_cast<float>(p0 + (md.parallax_oy - p0) * mu); }
+                        if (md.mask & (1u << 18)) { const float q0 = bw.pivot_x; bw.pivot_x = q0 + (md.pivot_x - q0) * mu; }
+                        if (md.mask & (1u << 19)) { const float q0 = bw.pivot_y; bw.pivot_y = q0 + (md.pivot_y - q0) * mu; }
+                    }
+                    const double bpxf = bw.parallax_x / 100.0;
+                    const double bpyf = bw.parallax_y / 100.0;
+                    if (bw.rel_to == 1) {
+                        const double bsx = (bw.pos_x + bw.pivot_x) / 20.0 + 0.5;
+                        const double bsy = (bw.pos_y + bw.pivot_y) / 20.0 + 0.5;
+                        be.emit_rx = cam_x + (bsx - 0.5) * 2.0 * half_w + bw.parallax_ox;
+                        be.emit_ry = cam_y + (bsy - 0.5) * 2.0 * half_h + bw.parallax_oy;
+                    } else {
+                        be.emit_rx = cam_x * bpxf + (ax + bw.pos_x) * (1.0 - bpxf) + bw.parallax_ox;
+                        be.emit_ry = cam_y * bpyf + (ay + bw.pos_y) * (1.0 - bpyf) + bw.parallax_oy;
+                    }
+                    emit_rot_deg = static_cast<double>(bw.rot_deg) + fm.drot_deg;
+                }
+                const double pr = emit_rot_deg * 0.017453292519943295;
+                be.cs = std::cos(pr);
+                be.sn = std::sin(pr);
+                be.rlo = tw_at(PF_ROTOT_LO, dc.p_rotot_lo, birth);
+                be.rhi = tw_at(PF_ROTOT_HI, dc.p_rotot_hi, birth);
+                be.size_lo = tw_at(PF_SIZE_LO, dc.p_size_lo, birth);
+                be.size_hi = tw_at(PF_SIZE_HI, dc.p_size_hi, birth);
                 const double sol0 = tw_at(PF_SOL0, dc.p_sol0, birth);
                 const double sol1 = tw_at(PF_SOL1, dc.p_sol1, birth);
-                const double curve = sol0 + (sol1 - sol0) * static_cast<double>(u);
-                const double size_world = size0 * curve;
-                if (size_world <= 0.0) return;
-                const double ts = std::max(0.1, static_cast<double>(chart.settings.tile_size));
-                float half_tiles = static_cast<float>((size_world / ts) * 0.5);
-                if (half_tiles > 24.0f) half_tiles = 24.0f;
-                if (half_tiles < 0.001f) return;
-                pi.size = half_tiles;
-                pi.r = static_cast<float>(tw_at(PF_C_R, col[0], birth));
-                pi.g = static_cast<float>(tw_at(PF_C_G, col[1], birth));
-                pi.b = static_cast<float>(tw_at(PF_C_B, col[2], birth));
-                // colorOverLifetime 的 alpha 曲线（缺省 = 不衰减）
+                be.curve = sol0 + (sol1 - sol0) * static_cast<double>(u);
+                be.r_base = static_cast<float>(tw_at(PF_C_R, col[0], birth));
+                be.g_base = static_cast<float>(tw_at(PF_C_G, col[1], birth));
+                be.b_base = static_cast<float>(tw_at(PF_C_B, col[2], birth));
+                if (!dc.p_col_over.empty()) {
+                    float cr_o = dc.p_col_over.back().r, cg_o = dc.p_col_over.back().g, cb_o = dc.p_col_over.back().b;
+                    if (u <= dc.p_col_over.front().t) {
+                        cr_o = dc.p_col_over.front().r; cg_o = dc.p_col_over.front().g; cb_o = dc.p_col_over.front().b;
+                    } else {
+                        for (size_t i = 1; i < dc.p_col_over.size(); ++i) {
+                            const auto& k0 = dc.p_col_over[i - 1];
+                            const auto& k1 = dc.p_col_over[i];
+                            if (u <= k1.t) {
+                                const float span = std::max(1e-6f, k1.t - k0.t);
+                                const float f = (u - k0.t) / span;
+                                cr_o = k0.r + (k1.r - k0.r) * f;
+                                cg_o = k0.g + (k1.g - k0.g) * f;
+                                cb_o = k0.b + (k1.b - k0.b) * f;
+                                break;
+                            }
+                        }
+                    }
+                    be.r_base *= cr_o; be.g_base *= cg_o; be.b_base *= cb_o;
+                }
                 float a_over = 1.0f;
                 if (!dc.p_alpha.empty()) {
                     a_over = dc.p_alpha.back().a;
@@ -1015,34 +1374,111 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                         }
                     }
                 }
-                pi.a = static_cast<float>(tw_at(PF_C_A, col[3], birth)) * std::clamp(d.opacity / 100.0f, 0.0f, 1.0f) * a_over;
-                if (pi.a <= 0.001f) return;
-                pi.image_id = d.image_id;
-                if (const char* skip = EngineConfig::get().raw("HYPERORBIT_SKIPIMG")) {
-                    if (*skip && static_cast<size_t>(d.image_id) < chart.image_names.size() &&
-                        chart.image_names[static_cast<size_t>(d.image_id)].find(skip) != std::string::npos) return;
+                be.a_base = static_cast<float>(tw_at(PF_C_A, col[3], birth)) * op_norm * a_over;
+                be.grav_dy = 0.5 * d.p_gravity * age * age;
+                return be;
+            };
+
+            int seq = 0;
+            auto spawn_from = [&](const BirthEval& be, uint32_t seed) {
+                if (emitted_this >= max_p) return;
+                if (static_cast<int>(out.particles.size()) > kill_limit) return;
+                if (be.a_base <= 0.001f || has_skip_img) return;
+                uint32_t h = seed * 2654435761u ^ (static_cast<uint32_t>(seq) * 2246822519u);
+                auto rnd = [&](int k) {
+                    uint32_t v = h + static_cast<uint32_t>(k) * 374761393u;
+                    v = (v ^ (v >> 13)) * 1274126177u;
+                    return static_cast<double>((v ^ (v >> 16)) & 0xFFFF) / 65535.0;
+                };
+                double sx = 0.0, sy = 0.0;
+                double radial_vx = 0.0, radial_vy = 0.0;
+                if (d.p_shape == 1) {
+                    const double hx = std::fabs(static_cast<double>(d.scale_x)) / 100.0 * 0.5;
+                    const double hy = std::fabs(static_cast<double>(d.scale_y)) / 100.0 * 0.5;
+                    sx = (rnd(1) * 2.0 - 1.0) * hx;
+                    sy = (rnd(2) * 2.0 - 1.0) * hy;
+                } else {
+                    double ang = 0.0;
+                    if (d.p_arc_mode == 1) {
+                        ang = 0.0;
+                    } else if (d.p_arc_mode == 2) {
+                        ang = (std::fmod(static_cast<double>(seq) * 0.61803398875, 1.0) - 0.5) * be.arc_rad;
+                    } else if (d.p_arc_mode == 3) {
+                        double ph = std::fmod(static_cast<double>(seq) * 0.25, 2.0);
+                        if (ph > 1.0) ph = 2.0 - ph;
+                        ang = (ph - 0.5) * be.arc_rad;
+                    } else {
+                        ang = (rnd(1) - 0.5) * be.arc_rad;
+                    }
+                    const double rad = std::sqrt(rnd(5)) * be.spread;
+                    const double cang = std::cos(ang), sang = std::sin(ang);
+                    sx = cang * rad;
+                    sy = sang * rad;
+                    radial_vx = cang * r_spd;
+                    radial_vy = sang * r_spd;
                 }
+                const double vx = be.vxm + (rnd(3) * 2.0 - 1.0) * be.vxh + radial_vx;
+                const double vy = be.vym + (rnd(4) * 2.0 - 1.0) * be.vyh + radial_vy;
+                const double lx = sx + vx * be.eff_t + ((d.rel_to == 0) ? static_cast<double>(d.pivot_x) : 0.0);
+                const double ly = sy + vy * be.eff_t + ((d.rel_to == 0) ? static_cast<double>(d.pivot_y) : 0.0);
+                const double size0 = be.size_lo + (be.size_hi - be.size_lo) * rnd(7);
+                const double size_world = size0 * be.curve;
+                if (size_world <= 0.0) return;
+                float half_tiles = static_cast<float>((size_world / ts) * 0.5);
+                if (half_tiles > 24.0f) half_tiles = 24.0f;
+                if (half_tiles < 0.001f) return;
+                ParticleItem pi{};
+                pi.x = static_cast<float>(be.emit_rx + be.cs * lx - be.sn * ly);
+                pi.y = static_cast<float>(be.emit_ry + be.sn * lx + be.cs * ly + be.grav_dy);
+                const double srot = static_cast<double>(dc.p_srot_lo) + static_cast<double>(dc.p_srot_hi - dc.p_srot_lo) * rnd(8);
+                const double rotot = be.rlo + (be.rhi - be.rlo) * rnd(9);
+                pi.rot = static_cast<float>(srot + rotot * be.age);
+                pi.size = half_tiles;
+                pi.r = be.r_base;
+                pi.g = be.g_base;
+                pi.b = be.b_base;
+                pi.a = be.a_base;
+                pi.image_id = d.image_id;
                 pi.depth = d.depth;
                 pi.seq = cur_seq;
+                pi.masking_type = d.masking_type;
+                pi.use_mask_depth = d.use_mask_depth;
+                pi.mask_front_depth = d.mask_front_depth;
+                pi.mask_back_depth = d.mask_back_depth;
+                pi.blend_mode = d.blend_mode;
+                pi.tag = d.tag;
+                if (dc.p_tile_x > 1 || dc.p_tile_y > 1) {
+                    const int tx = static_cast<int>(rnd(10) * dc.p_tile_x) % dc.p_tile_x;
+                    const int ty = static_cast<int>(rnd(11) * dc.p_tile_y) % dc.p_tile_y;
+                    pi.uv_sx = 1.0f / static_cast<float>(dc.p_tile_x);
+                    pi.uv_sy = 1.0f / static_cast<float>(dc.p_tile_y);
+                    pi.uv_ox = static_cast<float>(tx) * pi.uv_sx;
+                    pi.uv_oy = static_cast<float>(ty) * pi.uv_sy;
+                }
                 ++emitted_this;
                 out.particles.push_back(pi);
             };
-            // ---- 连续发射（rate），只在「开」的时间窗内出生 ----
-            if (on) {
+            // ---- 连续发射（rate），只在「开」的时间窗内出生；Stop 后已出生的粒子继续存活到 life 结束 ----
+            const double max_life = std::max(0.01, static_cast<double>(std::max(dc.p_life_lo, dc.p_life_hi)));
+            const double const_sim = std::max(0.0, static_cast<double>(dc.p_sim)) * static_cast<double>(chart.settings.song_pitch);
+            const double const_max_age_real = (!has_life_or_sim_tw && const_sim > 1e-9)
+                                                  ? (static_cast<double>(d.p_life) / const_sim)
+                                                  : 1.0e18;
+            if (on || (off_at < 1.0e17 && (now_sec - off_at) <= max_life && clear_at < off_at)) {
                 const double win_a = std::max(since, clear_at);
                 double win_b = std::min(now_sec, off_at);
-                // SRC: scrParticleDecoration.cs:151+153 —— main.duration = playDuration、main.loop = loop；
-                //   loop=false 的系统只发 playDuration 这么久。
                 if (!dc.p_loop) win_b = std::min(win_b, since + static_cast<double>(dc.p_play_dur));
                 if (win_b >= win_a) {
                     double birth = win_b;
                     int guard = 0;
                     while (birth >= win_a && guard < 4000) {
-                        if (static_cast<int>(out.particles.size()) > kill_limit) break;
+                        if (static_cast<int>(out.particles.size()) > kill_limit || emitted_this >= max_p) break;
+                        if ((now_sec - birth) > const_max_age_real) break;
                         const double rate = tw_at(PF_RATE, d.p_rate, birth);
                         if (rate <= 1e-6) break;
                         seq = guard;
-                        spawn(birth, static_cast<uint32_t>(d.floor) * 7u + 1u);
+                        const BirthEval be = eval_birth(birth);
+                        if (be.valid) spawn_from(be, static_cast<uint32_t>(d.floor) * 7u + 1u);
                         birth -= 1.0 / rate;
                         ++guard;
                     }
@@ -1052,13 +1488,19 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             seq = 100000;
             for (const auto& b : dc.p_bursts) {
                 if (b.t > now_sec) break;
-                if (b.t <= clear_at) continue;   // 已被 Clear 清掉
+                if (b.t <= clear_at) { seq += b.count; continue; }
+                const BirthEval be = eval_birth(b.t);
+                if (!be.valid) { seq += b.count; continue; }
                 const size_t before = out.particles.size();
                 for (int32_t k = 0; k < b.count; ++k) {
-                    spawn(b.t, 0x9E37u + static_cast<uint32_t>(k));
+                    if (emitted_this >= max_p || static_cast<int>(out.particles.size()) > kill_limit) {
+                        seq += (b.count - k);
+                        break;
+                    }
+                    spawn_from(be, 0x9E37u + static_cast<uint32_t>(k));
                     ++seq;
                 }
-                if (EngineConfig::get().raw("HYPERORBIT_PARTDBG")) {
+                if (kPartDbg) {
                     std::fprintf(stderr, "[BurstRun] tag='%.*s' t=%.3f now=%.3f want=%d added=%zu\n",
                                  static_cast<int>(d.tag.size()), d.tag.data(), b.t, now_sec,
                                  static_cast<int>(b.count), out.particles.size() - before);
@@ -1070,6 +1512,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         // SRC scrDecoration.cs:619-645 参数解码；:857-883 SetType + SetFloor* 应用
         // SRC scrObjectDecoration.cs:264-289 砖面/顶光；scrFloor.cs:257-262 角度/中旋
         if (d.kind == 3) {
+            const Decoration& dc = chart.decorations[orig_di];
             const ObjectFields& o = dc.obj;
             // SetObject 运行态（台账 6.494）：无 SetObject 时 obj_states 未建，回落到谱面初值
             VfxState::ObjState obj_st;
@@ -1083,9 +1526,13 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 obj_st.icon = o.track_icon; obj_st.icon_flip = o.track_icon_flipped;
                 obj_st.icon_outline = o.track_icon_outline; obj_st.red_swirl = o.track_red_swirl;
                 obj_st.gray_ss = o.track_gray_set_speed; obj_st.icon_angle = o.track_icon_angle;
-                if (!out.obj_states.empty()) obj_st = out.obj_states[dci];
+                obj_st.sync_floor_depth = o.sync_floor_depth;
+                if (!out.obj_states.empty()) obj_st = out.obj_states[orig_di];
             }
             if (!d.visible || d.opacity <= 0.1f || std::abs(d.scale_x) <= 0.05f) continue;
+            const int32_t obj_depth = (obj_st.sync_floor_depth && n_tiles > 0)
+                ? -std::clamp<int32_t>(d.floor, 0, static_cast<int32_t>(n_tiles - 1))
+                : d.depth;
             if (o.type == 1) {   // ---- Planet 副本（6.492）----
                 // SRC scrObjectDecoration.cs:100-111 GetVisible：alpha==0 时 Planet 仍算可见
                 ObjPlanetDraw pd{};
@@ -1093,7 +1540,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 pd.x = 0.0f;
                 pd.y = 0.0f;
                 pd.rot = static_cast<float>(d.rot_deg * (3.14159265358979323846 / 180.0));
-                pd.depth = d.depth;
+                pd.depth = obj_depth;
                 // 半宽真值（换算：1 内部单位 = tileSize 1.5 世界单位 = 165 px@1080p）
                 //   本体 = 0.7733 世界单位（white-planet-pixel ppu 1.2931）× 预制体 lsc 0.9
                 //   光晕 = 2.2 世界单位（bottomglow_E2 220²@ppu100）× lsc 1.0
@@ -1140,6 +1587,10 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 } else {
                     pd.glow_a = 0.4f * pd.a;
                 }
+                float tc[4];
+                unpack_col(obj_st.tail, tc);
+                pd.tail_r = tc[0]; pd.tail_g = tc[1]; pd.tail_b = tc[2];
+                pd.tail_a = (o.planet_color_type == 4) ? tc[3] : 0.0f;
                 out.obj_planets.push_back(pd);
                 continue;
             }
@@ -1153,7 +1604,13 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             fd.glow_half = 1.0923f * scale;   // light_white 2.56 世界单位 × 1.28 /1.5 /2
             fd.midspin = o.track_type;
             fd.style = obj_st.style;
-            fd.depth = d.depth;
+            fd.depth = obj_depth;
+            fd.icon = obj_st.icon;
+            fd.icon_flip = obj_st.icon_flip;
+            fd.icon_outline = obj_st.icon_outline;
+            fd.red_swirl = obj_st.red_swirl;
+            fd.gray_ss = obj_st.gray_ss;
+            fd.icon_angle = obj_st.icon_angle;
             const float rot = d.rot_deg;
             fd.in_deg = 180.0f + rot;                       // SetFloorAngle: _angle0 = -180
             // Midspin：SetFloorMidspin 固定 360°（scrFloor.cs:257-262），整块换成 arrMidspin 尖头砖；
@@ -1215,11 +1672,11 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             fd.glow_b = gc[2];
             fd.glow_a = gc[3] * 0.8f * fd.a;
             out.obj_floors.push_back(fd);
-            if (const char* sob = EngineConfig::get().raw("HYPERORBIT_SETOBJDBG")) {
-                if (*sob) {
+            if (kSetObjDbg) {
+                if (*kSetObjDbg) {
                     std::fprintf(stderr,
                                  "[SetObj] now=%.3f di=%zu color=%08x c2=%08x type=%u anim=%.3f opac=%.1f style=%u glow=%08x(%d) a=%.3f rgb=%.3f/%.3f/%.3f ev=%zu\n",
-                                 now_sec, dci, obj_st.color, obj_st.color2, static_cast<unsigned>(obj_st.color_type),
+                                 now_sec, orig_di, obj_st.color, obj_st.color2, static_cast<unsigned>(obj_st.color_type),
                                  static_cast<double>(obj_st.anim), static_cast<double>(obj_st.opacity),
                                  static_cast<unsigned>(obj_st.style), obj_st.glow, static_cast<int>(obj_st.glow_on),
                                  static_cast<double>(fd.a), static_cast<double>(fd.r), static_cast<double>(fd.g),
@@ -1228,7 +1685,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             }
             continue;
         }
-        if (EngineConfig::get().decdrop) {
+        if (kDecoDrop) {
             // 调试：列出被丢弃的装饰（visible / opacity / scale / image_id 全打出来），
             // 用来定位「整组装饰没上屏」是可见性没打开、还是 image_id 没解析。
             if (!d.visible || d.image_id < 0 || d.opacity <= 0.1f ||
@@ -1256,52 +1713,37 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         //   **零面积四边形**（不画），tile 只写 material 的 RepeatX/RepeatY（scrVisualDecoration.cs:397-411），
         //   **不改 size**。Mod 探针也直接读到这些层的 gsc=<大值>x0.000（如 clouddd 1600x0、sine 20x0、
         //   txt5-* 4.364x0），与"不可见"一致。把 0 当 1 会把这些层画成横贯全屏的灰带/细线。
-        static const bool kTiledKeep = [] {
-            const char* s = EngineConfig::get().raw("HYPERORBIT_TILEDKEEP");
-            return s && *s && s[0] != '0';
-        }();
-        static const double kTiledBig = [] {
-            const char* s = EngineConfig::get().raw("HYPERORBIT_TILEDBIG");
-            return (s && *s) ? std::atof(s) : 0.0;
-        }();
         const bool tiled_deco = kTiledKeep &&
                                 (std::abs(d.tile_x - 1.0f) > 0.002f || std::abs(d.tile_y - 1.0f) > 0.002f) &&
                                 std::max(std::abs(d.scale_x), std::abs(d.scale_y)) >= kTiledBig;
         bool zero_name_hit = false;
-        {
-            static const std::string kZeroNameA = [] {
-                const char* s2 = EngineConfig::get().raw("HYPERORBIT_DECOZERO_NAME");
-                return std::string(s2 ? s2 : "");
-            }();
-            if (!kZeroNameA.empty() && static_cast<size_t>(d.image_id) < chart.image_names.size() &&
-                chart.image_names[static_cast<size_t>(d.image_id)].find(kZeroNameA) != std::string::npos)
-                zero_name_hit = true;
-        }
+        if (!kZeroNameA.empty() && static_cast<size_t>(d.image_id) < chart.image_names.size() &&
+            chart.image_names[static_cast<size_t>(d.image_id)].find(kZeroNameA) != std::string::npos)
+            zero_name_hit = true;
         // 6.167：原版对「单轴 0」的装饰并不是丢掉，而是走 meshRenderer 路径、尺寸取贴图本身
         //   （scrVisualDecoration.cs:185 meshRenderer.transform.localScale = texture.w/h / 100），
         //   所以 0 轴等价于「1 个贴图宽/高」。A/B：HYPERORBIT_DECOZ1=0 关掉回到旧行为。
-        bool zero_axis_keep = false;
-        {
-            static const bool kDecoZ1 = [] {
-                const char* s3 = EngineConfig::get().raw("HYPERORBIT_DECOZ1");
-                return !(s3 && *s3 == '0');
-            }();
-            zero_axis_keep = kDecoZ1;
-        }
+        const bool zero_axis_keep = kDecoZ1;
         if (!zero_name_hit && !tiled_deco && (std::abs(d.scale_x) <= 0.05f || std::abs(d.scale_y) <= 0.05f)) {
             if (!zero_axis_keep) continue;
         }
         // 调试：HYPERORBIT_SKIPIMG=<文件名片段> 跳过指定贴图的装饰，用来逐个排除泛白来源
-        if (const char* skip = EngineConfig::get().raw("HYPERORBIT_SKIPIMG")) {
-            if (*skip && static_cast<size_t>(d.image_id) < chart.image_names.size() &&
-                chart.image_names[static_cast<size_t>(d.image_id)].find(skip) != std::string::npos) continue;
+        if (kSkipImgDeco != nullptr) {
+            if (*kSkipImgDeco && static_cast<size_t>(d.image_id) < chart.image_names.size() &&
+                chart.image_names[static_cast<size_t>(d.image_id)].find(kSkipImgDeco) != std::string::npos) continue;
         }
 
         double ax = 0.0, ay = 0.0;
+        TileMoveEval fm{};
         if (d.rel_to == 0 && n_tiles > 0) {
             size_t fl = static_cast<size_t>(std::clamp<int32_t>(d.floor, 0, static_cast<int32_t>(n_tiles - 1)));
             ax = chart.tiles[fl].x;
             ay = chart.tiles[fl].y;
+            if (d.stick_to_floor) {
+                fm = eval_tile_move_vfx(out, static_cast<int32_t>(fl), chart.tiles[fl].scale, chart.tiles[fl].opacity);
+                ax += fm.dx;
+                ay += fm.dy;
+            }
         } else if (d.rel_to == 3) {
             ax = red_x;
             ay = red_y;
@@ -1317,8 +1759,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             rx = (sx - 0.5) * 2.0 * half_w + d.parallax_ox;
             ry = (sy - 0.5) * 2.0 * half_h + d.parallax_oy;
         } else {
-            const double pxf = (d.rel_to == 0) ? d.parallax_x / 100.0 : 0.0;
-            const double pyf = (d.rel_to == 0) ? d.parallax_y / 100.0 : 0.0;
+            const double pxf = d.parallax_x / 100.0;
+            const double pyf = d.parallax_y / 100.0;
             rx = cam_x * pxf + (ax + d.pos_x) * (1.0 - pxf) + d.parallax_ox;
             ry = cam_y * pyf + (ay + d.pos_y) * (1.0 - pyf) + d.parallax_oy;
         }
@@ -1327,37 +1769,43 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         //   我方 base = 该装饰所在 floor 的 tile 坐标 + position（"Tile" 相对），乘 (1-pxf) 后散在 ±120 tile≈±4300 px；
         //   原版 172 s 的暗云结构是屏幕中央一坨（约 ±8 tile）。⇒ 先把差异定位在「锚点/系数」这一维上：
         //   HYPERORBIT_CLOUDPAR=k 给云层单独乘视差系数；HYPERORBIT_CLOUDANCHOR=abs 把锚点改成绝对 tile 空间（base=position）。
-        if (d.rel_to == 0 && static_cast<size_t>(d.image_id) < chart.image_names.size() &&
+        if ((kCloudPar >= 0.0 || kCloudAbs) && d.rel_to == 0 &&
+            static_cast<size_t>(d.image_id) < chart.image_names.size() &&
             chart.image_names[static_cast<size_t>(d.image_id)].find("orj_onlycloud") != std::string::npos) {
-            static const double kCloudPar = [] {
-                const char* s = EngineConfig::get().raw("HYPERORBIT_CLOUDPAR");
-                return (s && *s) ? std::atof(s) : -1.0;
-            }();
-            static const bool kCloudAbs = [] {
-                const char* s = EngineConfig::get().raw("HYPERORBIT_CLOUDANCHOR");
-                return s && std::string(s) == "abs";
-            }();
-            if (kCloudPar >= 0.0 || kCloudAbs) {
-                const double base_x = kCloudAbs ? d.pos_x : (ax + d.pos_x);
-                const double base_y = kCloudAbs ? d.pos_y : (ay + d.pos_y);
-                const double npx = (kCloudPar >= 0.0) ? kCloudPar : d.parallax_x / 100.0;
-                const double npy = (kCloudPar >= 0.0) ? kCloudPar : d.parallax_y / 100.0;
-                rx = cam_x * npx + base_x * (1.0 - npx) + d.parallax_ox;
-                ry = cam_y * npy + base_y * (1.0 - npy) + d.parallax_oy;
+            const double base_x = kCloudAbs ? d.pos_x : (ax + d.pos_x);
+            const double base_y = kCloudAbs ? d.pos_y : (ay + d.pos_y);
+            const double npx = (kCloudPar >= 0.0) ? kCloudPar : d.parallax_x / 100.0;
+            const double npy = (kCloudPar >= 0.0) ? kCloudPar : d.parallax_y / 100.0;
+            rx = cam_x * npx + base_x * (1.0 - npx) + d.parallax_ox;
+            ry = cam_y * npy + base_y * (1.0 - npy) + d.parallax_oy;
+        }
+        const float eff_rot_deg = d.rot_deg + static_cast<float>(fm.drot_deg);
+        const float eff_scale_x = d.scale_x * fm.scale;
+        const float eff_scale_y = d.scale_y * fm.scale;
+        if (can_early_cull && d.masking_type == 0 && d.rel_to != 1 && d.lock_scale == 0 &&
+            static_cast<size_t>(d.image_id) < img_dims->size()) {
+            const auto [ow, oh] = (*img_dims)[static_cast<size_t>(d.image_id)];
+            if (ow > 0 && oh > 0) {
+                const double sx_abs = std::abs(static_cast<double>(eff_scale_x) * 0.01);
+                const double sy_abs = std::abs(static_cast<double>(eff_scale_y) * 0.01);
+                const double hw = (static_cast<double>(ow) / static_cast<double>(kDecoPpu)) * 0.5 * sx_abs;
+                const double hh = (static_cast<double>(oh) / static_cast<double>(kDecoPpu)) * 0.5 * sy_abs;
+                const double piv_pad = (d.pivot_x != 0.0f || d.pivot_y != 0.0f)
+                    ? (std::abs(static_cast<double>(d.pivot_x)) * (1.0 + sx_abs) + std::abs(static_cast<double>(d.pivot_y)) * (1.0 + sy_abs))
+                    : 0.0;
+                const double rad = hw + hh + piv_pad + 0.5;
+                if (std::abs(rx - cam_x) > cam_bound + rad || std::abs(ry - cam_y) > cam_bound + rad) continue;
             }
         }
         float col[4];
         unpack_col(d.color, col);
-        {// 调试：HYPERORBIT_DECOTAG=<substr> 打印该标签装饰的实际绘制参数
-            static const char* kTag = EngineConfig::get().raw("HYPERORBIT_DECOTAG");
-            if (kTag != nullptr && !d.tag.empty() && d.tag.find(kTag) != std::string_view::npos) {
-                std::fprintf(stderr, "[Deco] tag='%s' img=%d vis=%d op=%.1f sc=%.1f,%.1f col=%.3f/%.3f/%.3f/%.3f depth=%d\n",
-                             std::string(d.tag).c_str(), d.image_id, static_cast<int>(d.visible),
-                             static_cast<double>(d.opacity), static_cast<double>(d.scale_x),
-                             static_cast<double>(d.scale_y), static_cast<double>(col[0]),
-                             static_cast<double>(col[1]), static_cast<double>(col[2]),
-                             static_cast<double>(col[3]), d.depth);
-            }
+        if (kDecoTag != nullptr && !d.tag.empty() && d.tag.find(kDecoTag) != std::string_view::npos) {
+            std::fprintf(stderr, "[Deco] tag='%s' img=%d vis=%d op=%.1f sc=%.1f,%.1f col=%.3f/%.3f/%.3f/%.3f depth=%d\n",
+                         std::string(d.tag).c_str(), d.image_id, static_cast<int>(d.visible),
+                         static_cast<double>(d.opacity), static_cast<double>(d.scale_x),
+                         static_cast<double>(d.scale_y), static_cast<double>(col[0]),
+                         static_cast<double>(col[1]), static_cast<double>(col[2]),
+                         static_cast<double>(col[3]), d.depth);
         }
         DecoRenderItem item{};
         item.image_id = d.image_id;
@@ -1367,7 +1815,6 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         // 调试：HYPERORBIT_BMZERO=<子串,...> 贴图名命中则强制按 bl=0（普通 SRC_ALPHA/INV_SRC_ALPHA）绘制。
         // 用途：隔离「可编程混合族（Overlay/SoftLight/Difference/Grab）实现是否整体偏亮」，
         // 不改谱面、不改混合公式，只在绘制项上换一条路径。
-        static const char* kBMZero = EngineConfig::get().raw("HYPERORBIT_BMZERO");
         if (kBMZero != nullptr && kBMZero[0] != '\0' && item.blend_mode != 0 &&
             static_cast<size_t>(d.image_id) < chart.image_names.size()) {
             const std::string& znm = chart.image_names[static_cast<size_t>(d.image_id)];
@@ -1406,16 +1853,12 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         //   ⇒ 父级局部系里的世界偏移 = pivotOffset * scale（分量相乘），再随 pivotTrans.rotation 旋转。
         //   实测（172 s flare）：默认 0 时质心 y=437，切 2 后 y=338，原版 340（差 2 px）；
         //   0–170 s 在 84/120/150 s 三处逐字节不变，故可安全设为默认。
-        static const double kPivotMode = [] {
-            const char* s = EngineConfig::get().raw("HYPERORBIT_PIVOT");
-            return (s && *s) ? std::atof(s) : 2.0;
-        }();
         if (kPivotMode != 0.0 && d.rel_to == 0 && (d.pivot_x != 0.0f || d.pivot_y != 0.0f)) {
-            const double pr = static_cast<double>(d.rot_deg) * 0.017453292519943295;
+            const double pr = static_cast<double>(eff_rot_deg) * 0.017453292519943295;
             const double cs = std::cos(pr), sn = std::sin(pr);
             const bool useScale = (std::abs(kPivotMode) >= 2.0);
-            const double sx = useScale ? static_cast<double>(d.scale_x) / 100.0 : 1.0;
-            const double sy = useScale ? static_cast<double>(d.scale_y) / 100.0 : 1.0;
+            const double sx = useScale ? static_cast<double>(eff_scale_x) / 100.0 : 1.0;
+            const double sy = useScale ? static_cast<double>(eff_scale_y) / 100.0 : 1.0;
             const double ox = static_cast<double>(d.pivot_x) * sx;
             const double oy = static_cast<double>(d.pivot_y) * sy;
             const double sgn = (kPivotMode < 0.0) ? -1.0 : 1.0;
@@ -1424,9 +1867,9 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         }
         item.pivot_x = d.pivot_x;
         item.pivot_y = d.pivot_y;
-        item.rot_deg = d.rot_deg;
-        item.scale_x = d.scale_x / 100.0f;
-        item.scale_y = d.scale_y / 100.0f;
+        item.rot_deg = eff_rot_deg;
+        item.scale_x = eff_scale_x / 100.0f;
+        item.scale_y = eff_scale_y / 100.0f;
         // 2026-12-12（6.160）：谱面大量装饰把某一个轴的 scale 写成 0（如 rekam_cloud [1600,0]、
         //   rekam_sine [100000,0]、2rekam_eyes2 [0,400]）。原版帧里这些层**肉眼可见且铺满屏**
         //   （86.5 s Mod probe：rekam_cloud/light_flare2/rekam_1/rekam_2/rekam_sine 全在），
@@ -1434,72 +1877,26 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         //   于是 86.5 s 的背景云/光斑/文字整层消失（我方 mean 2.8 vs 原版 12.2 无 bloom）。
         //   这里把 |scale|<0.0001 的轴改成 1.0（保留符号），HYPERORBIT_DECOZERO=0 可回退旧行为做 A/B。
         {
-            static const bool kZeroAsOne = [] {
-                const char* s = EngineConfig::get().raw("HYPERORBIT_DECOZERO");
-                return (s && s[0] == '1');   // 默认关闭：实测会整屏发白（6.160 已否决）
-            }();
-            // 6.162：整屏绿雾/蝶形光斑的嫌疑层是 sira-light_flare。
-            //   为了在「全部 0 轴当 1 会整屏发白」的前提下单独验证某一层，
-            //   HYPERORBIT_DECOZERO_NAME=<子串> 只对该贴图名生效（A/B 用）。
-            static const std::string kZeroName = [] {
-                const char* s = EngineConfig::get().raw("HYPERORBIT_DECOZERO_NAME");
-                return std::string(s ? s : "");
-            }();
             bool zero_as_one = kZeroAsOne || tiled_deco;
-            if (EngineConfig::get().has("HYPERORBIT_DECOZ1") && !kZeroAsOne && tiled_deco) zero_as_one = true;
-            if (!zero_as_one && !kZeroName.empty()) {
+            if (kHasDecoZ1 && !kZeroAsOne && tiled_deco) zero_as_one = true;
+            if (!zero_as_one && !kZeroNameA.empty()) {
                 const std::string& nm = chart.image_names[static_cast<size_t>(d.image_id)];
-                if (nm.find(kZeroName) != std::string::npos) zero_as_one = true;
+                if (nm.find(kZeroNameA) != std::string::npos) zero_as_one = true;
             }
             if (zero_as_one) {
                 if (std::abs(item.scale_x) < 1e-4f) item.scale_x = (item.scale_x < 0.0f) ? -1.0f : 1.0f;
                 if (std::abs(item.scale_y) < 1e-4f) item.scale_y = (item.scale_y < 0.0f) ? -1.0f : 1.0f;
             }
         }
-        // 6.213：y 轴 scale=0 的装饰按**等比**处理（y := x），而不是压成 0 高度。
-        //   证据链：
-        //   (1) 谱面里大量装饰写成 [1600,0] / [100000,0] / [0,400]（rekam_cloud / rekam_sine / 2rekam_eyes2）；
-        //   (2) 原版同刻 dump（temp\o865_deco，86.526）里这些层的 localScale.y 也报 0，
-        //       但 screenRect 明确铺满一屏、isVisible=1 —— 说明 0 轴在原版不是「零高度」；
-        //   (3) 我方按 0 高度算 ⇒ hh=0 ⇒ DECOSTAT 里 bg 层 256 条 sumPx=0、背景层直出纯黑（6.212）。
-        //   先按等比补齐（HYPERORBIT_SCALEYSX=1 可打开做实验）。
-        //   6.213 实测（等比打开后）：86.5 41.7→186.1（原版 99.3）、84.5→176.1（原版 14.7）、
-        //   88.5→123.9（原版 177.0）、90.0→226.0（原版 105.0）、91.5→180.2（原版 85.1）
-        //   ⇒ 整层等比会**五个时刻全线过曝**，说明「y=0 就是等比」这个解释是错的。
-        //   故默认保持**关闭**，只留作实验开关：真正的解法应当是按原版 dump 的逐层 screenRect
-        //   （原版 86.5 可见 36 条、裁剪后合计 10.5 屏）去校准每一条的尺寸，而不是给整层换规则。
-        {
-            static const bool kScaleYSX = [] {
-                const char* s = EngineConfig::get().raw("HYPERORBIT_SCALEYSX");
-                return (s && s[0] == '1');
-            }();
-            if (kScaleYSX && std::abs(item.scale_y) < 1e-4f && std::abs(item.scale_x) >= 1e-4f) {
-                item.scale_y = item.scale_x;
-            }
+        if (kScaleYSX && std::abs(item.scale_y) < 1e-4f && std::abs(item.scale_x) >= 1e-4f) {
+            item.scale_y = item.scale_x;
         }
-        // 叠 9 层变成「均匀暗罩」；原版暗块集中在屏幕中央（列 4–5、行 1–3），边缘反而更亮。
-        // HYPERORBIT_CLOUDSCALE=k 把名字含 orj_onlycloud 的装饰尺寸乘 k（位置不动），做 A/B。
-        {
-            static const float kCloudScale = [] {
-                const char* s = EngineConfig::get().raw("HYPERORBIT_CLOUDSCALE");
-                return (s && *s) ? static_cast<float>(std::atof(s)) : 1.0f;
-            }();
-            if (kCloudScale != 1.0f && kCloudScale > 0.0f &&
-                static_cast<size_t>(d.image_id) < chart.image_names.size()) {
-                const std::string& nm = chart.image_names[static_cast<size_t>(d.image_id)];
-                if (nm.find("orj_onlycloud") != std::string::npos) {
-                    item.scale_x *= kCloudScale;
-                    item.scale_y *= kCloudScale;
-                }
-            }
-            static const float kCloudAlpha2 = [] {
-                const char* s = EngineConfig::get().raw("HYPERORBIT_CLOUDALPHA");
-                return (s && *s) ? static_cast<float>(std::atof(s)) : 1.0f;
-            }();
-            if (kCloudAlpha2 != 1.0f && kCloudAlpha2 > 0.0f &&
-                static_cast<size_t>(d.image_id) < chart.image_names.size()) {
-                const std::string& nm = chart.image_names[static_cast<size_t>(d.image_id)];
-                if (nm.find("orj_onlycloud") != std::string::npos) item.a *= kCloudAlpha2;
+        if (kCloudScale != 1.0f && kCloudScale > 0.0f &&
+            static_cast<size_t>(d.image_id) < chart.image_names.size()) {
+            const std::string& nm = chart.image_names[static_cast<size_t>(d.image_id)];
+            if (nm.find("orj_onlycloud") != std::string::npos) {
+                item.scale_x *= kCloudScale;
+                item.scale_y *= kCloudScale;
             }
         }
         item.tile_x = d.tile_x;
@@ -1507,12 +1904,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         item.r = col[0];
         item.g = col[1];
         item.b = col[2];
-        item.a = col[3] * std::clamp(d.opacity / 100.0f, 0.0f, 1.0f);
+        item.a = col[3] * std::clamp(d.opacity / 100.0f, 0.0f, 1.0f) * fm.opacity;
         // 必须放在 item.a 赋值之后（谱面 opacity/color 在这里才落到 a 上），否则会被覆盖掉。
-        static const float kCloudAlpha = [] {
-            const char* s = EngineConfig::get().raw("HYPERORBIT_CLOUDALPHA");
-            return (s && *s) ? static_cast<float>(std::atof(s)) : 1.0f;
-        }();
         if (kCloudAlpha != 1.0f && kCloudAlpha > 0.0f &&
             static_cast<size_t>(d.image_id) < chart.image_names.size()) {
             const std::string& nm = chart.image_names[static_cast<size_t>(d.image_id)];
@@ -1520,48 +1913,10 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         }
         item.seq = cur_seq;
         item.tag = d.tag;
+        item.mask_target_tag = d.mask_target_tag;
 
-        // SRC: scrVisualDecoration.cs:336-342 SetDepth()
-        //   sortingLayerName = (depth >= 0) ? "Bg" : "Default";  sortingOrder = -depth;
-        //   ⇒ depth == 0 属于 **Bg 层**（在砖层之后），不是前景。旧实现写 > 0 把它错放进前景。
-        // 2026-12-11（6.99）实测修正层间前后：**"Bg" 排序层画在 "Default" 之上**。
-        //   证据（原版 Mod 精确消融，172 s）：把 4_62（Vignette_White，depth=-1→Default）的
-        //   spriteRenderer 涂成品红，画面变化只 ±10 量级（被上层盖住）；直接 enabled=false 则
-        //   Δmean=+0.04（几乎零贡献）；4_5（Vignette_Black_Wide，depth=-100→Default）同样 Δ=-0.15。
-        //   而同为 Default 以下被盖住的云层/flare（depth>=0→Bg）贡献巨大 ⇒ Bg 在上、Default 在下。
-        //   旧实现把 depth<0 画在最后（最上层），导致白罩/黑罩整屏压住云海 → 172 s 我方比原版亮 +26.8。
-        // 现按"Default 在下、Bg 在上"分层：bg_decos 承载 Default（depth<0，先画），fg_decos 承载 Bg（后画）。
-        // **但实测翻转后 172 s 反而更差**（我方 mean 62.8 → 194.4，原版 101.05）：
-        //   因为原版的云海（rekam_clouddddddddddd 等，alpha=1，Bg 层）几乎不透光，把两张罩子完全盖住；
-        //   我方的云层太弱盖不住，罩子一旦放到云下就从云缝里漏出来 ⇒ 单纯翻层不是正解，
-        //   真缺口在"我方云海覆盖度/不透明度"。故 HYPERORBIT_LAYERFLIP 默认 **0（关闭，保持旧分层）**，
-        //   仅留作实验开关。下一步先查云海（T25f）。
-        static const bool kLayerFlip = [] {
-            const char* s = EngineConfig::get().raw("HYPERORBIT_LAYERFLIP");
-            return s && *s && s[0] == '1';
-        }();
-        // Bg 层（depth>=0）的缩放与层间前后是两件独立的事：
-        // 缩放属于"Bg 由独立相机渲染"（scrCamera.cs:19/287-289/621-623，BGcam 是 camobj 子物体，
-        // 由 scrBGCamNoRotate 反向抵消旋转）。若 BGcam.orthographicSize = k * camobj.orthographicSize，
-        // 那么 Bg 装饰在屏幕上的尺寸与"离相机中心的偏移"都应整体除以 k。
-        // 2026-12-11（6.102）：原版 Mod 实测 172 s 两台相机的 ortho 分别是 20（砖）与 5（BGStaticCam）
-        // ⇒ k = 20/5 = 4，Bg 装饰应当放大 4 倍（BGSCALE=0.25）。此前把这段放进"进 bg 分支"里，
-        // 一旦 LAYERFLIP 打开，Bg 装饰走 fg 分支就绕过了缩放，A/B 因此失效。现改为按 depth 独立判定。
         const bool is_bg_layer = (d.depth >= 0);
-        // 2026-12-12（6.166）：k 不是常数，而是 **本帧主相机 ortho / BGStaticCam 的 ortho(5)**。
-        //   本节（90.0 s）原版主相机 ortho 实测 22.65（probe900b CAMPX 行），故 k = 22.65/5 = 4.53。
-        //   我方 camera 的 half_h 就是"Unity 主相机 ortho"，只是单位标定不同（实测 90.0 s half_h=21.96，
-        //   同帧 Mod CAMPX 报主相机 ortho=22.65，比例 ≈1.03）⇒ k = half_h / 5.0（BGStaticCam 的 ortho=5）。
-        // SRC: scrMatchCameraSize.cs:17 `BGMovingCam.orthographicSize = mainCam.orthographicSize` (1:1 scale)
         const double kBgAuto = 1.0;
-        //   证据：90.0 s 只把 Bg 装饰按 k=4.53 缩回去，mean 191.2 → 110.8（原版 82.1）；
-        //   而另一条独立证据（Mod hidetex=sira-light_flare，temp\hide900）显示原版这条 flare 只贡献
-        //   +27.4（83.5→56.1），我方同一层贡献 +124 —— 124/27.4 ≈ 4.5，与 k 完全吻合。
-        //   旧注释里"BGSCALE=0.25 应当放大 4 倍"是把方向弄反了（除 k 才是缩小），已作废。
-        static const double kBgEnv = [] {
-            const char* s = EngineConfig::get().raw("HYPERORBIT_BGSCALE");
-            return (s && *s) ? std::atof(s) : -1.0;
-        }();
         const double kBgScale = (kBgEnv > 0.0) ? kBgEnv : kBgAuto;
         kbg_dbg = kBgScale;
         if (is_bg_layer && kBgScale > 0.0 && kBgScale != 1.0) {
@@ -1570,22 +1925,6 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             item.scale_x = static_cast<float>(item.scale_x / kBgScale);
             item.scale_y = static_cast<float>(item.scale_y / kBgScale);
         }
-        // 6.167：原版 88.5 s 的整屏灰罩（cloud 一族，probe 实测 sortingLayer=Default、
-        //   sortingOrder=50）画在黑色 FG Flash **之上**，所以 Invert 前是 76 灰而不是 2。
-        //   我方按 depth>=0 把它们归到 bg（先画），被黑色 Flash 一盖就看不见了。
-        //   试验开关：depth >= 阈值 的层强制进 fg 列表（画在 FG Flash 之后）。
-        // 6.208：这条规则默认**关闭**了。原因：depth = -sortingOrder，所以 depth 越大 = 越靠**底**，
-        //   而本规则把 depth>=60（即 sortingOrder<=-60，最底的那些）塞到 fg 顶层，方向正好反了。
-        //   实测证据（90.0 s）：sira-bg1.jpg（op=1、色 0.094、6720x4480、原版 sortingOrder=-32768）
-        //   在原版是最底层；我方把它顶到最上，于是整屏被这层灰罩压住（我方 90.0 G=58.0，原版 89.0，
-        //   而 HYPERORBIT_SKIPIMG=sira-bg1 后我方跳到 97.6）——砖链在默认画面里被它整条盖住看不见。
-        //   另外 DEPTHFG=100000（等价关闭）实测 84.5/86.5/88.5 三个时刻一个数都不变
-        //   （v885_dfbig=177.1 / v865_dfbig=41.1 / w845_flipbig 同值），只有 90.0 从 58.0 → 106.4，
-        //   说明这条规则从来只影响 90.0，且影响方向是错的。
-        static const double kDepthFg = [] {
-            const char* s = EngineConfig::get().raw("HYPERORBIT_DEPTHFG");
-            return (s && *s) ? std::atof(s) : 1.0e9;
-        }();
         if (d.masking_type == 1) {
             out.mask_decos.push_back(item);
         } else {
@@ -1607,33 +1946,90 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     // 6.339 转正：Unity 在同 sortingLayer + sortingOrder 下“先创建的在上层”，
     // 因此同 depth 默认按 seq 降序绘制。要退回旧升序做 A/B，显式设
     // HYPERORBIT_DECO_EQDEPTH=asc/0；=bg 只反 Bg 层（本轮用于分离 quick 影响）。
-    static const bool eqdepth_rev = [] {
-        const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_EQDEPTH");
-        if (!s || !*s) return true;
-        if (s[0] == 'a' || s[0] == 'A' || s[0] == '0') return false;
-        if (s[0] == 'b' || s[0] == 'B') return false;
-        return true;
-    }();
-    // 6.339：只反 Bg 层（depth>=0）的同排序序。BURN t38 的 180/90 全在 Bg/order0，
-    // 原版是"先创建的在上"；Default 层的同序关系尚未取证，先不改，避免把 quick 的
-    // 非 Bg 叠层也一起翻掉。bg 模式用于这一轮 A/B，转正前必须 quick 零差。
-    static const bool eqdepth_bgrev = [] {
-        const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_EQDEPTH");
-        return s && *s && (s[0] == 'b' || s[0] == 'B');
-    }();
+    // 6.339：同 depth 顺序由顶部 eqdepth_rev / eqdepth_bgrev 决定。
     auto cmp_depth = [](const DecoRenderItem& a, const DecoRenderItem& b) {
         if (a.depth != b.depth) return a.depth > b.depth;
         if (eqdepth_rev) return a.seq > b.seq;
         if (eqdepth_bgrev && a.depth >= 0) return a.seq > b.seq;
         return a.seq < b.seq;
     };
-    std::stable_sort(out.bg_decos.begin(), out.bg_decos.end(), cmp_depth);
-    std::stable_sort(out.fg_decos.begin(), out.fg_decos.end(), cmp_depth);
+    auto radix_sort_items = [&](auto& vec, auto& tmp, auto cmp_fn) {
+        const size_t n = vec.size();
+        if (n <= 1) return;
+        if (n <= 32) {
+            std::stable_sort(vec.begin(), vec.end(), cmp_fn);
+            return;
+        }
+        out.sort_keys_tmp.resize(n * 2);
+        uint64_t* k0 = out.sort_keys_tmp.data();
+        uint64_t* k1 = k0 + n;
+        tmp.resize(n);
+        uint64_t min_k = UINT64_MAX, max_k = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const int32_t d = vec[i].depth;
+            const int32_t s = vec[i].seq;
+            const uint32_t kd = ~static_cast<uint32_t>(static_cast<uint32_t>(d) ^ 0x80000000u);
+            const bool rev = eqdepth_rev || (eqdepth_bgrev && d >= 0);
+            const uint32_t ks = rev
+                ? ~static_cast<uint32_t>(static_cast<uint32_t>(s) ^ 0x80000000u)
+                : (static_cast<uint32_t>(s) ^ 0x80000000u);
+            const uint64_t key = (static_cast<uint64_t>(kd) << 32) | ks;
+            k0[i] = key;
+            if (key < min_k) min_k = key;
+            if (key > max_k) max_k = key;
+        }
+        const uint64_t diff_bits = min_k ^ max_k;
+        bool in_tmp = false;
+        for (int pass = 0; pass < 8; ++pass) {
+            const int sh = pass * 8;
+            if (((diff_bits >> sh) & 0xFFull) == 0ull) continue;
+            uint32_t cnt[256] = {};
+            const uint64_t* src_k = in_tmp ? k1 : k0;
+            uint64_t* dst_k = in_tmp ? k0 : k1;
+            auto* src_v = in_tmp ? tmp.data() : vec.data();
+            auto* dst_v = in_tmp ? vec.data() : tmp.data();
+            for (size_t i = 0; i < n; ++i) {
+                ++cnt[(src_k[i] >> sh) & 0xFFu];
+            }
+            uint32_t off[256];
+            uint32_t acc = 0;
+            for (int b = 0; b < 256; ++b) {
+                off[b] = acc;
+                acc += cnt[b];
+            }
+            for (size_t i = 0; i < n; ++i) {
+                const uint32_t b = static_cast<uint32_t>((src_k[i] >> sh) & 0xFFu);
+                const uint32_t pos = off[b]++;
+                dst_k[pos] = src_k[i];
+                dst_v[pos] = src_v[i];
+            }
+            in_tmp = !in_tmp;
+        }
+        if (in_tmp) {
+            std::memcpy(vec.data(), tmp.data(), n * sizeof(vec[0]));
+        }
+    };
+    if (frame_depth_dirty) {
+        radix_sort_items(out.bg_decos, out.sort_deco_tmp, cmp_depth);
+        radix_sort_items(out.fg_decos, out.sort_deco_tmp, cmp_depth);
+    }
     std::stable_sort(out.text_items.begin(), out.text_items.end(), [](const TextItem& a, const TextItem& b) {
-        return (a.depth != b.depth) ? (a.depth > b.depth) : (a.seq < b.seq);
+        if (a.depth != b.depth) return a.depth > b.depth;
+        if (eqdepth_rev) return a.seq > b.seq;
+        if (eqdepth_bgrev && a.depth >= 0) return a.seq > b.seq;
+        return a.seq < b.seq;
     });
-    std::stable_sort(out.particles.begin(), out.particles.end(), [](const ParticleItem& a, const ParticleItem& b) {
-        return (a.depth != b.depth) ? (a.depth > b.depth) : (a.seq < b.seq);
+    radix_sort_items(out.particles, out.sort_part_tmp, [](const ParticleItem& a, const ParticleItem& b) {
+        if (a.depth != b.depth) return a.depth > b.depth;
+        if (eqdepth_rev) return a.seq > b.seq;
+        if (eqdepth_bgrev && a.depth >= 0) return a.seq > b.seq;
+        return a.seq < b.seq;
+    });
+    std::stable_sort(out.obj_floors.begin(), out.obj_floors.end(), [](const ObjFloorDraw& a, const ObjFloorDraw& b) {
+        return a.depth > b.depth;
+    });
+    std::stable_sort(out.obj_planets.begin(), out.obj_planets.end(), [](const ObjPlanetDraw& a, const ObjPlanetDraw& b) {
+        return a.depth > b.depth;
     });
 
     // 调试：HYPERORBIT_DECODBG=1 打印本帧“大面积不透明”的装饰，用来排查整屏泛白是哪个装饰造成的
@@ -1655,16 +2051,6 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
 
     // 调试：HYPERORBIT_DECOFULL=1 把**全部**入队装饰逐条打印（不过滤、不截断），
     // 用于与 Mod 的 decos.txt 做逐条对表（原版有 490 条 enabled=1，我方这次只画了 64 条）。
-    out.move_min_floor = INT32_MAX; out.move_max_floor = INT32_MIN;
-    for (const auto& mv : out.active_moves) {
-        out.move_min_floor = (std::min)(out.move_min_floor, mv.start_floor);
-        out.move_max_floor = (std::max)(out.move_max_floor, mv.end_floor);
-    }
-    out.recolor_min_floor = INT32_MAX; out.recolor_max_floor = INT32_MIN;
-    for (const auto& rc : out.active_recolors) {
-        out.recolor_min_floor = (std::min)(out.recolor_min_floor, rc.start_floor);
-        out.recolor_max_floor = (std::max)(out.recolor_max_floor, rc.end_floor);
-    }
     if (EngineConfig::get().has("HYPERORBIT_DECOFULL")) {
         auto dump_all = [&](const std::vector<DecoRenderItem>& v, const char* tag) {
             for (const auto& it : v) {
@@ -1680,30 +2066,84 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     }
 }
 
+TileMoveEval eval_tile_move_at(const Chart& chart, int32_t floor, int64_t t_ns,
+                               float init_scale, float init_opacity) {
+    TileMoveEval res{0.0, 0.0, 0.0, init_scale, init_opacity};
+    for (const auto& mv : chart.move_track_events) {
+        if (mv.t_ns > t_ns) break;
+        if (!move_hits_floor(floor, mv.start_floor, mv.end_floor, mv.gap_length)) continue;
+        const float t = eval_progress(t_ns, mv.t_ns, mv.duration_ns, mv.ease);
+        if (mv.has_dx) res.dx += (static_cast<double>(mv.dx) - res.dx) * t;
+        if (mv.has_dy) res.dy += (static_cast<double>(mv.dy) - res.dy) * t;
+        if (mv.has_rot) res.drot_deg += (static_cast<double>(mv.rot_deg) - res.drot_deg) * t;
+        if (mv.has_scale) res.scale += (mv.scale - res.scale) * t;
+        if (mv.has_opacity) res.opacity += (mv.opacity - res.opacity) * t;
+    }
+    return res;
+}
+
+TileMoveEval eval_tile_move_vfx(const VfxState& vfx, int32_t floor,
+                                float init_scale, float init_opacity) {
+    TileMoveEval res{0.0, 0.0, 0.0, init_scale, init_opacity};
+    if (floor < vfx.move_min_floor || floor > vfx.move_max_floor) return res;
+    if (vfx.has_settled_tile_moves && floor >= 0 && static_cast<size_t>(floor) < vfx.settled_tile_moves.size()) {
+        const auto& s = vfx.settled_tile_moves[static_cast<size_t>(floor)];
+        res.dx = s.dx;
+        res.dy = s.dy;
+        res.drot_deg = s.drot_deg;
+        if (s.has_scale) res.scale = s.scale;
+        if (s.has_opacity) res.opacity = s.opacity;
+    }
+    for (const auto& mv : vfx.active_moves) {
+        if (!move_hits_floor(floor, mv.start_floor, mv.end_floor, mv.gap_length)) continue;
+        if (mv.has_dx) res.dx += (static_cast<double>(mv.dx) - res.dx) * mv.t;
+        if (mv.has_dy) res.dy += (static_cast<double>(mv.dy) - res.dy) * mv.t;
+        if (mv.has_rot) res.drot_deg += (static_cast<double>(mv.rot_deg) - res.drot_deg) * mv.t;
+        if (mv.has_scale) res.scale += (mv.scale - res.scale) * mv.t;
+        if (mv.has_opacity) res.opacity += (mv.opacity - res.opacity) * mv.t;
+    }
+    return res;
+}
+
 void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     float& scale, float& opacity, uint32_t& color, uint8_t& style,
-                    float* glow_gain_io, bool* recolored_out) {
+                    float* glow_gain_io, bool* recolored_out, float* rot_deg_io,
+                    uint16_t* color_seg_io) {
     const bool check_mv = (floor >= vfx.move_min_floor && floor <= vfx.move_max_floor);
     const bool check_rc = (floor >= vfx.recolor_min_floor && floor <= vfx.recolor_max_floor);
     if (!check_mv && !check_rc) return;
 
     if (check_mv) {
-        // SRC: ffxMoveFloorPlus.cs:98-128 (target = startPos + targetPosV3, Kill(complete:true) 顺次覆盖)
-        double dx = 0.0, dy = 0.0;
+        // SRC: ffxMoveFloorPlus.cs:98-148 (target = startPos + targetPosV3, Kill(complete:true) 顺次覆盖)
+        double dx = 0.0, dy = 0.0, drot = 0.0;
+        if (vfx.has_settled_tile_moves && floor >= 0 && static_cast<size_t>(floor) < vfx.settled_tile_moves.size()) {
+            const auto& s = vfx.settled_tile_moves[static_cast<size_t>(floor)];
+            dx = s.dx;
+            dy = s.dy;
+            drot = s.drot_deg;
+            if (s.has_scale) scale = s.scale;
+            if (s.has_opacity) opacity = s.opacity;
+        }
         for (const auto& mv : vfx.active_moves) {
-            if (floor < mv.start_floor || floor > mv.end_floor) continue;
+            if (!move_hits_floor(floor, mv.start_floor, mv.end_floor, mv.gap_length)) continue;
             if (mv.has_dx) dx = dx + (static_cast<double>(mv.dx) - dx) * mv.t;
             if (mv.has_dy) dy = dy + (static_cast<double>(mv.dy) - dy) * mv.t;
+            if (mv.has_rot) drot = drot + (static_cast<double>(mv.rot_deg) - drot) * mv.t;
             if (mv.has_scale) scale = scale + (mv.scale - scale) * mv.t;
             if (mv.has_opacity) opacity = opacity + (mv.opacity - opacity) * mv.t;
         }
         x += dx;
         y += dy;
+        if (rot_deg_io) *rot_deg_io += static_cast<float>(drot);
     }
 
     if (check_rc) for (const auto& rc : vfx.active_recolors) {
-        if (floor < rc.start_floor || floor > rc.end_floor) continue;
-        if (rc.has_color) {
+        if (!move_hits_floor(floor, rc.start_floor, rc.end_floor, rc.gap_length)) continue;
+        if (rc.color_seg != 0 && color_seg_io) {
+            *color_seg_io = rc.color_seg;
+            if (recolored_out) *recolored_out = false;
+        } else if (rc.has_color) {
+            if (color_seg_io) *color_seg_io = 0;
             float c0[4], c1[4];
             unpack_col(color, c0);
             unpack_col(rc.color, c1);
@@ -1715,7 +2155,7 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
             );
             if (recolored_out) *recolored_out = true;
         }
-        if (rc.has_style && rc.t >= 0.5f) {
+        if (rc.has_style) {
             style = rc.style;
         }
         if (rc.has_glow && glow_gain_io) {
@@ -1737,6 +2177,7 @@ void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxSt
         for (int i = 0; i < 6; ++i) { o.f[i] = it->f[i]; o.i[i] = it->i[i]; }
         o.color = it->color;
         o.a = it->a; o.b = it->b;
+        o.gap_length = it->gap_length;
         o.ease = it->ease;
         if (st.one_shots.size() < 256) st.one_shots.push_back(o);
     }
@@ -1744,10 +2185,23 @@ void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxSt
 
 void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st) {
     if (chart.cond_events.empty()) return;
-    if (t_ns < st.cond_base_ns) { st.cond_cursor = 0; }
+    if (t_ns < st.cond_base_ns) {
+        reset_runtime_fx(st);
+    }
     while (st.cond_cursor < chart.cond_events.size() && chart.cond_events[st.cond_cursor].t_ns <= t_ns) {
         const auto& ce = chart.cond_events[st.cond_cursor];
-        trigger_tag(chart, ce.perfect.empty() ? ce.early : ce.perfect, ce.t_ns, st);
+        if (!ce.perfect.empty()) {
+            size_t p = 0;
+            while (p <= ce.perfect.size()) {
+                size_t sp = ce.perfect.find(' ', p);
+                if (sp == std::string::npos) sp = ce.perfect.size();
+                if (sp > p) {
+                    trigger_tag(chart, ce.perfect.substr(p, sp - p), ce.t_ns, st);
+                }
+                if (sp == ce.perfect.size()) break;
+                p = sp + 1;
+            }
+        }
         ++st.cond_cursor;
     }
     st.cond_base_ns = t_ns;
@@ -1758,6 +2212,179 @@ void reset_runtime_fx(VfxState& st) {
     st.cond_cursor = 0;
     st.cond_base_ns = 0;
 }
+
+enum class GenTimeMode : uint8_t {
+    None = 0,
+    LifeFrom1Wrap100,   // TimeX = 1.0 + sum(dt); if (TimeX > 100) TimeX = 0;
+    LifeFrom0Wrap100,   // TimeX = sum(dt); if (TimeX > 100) TimeX = 0;
+    LifeFrom1,          // TimeX = 1.0 + sum(dt);
+    LifeFrom0,          // TimeX = sum(dt);
+    ScaledP0Wrap100,    // TimeX = 1.0 + sum(dt * p[0]); if (TimeX > 100) TimeX = 0;
+};
+
+struct GenFilterMeta {
+    float def_p[8] = {};
+    uint32_t def_col[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
+    GenTimeMode time_mode = GenTimeMode::None;
+    uint16_t tex_id = 0;
+};
+
+static constexpr GenFilterMeta kGenMeta[] = {
+    {}, // GenFirst (placeholder)
+    // SRC: CameraFilterPack_Distortion_Aspiration (.ctor: Value=0.8, PosX=0.5, PosY=0.5, Value4=1)
+    {{0.8f, 0.5f, 0.5f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Distortion_BlackHole (.ctor: PositionX=0, PositionY=0, Size=0.05, Distortion=30)
+    {{0.0f, 0.0f, 0.05f, 30.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Distortion_Water_Drop (.ctor: CenterX=0, CenterY=0, WaveIntensity=1, NumberOfWaves=5)
+    {{0.0f, 0.0f, 1.0f, 5.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Vision_Aura (.ctor: Twist=1, PosX=0.5, PosY=0.5, Speed=1, Color=(0.16,0.57,0.19,1))
+    //   6.533：IL `ldc.r4 @0x1B94A=0.16 / @0x1B94F=0.57 / @0x1B954=0.19` + `newobj Color @0x1B95E` ⇒ 0x299130FF
+    {{1.0f, 0.5f, 0.5f, 1.0f}, {0x299130FFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Vision_AuraDistortion (.ctor: Twist=1, PosX=0.5, PosY=0.5, Speed=1, Color=(0.16,0.57,0.19,1))
+    //   6.533：`newobj Color @0x1BB36`（同色）⇒ 0x299130FF
+    {{1.0f, 0.5f, 0.5f, 1.0f}, {0x299130FFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Vision_Crystal (.ctor: Value=1, X=1, Y=1, Value4=1)
+    {{1.0f, 1.0f, 1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Vision_Drost (.ctor: Intensity=0.4, Speed=1, Value3=1, Value4=1)
+    {{0.4f, 1.0f, 1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Vision_Plasma (.ctor: Value=0.6, Value2=0.2, Intensity=15, Value4=1)
+    {{0.6f, 0.2f, 15.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Vision_Warp (.ctor: Value=0.6, Value2=0.6, Value3=1, Value4=1)
+    {{0.6f, 0.6f, 1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Vision_Warp2 (.ctor: Value=0.5, Value2=0.2, Intensity=1, Value4=1)
+    {{0.5f, 0.2f, 1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_AAA_SuperHexagon (.ctor: HexaSize=2.5, _BorderSize=1, _AlphaHexa=1, _SpotSize=2.5, Radius=0.25,
+    //   _BorderColor=(0.75,0.75,1,1), _HexaColor=(0,0.5,1,1))
+    //   6.533：`newobj Color @0x41A6` ⇒ 0xBFBFFFFF、`newobj Color @0x41C5` ⇒ 0x0080FFFF（原兜底白）
+    {{2.5f, 1.0f, 1.0f, 2.5f, 0.25f, 0.0f, 0.0f, 0.0f}, {0xBFBFFFFFu, 0x0080FFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Special_Bubble (.ctor: X=0.5, Y=0.5, Rate=1, Value4=1)
+    {{0.5f, 0.5f, 1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Retro_Loading (.ctor: Speed=1)
+    {{1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Atmosphere_Snow_8bits (.ctor: Threshold=1, Size=64, DirectionX=0, Fade=1)
+    {{1.0f, 64.0f, 0.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Oculus_NightVision1 (.ctor: Distortion=1, Vignette=1.3, Linecount=90)
+    {{1.0f, 1.3f, 90.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Oculus_NightVision2 (.ctor: FadeFX=1)
+    {{1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Oculus_NightVision3 (.ctor: Greenness=1)
+    {{1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Oculus_NightVision5 (.ctor: FadeFX=1, _Size=0.37, _Smooth=0.15, _Dist=0.285)
+    {{1.0f, 0.37f, 0.15f, 0.285f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Oculus_ThermaVision (.ctor: Therma_Variation=0.5, Contrast=3, Burn=0, SceneCut=1)
+    {{0.5f, 3.0f, 0.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_NightVision_4 (.ctor: FadeFX=1)
+    {{1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_NightVisionFX (.ctor: OnOff=0, Greenness=1, Vignette=1, Vignette_Alpha=1, Distortion=1, Noise=1, Intensity=-1, Line=1)
+    {{0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Alien_Vision (.ctor: Therma_Variation=0.5, Speed=0.5, Burn=0, SceneCut=1)
+    {{0.5f, 0.5f, 0.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_TV_50 (.ctor: Fade=1)
+    {{1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_TV_Tiles (.ctor: Size=1, Intensity=4, StretchX=0.6, StretchY=0.4, Fade=0.6)
+    {{1.0f, 4.0f, 0.6f, 0.4f, 0.6f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_TV_Vcr (.ctor: Distortion=1)
+    {{1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_TV_Video3D (.ctor: TimeX=1)
+    {{}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_FX_Ascii (.ctor: Value=1, Fade=1)
+    {{1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_FX_DarkMatter (.ctor: Speed=0.8, Intensity=1, PosX=0.5, PosY=0.5, Zoom=0.33, DarkIntensity=2)
+    {{0.8f, 1.0f, 0.5f, 0.5f, 0.33f, 2.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_FX_DigitalMatrix (.ctor: Size=1, ColorR=-1, ColorG=1, ColorB=-1, Speed=1)
+    {{1.0f, -1.0f, 1.0f, -1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_FX_DigitalMatrixDistortion (.ctor: Size=1.4, Distortion=2.3, Speed=0.5)
+    {{1.4f, 2.3f, 0.5f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_FX_Drunk (.ctor: Value=6, Speed=1, Distortion=0, DistortionWave=0, Wavy=1, Fade=1, ColoredChange=0, ColoredSaturate=1)
+    {{6.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_FX_Drunk2 (.ctor: Value=1, Value2=1, Value3=1, Value4=1)
+    {{1.0f, 1.0f, 1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_FX_Hexagon (.ctor: TimeX=1)
+    {{}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_FX_Hexagon_Black (.ctor: Value=1)
+    {{1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_FX_Hypno (.ctor: Speed=1, Red=0, Green=1, Blue=1)
+    {{1.0f, 0.0f, 1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_FX_InverChromiLum (.ctor: TimeX=1)
+    {{}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_FX_Plasma (.ctor: Value=6)
+    {{6.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_FX_Screens (.ctor: Tiles=8, Speed=0.25, PosX=0, PosY=0, color=(0,1,1,1))
+    //   6.533：`newobj Color @0x13B3B` ⇒ 0x00FFFFFF（原兜底白）
+    {{8.0f, 0.25f, 0.0f, 0.0f}, {0x00FFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_FX_superDot (.ctor: TimeX=1)
+    {{}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_FX_8bits (.ctor: ResolutionX=160, ResolutionY=240, Brightness=0)
+    {{160.0f, 240.0f, 0.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Drawing_CellShading (.ctor: EdgeSize=0.1, ColorLevel=4)
+    {{0.1f, 4.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Drawing_CellShading2 (.ctor: EdgeSize=0.1, ColorLevel=4, Blur=1)
+    {{0.1f, 4.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Drawing_Crosshatch (.ctor: Width=2)
+    {{2.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Drawing_Curve (.ctor: Size=1)
+    {{1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Drawing_EnhancedComics (.ctor: DotSize=0.15, _ColorR=0.9, _ColorG=0.4, _ColorB=0.4, _Blood=0.5, _SmoothStart=0.02, _SmoothEnd=0.1, ColorRGB=red)
+    {{0.15f, 0.9f, 0.4f, 0.4f, 0.5f, 0.02f, 0.1f}, {0xFFFF0000u, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Drawing_Manga (.ctor: DotSize=4.72)
+    {{4.72f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Drawing_Manga_Color (.ctor: DotSize=1.6)
+    {{1.6f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Drawing_Manga_Flash (.ctor: Size=1, Speed=5, PosX=0.5, PosY=0.5, Intensity=1)
+    {{1.0f, 5.0f, 0.5f, 0.5f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Drawing_Manga_Flash_Color (.ctor: Size=1, Speed=5, PosX=0.5, PosY=0.5, Intensity=1,
+    //   Color=(0,0.7,1,1))
+    //   6.533：`newobj Color @0x10488` ⇒ 0x00B2FFFF（原兜底白）
+    {{1.0f, 5.0f, 0.5f, 0.5f, 1.0f}, {0x00B2FFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Drawing_Manga_FlashWhite (.ctor: Size=1, Speed=5, PosX=0.5, PosY=0.5, Intensity=1)
+    {{1.0f, 5.0f, 0.5f, 0.5f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Drawing_Manga2 (.ctor: DotSize=4.72)
+    {{4.72f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Drawing_Manga3 (.ctor: DotSize=4.72)
+    {{4.72f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Drawing_Manga4 (.ctor: DotSize=4.72)
+    {{4.72f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Drawing_Manga5 (.ctor: DotSize=4.72)
+    {{4.72f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Drawing_NewCellShading (.ctor: Threshold=0.2)
+    {{0.2f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_AAA_WaterDrop (.ctor: TimeX=1, Distortion=8, SizeX=1, SizeY=0.5, Speed=1)
+    {{8.0f, 1.0f, 0.5f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Drawing_BluePrint (.ctor: Pencil_Size=0.0008, Pencil_Correction=0.76, Intensity=1, Speed_Animation=1, Corner_Lose=0.5, Fade_Paper_to_BackColor=0.2, Fade_With_Original=1, Pencil_Color=white, Back_Color=(0.175,0.402,0.687,1))
+    {{0.0008f, 0.76f, 1.0f, 1.0f, 0.5f, 0.2f, 1.0f}, {0xFFFFFFFFu, 0xFF2D67AFu}, GenTimeMode::LifeFrom1Wrap100, 1},
+    // SRC: CameraFilterPack_Drawing_Paper (.ctor: Pencil_Size=0.0008, Pencil_Correction=0.76, Intensity=1, Speed_Animation=1, Corner_Lose=0.5, Fade_Paper_to_BackColor=0, Fade_With_Original=1, Pencil_Color=(0.156,0.3,0.738,1), Back_Color=white)
+    {{0.0008f, 0.76f, 1.0f, 1.0f, 0.5f, 0.0f, 1.0f}, {0xFF284DBCu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 2},
+    // SRC: CameraFilterPack_Drawing_Paper2 (.ctor: Pencil_Size=0.0008, Pencil_Correction=0.76, Intensity=1, Speed_Animation=1, Corner_Lose=0.85, Fade_Paper_to_BackColor=0, Fade_With_Original=1, Pencil_Color=(0,0.371,0.78,1), Back_Color=white)
+    {{0.0008f, 0.76f, 1.0f, 1.0f, 0.85f, 0.0f, 1.0f}, {0xFF005FC7u, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 3},
+    // SRC: CameraFilterPack_Drawing_Paper3 (.ctor: Pencil_Size=0.00125, Pencil_Correction=0.35, Intensity=1, Speed_Animation=1, Corner_Lose=1, Fade_Paper_to_BackColor=0, Fade_With_Original=1, Pencil_Color=(0,0,0,0), Back_Color=white)
+    {{0.00125f, 0.35f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f}, {0x00000000u, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 4},
+    // SRC: CameraFilterPack_EyesVision_1 (.ctor: _EyeWave=15, _EyeSpeed=1, _EyeMove=2, _EyeBlink=1)
+    {{15.0f, 1.0f, 2.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 5},
+    // SRC: CameraFilterPack_EyesVision_2 (.ctor: _EyeWave=15, _EyeSpeed=1, _EyeMove=2, _EyeBlink=1)
+    {{15.0f, 1.0f, 2.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 6},
+    // SRC: CameraFilterPack_OldFilm_Cutting1 (.ctor: Luminosity=1.5, Vignette=1, Negative=0, Speed=1)
+    {{1.5f, 1.0f, 0.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 7},
+    // SRC: CameraFilterPack_OldFilm_Cutting2 (.ctor: Luminosity=1, Vignette=1, Negative=0, Speed=5)
+    {{1.0f, 1.0f, 0.0f, 5.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 8},
+    // SRC: CameraFilterPack_TV_BrokenGlass (.ctor: LightReflect=0.002, Broken_Small=0, Broken_Medium=0, Broken_High=0, Broken_Big=1)
+    {{0.002f, 0.0f, 0.0f, 0.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 9},
+    // SRC: CameraFilterPack_TV_BrokenGlass2 (.ctor: Bullet_4=1, others=0)
+    {{0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 10},
+    // SRC: CameraFilterPack_TV_Horror (.ctor: Fade=1, Distortion=1)
+    {{1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 11},
+    // 6.531：g8 缺失项 4 支（真值 .ctor 见 impl_spec_twist_flip_water.md §1.4/§2.3/§3.4/§4.4）
+    // SRC: CameraFilterPack_Distortion_Twist (.ctor: TimeX=1, CenterX=0.5, CenterY=0.5, Distortion=1, Size=1)
+    //   PS 不读 _TimeX ⇒ GenTimeMode::None
+    {{1.0f, 0.5f, 0.5f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Distortion_Twist_Square (.ctor: CenterX=0.5, CenterY=0.5, Distortion=0.5, Size=0.25)
+    {{0.5f, 0.5f, 0.5f, 0.25f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_FlipScreen (.ctor: FlipX=0, FlipY=0)；UpdateState: flipX||flipY 才 enable
+    {{0.0f, 0.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack Light_Water 旧版 (.ctor: TimeX=1, Alpha=0.07, Distance=10, Size=4)
+    //   时间口径：TimeX += dt·Speed(0.4)，>100 归 0（本实现按 LifeFrom1Wrap100，未乘 Speed ⇒ 遗留）
+    {{0.07f, 10.0f, 4.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+};
+
 static void eval_filters_from_list(const std::vector<FilterEvent>& events, int64_t t_ns, int target_plane, VfxState& out) {
     // SetFilter / SetFilterAdvanced
     for (size_t i = 0; i < static_cast<size_t>(FilterType::Count); ++i) {
@@ -1835,12 +2462,33 @@ static void eval_filters_from_list(const std::vector<FilterEvent>& events, int64
 int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自此刻起的连续时长，禁用不清零）
     int64_t tar_acc_ns = 0;  // 6.405：TV_Artefact 的 _TimeX 累加
     int64_t tar_on_t = -1;
-    int64_t ctv_acc_ns = 0;  // 6.406：TV_Chromatical 的 _TimeX 累加（初值 0，×2）
+    [[maybe_unused]] int64_t ctv_acc_ns = 0;  // 6.406：TV_Chromatical 的 _TimeX 累加（初值 0，×2）
     int64_t ctv_on_t = -1;
     int64_t dd_on_t = -1;
+    int64_t gen_acc_ns[VfxState::kGenFilterCap]{};
+    int64_t gen_on_t[VfxState::kGenFilterCap];
+    for (size_t g = 0; g < VfxState::kGenFilterCap; ++g) {
+        gen_on_t[g] = -1;
+        out.gen[g] = VfxState::GenFilterSlot{};
+        if (g < std::size(kGenMeta)) {
+            for (int k = 0; k < 8; ++k) out.gen[g].p[k] = kGenMeta[g].def_p[k];
+            out.gen[g].col[0] = kGenMeta[g].def_col[0];
+            out.gen[g].col[1] = kGenMeta[g].def_col[1];
+            out.gen[g].tex_id = kGenMeta[g].tex_id;
+        }
+    }
     int64_t tvh_on_t = -1;
     int64_t dfg_on_t = -1;
     int64_t dd2_on_t = -1;
+    // 6.534：Dream2 / TV_VHS 的 _TimeX 改成「1 + Σ启用时长」（与 Compression/TV_Artefact 同口径）。
+    //   真值 il_6534_d2_tvh.txt：两个组件的 OnRenderImage 都是
+    //     `TimeX += deltaTime; if (TimeX > 100) TimeX = 0; SetFloat("_TimeX", TimeX)`，
+    //   即 **只在启用期间累加**、禁用时冻结、重新启用接着走。旧实现用 `1 + (t − on_t)`：
+    //     · Dream2 禁用时不清 on_t ⇒ 重新启用后把禁用那段也算进去（超前）
+    //     · TV_VHS 禁用时 on_t 清 −1 ⇒ 重新启用从 1 重来（丢掉已累计）
+    //   两者都与 IL 不符，改成 acc（禁用时把本段折进 acc）。
+    int64_t dd2_acc_ns = 0;
+    int64_t tvh_acc_ns = 0;
     int64_t tvq_on_t = -1;        // 6.413：TV_Noise 的段起        // 6.412：Dream2 的段起        // 6.411：Distortion_Flag 的段起        // 6.410：TV_VHS 的段起（_TimeX = 1 + 本段秒）        // 6.409：Distortion_Dream 的段起（_TimeX = 1 + 本段秒；实测跨段累加更差）
     int64_t gl2_on_t = -1;       // 6.408：FX_Glitch2 的段起
     int64_t tvd_on_t = -1;       // 6.407：TV_Distorted 的段起（TimeX 每段从 1 起）
@@ -1856,10 +2504,40 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
     int64_t e80_acc_ns = 0;    // 6.395：EightiesTV(TV_80) 同口径
     int64_t e80_on_t = -1;
     uint8_t filter_from_adv[static_cast<size_t>(FilterType::Count)]{};
+    // 6.535：advanced / legacy 缺省语义分路（本轮核心）
+    //   真值 `temp\evidence\adofai_src\ffxSetFilterAdvancedPlus.cs`：
+    //     · L167 `bool flag = initializedFilters[targetObject].Contains(filterName)` —— 「这个 (目标, 滤镜)
+    //       以前跑过 StartEffect 没有」，不是"本帧第一次"；L326 在每次 StartEffect 末尾 Add（enabled=false 也 Add）。
+    //     · L197 `bool flag8 = !filterProperties.TryGetValue(field.Name, out value3)` —— 本次事件有没有给这个键。
+    //     · L205（float）/L235（int）：`num3 = (!flag8) ? value/unit : (flag ? num2 : 0f)`，
+    //       `num2` = 组件字段**当前值** ⇒ **首启缺 prop 写 0、已初始化缺 prop 保持当前值**。
+    //       Color 的对应式是 L265 `(flag ? color : Color.white)`、Vector2 是 L299 `Vector2.zero`。
+    //     · L163-166 `if (disableOthers) ResetFilters(targetObject, resetAll:false)`：把**别的**用过的组件
+    //       `enabled=false` 且字段回滚到 `filterOriginalValues`（= 首次 StartEffect 时的值 = `.ctor` 缺省）；
+    //       `resetAll:false` **不清 initializedFilters** ⇒ 回滚后再启用且缺 prop 时取到的是 `.ctor` 值。
+    //     · legacy `ffxSetFilterPlus.SetFilter(f, en, intensity)` 才是"缺 prop 就走 `.ctor` 缺省"。
+    //   ⇒ 我方：`adv_sem` 为真时按三态取值（given / 0 / current），否则维持既有 `.ctor` 口径。
+    //   环境变量 `HYPERORBIT_ADV_LEGACY_DEFAULTS=1` 强制走旧口径（对照用）。
+    constexpr size_t kFidCap = static_cast<size_t>(FilterType::Count);
+    bool adv_started[kFidCap]{};
+    bool adv_reset[kFidCap]{};   // 被 disableOthers 回滚到 .ctor 过的标记
+    const bool kAdvLegacyDefaults = EngineConfig::get().raw("HYPERORBIT_ADV_LEGACY_DEFAULTS") != nullptr;
     for (const auto& fe : events) {
         if (fe.t_ns > t_ns) break;
         if (target_plane >= 0 && fe.plane != target_plane) continue;
         float u = eval_progress(t_ns, fe.t_ns, fe.duration_ns, fe.ease);
+        const size_t fid_i = static_cast<size_t>(fe.filter_id);
+        const bool adv_sem = (fe.advanced != 0) && !kAdvLegacyDefaults;
+        const bool adv_started_before = (fid_i < kFidCap) ? adv_started[fid_i] : false;
+        const bool adv_reset_before = (fid_i < kFidCap) ? adv_reset[fid_i] : false;
+        // 三态取值：given（本次给了）/ 0（advanced 首启没给）/ current 或 .ctor（已初始化过没给）
+        auto ap = [&](bool provided, float given, float ctor_def, float current) -> float {
+            if (!adv_sem) return provided ? given : ctor_def;
+            if (provided) return given;
+            if (!adv_started_before) return 0.0f;
+            return adv_reset_before ? ctor_def : current;
+        };
+        if (fe.advanced && fid_i < kFidCap) { adv_started[fid_i] = true; adv_reset[fid_i] = false; }
         if (EngineConfig::get().fdbg) {
             std::fprintf(stderr, "[Fev] t=%.3f id=%u int=%g en=%d disoth=%d dur=%.2f u=%.3f\n",
                          static_cast<double>(fe.t_ns) / 1e9, static_cast<unsigned>(fe.filter_id),
@@ -1888,6 +2566,9 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 //   归零 ⇒ 上下黑边（约 23% 高）整段丢失，画面因此比原版亮一大截。
                 if (i != fe.filter_id && filter_from_adv[i] == fe.advanced)
                     out.filter_val[i] = n + (out.filter_val[i] - n) * (1.0f - u);
+                // 6.535：被 disableOthers 波及到的滤镜，字段按原版回滚到 `.ctor` 缺省
+                //   （ffxSetFilterAdvancedPlus.cs:163-166 → ResetFilters(resetAll:false) → ResetFilterValues）
+                if (adv_sem && i != fe.filter_id && adv_started[i]) adv_reset[i] = true;
             }
             // SRC: ffxSetFilterAdvancedPlus.cs:163-166 vs ffxSetFilterPlus.cs:70-84 ——
             //   legacy 与 advanced 各自只 Reset 自己模块用过的组件。
@@ -2003,6 +2684,15 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ColorYUV)) out.yuv_on = false;
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ColorsHSV)) out.hsv_on = false;
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DistortionHeat)) out.heat_on = false;
+            if (fe.advanced) {
+                for (size_t g = 0; g < VfxState::kGenFilterCap; ++g) {
+                    const uint8_t gid = static_cast<uint8_t>(static_cast<size_t>(FilterType::GenFirst) + g);
+                    if (fe.filter_id != gid) {
+                        out.gen[g].on = false;
+                        if (gen_on_t[g] >= 0) { gen_acc_ns[g] += fe.t_ns - gen_on_t[g]; gen_on_t[g] = -1; }
+                    }
+                }
+            }
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::FilmColorPerfection)) out.fcp_on = false;
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DistortionBigFace)) out.bf_on = false;
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DistortionLens)) out.lens_on = false;
@@ -2026,11 +2716,21 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::TVChromatical)) out.ctv_on = false;
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::TVDistorted)) out.tvd_on = false;
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::TVNoise)) out.tvq_on = false;
-            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DistortionDream2)) out.dd2_on = false;
+            if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DistortionDream2)) {
+                // 6.534：关掉时把本段折进 acc（原版 TimeX 只在启用期间累加）
+                if (out.dd2_on && dd2_on_t >= 0) {
+                    dd2_acc_ns += std::max<int64_t>(0, fe.t_ns - dd2_on_t);
+                    dd2_on_t = -1;
+                }
+                out.dd2_on = false;
+            }
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DistortionFlag)) out.dfg_on = false;
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::TVVhs)) {
+                if (out.tvh_on && tvh_on_t >= 0) {
+                    tvh_acc_ns += std::max<int64_t>(0, fe.t_ns - tvh_on_t);
+                    tvh_on_t = -1;
+                }
                 out.tvh_on = false;
-                tvh_on_t = -1;
             }
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::DistortionDream)) out.dd_on = false;
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::FXGlitch2)) out.gl2_on = false;
@@ -2045,14 +2745,22 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.g2_fade = 0.0f;
             }
         }
+        if (fe.filter_id > 0 && fe.filter_id < static_cast<uint8_t>(FilterType::Count)) {
+            filter_from_adv[fe.filter_id] = fe.advanced;
+        }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::OldMovie2)) {
             if (fe.enabled) {
-                float tfps = (fe.cp_radius >= 0.0f) ? (fe.cp_radius / 100.0f) : 15.0f;
-                float tcon = (fe.cp_factor >= 0.0f) ? (fe.cp_factor / 100.0f) : 1.0f;
-                float tbrn = (fe.cp_aber >= 0.0f) ? (fe.cp_aber / 100.0f) : 0.0f;
-                float tsc  = (fe.cp_zoomfade >= 0.0f) ? (fe.cp_zoomfade / 100.0f) : 1.0f;
+                float tfps = ap(fe.cp_radius >= 0.0f, fe.cp_radius / 100.0f, 15.0f, out.om2_fps);
+                float tcon = ap(fe.cp_factor >= 0.0f, fe.cp_factor / 100.0f, 1.0f, out.om2_contrast);
+                float tbrn = ap(fe.cp_aber >= 0.0f, fe.cp_aber / 100.0f, 0.0f, out.om2_burn);
+                float tsc  = ap(fe.cp_zoomfade >= 0.0f, fe.cp_zoomfade / 100.0f, 1.0f, out.om2_scenecut);
                 // 2026-12-17：原版无 props 的 OldMovie2 帧与无滤镜基线逐字节相同（mean 111.1）⇒ 缺省 fade = 0
-                float tfd  = (fe.cp_fade >= 0.0f) ? (fe.cp_fade / 100.0f) : 0.0f;
+                // 6.534 IL 定案（temp\audit\evidence_6534_blurhole_oldmovie.md §2）：`.ctor` @0x1A30C 确实
+                //   `ldc.r4 1.0` 给 `Fade`，但 OnRenderImage 每帧 `SetFloat("_Fade", Fade)`（@0x1A26F/1A275/1A27A）
+                //   推的值来自 advanced 装配层：ffxSetFilterAdvancedPlus.StartEffect L205
+                //   `num3 = flag ? num2 : 0f` ⇒ **事件没传 Fade 且首挂时写 0**，ctor 的 1.0 到不了材质。
+                //   shader 侧 om2_fade=0 时整块跳过 / lerp(col, sep·vig, 0)=col 直通 ⇒ 兜底 0.0 正确，勿改成 1.0。
+                float tfd  = ap(fe.cp_fade >= 0.0f, fe.cp_fade / 100.0f, 0.0f, out.om2_fade);
                 if (!out.om2_on) {
                     out.om2_fps = tfps; out.om2_contrast = tcon; out.om2_burn = tbrn;
                     out.om2_scenecut = tsc; out.om2_fade = tfd;
@@ -2075,15 +2783,33 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             continue;
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::BlurHole)) {
+            // 6.535 ⑤ 判据（temp\audit\evidence_6535_bh_center_branch.md §⑤，IL 硬证）：走单趟还是四趟
+            //   **只看事件 filter 名解析到哪个组件类**，与属性组合无关：
+            //     · `CameraFilterPack_Blur_BlurHole`  → Shader.Find("BlurHole")           = 资产 @2803（单 pass）
+            //     · `CameraFilterPack_Blur_Tilt_Shift_Hole` → "BlurTiltShift_Hole" = @2659/@2760（四趟，
+            //       且组件内 FastFilter>1 才真跑四趟乒乓；FastFilter<=1 直通单 Blit）
+            //   ⇒ chart.cpp 已经把类信息编成 `cp_hole`（filter 名含 Tilt_Shift_Hole 才置 1），
+            //     这里显式落成状态：hole 支写 `bh_alpha_in = −1` ⇒ shader `bh_four_pass = (bh_alpha_in < −0.5)`。
+            //   两套槽位表（EXACT）写在 src\shaders\post.hlsl 的 BlurHole 段注释里（2803 单趟 / 2659 四趟）。
             if (fe.enabled) {
-                float tsz = (fe.cp_radius >= 0.0f) ? (fe.cp_radius / 100.0f) : 10.0f;
-                float trad = (fe.cp_factor >= 0.0f) ? (fe.cp_factor / 100.0f) : 0.25f;
-                float tspot = (fe.cp_aber >= 0.0f) ? (fe.cp_aber / 100.0f) : 1.0f;
-                float tcx = fe.cp_movx;
-                float tcy = fe.cp_movy;
+                float tsz = ap(fe.cp_radius >= 0.0f, fe.cp_radius / 100.0f, 10.0f, out.bh_size);
+                float trad = ap(fe.cp_factor >= 0.0f, fe.cp_factor / 100.0f, 0.25f, out.bh_radius);
+                float tspot = ap(fe.cp_aber >= 0.0f, fe.cp_aber / 100.0f, 1.0f, out.bh_spot);
+                // 6.535：Center 走 ap()（ctor 缺省 0.5；advanced 首启未给 ⇒ 0，已启动 ⇒ 保持当前）
+                float tcx = ap(fe.cp_movx >= 0.0f, fe.cp_movx, 0.5f, out.bh_cx);
+                float tcy = ap(fe.cp_movy >= 0.0f, fe.cp_movy, 0.5f, out.bh_cy);
                 // 2026-12-17：原版无 props 的 BlurHole 帧与无滤镜基线逐字节相同（mean 111.1）⇒ 缺省 alpha = 0
-                float tab = (fe.cp_fade >= 0.0f) ? (fe.cp_fade / 100.0f) : 0.0f;
-                float tabi = (fe.cp_zoomfade < -50.0f) ? -1.0f : ((fe.cp_zoomfade >= 0.0f) ? (fe.cp_zoomfade / 100.0f) : 0.0f);
+                // 6.534 IL 定案（temp\audit\evidence_6534_blurhole_oldmovie.md §1）：字段 `_AlphaBlur` 的
+                //   `.ctor` @0x98B3 是 `ldc.r4 1.0`，但 OnRenderImage 每帧 `SetFloat("_Alpha", _AlphaBlur)`
+                //   （@0x97E5/97EB/97F0，**字段名 ≠ uniform 名**）推的是 advanced 装配层算出的值：
+                //   ffxSetFilterAdvancedPlus.StartEffect L205 `num3 = flag ? num2 : 0f` ⇒ 事件未传
+                //   `_AlphaBlur` 且首挂时写 0，ctor 的 1.0 永远到不了材质。shader `_Alpha=0` 时
+                //   `lerp(binner, bacc, 0) = col` 直通 ⇒ 兜底 0.0 正确，勿改成 1.0。
+                float tab = ap(fe.cp_fade >= 0.0f, fe.cp_fade / 100.0f, 0.0f, out.bh_alpha);
+                // 6.533：hole 支由显式标志判定（原为 cp_zoomfade = −100 哨兵，会被 clamp 抹平）
+                float tabi = fe.cp_hole ? -1.0f
+                                        : ap(fe.has_zoomfade && fe.cp_zoomfade >= 0.0f,
+                                             fe.cp_zoomfade / 100.0f, 0.0f, out.bh_alpha_in);
                 if (!out.bh_on) {
                     out.bh_size = tsz; out.bh_radius = trad; out.bh_spot = tspot;
                     out.bh_cx = tcx; out.bh_cy = tcy; out.bh_alpha = tab; out.bh_alpha_in = tabi;
@@ -2111,22 +2837,22 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         if (fe.filter_id == static_cast<uint8_t>(FilterType::RadialBlur)) {
             float target = fe.enabled ? (fe.intensity / 100.0f) : 0.0f;
             out.radial_blur += (target - out.radial_blur) * u;
-            out.radial_mov_x = fe.cp_movx;
-            out.radial_mov_y = fe.cp_movy;
+            out.radial_mov_x = ap(fe.cp_movx >= 0.0f, fe.cp_movx, 0.5f, out.radial_mov_x);
+            out.radial_mov_y = ap(fe.cp_movy >= 0.0f, fe.cp_movy, 0.5f, out.radial_mov_y);
             continue;
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::RadialBlur16)) {
             float target = fe.enabled ? (fe.intensity / 100.0f) : 0.0f;
             out.radial16_blur += (target - out.radial16_blur) * u;
-            out.radial16_mov_x = fe.cp_movx;
-            out.radial16_mov_y = fe.cp_movy;
+            out.radial16_mov_x = ap(fe.cp_movx >= 0.0f, fe.cp_movx, 0.5f, out.radial16_mov_x);
+            out.radial16_mov_y = ap(fe.cp_movy >= 0.0f, fe.cp_movy, 0.5f, out.radial16_mov_y);
             continue;
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::GradTherma)) {
             if (fe.enabled) {
-                float tsw = (fe.cp_aber >= 0.0f) ? (fe.cp_aber / 100.0f) : 1.0f;
+                float tsw = ap(fe.cp_aber >= 0.0f, fe.cp_aber / 100.0f, 1.0f, out.gtherma_switch);
                 // 2026-12-17：原版无 props 的 GradTherma 帧与无滤镜基线逐字节相同（mean 111.1），缺省 fade 必须是 0
-                float tfd = (fe.cp_fade >= 0.0f) ? (fe.cp_fade / 100.0f) : 0.0f;
+                float tfd = ap(fe.cp_fade >= 0.0f, fe.cp_fade / 100.0f, 0.0f, out.gtherma_fade);
                 if (!out.gtherma_on) { out.gtherma_switch = tsw; out.gtherma_fade = tfd; }
                 else {
                     out.gtherma_switch += (tsw - out.gtherma_switch) * u;
@@ -2147,9 +2873,9 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::GradNeon)) {
             if (fe.enabled) {
-                float tsw = (fe.cp_aber >= 0.0f) ? (fe.cp_aber / 100.0f) : 1.0f;
+                float tsw = ap(fe.cp_aber >= 0.0f, fe.cp_aber / 100.0f, 1.0f, out.gneon_switch);
                 // 同上：原版无 props 的 GradNeon 同样零效果
-                float tfd = (fe.cp_fade >= 0.0f) ? (fe.cp_fade / 100.0f) : 0.0f;
+                float tfd = ap(fe.cp_fade >= 0.0f, fe.cp_fade / 100.0f, 0.0f, out.gneon_fade);
                 if (!out.gneon_on) { out.gneon_switch = tsw; out.gneon_fade = tfd; }
                 else {
                     out.gneon_switch += (tsw - out.gneon_switch) * u;
@@ -2179,8 +2905,8 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                     // 真值（RenderDoc CB）：Ansi pass cb0[2] = (x, Switch, Fade, x)，
                     //   props 100 ⇒ Switch=1.0 / Fade=1.0 ⇒ 组件值 = props/100（组件单位是 0..1）。
                     //   实测 Fade=1.0 时 out = g（纯 -1/0/1），正是原版 8 色二值画面；Fade=0.5 是渐变中途。
-                    float tsw = (fe.cp_aber >= 0.0f) ? (fe.cp_aber / 100.0f) : 1.0f;
-                    float tfd = (fe.cp_fade >= 0.0f) ? (fe.cp_fade / 100.0f) : 0.0f;
+                    float tsw = ap(fe.cp_aber >= 0.0f, fe.cp_aber / 100.0f, 1.0f, out.g2_switch);
+                    float tfd = ap(fe.cp_fade >= 0.0f, fe.cp_fade / 100.0f, 0.0f, out.g2_fade);
                     if (!out.g2_on) { out.g2_switch = tsw; out.g2_fade = tfd; }
                     else {
                         out.g2_switch += (tsw - out.g2_switch) * u;
@@ -2199,9 +2925,9 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             if (fe.enabled) {
                 // 2026-12-17：原版无 props 的 BrightContrastSaturation 帧是整屏 0.5 灰（所有探测点均为 127）⇒
                 //   bcs_1.asm 的 out=(c*B - 0.5)*C + 0.5 在 C=0 时恒定 0.5，故组件缺省 B=S=C=0。
-                float tb = (fe.cp_aber >= 0.0f) ? (fe.cp_aber / 100.0f) : 0.0f;
-                float ts = (fe.cp_fade >= 0.0f) ? (fe.cp_fade / 100.0f) : 0.0f;
-                float tc = (fe.cp_zoomfade >= 0.0f) ? (fe.cp_zoomfade / 100.0f) : 0.0f;
+                float tb = ap(fe.cp_aber >= 0.0f, fe.cp_aber / 100.0f, 0.0f, out.bcs_bright);
+                float ts = ap(fe.cp_fade >= 0.0f, fe.cp_fade / 100.0f, 0.0f, out.bcs_sat);
+                float tc = ap(fe.cp_zoomfade >= 0.0f, fe.cp_zoomfade / 100.0f, 0.0f, out.bcs_cont);
                 if (!out.bcs_on) {
                     out.bcs_bright = tb;
                     out.bcs_sat = ts;
@@ -2324,8 +3050,8 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             // 组件 IL：_TimeX / _Level / _Distance / _ScreenResolution；.ctor TimeX=1、Level=4、Distance=(30,0)
             if (fe.enabled) {
                 float lv = (fe.cp_smooth > 0.0f) ? fe.cp_smooth : 4.0f;
-                float lx = (fe.cp_radius >= 0.0f) ? fe.cp_radius : 30.0f;
-                float ly = (fe.cp_factor >= 0.0f) ? fe.cp_factor : 0.0f;
+                float lx = ap(fe.cp_radius >= 0.0f, fe.cp_radius, 30.0f, out.bnoise_lx);
+                float ly = ap(fe.cp_factor >= 0.0f, fe.cp_factor, 0.0f, out.bnoise_ly);
                 if (!out.bnoise_on) { out.bnoise_lx = lx; out.bnoise_ly = ly; out.bnoise_level = lv; }
                 else {
                     out.bnoise_lx += (lx - out.bnoise_lx) * u;
@@ -2355,7 +3081,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             if (fe.enabled) {
                 if (gl2_on_t < 0) gl2_on_t = fe.t_ns;
                 out.gl2_on = true;
-                out.gl2_amt = (fe.cp_fade < 0.0f) ? 1.0f : (fe.cp_fade / 100.0f);
+                out.gl2_amt = ap(fe.cp_fade >= 0.0f, fe.cp_fade / 100.0f, 1.0f, out.gl2_amt);
             } else {
                 gl2_on_t = -1;
                 if (u >= 1.0f) out.gl2_on = false;
@@ -2365,7 +3091,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         if (fe.filter_id == static_cast<uint8_t>(FilterType::TVNoise)) {
             // tvq_01.asm：cb0[2] = (_TimeX, _Fade)
             if (fe.enabled) {
-                float ff = (fe.cp_fade < -0.5f) ? 0.01f : (fe.cp_fade / 100.0f);
+                float ff = ap(fe.has_fade, fe.cp_fade / 100.0f, 0.01f, out.tvq_fade);
                 if (!out.tvq_on) out.tvq_fade = ff;
                 else out.tvq_fade += (ff - out.tvq_fade) * u;
                 out.tvq_on = true;
@@ -2377,10 +3103,16 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::DistortionDream2)) {
             // dd2_01.asm：cb0[2] = (_TimeX, _Speed, _Distortion)
+            if (EngineConfig::get().fdbg)
+                std::fprintf(stderr, "[D2B] t=%.3f en=%d hasf=%d hasz=%d cf=%g cz=%g\n",
+                             static_cast<double>(fe.t_ns) / 1e9, static_cast<int>(fe.enabled),
+                             static_cast<int>(fe.has_fade), static_cast<int>(fe.has_zoomfade),
+                             static_cast<double>(fe.cp_fade), static_cast<double>(fe.cp_zoomfade));
             if (fe.enabled) {
                 // 谱面 % 口径：组件 ctor D=6←谱600、Speed=5←谱500，两属性运行时均 /100（IL 直传 shader）。
-                float dd = (fe.cp_fade < -0.5f) ? 1.0f : (fe.cp_fade / 100.0f);
-                float sp = (fe.cp_zoomfade < -0.5f) ? 5.0f : (fe.cp_zoomfade / 100.0f);
+                // 6.533：缺省判定改读 has_fade / has_zoomfade（原 `cp_zoomfade < −0.5f` 被 clamp 抹平后恒 false）
+                float dd = ap(fe.has_fade, fe.cp_fade / 100.0f, 1.0f, out.dd2_dist);
+                float sp = ap(fe.has_zoomfade, fe.cp_zoomfade / 100.0f, 5.0f, out.dd2_speed);
                 if (!out.dd2_on) { out.dd2_dist = dd; out.dd2_speed = sp; }
                 else {
                     out.dd2_dist += (dd - out.dd2_dist) * u;
@@ -2389,7 +3121,11 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.dd2_on = true;
                 if (dd2_on_t < 0) dd2_on_t = fe.t_ns;
             } else {
-                // 原版 en=false 只是不再渲染，组件 TimeX 不归零 ⇒ 重新启用时接着累加，on_t 不重置
+                // 6.534：原版 en=false 只是组件不再渲染 ⇒ TimeX 冻结；把本段折进 acc，重新启用时接着走
+                if (dd2_on_t >= 0) {
+                    dd2_acc_ns += std::max<int64_t>(0, fe.t_ns - dd2_on_t);
+                    dd2_on_t = -1;
+                }
                 out.dd2_on = false;
             }
             continue;
@@ -2397,7 +3133,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         if (fe.filter_id == static_cast<uint8_t>(FilterType::DistortionFlag)) {
             // df_01.asm：cb0[2] = (_TimeX, _Distortion)
             if (fe.enabled) {
-                float dd = (fe.cp_fade < -0.5f) ? 1.0f : (fe.cp_fade / 100.0f);
+                float dd = ap(fe.has_fade, fe.cp_fade / 100.0f, 1.0f, out.dfg_dist);
                 if (!out.dfg_on) out.dfg_dist = dd;
                 else out.dfg_dist += (dd - out.dfg_dist) * u;
                 out.dfg_on = true;
@@ -2410,11 +3146,20 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::TVVhs)) {
             // tvh_01.asm：cb0[2] = (_TimeX, _Value, _Value2, _Value3)，cb0[3].x = _Value4
+            if (EngineConfig::get().fdbg)
+                std::fprintf(stderr, "[THB] t=%.3f en=%d hf=%d ha=%d hz=%d hs=%d cf=%g ca=%g cz=%g cs=%g\n",
+                             static_cast<double>(fe.t_ns) / 1e9, static_cast<int>(fe.enabled),
+                             static_cast<int>(fe.has_fade), static_cast<int>(fe.has_aber),
+                             static_cast<int>(fe.has_zoomfade), static_cast<int>(fe.has_zoomspeed),
+                             static_cast<double>(fe.cp_fade),
+                             static_cast<double>(fe.cp_aber), static_cast<double>(fe.cp_zoomfade),
+                             static_cast<double>(fe.cp_zoomspeed));
             if (fe.enabled) {
-                float cr = (fe.cp_fade < -0.5f) ? 64.0f : (fe.cp_fade / 100.0f);
-                float pa = (fe.cp_aber < -0.5f) ? 32.0f : (fe.cp_aber / 100.0f);
-                float ca = (fe.cp_zoomfade < -0.5f) ? 0.0f : (fe.cp_zoomfade / 100.0f);
-                float wh = (fe.cp_zoomspeed < -0.5f) ? 1.0f : (fe.cp_zoomspeed / 100.0f);
+                // 6.533：四处缺省判定统一改读 has_* 掩码（原 < −0.5f 在 clamp 后恒 false ⇒ 缺省永不生效）
+                float cr = ap(fe.has_fade, fe.cp_fade / 100.0f, 64.0f, out.tvh_cryp);
+                float pa = ap(fe.has_aber, fe.cp_aber / 100.0f, 32.0f, out.tvh_para);
+                float ca = ap(fe.has_zoomfade, fe.cp_zoomfade / 100.0f, 0.0f, out.tvh_cali);
+                float wh = ap(fe.has_zoomspeed, fe.cp_zoomspeed / 100.0f, 1.0f, out.tvh_white);
                 if (!out.tvh_on) { out.tvh_cryp = cr; out.tvh_para = pa; out.tvh_cali = ca; out.tvh_white = wh; }
                 else {
                     out.tvh_cryp += (cr - out.tvh_cryp) * u;
@@ -2425,7 +3170,11 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.tvh_on = true;
                 if (tvh_on_t < 0) tvh_on_t = fe.t_ns;
             } else {
-                tvh_on_t = -1;
+                // 6.534：同上，TimeX 冻结而不是归 1 重来
+                if (tvh_on_t >= 0) {
+                    tvh_acc_ns += std::max<int64_t>(0, fe.t_ns - tvh_on_t);
+                    tvh_on_t = -1;
+                }
                 out.tvh_on = false;
             }
             continue;
@@ -2435,7 +3184,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             //   t = _TimeX*0.75 ; uv1 = ((cos t, sin t) + uv) * D * 0.15 ; a = tex(uv1)
             //   out = tex((a.r*D*0.05 + uv.x, uv.y))
             if (fe.enabled) {
-                float dd = (fe.cp_fade < -0.5f) ? 1.0f : (fe.cp_fade / 100.0f);   // cp_fade 缺省 -1 ⇒ 组件 .ctor 的 1.0
+                float dd = ap(fe.has_fade, fe.cp_fade / 100.0f, 1.0f, out.dd_dist);   // 6.533：缺省 1.0 = 组件 .ctor
                 if (const char* ed = std::getenv("HYPERORBIT_DD_D")) dd = static_cast<float>(std::atof(ed));
                 if (!out.dd_on) out.dd_dist = dd;
                 else out.dd_dist += (dd - out.dd_dist) * u;
@@ -2553,8 +3302,8 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             // 谱面键名 filter_Level / filter_Distance（后者是 [x, y] 数组）。
             if (fe.enabled) {
                 float lv = (fe.cp_smooth > 0.0f) ? fe.cp_smooth : 4.0f;
-                float lx = (fe.cp_radius >= 0.0f) ? fe.cp_radius : 30.0f;
-                float ly = (fe.cp_factor >= 0.0f) ? fe.cp_factor : 0.0f;
+                float lx = ap(fe.cp_radius >= 0.0f, fe.cp_radius, 30.0f, out.cdith_lx);
+                float ly = ap(fe.cp_factor >= 0.0f, fe.cp_factor, 0.0f, out.cdith_ly);
                 if (!out.cdith_on) { out.cdith_lx = lx; out.cdith_ly = ly; out.cdith_level = lv; }
                 else {
                     out.cdith_lx += (lx - out.cdith_lx) * u;
@@ -2593,8 +3342,8 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 // 2026-12-17：原版「无 props」的 PlanetMars 帧（rdc ev399）CB cb0[2].y/z 读到 (dist,fade)=(0,0)，
                 //   而该帧画面是 (0,0,b) —— 因为 shader 里 r1zw=(2.4*lum*d)^4=0 后 /d 得 0/0=NaN，
                 //   NaN 写 UNORM 归 0，只有 z 通道 (r1zw.y*ny/nw*d)=0 保留 col.b。故缺省必须是 0，不是 1。
-                float tf = (fe.cp_fade >= 0.0f) ? (fe.cp_fade / 100.0f) : 0.0f;
-                float td = (fe.cp_tvdist >= 0.0f) ? (fe.cp_tvdist / 100.0f) : 0.0f;
+                float tf = ap(fe.cp_fade >= 0.0f, fe.cp_fade / 100.0f, 0.0f, out.mars_fade);
+                float td = ap(fe.cp_tvdist >= 0.0f, fe.cp_tvdist / 100.0f, 0.0f, out.mars_dist);
                 if (!out.mars_on) out.mars_dist = td;
                 else out.mars_dist += (td - out.mars_dist) * u;
                 out.mars_fade += (tf - out.mars_fade) * u;
@@ -2630,7 +3379,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.blur_movie = 1.0f;
                 if (fe.enabled) {
                     float r = (fe.cp_radius >= 0.0f) ? fe.cp_radius / 100.0f : out.blur_radius;
-                    float fc = (fe.cp_factor >= 0.0f) ? fe.cp_factor / 100.0f : 200.0f;
+                    float fc = ap(fe.cp_factor >= 0.0f, fe.cp_factor / 100.0f, 200.0f, out.blur_factor);
                     out.blur_radius += (r - out.blur_radius) * u;
                     out.blur_factor += (fc - out.blur_factor) * u;
                     out.blur_fast = static_cast<float>(fe.cp_fast > 0 ? fe.cp_fast : 1);
@@ -2678,7 +3427,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             if (fe.advanced) out.arcade_on_adv = (fe.enabled != 0);
             else out.arcade_on_leg = (fe.enabled != 0);
             out.arcade_on = out.arcade_on_leg || out.arcade_on_adv;
-            float d = (fe.cp_fade >= 0.0f) ? fe.cp_fade / 100.0f : fe.intensity / 100.0f;
+            float d = ap(fe.cp_fade >= 0.0f, fe.cp_fade / 100.0f, fe.intensity / 100.0f, out.arcade_d);
             if (d > 1.0f) d = 1.0f;
             if (d < 0.0f) d = 0.0f;
             out.arcade_d += (d - out.arcade_d) * u;
@@ -2697,24 +3446,25 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.ws_v_on = (fe.enabled != 0);
                 float& vs = out.ws_v_size;
                 float& vsm = out.ws_v_smooth;
-                if (vs < 0.0f) vs = fe.cp_radius;
-                else vs += (fe.cp_radius - vs) * u;
-                if (fe.cp_smooth >= 0.0f) {
-                    if (vsm < 0.0f) vsm = fe.cp_smooth;
-                    else vsm += (fe.cp_smooth - vsm) * u;
-                }
+                // 6.535：缺省改由 ap() 决定（advanced 首启未给 ⇒ 0 / 已启动 ⇒ 保持当前；legacy ⇒ ctor 0）
+                const float tvs = ap(fe.cp_radius >= 0.0f, fe.cp_radius, 0.0f, vs);
+                const float tvsm = ap(fe.cp_smooth >= 0.0f, fe.cp_smooth, 0.0f, vsm);
+                if (vs < 0.0f) vs = tvs;
+                else vs += (tvs - vs) * u;
+                if (vsm < 0.0f) vsm = tvsm;
+                else vsm += (tvsm - vsm) * u;
                 continue;
             }
             // 6.82：只有 duration>0 的 H 事件能解闩（data: 9606 dur0 没点回来 / 10798 dur16 点回来了）
             if (fe.duration_ns > 0 && fe.enabled) out.ws_h_block = false;
             float& s = out.ws_h_size;
             float& sm = out.ws_h_smooth;
-            if (s < 0.0f) s = fe.cp_radius;
-            else s += (fe.cp_radius - s) * u;
-            if (fe.cp_smooth >= 0.0f) {
-                if (sm < 0.0f) sm = fe.cp_smooth;
-                else sm += (fe.cp_smooth - sm) * u;
-            }
+            const float ths = ap(fe.cp_radius >= 0.0f, fe.cp_radius, 0.0f, s);
+            const float thsm = ap(fe.cp_smooth >= 0.0f, fe.cp_smooth, 0.0f, sm);
+            if (s < 0.0f) s = ths;
+            else s += (ths - s) * u;
+            if (sm < 0.0f) sm = thsm;
+            else sm += (thsm - sm) * u;
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::Aberration) && fe.cp_chroma) {
             // CameraFilterPack_TV_Chromatical2（EXACT，shader 反汇编见 chromatical2_p1.dxbc）
@@ -2807,6 +3557,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.fly_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -2821,6 +3572,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             } else {
                 if (zebra_on_t >= 0) { zebra_acc_ns += fe.t_ns - zebra_on_t; zebra_on_t = -1; }
                 out.zebra_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -2830,8 +3582,10 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             // 6.520：两支是原版的两个独立组件，必须各自留状态（同帧可同时开，实测 Circle 0.52 / Horizontal 0.5345）
             const bool is_hv = (fe.filter_id == static_cast<uint8_t>(FilterType::WideScreenHV));
             if (fe.enabled) {
-                const float sz = (fe.cp_vig_size < 0.0f) ? 0.55f : fe.cp_vig_size;   // ctor Size=.55
-                const float sm = (fe.cp_smooth < 0.0f) ? 0.01f : fe.cp_smooth / 100.0f;   // ctor Smooth=.01
+                const float sz = ap(fe.cp_vig_size >= 0.0f, fe.cp_vig_size,
+                                    0.55f, is_hv ? out.vigh_size : out.vig_size);   // ctor Size=.55
+                const float sm = ap(fe.cp_smooth >= 0.0f, fe.cp_smooth / 100.0f,
+                                    0.01f, is_hv ? out.vigh_smooth : out.vig_smooth);   // ctor Smooth=.01
                 if (is_hv) {
                     out.vigh_on = true;
                     out.vigh_size = sz;
@@ -2846,6 +3600,41 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             } else {
                 if (is_hv) out.vigh_on = false;
                 else out.vig_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
+            }
+            continue;
+        }
+        if (fe.filter_id >= static_cast<uint8_t>(FilterType::GenFirst)) {
+            const size_t g = static_cast<size_t>(fe.filter_id) - static_cast<size_t>(FilterType::GenFirst);
+            if (g < VfxState::kGenFilterCap) {
+                if (fe.enabled) {
+                    if (gen_on_t[g] < 0) gen_on_t[g] = fe.t_ns;
+                    out.gen[g].on = true;
+                    for (int k = 0; k < 8; ++k) {
+                        const bool ghas = (fe.gp_mask & (1u << k)) != 0;
+                        // 6.535 advanced 语义：首启未给 ⇒ 0（IL L205 `flag ? num2 : 0f`）；
+                        //   已启动过 ⇒ 保持当前值；被 disableOthers 复位过 ⇒ 回 ctor 缺省。
+                        if (ghas) out.gen[g].p[k] = fe.gp[k];
+                        else if (adv_sem) {
+                            if (!adv_started_before) out.gen[g].p[k] = 0.0f;
+                            else if (adv_reset_before) out.gen[g].p[k] = kGenMeta[g].def_p[k];
+                        }
+                    }
+                    for (int k = 0; k < 2; ++k) {
+                        const bool gch = (fe.gcol_mask & (1u << k)) != 0;
+                        // Color 版 IL L265：`flag ? color : Color.white` ⇒ 首启未给是**白**不是 0
+                        if (gch) out.gen[g].col[k] = fe.gcol[k];
+                        else if (adv_sem) {
+                            if (!adv_started_before) out.gen[g].col[k] = 0xFFFFFFFFu;
+                            else if (adv_reset_before) out.gen[g].col[k] = kGenMeta[g].def_col[k];
+                        }
+                    }
+                    out.filter_val[fe.filter_id] = 1.0f;
+                } else {
+                    if (gen_on_t[g] >= 0) { gen_acc_ns[g] += fe.t_ns - gen_on_t[g]; gen_on_t[g] = -1; }
+                    out.gen[g].on = false;
+                    out.filter_val[fe.filter_id] = 0.0f;
+                }
             }
             continue;
         }
@@ -2859,6 +3648,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.tun_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -2871,6 +3661,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.dotc_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -2885,6 +3676,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             } else {
                 if (flush_on_t >= 0) { flush_acc_ns += fe.t_ns - flush_on_t; flush_on_t = -1; }
                 out.flush_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -2898,6 +3690,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             } else {
                 if (tflip_on_t >= 0) { tflip_acc_ns += fe.t_ns - tflip_on_t; tflip_on_t = -1; }
                 out.tvflip_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -2909,6 +3702,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             } else {
                 if (comp_on_t >= 0) { comp_acc_ns += fe.t_ns - comp_on_t; comp_on_t = -1; }
                 out.comp_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -2935,6 +3729,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             } else {
                 if (led_on_t >= 0) { led_acc_ns += fe.t_ns - led_on_t; led_on_t = -1; }
                 out.led_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -2953,6 +3748,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             } else {
                 if (bliz_on_t >= 0) { bliz_acc_ns += fe.t_ns - bliz_on_t; bliz_on_t = -1; }
                 out.bliz_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -2968,10 +3764,10 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 if (fe.advanced) {
                     // CameraFilterPack_Atmosphere_Rain_Pro（atmosphere_rain_pro_1.dxbc）：
                     //   Intensity 乘子为 0.25（Legacy 为 0.50），且支持 Fade / DirectionX / Size / Speed
-                    out.rain_fade = (fe.cp_fade >= 0.0f) ? (fe.cp_fade / 100.0f) : 1.0f;
+                    out.rain_fade = ap(fe.cp_fade >= 0.0f, fe.cp_fade / 100.0f, 1.0f, out.rain_fade);
                     out.rain_intensity = 0.25f * (fe.intensity / 100.0f);
-                    out.rain_dirx = (std::fabs(fe.cp_smooth + 1.0f) > 1e-4f) ? (fe.cp_smooth / 100.0f) : 0.12f;
-                    out.rain_size = (fe.cp_radius > 0.0f) ? (fe.cp_radius / 100.0f) : 1.5f;
+                    out.rain_dirx = ap(fe.cp_smooth >= 0.0f, fe.cp_smooth / 100.0f, 0.12f, out.rain_dirx);
+                    out.rain_size = ap(fe.cp_radius >= 0.0f, fe.cp_radius / 100.0f, 1.5f, out.rain_size);
                     out.rain_dist = 0.05f;
                     out.rain_sflash = 0.0f;
                 } else {
@@ -2987,6 +3783,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             } else {
                 if (rain_on_t >= 0) { rain_acc_ns += fe.t_ns - rain_on_t; rain_on_t = -1; }
                 out.rain_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -3003,6 +3800,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = fe.intensity / 100.0f;   // _Value = fI
             } else {
                 out.static_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -3019,6 +3817,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = (fi > 0.001f) ? fi : 0.25f;
             } else {
                 out.glitch_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -3028,11 +3827,18 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             //   故单独记 on 位；数值仍走 filter_val = fI（0..1），renderer 侧换算 amt = 0.212·fI。
             if (fe.enabled) {
                 out.vhs_on = true;
-                out.vhs_vintage = (fe.cp_zoomfade < -50.0f);
+                out.vhs_vintage = (fe.cp_vintage != 0);   // 6.533：原 cp_zoomfade = −100 哨兵，改读显式标志
                 out.filter_val[fe.filter_id] = fe.intensity / 100.0f;
+                // 6.533：vintage 支曾因哨兵被 clamp 而恒 false（死支），加一条 env 门控打印便于自检
+                if (const char* vd = EngineConfig::get().raw("HYPERORBIT_VHSDBG"))
+                    std::fprintf(stderr, "[VHS] dbg=%s on=1 vintage=%d fI=%.3f id=%u advanced=%u\n",
+                                 vd, out.vhs_vintage ? 1 : 0,
+                                 static_cast<double>(out.filter_val[fe.filter_id]),
+                                 static_cast<unsigned>(fe.filter_id), static_cast<unsigned>(fe.advanced));
             } else {
                 out.vhs_on = false;
                 out.vhs_vintage = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -3048,6 +3854,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.tvold_on = false;                   // 视觉关闭，但计时继续
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -3060,6 +3867,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.tvrgb_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -3088,6 +3896,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.dlines_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -3104,38 +3913,39 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.np_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::DistortionHeat)) {
             // 6.438：Distortion_Heat —— uv += tex(uv).rg / _Distortion
             if (fe.enabled) { out.heat_on = true; out.heat_dis = fe.cp_heat_dis; out.filter_val[fe.filter_id] = 1.0f; }
-            else { out.heat_on = false; }
+            else { out.heat_on = false; out.filter_val[fe.filter_id] = 0.0f; }
             continue;
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::FilmColorPerfection)) {
             // 6.439：Film_ColorPerfection
             if (fe.enabled) { out.fcp_on = true; out.fcp_gamma = fe.cp_cp_gamma; out.filter_val[fe.filter_id] = 1.0f; }
-            else { out.fcp_on = false; }
+            else { out.fcp_on = false; out.filter_val[fe.filter_id] = 0.0f; }
             continue;
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::DistortionBigFace)) {
             // 6.440：Distortion_BigFace
             if (fe.enabled) { out.bf_on = true; out.bf_size = fe.cp_bf_size; out.bf_dis = fe.cp_bf_dis; out.filter_val[fe.filter_id] = 1.0f; }
-            else { out.bf_on = false; }
+            else { out.bf_on = false; out.filter_val[fe.filter_id] = 0.0f; }
             continue;
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::DistortionLens)) {
             // 6.441：Distortion_Lens
             if (fe.enabled) { out.lens_on = true; out.lens_cx = fe.cp_lens_cx; out.lens_cy = fe.cp_lens_cy;
                               out.lens_dis = fe.cp_lens_dis; out.filter_val[fe.filter_id] = 1.0f; }
-            else { out.lens_on = false; }
+            else { out.lens_on = false; out.filter_val[fe.filter_id] = 0.0f; }
             continue;
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::FXSpot)) {
             // 6.442：FX_Spot
             if (fe.enabled) { out.spot_on = true; out.spot_r = fe.cp_spot_r; out.filter_val[fe.filter_id] = 1.0f; }
-            else { out.spot_on = false; }
+            else { out.spot_on = false; out.filter_val[fe.filter_id] = 0.0f; }
             continue;
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::ColorYUV)) {
@@ -3148,6 +3958,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.yuv_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -3165,7 +3976,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         if (fe.filter_id == static_cast<uint8_t>(FilterType::FXMirrorFlag)) {
             // 6.434：CameraFilterPack_FX_Mirror —— 无参数，组件 enabled 恒真
             out.mirror_on = fe.enabled;
-            if (fe.enabled) out.filter_val[fe.filter_id] = 1.0f;
+            out.filter_val[fe.filter_id] = fe.enabled ? 1.0f : 0.0f;
             continue;
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::ColorsDarkColor)) {
@@ -3177,6 +3988,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.dc_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -3192,6 +4004,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.rgbmul_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -3208,6 +4021,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.cargb_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -3220,6 +4034,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.thr_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -3236,6 +4051,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.fxscan_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -3249,6 +4065,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.fxgrid_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -3262,6 +4079,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.comics_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -3278,6 +4096,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.toon_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -3295,6 +4114,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.gb_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             continue;
         }
@@ -3332,6 +4152,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             } else {
                 out.sc_on = false;
                 out.sc_alpha = 0.0f;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -3349,6 +4170,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             } else {
                 out.edge_edge_on = false;
                 out.edge_amp_r = out.edge_amp_g = out.edge_amp_b = 0.0f;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -3364,6 +4186,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.cs_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -3387,6 +4210,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.rgbc_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -3409,6 +4233,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.er_px = 0.5f;
                 out.er_py = 0.5f;
                 out.er_plane = 1;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -3427,6 +4252,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             } else {
                 out.diss_on = false;
                 out.diss_val = 1.0f;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -3450,6 +4276,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.fc_gr = 0.0f; out.fc_gg = 1.0f; out.fc_gb = 0.0f;
                 out.fc_br = 0.0f; out.fc_bg = 0.0f; out.fc_bb = 1.0f;
                 out.fc_cr = 0.0f; out.fc_cg = 0.0f; out.fc_cb = 0.0f;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -3471,6 +4298,33 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.eg_on = false;
                 out.eg_switch = 1.0f;
                 out.eg_fade = 1.0f;
+                out.filter_val[fe.filter_id] = 0.0f;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::Funk)) {
+            if (fe.enabled) {
+                if (funk_on_t < 0) funk_on_t = fe.t_ns;
+                out.funk_on = true;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                if (funk_on_t >= 0) { funk_acc_ns += std::max<int64_t>(0, fe.t_ns - funk_on_t); funk_on_t = -1; }
+                out.funk_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
+            }
+            filter_from_adv[fe.filter_id] = fe.advanced;
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::EightiesTV)) {
+            if (fe.enabled) {
+                if (e80_on_t < 0) e80_on_t = fe.t_ns;
+                out.e80_on = true;
+                out.filter_val[fe.filter_id] = 1.0f;
+            } else {
+                if (e80_on_t >= 0) { e80_acc_ns += std::max<int64_t>(0, fe.t_ns - e80_on_t); e80_on_t = -1; }
+                out.e80_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
             }
             filter_from_adv[fe.filter_id] = fe.advanced;
             continue;
@@ -3517,36 +4371,14 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                     out.filter_val[fe.filter_id] = fe.enabled ? 2.4f * (fe.intensity / 100.0f) : -1.0f;
                     if (lw_on_t < 0) lw_on_t = fe.t_ns;
                     continue;
-                } else if (fe.filter_id == static_cast<uint8_t>(FilterType::Funk)) {
-                    // 6.395：CameraFilterPackLegacy_FX_Funk（temp\rdc\ps\funk_398.asm 全 55 行）
-                    //   SetFilter 不写任何字段（ffxSetFilterPlus.cs 空 fallthrough 组）⇒ 只有开关；
-                    //   shader 只读 cb0[2].x = _TimeX，整屏替换成 hue2rgb 虹彩，与 intensity 无关。
-                    if (fe.enabled) {
-                        if (funk_on_t < 0) funk_on_t = fe.t_ns;
-                        out.filter_val[fe.filter_id] = 1.0f;
-                    } else {
-                        if (funk_on_t >= 0) { funk_acc_ns += std::max<int64_t>(0, fe.t_ns - funk_on_t); funk_on_t = -1; }
-                        out.filter_val[fe.filter_id] = 0.0f;
-                    }
-                    continue;
-                } else if (fe.filter_id == static_cast<uint8_t>(FilterType::EightiesTV)) {
-                    // 6.395：CameraFilterPackLegacy_TV_80（temp\rdc\ps\e80_398.asm 全 83 行）
-                    //   同上：只有开关。shader 读 _TimeX 与 _ScreenResolution.y（cb0[3].y = 1080）。
-                    if (fe.enabled) {
-                        if (e80_on_t < 0) e80_on_t = fe.t_ns;
-                        out.filter_val[fe.filter_id] = 1.0f;
-                    } else {
-                        if (e80_on_t >= 0) { e80_acc_ns += std::max<int64_t>(0, fe.t_ns - e80_on_t); e80_on_t = -1; }
-                        out.filter_val[fe.filter_id] = 0.0f;
-                    }
-                    continue;
                 } else if (fe.filter_id == static_cast<uint8_t>(FilterType::HueRotate)) {
                     // EXACT：hue_1.asm  r0.x = _TimeX * _Speed
                     //   _Speed 来自 filterProperties 的 filter_Speed（% 原始值，运行时 /100）
                     //   filter_val 在这里承载 Speed（不是"强度"），角度由 renderer 用 hue_time 乘出来
                     // 2026-12-17 实测：无 filterProperties 时原版等于恒等（刺激图六色块 0 差，角度=0），
                     //   旧缺省 0.1（"Speed=10"）没有任何真值依据，会给出 ~14° 色偏。缺省改 0。
-                    target = (fe.cp_zoomspeed > 0.0f) ? fe.cp_zoomspeed / 100.0f : 0.0f;
+                    target = ap(fe.cp_zoomspeed >= 0.0f, fe.cp_zoomspeed / 100.0f, 0.0f,
+                                hue_seen ? out.filter_val[fe.filter_id] : 0.0f);
                     hue_t0_ns = fe.t_ns;
                     hue_seen = true;
                 } else if (fe.filter_id == static_cast<uint8_t>(FilterType::Grayscale)) {
@@ -3678,7 +4510,8 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
     }
     // 取证口：强制 _TimeX 以定位原版相位（HYPERORBIT_CTV_TX=8.0）
     if (out.ctv_on) {
-        if (const char* et = std::getenv("HYPERORBIT_CTV_TX")) out.ctv_time = static_cast<float>(std::atof(et));
+        static const char* kCtvTx = std::getenv("HYPERORBIT_CTV_TX");
+        if (kCtvTx) out.ctv_time = static_cast<float>(std::atof(kCtvTx));
     }
     // 6.408：FX_Glitch2 的 amt = cb0[2].y = filter_Glitch/100（CB 实值 0/0.5/1.0），
     //   事件段内恒定，不做时间累加；gl2_amt 已在事件解析段写入，此处不重算。
@@ -3697,13 +4530,13 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         double wt = 1.0 + acc;
         if (wt > 100.0) wt = 0.0;
         out.tvq_time = static_cast<float>(wt);
-        const char* ov = std::getenv("HYPERORBIT_TVQ_T");
-        if (ov) out.tvq_time = static_cast<float>(std::atof(ov));
+        static const char* kTvqT = std::getenv("HYPERORBIT_TVQ_T");
+        if (kTvqT) out.tvq_time = static_cast<float>(std::atof(kTvqT));
     }
-    // 6.412：Dream2 的 _TimeX = 1 + 本段秒
+    // 6.412：Dream2 的 _TimeX = 1 + Σ启用时长（6.534 改 acc 口径，见 on_t 声明处注释）
     if (out.dd2_on) {
-        double acc = 0.0;
-        if (dd2_on_t >= 0) acc = static_cast<double>(std::max<int64_t>(0, t_ns - dd2_on_t)) / 1e9;
+        double acc = static_cast<double>(dd2_acc_ns) / 1e9;
+        if (dd2_on_t >= 0) acc += static_cast<double>(std::max<int64_t>(0, t_ns - dd2_on_t)) / 1e9;
         double wt = 1.0 + acc;
         if (wt > 100.0) wt = 0.0;
         out.dd2_time = static_cast<float>(wt);
@@ -3716,10 +4549,10 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         if (wt > 100.0) wt = 0.0;
         out.dfg_time = static_cast<float>(wt);
     }
-    // 6.410：TV_VHS 的 _TimeX = 1 + 本段秒（.ctor 初值 1，每帧 += dt，>100 归 0）
+    // 6.410：TV_VHS 的 _TimeX = 1 + Σ启用时长（.ctor 初值 1，>100 归 0；6.534 改 acc 口径）
     if (out.tvh_on) {
-        double acc = 0.0;
-        if (tvh_on_t >= 0) acc = static_cast<double>(std::max<int64_t>(0, t_ns - tvh_on_t)) / 1e9;
+        double acc = static_cast<double>(tvh_acc_ns) / 1e9;
+        if (tvh_on_t >= 0) acc += static_cast<double>(std::max<int64_t>(0, t_ns - tvh_on_t)) / 1e9;
         double wt = 1.0 + acc;
         if (wt > 100.0) wt = 0.0;
         out.tvh_time = static_cast<float>(wt);
@@ -3731,7 +4564,8 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         double wt = 1.0 + acc;
         if (wt > 100.0) wt = 0.0;
         out.dd_time = static_cast<float>(wt);
-        if (const char* et = std::getenv("HYPERORBIT_DD_TX")) out.dd_time = static_cast<float>(std::atof(et));
+        static const char* kDdTx = std::getenv("HYPERORBIT_DD_TX");
+        if (kDdTx) out.dd_time = static_cast<float>(std::atof(kDdTx));
     }
     // 6.405：TV_Artefact 的 _TimeX 同语义（1.0 + Σ启用时长，>100 归 0）
     if (out.tar_on) {
@@ -3773,6 +4607,21 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         double tt = 1.0 + acc;
         if (tt > 100.0) tt = 0.0;
         out.flush_time = static_cast<float>(tt);
+    }
+    for (size_t g = 0; g < VfxState::kGenFilterCap; ++g) {
+        if (!out.gen[g].on || g >= std::size(kGenMeta)) continue;
+        double acc = static_cast<double>(gen_acc_ns[g]) / 1e9;
+        if (gen_on_t[g] >= 0) acc += static_cast<double>(std::max<int64_t>(0, t_ns - gen_on_t[g])) / 1e9;
+        double tt = 0.0;
+        switch (kGenMeta[g].time_mode) {
+            case GenTimeMode::None: tt = 0.0; break;
+            case GenTimeMode::LifeFrom1Wrap100: tt = 1.0 + acc; if (tt > 100.0) tt = 0.0; break;
+            case GenTimeMode::LifeFrom0Wrap100: tt = acc; if (tt > 100.0) tt = 0.0; break;
+            case GenTimeMode::LifeFrom1: tt = 1.0 + acc; break;
+            case GenTimeMode::LifeFrom0: tt = acc; break;
+            case GenTimeMode::ScaledP0Wrap100: tt = 1.0 + acc * static_cast<double>(out.gen[g].p[0]); if (tt > 100.0) tt = 0.0; break;
+        }
+        out.gen[g].time_x = static_cast<float>(tt);
     }
     // 6.443：TV_Videoflip 的 _TimeX（同口径）
     {
@@ -3838,7 +4687,8 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         if (rt > 100.0) rt = 0.0;
         out.rain_time = static_cast<float>(rt);
         out.rain_a = out.rain_time * 0.275f;   // ts = cb0[2].x·cb0[3].x
-        if (const char* ea = std::getenv("HYPERORBIT_RAIN_A")) out.rain_a = static_cast<float>(std::atof(ea));
+        static const char* kRainA = std::getenv("HYPERORBIT_RAIN_A");
+        if (kRainA) out.rain_a = static_cast<float>(std::atof(kRainA));
     }
     // 6.370：Static(Noise_TV) 的 _TimeX —— 原版组件在 OnRenderImage 里 `TimeX += deltaTime; if (>100) TimeX = 0`，
     //   从组件被创建（谱加载）起一直走，不看段落开关。实测两次运行同一 song_t=125.5 分别是 4.691 与 2.702
@@ -3848,7 +4698,8 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         double st = 1.0 + static_cast<double>(std::max<int64_t>(0, t_ns)) / 1e9;
         if (st > 100.0) st = 0.0;   // 原版 if (TimeX > 100) TimeX = 0
         out.static_time = static_cast<float>(st);
-        if (const char* et = std::getenv("HYPERORBIT_STATIC_T")) out.static_time = static_cast<float>(std::atof(et));
+        static const char* kStaticT = std::getenv("HYPERORBIT_STATIC_T");
+        if (kStaticT) out.static_time = static_cast<float>(std::atof(kStaticT));
     }
 
 }
@@ -3955,6 +4806,9 @@ bool has_active_filters(const VfxState& v) {
         else if (fi == static_cast<size_t>(FilterType::Waves)) neutral = -1.0f;
         else if (fi == static_cast<size_t>(FilterType::LightWater)) neutral = -1.0f;
         if (v.filter_val[fi] != neutral) return true;
+    }
+    for (size_t g = 0; g < VfxState::kGenFilterCap; ++g) {
+        if (v.gen[g].on) return true;
     }
     return false;
 }

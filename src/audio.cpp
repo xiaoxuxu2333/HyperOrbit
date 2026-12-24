@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <unordered_map>
 
 namespace {
 
@@ -104,8 +105,9 @@ bool load_wav_pcm(const std::string& path, std::vector<float>& out) {
     return load_wav_pcm_w(utf8_to_wide(path), out);
 }
 
-// 按 assets 查找根取命中音（嵌入包释放目录 → exe 旁 → D:\HyperOrbit）。
-bool load_wav_asset(const std::string& rel_utf8, std::vector<float>& out) {    std::wstring w = assets::find_rel(utf8_to_wide(rel_utf8).c_str());
+// 按 assets 查找根取命中音（exe_dir\.. → exe_dir → 嵌入包释放目录 → D:\HyperOrbit）。
+bool load_wav_asset(const std::string& rel_utf8, std::vector<float>& out) {
+    std::wstring w = assets::find_rel(utf8_to_wide(rel_utf8).c_str());
     return !w.empty() && load_wav_pcm_w(w, out);
 }
 
@@ -228,9 +230,7 @@ void AudioEngine::load_or_synth_sfx() {
     for (int i = 0; i < 5; ++i) {
         hold_sfx_[i].clear();
         const std::string name = kHoldSfxNames[i];
-        if (!load_wav_asset("hitsounds\\" + name + ".wav", hold_sfx_[i])) {
-            load_wav_pcm("D:\\HyperOrbit\\assets\\hitsounds\\" + name + ".wav", hold_sfx_[i]);
-        }
+        load_wav_asset("hitsounds\\" + name + ".wav", hold_sfx_[i]);
     }
 }
 
@@ -315,25 +315,34 @@ void AudioEngine::build_hit_frames(const Chart& chart) {
                         static_cast<double>(chart.hitsound_events[i].hold_len));
         }
     }
-    for (const auto& pe : chart.play_sound_events) {
-        int bank = 0;
-        int8_t hs = -1;
-        if (!pe.key.empty()) {
-            std::string path = chart.settings.chart_dir + "\\" + pe.key;
-            std::vector<float> pcm;
-            if (load_wav_pcm(path, pcm) && !pcm.empty()) {
-                banks_.push_back(std::move(pcm));
-                bank = static_cast<int>(banks_.size());
-            } else if (pe.hitsound >= 0 && pe.hitsound < static_cast<int16_t>(hs_samples_.size()) &&
-                       !hs_samples_[static_cast<size_t>(pe.hitsound)].empty()) {
-                hs = static_cast<int8_t>(pe.hitsound);   // 内置原版采样
+    if (!chart.play_sound_events.empty()) {
+        std::unordered_map<std::string, uint16_t> wav_cache;
+        for (const auto& pe : chart.play_sound_events) {
+            int bank = 0;
+            int8_t hs = -1;
+            if (!pe.key.empty()) {
+                std::string path = chart.settings.chart_dir + "\\" + pe.key;
+                auto wit = wav_cache.find(path);
+                if (wit != wav_cache.end()) {
+                    bank = wit->second;
+                } else {
+                    std::vector<float> pcm;
+                    if (load_wav_pcm(path, pcm) && !pcm.empty()) {
+                        banks_.push_back(std::move(pcm));
+                        bank = static_cast<int>(banks_.size());
+                        wav_cache.emplace(path, static_cast<uint16_t>(bank));
+                    } else if (pe.hitsound >= 0 && pe.hitsound < static_cast<int16_t>(hs_samples_.size()) &&
+                               !hs_samples_[static_cast<size_t>(pe.hitsound)].empty()) {
+                        hs = static_cast<int8_t>(pe.hitsound);   // 内置原版采样
+                    }
+                }
             }
+            int64_t f = static_cast<int64_t>((pe.t_ns / 1e9) * SAMPLE_RATE);
+            extra_frames_.push_back(f);
+            extra_bank_.push_back(static_cast<uint16_t>(bank));
+            extra_gain_.push_back(std::clamp(pe.volume, 0.0f, 2.0f));
+            extra_hs_.push_back(hs);
         }
-        int64_t f = static_cast<int64_t>((pe.t_ns / 1e9) * SAMPLE_RATE);
-        extra_frames_.push_back(f);
-        extra_bank_.push_back(static_cast<uint16_t>(bank));
-        extra_gain_.push_back(std::clamp(pe.volume, 0.0f, 2.0f));
-        extra_hs_.push_back(hs);
     }
 
     // HORB0075：SetHoldsound 调度（SRC: scrConductor.cs:530-642）
@@ -363,7 +372,8 @@ void AudioEngine::build_hit_frames(const Chart& chart) {
                 const uint8_t kind = (cur_hs.mid_sound == 0) ? 3 : 4;
                 const double lead = (cur_hs.mid_sound == 0) ? 0.107 : 0.212;
                 if (!hold_sfx_[kind].empty()) {
-                    const double crotchet = 60.0 / std::max(1.0, std::abs(st.bpm));
+                    const double pitch = std::max(0.1, static_cast<double>(chart.settings.song_pitch));
+                    const double crotchet = 60.0 / (std::max(1.0, std::abs(st.bpm)) * pitch);
                     const double delay_s = static_cast<double>(cur_hs.mid_delay_beats) * crotchet;
                     const double m_start = start_s - lead;
                     const double m_end = end_s - lead;
@@ -589,6 +599,7 @@ void AudioEngine::audio_thread_func() {
             continue;
         }
 
+        const uint64_t block_seek_ep = seek_epoch_.load(std::memory_order_acquire);
         int64_t cur_f = play_frame_.load(std::memory_order_relaxed);
         // Handle seek / restart
         if (last_seen_frame < 0 || cur_f < last_seen_frame || (cur_f - last_seen_frame) > SAMPLE_RATE / 2) {
@@ -624,7 +635,7 @@ void AudioEngine::audio_thread_func() {
                     l += music_pcm_[static_cast<size_t>(mf) * 2 + 0] * song_gain_;
                     r += music_pcm_[static_cast<size_t>(mf) * 2 + 1] * song_gain_;
                 }
-            } else {
+            } else if (music_frames > 1) {
                 const double mf = static_cast<double>(f - music_start_frames_) * static_cast<double>(song_pitch_) +
                                   static_cast<double>(offset_frames_);
                 if (mf >= 0.0 && mf < static_cast<double>(music_frames - 1)) {
@@ -739,13 +750,17 @@ void AudioEngine::audio_thread_func() {
         render->ReleaseBuffer(avail, 0);
         fill_calls_.fetch_add(1, std::memory_order_relaxed);
         int64_t next_f = cur_f + avail;
-        play_frame_.store(next_f, std::memory_order_relaxed);
-        int64_t dac_f = std::max<int64_t>(0, next_f - static_cast<int64_t>(buf_frames));
-        LARGE_INTEGER qpc_now{};
-        QueryPerformanceCounter(&qpc_now);
-        audible_qpc_.store(qpc_now.QuadPart, std::memory_order_release);
-        audible_frame_.store(dac_f, std::memory_order_release);
-        last_seen_frame = next_f;
+        if (seek_epoch_.load(std::memory_order_acquire) == block_seek_ep) {
+            play_frame_.store(next_f, std::memory_order_relaxed);
+            int64_t dac_f = std::max<int64_t>(0, next_f - static_cast<int64_t>(buf_frames));
+            LARGE_INTEGER qpc_now{};
+            QueryPerformanceCounter(&qpc_now);
+            audible_qpc_.store(qpc_now.QuadPart, std::memory_order_release);
+            audible_frame_.store(dac_f, std::memory_order_release);
+            last_seen_frame = next_f;
+        } else {
+            last_seen_frame = -1;
+        }
     }
 
     client->Stop();

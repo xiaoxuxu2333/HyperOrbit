@@ -371,8 +371,8 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
         // HORB0077 调试钩子：出图时刻的行星角（SetPlanetRotation 的缓动就要在这里体现，
         //   HYPERORBIT_PDBG=1 打开）。同谱有/无事件两份对比即可读出缓动位移量。
         if (EngineConfig::get().raw("HYPERORBIT_PDBG")) {
-            std::fprintf(stderr, "[Pdbg] t=%.3f tile=%d orbit_deg=%.4f pivot=(%.4f,%.4f)\n",
-                         target_ns / 1e9, ap.cur_tile, ap.orbit_deg, ap.pivot_x, ap.pivot_y);
+            std::fprintf(stderr, "[Pdbg] t=%.3f tile=%llu orbit_deg=%.4f pivot=(%.4f,%.4f)\n",
+                         target_ns / 1e9, static_cast<unsigned long long>(ap.cur_tile), ap.orbit_deg, ap.pivot_x, ap.pivot_y);
         }
         // 调试钩子：出图时切到自由视角并施加平移/旋转，用于验证自由相机
         if (EngineConfig::get().raw("HYPERORBIT_FREECAM")) {
@@ -428,6 +428,15 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
 }
 
 // 询问 ffmpeg 是否带某个视频编码器（自带最小构建只有 mpeg4，本机 full_build 有 libx264）。
+std::wstring utf8_to_wide(const std::string& s) {
+    if (s.empty()) return std::wstring();
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return std::wstring();
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+
 bool ffmpeg_has_encoder(const std::wstring& exe, const char* enc) {
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE rd = nullptr, wr = nullptr;
@@ -457,7 +466,8 @@ bool ffmpeg_has_encoder(const std::wstring& exe, const char* enc) {
         CloseHandle(pi.hProcess);
     }
     CloseHandle(rd);
-    return out.find(enc) != std::string::npos;
+    return out.find(std::string(" ") + enc + " ") != std::string::npos ||
+           out.find(enc) != std::string::npos;
 }
 
 int run_render(const std::string& chart_path, const std::string& out_mp4, double max_sec) {
@@ -500,6 +510,8 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
     const bool render_hud = EngineConfig::get().raw("HYPERORBIT_RNOHUD") == nullptr;
 
     const std::string tmp_wav = out_mp4 + ".tmp_mix.wav";
+    const std::wstring tmp_wav_w = utf8_to_wide(tmp_wav);
+    const std::wstring out_mp4_w = utf8_to_wide(out_mp4);
     AudioEngine offline_audio;
     const bool has_audio = offline_audio.render_mix_wav(chart, tmp_wav, start_sec, end_sec);
 
@@ -511,13 +523,13 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
     wchar_t cmd_buf[4096];
     if (has_audio) {
         std::swprintf(cmd_buf, std::size(cmd_buf),
-            L"\"%ls\" -y -f rawvideo -pix_fmt rgba -s %dx%d -r %d -i pipe:0 -i \"%hs\" "
-            L"%ls -c:a aac -b:a 192k -shortest \"%hs\"",
-            ffmpeg_exe.c_str(), W, H, FPS, tmp_wav.c_str(), venc, out_mp4.c_str());
+            L"\"%ls\" -y -f rawvideo -pix_fmt rgba -s %dx%d -r %d -i pipe:0 -i \"%ls\" "
+            L"%ls -c:a aac -b:a 192k -shortest \"%ls\"",
+            ffmpeg_exe.c_str(), W, H, FPS, tmp_wav_w.c_str(), venc, out_mp4_w.c_str());
     } else {
         std::swprintf(cmd_buf, std::size(cmd_buf),
-            L"\"%ls\" -y -f rawvideo -pix_fmt rgba -s %dx%d -r %d -i pipe:0 %ls \"%hs\"",
-            ffmpeg_exe.c_str(), W, H, FPS, venc, out_mp4.c_str());
+            L"\"%ls\" -y -f rawvideo -pix_fmt rgba -s %dx%d -r %d -i pipe:0 %ls \"%ls\"",
+            ffmpeg_exe.c_str(), W, H, FPS, venc, out_mp4_w.c_str());
     }
 
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -535,7 +547,7 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(nullptr, cmd_buf, nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
         CloseHandle(pipe_r); CloseHandle(pipe_w);
-        if (has_audio) DeleteFileA(tmp_wav.c_str());
+        if (has_audio) DeleteFileW(tmp_wav_w.c_str());
         renderer.shutdown();
         DestroyWindow(hwnd);
         return 1;
@@ -586,7 +598,7 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
     WaitForSingleObject(pi.hProcess, INFINITE);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
-    if (has_audio) DeleteFileA(tmp_wav.c_str());
+    if (has_audio) DeleteFileW(tmp_wav_w.c_str());
     renderer.shutdown();
     DestroyWindow(hwnd);
     std::printf("Rendered %d frames to %s\n", total_frames, out_mp4.c_str());
@@ -893,7 +905,7 @@ int main() {
             if (rot != 0.0) cam.free_rotate(rot * (fast ? 180.0 : 80.0) * dt_sec);
         } else {
             cam.set_hold_offset(ap.hold_off_x, ap.hold_off_y);
-            cam.update(chart, t_ns, dt_sec, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
+            cam.update(chart, t_ns, audio.is_paused() ? 0.0 : dt_sec, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
         }
         kv.update(chart, ap.cur_tile, t_ns, audio.is_paused() ? 0.0 : dt_sec, ap.bpm);
 

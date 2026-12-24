@@ -78,6 +78,8 @@ struct PSIn {
     nointerpolation uint4 glyph_bits : TEXCOORD5;
     float2 gpos : TEXCOORD6;
     nointerpolation float2 uvoff : TEXCOORD7;   // 6.483: _UV2Offset（逐砖随机、逐像素必须恒定）
+    nointerpolation float2 cs1 : TEXCOORD8;
+    nointerpolation float2 cs2 : TEXCOORD9;
     float4 col : COLOR0;
     float4 bcol : COLOR1;
 };
@@ -101,24 +103,33 @@ PSIn VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         float2( 1.0,  1.0)
     };
     float2 uv = corners[vid];
-    float2 local = (inst.shape < 0.5)
-        ? (uv * max(abs(inst.half_ext.x), abs(inst.half_ext.y)))
-        : (uv * inst.half_ext);
-    // 6.475：砖外侧阴影条带宽 0.0733*sc（PS 的 strip 分支），实例 quad 本与砖形等大，
-    //   砖外像素根本不会被光栅化 ⇒ 四周各放 0.09*sc 留给条带 + AA。
-    if (inst.shape < 3.5) local += uv * (0.09 * inst.corner_r);
-    // 6.474：砖实例的外侧阴影条带宽 0.0733*sc（见 PS 的 strip 分支），但实例 quad 本来正好等于
-    //   砖形本身 ⇒ 条带根本没被光栅化（实测只有 2.3 万像素受影响）。这里把 quad 四周各放 0.09*sc，
-    //   留给条带 + AA；PS 里 d<0 的部分照旧由 fill_a 处理，视觉不变。
+    bool is_straight_tile = false;
+    if (inst.shape < -0.5) {
+        int code_vs = (int)round(-inst.shape);
+        int st_vs = code_vs % 16;
+        if (st_vs != 4 && abs(inst.in_rot - inst.rot) < 0.001) {
+            is_straight_tile = true;
+        }
+    }
+    float2 local;
+    if (is_straight_tile) {
+        local = uv * float2(abs(inst.half_ext.x) * 0.70 + 0.09 * inst.corner_r,
+                            abs(inst.half_ext.y) * 0.50 + 0.09 * inst.corner_r);
+    } else {
+        local = (inst.shape < 0.5)
+            ? (uv * max(abs(inst.half_ext.x), abs(inst.half_ext.y)))
+            : (uv * inst.half_ext);
+        if (inst.shape < 3.5) local += uv * (0.09 * inst.corner_r);
+    }
 
     PSIn o;
+    float cr2 = cos(inst.rot);
+    float sr2 = sin(inst.rot);
     if (inst.shape >= 3.5) {
         // Screen-space HUD (pixels from top-left)
         float2 rloc = local;
         if (abs(inst.rot) > 1e-5) {
-            float cr = cos(inst.rot);
-            float sr = sin(inst.rot);
-            rloc = float2(local.x * cr - local.y * sr, local.x * sr + local.y * cr);
+            rloc = float2(local.x * cr2 - local.y * sr2, local.x * sr2 + local.y * cr2);
         }
         float2 pix = inst.pos + rloc;
         o.sv_pos = float4(pix.x * 2.0 * gFrame.inv_w - 1.0, 1.0 - pix.y * 2.0 * gFrame.inv_h, 0.0, 1.0);
@@ -126,18 +137,18 @@ PSIn VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         o.gpos = pix;
     } else {
         float2 rotated = local;
-        if (inst.shape >= 0.5) {
-            float cr = cos(inst.rot);
-            float sr = sin(inst.rot);
-            rotated = float2(local.x * cr - local.y * sr, local.x * sr + local.y * cr);
+        if (inst.shape >= 0.5 || is_straight_tile) {
+            rotated = float2(local.x * cr2 - local.y * sr2, local.x * sr2 + local.y * cr2);
         }
         float2 world = inst.pos + rotated - gFrame.cam_pos;
         float2 cam_space = float2(world.x * gFrame.cos_r + world.y * gFrame.sin_r,
                                   -world.x * gFrame.sin_r + world.y * gFrame.cos_r);
         o.sv_pos = float4(cam_space * gFrame.view_scale, 0.0, 1.0);
-        o.local = local;
+        o.local = is_straight_tile ? rotated : local;
         o.gpos = inst.pos + rotated;   // 世界坐标：砖面贴图按世界空间铺（原版 _TileScale）
     }
+    o.cs1 = float2(cos(inst.in_rot), sin(inst.in_rot));
+    o.cs2 = float2(cr2, sr2);
     o.half_ext = inst.half_ext;
     o.shape = inst.shape;
     o.corner_r = inst.corner_r;
@@ -247,8 +258,9 @@ float4 PSMain(PSIn i) : SV_TARGET {
         float L = 0.5000 * sc * lenk * dim_len;
         float w = ((style == 4) ? 0.2020 : 0.2750) * sc * widk * dim_wid;
         float2 p = i.local;
-        float2 d1 = float2(cos(i.rots.x), sin(i.rots.x));
-        float2 d2 = float2(cos(i.rots.y), sin(i.rots.y));
+        float2 d1 = i.cs1;
+        float2 d1_orig = d1;
+        float2 d2 = i.cs2;
 
         // ===== 6.506 Gems(4) 整砖 sprite：直接按原版 FloorMesh 的 sprite 分支画，不做砖形/棱面近似 =====
         // SRC: scrFloor.cs:1608-1613/1669-1670 —— style==Gems ⇒ _TileTex = gc.tex_gem、floorMesh._isSprite = 1；
@@ -278,100 +290,7 @@ float4 PSMain(PSIn i) : SV_TARGET {
         // 当成砖面贴图，_TileScale = 10（沿砖长重复 10 次），再乘轨道色。原版砖面几乎
         // 是平的（编辑器官图实测面内起伏只有 ±3%），所以这里不再做“均值归一化 + 2 倍
         // 对比度”那种加强，越加强越像石纹、越不像原版的水泥面。
-        float3 texk = float3(1.0, 1.0, 1.0);
-        float2 uvT = float2(0.0, 0.0);   // 6.471：砖面贴图 uv（perlin 的相位是它 + p/0.36）
-        // SRC: scrFloor.cs:1613 —— 只有 Standard（和 Gems 的 tex_gem）用 tex_floorTileDefault，
-        // 其余风格一律 tex_floorTileNone。tex_floorTileNone 已从 RDConstants 的序列化字段链
-        // 实证取出（temp\rdc5.py：PPtr 顺序 = RDConstants.cs:292-315 的声明顺序）：
-        //   tex_perlinDefault=perlin、tex_perlinNone=blacksquare、**tex_floorTileNone=square**、
-        //   tex_floorShadowDefault=shadow、tex_floorShadowGlow=shadowGlow、tex_floorShadowNone=shadowNone、
-        //   tex_floorEdgeDefault=rs13(2×128)、tex_floorTileDefault=tile_texture_2020_cracks_tiled_2048、
-        //   tex_floorEdgeBasic/Basic、Neon=neon_edge、Neon2=neon_edge2、NeonLight=neonLight_edge、
-        //   Minimal=minimal_edge、tex_gem=gem_floorMesh(511×512)、tex_clear=clearColor(1×1 全透明)。
-        // `square` 是 **2×2 纯白 (255,255,255,255)** → 非 Standard 的砖面贴图恒等于 1.0，
-        // 砖面颜色 100% 来自顶点色 _Color 与 _ShadowColor 混合，没有水泥纹理。
-        // （旧实现误当成 Floor Cement，导致砖面平白多了一层灰水泥。）
         bool std_face = (style == 0 || style == 4);
-        if (gFrame.pad > 0.5) {
-            // 砖面贴图的重复尺度与宽高比由 b1 下发（默认 0 = 用原版默认的 _TileScale 10）
-            float gTexInv = asfloat(_lut_pad.x);
-            if (gTexInv <= 0.0) gTexInv = 0.1;
-            float gTexRatio = asfloat(_lut_pad.y);
-            // 6.289：真机取证（fxc 反汇编 temp\ov\sh\floormesh_ps.asm L76-79）
-            //   `sample t1, (globalOffset + rotate(uv2)) / _TileScale`
-            //   uv2 = FloorMesh.cs:549 `new Vector2(vector.x, vector.y)` 即**网格局部世界坐标**，
-            //   再除以 _TileScale（scrFloor.cs:1614 的 10）⇒ 砖面贴图周期 = 10 个世界单位
-            //   ≈ 10 块砖。原版纹理 2048² 摊在 10 块砖(1630 px)上 ≈ 1.26 texel/px，几乎 1:1，
-            //   所以它的大理石裂纹又大又清楚。我方旧实现的 `frac(gpos*0.1)` 周期只有 ~6.7 块砖
-            //   （1 世界单位≠1 格），把纹理放大了 1.5 倍 → 变糊；改成按"10 格"精确换算。
-            // 6.471：per10 差 1.5 倍（真值修正）。原版 uv = rot(uv2)/_TileScale，uv2 是**游戏单位**
-            //   的网格局部坐标（mesh dump：直砖半长 0.7500、半厚 0.4125），而 1 游戏单位 = 1/1.5
-            //   我方单位（135 px/游戏单位 vs 我方 ppu 202.5）⇒ uv = 1.5·p/_TileScale
-            //   = p/6.667（_TileScale=10）。旧式 `2L/gTexInv` 把一砖当成 10 个游戏单位，
-            //   纹理铺满 10 砖 = 15 游戏单位（我方 2025 px）——比原版糊 1.5 倍（原版 1350 px）。
-            float per10 = 2.0 * max(L, 1e-5) / (1.5 * max(gTexInv, 1e-5));
-            // 6.483：_UV2Offset —— SRC scrFloor.cs:673-680 `randomOffsets[seqID]`，**每块砖一个独立
-            //   随机 Vector4**，原版同时把它加到砖面贴图 uv 和 perlin uv 上（floormesh_ps L60-66：
-            //   `uv = globalOffset + rot(uv2)/_TileScale`）。所以我方原来"全砖共用同一纹理相位"是错的：
-            //   原版相邻砖的纹理与噪点相位各不相同（实测 6 条接缝 138~147 有 ~9 灰散布）。
-            //   这里按 gpos 哈希复刻「逐砖独立随机、可复现」，统计上与 Unity Random 等价。
-            //   （两次原版同刻取证逐像素差 MAE 0.302 ⇒ 相位本来就是每运行随机的，不可能逐像素复现。）
-            float2 uvoff = i.uvoff;
-            float2 uv = uvoff + TILEUV_K * float2(dot(p, d1), dot(p, float2(-d1.y, d1.x))) / per10;
-            uvT = uv;
-            // 自定义砖面贴图（ChangeTrack 的 trackTexture）非正方形时按宽高比修正横向重复
-            // （原版 _TextureRatio = tex.width / tex.height）。默认贴图为 0 → 不修正。
-            if (gTexRatio > 0.0 && abs(gTexRatio - 1.0) > 1e-6) uv.x *= gTexRatio;
-            // 6.289：原版 Unity 贴图走 mipmap 三线性，但硬件 LOD 取两轴里较粗的那一档
-            // （砖面上沿长方向 1.26 texel/px、沿宽方向 2.8 texel/px），实测比原版糊
-            // （高频 Laplacian 6.9 vs 原版 12.9）。这里显式算 LOD 并偏置 -1 档，
-            // 等效于原版带 mip bias 的采样，把沿长方向的细节留住。
-            // 6.470：**不能再用 ddx/ddy**。砖外轮廓那 4 px 里 uv 的导数会跨三角形边界
-            //   爆掉（视野内的砖很小、边长只有几个像素时更狠），LOD 直接跳到粗 mip，
-            //   于是整条外轮廓暗带被抹成死灰——原版那条带子里带着砖面的大理石噪点
-            //   （实测竖缝 x=992..996 高频 hf 23~35，我方只有 2.3~5）。改成按像素尺度
-            //   解析求 LOD：uv 每像素推进 = 1/(per10*ppu)，ppu = view_scale*H/2。
-            const float ppu = gFrame.view_scale * 0.5 / max(gFrame.inv_h, 1e-9);
-            const float duv = max(TILEUV_K, 1e-4) / max(per10 * ppu, 1e-9);   // 6.485: uv 标度变了 duv 要同比
-            float lod = log2(max(duv, 1e-8) * 2048.0);
-            // 6.482：去掉 6.289 那个自造的 `-1 档 mip bias` 旋钮。真值判据（相位无关的砖面高频 hf）：
-            //   原版 20.70；我方 lv=0.00/0.25/0.50/0.75 ⇒ hf 21.15/19.66/18.30/17.16
-            //   ⇒ **原版落在 mip0**（Unity 贴图若未生成 mip，硬件 LOD 被 clamp 回 0）。偏置是观感试出来的，删。
-            // 6.484 A/B：`lod` 是解析求出的硬件 LOD（uv 每像素推进 duv）。6.482 曾按「相位无关高频」
-            //   判原版落在 mip0 并写死 0；但那时我方纹理相位是错的（全砖同一相位），hf 判据会被相位污染。
-            //   现在能贴回原版逐砖 `_UV2Offset` 真值，改用开关 `TILELOD_ON` 重判；默认仍 0（待真值判定）。
-            float lv = TILELOD_ON ? max(0.0, lod) : 0.0;
-            float3 tex = std_face
-                ? (TILESAMP_POINT ? gTileTex.SampleLevel(gTileSampPoint, uv, lv).rgb
-                                  : gTileTex.SampleLevel(gTileSamp, uv, lv).rgb)
-                : (TILESAMP_POINT ? gTileNone.SampleLevel(gTileSampPoint, uv, lv).rgb
-                                  : gTileNone.SampleLevel(gTileSamp, uv, lv).rgb);
-            texk = tex;
-        }
-        // SRC: floormesh_map.py + floormesh_ps.asm 第 38-53, 83-90 行：
-        //   cb0[7] = _ShadowColor 仅用于 v2.y > 1.0 的外扩阴影裙边（is_shadow 分支）；
-        //   cb0[9] = _CommentColor（正常游玩 a=0），旧台账误将 cb0[9] 当作 _ShadowColor，
-        //   导致砖面主路径误混 black@0.45 / white@0.35。正常砖面应直接为 i.col.rgb * texk。
-        float sh_a = 0.0;
-        float3 sh_rgb = float3(0.0, 0.0, 0.0);
-        if (style != 1 && style != 2) {
-            sh_a = tile_unlit ? STD_SHADOW_UNLIT : STD_SHADOW_A;
-        }
-        float3 base_rgb = i.col.rgb * lerp(texk, sh_rgb, sh_a);
-        // Standard 砖面"白罩"：原版 topGlow（white，alpha 0.8×glowMult）整块盖在砖面上，
-        // 实测 0deg 砖面 median(178,152,133) 的 B 通道高于 trackColor 的 B，纯乘算做不到，
-        // 必须有加白项。STD_SHEEN 就是这一项（对 Neon 系不生效）。
-        // 6.284：白罩来自 topGlow ⇒ 只对"已踩过"的砖生效；未踩砖（tile_unlit）不加。
-        if (std_face && !tile_unlit) base_rgb = lerp(base_rgb, float3(1.0, 1.0, 1.0), STD_SHEEN);
-        // SRC: scrFloor.cs:1615 —— _PerlinTex = Standard ? tex_perlinDefault : tex_perlinNone，
-        // 非 Standard 风格没有 perlin，所以只在 Standard/Gems 上叠大尺度明暗。
-        // 6.482 A/B：原版 PS 里 perlin 只进 `min(rim*_ShadowTune + per^3, 1)`，砖面内部被 clamp 到 1
-        //   ⇒ **砖面本身没有 perlin 明暗**。我方这条 `*(1+(per-0.5)*0.20)` 是额外的整面大尺度斑块，
-        //   关掉做 A/B。
-        // 6.482 删除：原版 PS 的 perlin 只进 `min(rim*_ShadowTune + per^3, 1)`，砖面内部被 clamp 到 1，
-        //   **砖面本身没有 perlin 明暗**。旧代码这里另加了一条 `*(1+(per-0.5)*0.20)` 的整面大尺度
-        //   斑块（PS 里没有），A/B：灰底 MAE 0.279→0.275，砖面高频不变 ⇒ 不是"糊"的成因，按真值删掉。
-
         float2 sum = d1 + d2;
         float sum_len = length(sum);
         float d;
@@ -562,23 +481,35 @@ float4 PSMain(PSIn i) : SV_TARGET {
         // 砖体盖住内部，只在接缝和砖外留一圈阴影。原版接缝实测：缝中心比两侧砖面
         // 暗约 27%，缝宽约砖厚的 20%，所以峰值用 0.16（相邻两块叠起来 ≈0.29）。
         if (is_shadow) {
-            // 6.475：原版砖影已按真值走「砖外条带」（见下面 d>0 分支），这条 -1000 软裙边是
-            //   6.5x 按观感凑的替代物（宽度/峰值都不在 PS 里），**整段废弃**。
-            //   注意：6.472 的 `gFrame.pad > 2.5` 守卫只在近景触发，远景（zoom 150 那种）
-            //   pad <= 2.5 时旧裙边会自己回来，灰底测试谱上实测多出一条 107 灰的假带（E024）。
             return float4(0.0, 0.0, 0.0, 0.0);
         }
 
-        // 6.471 收口：上面那条「_MainTex 是边缘贴图」到此按真值实现。
-        //   floormesh_ps.asm L66-90 + 探针 matdump（temp\orbit_uv2\o_4_00_at4_008_mesh.txt）：
-        //     rim  = sample(_MainTex, v2.xy) * _Tint      // _AbsoluteInset=1 ⇒ 恒采，_Inset=0
-        //     base = min(rim*_ShadowTune + perlin³, 1)    // _ShadowTune=1.23、_PerlinScale=0.36、_PerlinStrength=1.12
-        //     rgb  = (tile*0.55) * base                   // _ShadowColor = black@0.45
-        //   1.23 这个系数把 rs13 斜坡的前 90% 全部 clamp 到 1 ⇒ 砖面与大理石纹**完全不受影响**，
-        //   只有离外轮廓最后 ~5 px 被压暗，并且被 perlin³ 逐像素打噪——原版 outline 的「噪点」
-        //   就是这一项（6.470 的三条排除到此收口：不是 mip、不是裙边、也不是我方贴图缺内容）。
-        //   旧的 3 段伪造（0.96+0.08·ny 渐变 / 0.09 入口暗带 / 0.006·sc 端面暗带 / 0.018·sc 暗环）
-        //   全部作废：它们都是「按观感试出来」的解析带，没有一条在 PS 里。
+        float3 texk = float3(1.0, 1.0, 1.0);
+        float2 uvT = float2(0.0, 0.0);
+        if (gFrame.pad > 0.5 && std_face) {
+            float gTexInv = asfloat(_lut_pad.x);
+            if (gTexInv <= 0.0) gTexInv = 0.1;
+            float gTexRatio = asfloat(_lut_pad.y);
+            float per10 = 2.0 * max(L, 1e-5) / (1.5 * max(gTexInv, 1e-5));
+            float2 uvoff = i.uvoff;
+            float2 uv = uvoff + TILEUV_K * float2(dot(p, d1_orig), dot(p, float2(-d1_orig.y, d1_orig.x))) / per10;
+            uvT = uv;
+            if (gTexRatio > 0.0 && abs(gTexRatio - 1.0) > 1e-6) uv.x *= gTexRatio;
+            const float ppu = gFrame.view_scale * 0.5 / max(gFrame.inv_h, 1e-9);
+            const float duv = max(TILEUV_K, 1e-4) / max(per10 * ppu, 1e-9);
+            float lod = log2(max(duv, 1e-8) * 2048.0);
+            float lv = TILELOD_ON ? max(0.0, lod) : 0.0;
+            texk = TILESAMP_POINT ? gTileTex.SampleLevel(gTileSampPoint, uv, lv).rgb
+                                  : gTileTex.SampleLevel(gTileSamp, uv, lv).rgb;
+        }
+        float sh_a = 0.0;
+        float3 sh_rgb = float3(0.0, 0.0, 0.0);
+        if (style != 1 && style != 2) {
+            sh_a = tile_unlit ? STD_SHADOW_UNLIT : STD_SHADOW_A;
+        }
+        float3 base_rgb = i.col.rgb * lerp(texk, sh_rgb, sh_a);
+        if (std_face && !tile_unlit) base_rgb = lerp(base_rgb, float3(1.0, 1.0, 1.0), STD_SHEEN);
+
         float3 body = base_rgb;
         // 6.479 试过 wRim=0.110*sc（把压暗带收到 <1 px）：砖面第 1 行 229→243.5（原版 246.5），
         //   但边缘那一行 143→78.5（原版 148.4）—— 压暗带与条带在本实现里是两个分支，
@@ -608,7 +539,7 @@ float4 PSMain(PSIn i) : SV_TARGET {
                     ? 0.0
                     : (1.0 - saturate(dist_in_raw / max(w, 1e-4)));   // SRC: FloorMesh.cs:539-547 —— 1 - inset/width
         float perP = 0.0;
-        if (std_face) {
+        if (std_face && dist_in_raw <= 0.0195 * sc) {
             // SRC: floormesh_ps L77 —— perlin uv = uvt + uv2/_PerlinScale，uv2 = p·1.5（游戏单位）
             // 6.482：原版是 `tex2D(_PerlinTex, ...)`（硬件 LOD）。perlin uv 每像素推进 4.167/ppu，
             //   512² 贴图在 ppu=108 时 = 19.7 texel/px ⇒ 硬件 LOD≈4.3（≈32²），所以原版那条

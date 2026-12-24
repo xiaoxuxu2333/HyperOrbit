@@ -222,6 +222,84 @@ enum class FilterType : uint8_t {
     WideScreenHV,
     // 6.452：Vision_Tunnel（vig_tunnel_1.asm）：极坐标隧道扭曲 + 角度条纹重复双采样混合
     VisionTunnel,
+    // ---- 批量通用通道（GenFirst..Count-1 统一走 VfxState::gen[] + PostConstants::gp[]）----
+    GenFirst,
+    DistortionAspiration,
+    DistortionBlackHole,
+    DistortionWaterDrop,
+    VisionAura,
+    VisionAuraDistortion,
+    VisionCrystal,
+    VisionDrost,
+    VisionPlasma,
+    VisionWarp,
+    VisionWarp2,
+    AAASuperHexagon,
+    SpecialBubble,
+    RetroLoading,
+    AtmosphereSnow8bits,
+    OculusNightVision1,
+    OculusNightVision2,
+    OculusNightVision3,
+    OculusNightVision5,
+    OculusThermaVision,
+    NightVision4,
+    NightVisionFX,
+    AlienVision,
+    TV50,
+    TVTiles,
+    TVVcr,
+    TVVideo3D,
+    FXAscii,
+    FXDarkMatter,
+    FXDigitalMatrix,
+    FXDigitalMatrixDistortion,
+    FXDrunk,
+    FXDrunk2,
+    FXHexagon,
+    FXHexagonBlack,
+    FXHypno,
+    FXInverChromiLum,
+    FXPlasma,
+    FXScreens,
+    FXSuperDot,
+    FX8bits,
+    DrawingCellShading,
+    DrawingCellShading2,
+    DrawingCrosshatch,
+    DrawingCurve,
+    DrawingEnhancedComics,
+    DrawingManga,
+    DrawingMangaColor,
+    DrawingMangaFlash,
+    DrawingMangaFlashColor,
+    DrawingMangaFlashWhite,
+    DrawingManga2,
+    DrawingManga3,
+    DrawingManga4,
+    DrawingManga5,
+    DrawingNewCellShading,
+    AAAWaterDrop,
+    DrawingBluePrint,
+    DrawingPaper,
+    DrawingPaper2,
+    DrawingPaper3,
+    EyesVision1,
+    EyesVision2,
+    OldFilmCutting1,
+    OldFilmCutting2,
+    TVBrokenGlass,
+    TVBrokenGlass2,
+    TVHorror,
+    // 6.531：g8 缺失项补实现（走 gen 批量通道：gp0..gp7 + gen_time，无需新 PostConstants 字段）
+    //   DistortionTwist       ← distortion_twist_01.asm（ℓ₂ 带内旋转）
+    //   DistortionTwistSquare ← distortion_twist_square_01.asm（ℓ₄ 带内旋转）
+    //   FlipScreen            ← flipscreen.asm（x/y 镜像）
+    //   LightWaterOld         ← light_water_1.asm（旧版 Light_Water：波纹位移 + 加色）
+    DistortionTwist,
+    DistortionTwistSquare,
+    FlipScreen,
+    LightWaterOld,
     Count
 };
 
@@ -256,7 +334,7 @@ struct Tile {
     uint8_t planets;      // 2 or 3
     uint8_t is_midspin;   // 0 or 1
     uint8_t icon_flags;   // TileIconFlags bitmask
-    uint8_t pivot_parity; // 0 or 1 (Red/Blue pivot parity)
+    uint8_t pivot_parity; // 0=Red, 1=Blue, 2=Green
     uint32_t track_color; // RGBA/ABGR color from settings / ColorTrack
     uint8_t track_style;  // TrackStyle
     uint8_t hide_icon;    // 0 or 1 from Hide.hideTileIcon
@@ -286,6 +364,10 @@ struct Tile {
     // SRC: scnGame.cs:595 `num8 = item5.GetFloat("scale") / 100f`；:632 `floor4.marginScale = num8`；
     //      scrFloor.cs:320 字段初值 1.0。
     float margin_scale = 1.0f;
+    // SRC: scnGame.cs:638/677 `floor4.stickToFloor`（行星/装饰是否跟随移动旋转砖）
+    uint8_t stick_to_floor = 0;
+    // SRC: scnGame.cs:1176-1177/1262 `floor7.radiusScale`（ScaleRadius 逐砖轨道半径倍率）
+    float radius_scale = 1.0f;
 };
 
 struct CameraEvent {
@@ -382,6 +464,7 @@ struct MoveTrackEvent {
     uint8_t has_opacity;
     EaseType ease;
     uint8_t pad[2];
+    int32_t gap_length = 0;
 };
 
 // 原版 ChangeTrack（scnGame L608-624）：从事件那块砖起，整套"轨道颜色状态"被换掉，
@@ -419,7 +502,9 @@ struct RecolorTrackEvent {
     EaseType ease;
     float glow;
     uint8_t has_glow;
-    uint8_t pad_rc[3];
+    uint8_t pad_rc[1];
+    uint16_t color_seg = 0;
+    int32_t gap_length = 0;
 };
 
 struct FilterEvent {
@@ -583,6 +668,23 @@ struct FilterEvent {
     float cp_tun_val;
     float cp_tun_val2;
     float cp_tun_int;
+    // 批量通用滤镜载荷（GenFirst..Count-1 共用）
+    float gp[8] = {};
+    uint32_t gcol[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
+    uint8_t gp_mask = 0;
+    uint8_t gcol_mask = 0;
+    // 6.533：「参数值」与「是否提供」拆开。以前把 −1 / −100 / −9999 直接当哨兵塞进参数位
+    //   （cp_fade / cp_zoomfade / cp_zoomspeed），而 chart.cpp 的 push 段又会 `max(0,·)` 钳一遍，
+    //   哨兵被抹成 0 ⇒ vfx 里所有 `cp_zoomfade < −0.5f / < −50.0f` 判定恒 false、缺省值永不生效
+    //   （VHS vintage / DistortionDream2 / TV_Chromatical_VHS 三处死支）。
+    //   现在哨兵只留在解析期做判定，运行期一律读掩码/标志。
+    uint8_t has_fade = 0;        // 1 = 本条 props 里给了 filter_Fade
+    uint8_t has_zoomfade = 0;    // 1 = 给了 filter_ZoomFade
+    uint8_t has_zoomspeed = 0;   // 1 = 给了 filter_ZoomSpeed
+    uint8_t has_aber = 0;        // 1 = 给了 filter_Aberration（TV_Chromatical_VHS 的 Parasite 槽）
+    uint8_t cp_hole = 0;         // 1 = CameraFilterPack_Blur_Tilt_Shift_Hole（走 btsh_2 hole 支）
+    uint8_t cp_vintage = 0;      // 1 = CameraFilterPack_TV_VHS 的 vintage 变体（原 -100 哨兵）
+    uint8_t pad_m[3] = {};
 };
 
 struct ScreenTileEvent {
@@ -750,6 +852,7 @@ struct TaggedAction {
     uint32_t color = 0xFFFFFFFF;
     uint8_t i[6] = {0, 0, 0, 0, 0, 0};
     int32_t a = 0, b = 0;
+    int32_t gap_length = 0;
 };
 
 // SetConditionalEvents：按判定结果跑别的 tag 事件。自动播放恒 Perfect。
@@ -788,6 +891,8 @@ struct HudTextEv {
     uint32_t shadow_color = 0x00000000;
     uint8_t has_shadow = 0;
     uint8_t pad2[3]{};
+    std::string congrats_text;
+    std::string perfect_text;
 };
 
 // ---- 粒子参数时间线（HORB0078：SetParticle / EmitParticle）----
@@ -805,6 +910,7 @@ enum PartField : uint8_t {
     PF_RATE = 0, PF_LIFE, PF_SIZE_LO, PF_SIZE_HI, PF_SOL0, PF_SOL1, PF_SPREAD,
     PF_VX_MEAN, PF_VX_HALF, PF_VY_MEAN, PF_VY_HALF,
     PF_MAX, PF_SIM, PF_ARC,
+    PF_ROTOT_LO, PF_ROTOT_HI,
     PF_C_R, PF_C_G, PF_C_B, PF_C_A,
     PF_COUNT
 };
@@ -818,10 +924,12 @@ struct ParticleBurst {
     double t = 0.0;
     int32_t count = 0;
 };
-// SRC: scrParticleDecoration.cs:187-189 + ev.GetMinMaxGradient —— colorOverLifetime 的 alpha 曲线
-//   （最多存 4 个停靠点，按时间线性插值；缺省视为 1→0，与旧行为一致）
+// SRC: scrParticleDecoration.cs:187-189 + ev.GetMinMaxGradient —— colorOverLifetime 的 alpha/color 曲线
 struct ParticleAlphaKey {
     float t = 0.0f, a = 1.0f;
+};
+struct ParticleColorKey {
+    float t = 0.0f, r = 1.0f, g = 1.0f, b = 1.0f;
 };
 
 // SRC: scrDecoration.cs:619-645 (Decode) + scrObjectDecoration.cs:217-300 (Apply)
@@ -858,6 +966,7 @@ struct ObjectFields {
     int16_t bubble_appear_end = 2;    // ev["bubbleAppearEndOffset"]
     int16_t bubble_disappear = 4;     // ev["bubbleDisappearOffset"]
     int16_t bubble_spawn = 3;         // ev["bubbleSpawnOffset"]
+    uint8_t sync_floor_depth = 0;     // ev["syncFloorDepth"]
 };
 
 struct Decoration {
@@ -869,10 +978,12 @@ struct Decoration {
     uint8_t blend_mode = 0; // 0=Alpha, 1=Additive/LinearDodge, 2=Screen, 3=Multiply, 4=Difference, 5=Overlay, 6=SoftLight
     uint8_t lock_rot = 0;
     uint8_t lock_scale = 0;
+    uint8_t stick_to_floor = 0;
     uint8_t masking_type = 0;   // 0=None, 1=Mask, 2=VisibleInsideMask, 3=VisibleOutsideMask
     uint8_t use_mask_depth = 0; // 0=全深度生效, 1=仅 [mask_front_depth, mask_back_depth]
-    int32_t mask_front_depth = -1;
-    int32_t mask_back_depth = -1;
+    int32_t mask_front_depth = 0;
+    int32_t mask_back_depth = 0;
+    std::string mask_target_tag;
     float pos_x = 0.0f, pos_y = 0.0f;
     float pivot_x = 0.0f, pivot_y = 0.0f;
     float rot_deg = 0.0f;
@@ -925,11 +1036,16 @@ struct Decoration {
     float p_arc = 360.0f;      // shape.arc（度）
     float p_play_dur = 5.0f;   // main.duration（秒）——loop=false 时只发这么久
     uint8_t p_loop = 1;        // main.loop
-    uint8_t pad5[3]{};
+    uint8_t p_sim_space = 0;   // 0=Local, 1=World
+    int16_t p_tile_x = 1, p_tile_y = 1; // randomTextureTiling
+    float p_srot_lo = 0.0f, p_srot_hi = 0.0f;   // startRotation (rad)
+    float p_rotot_lo = 0.0f, p_rotot_hi = 0.0f; // rotationOverTime (rad/s)
+    float p_drag0 = 0.0f, p_drag1 = 0.0f;       // velocityLimitOverLifetime / 100
     std::vector<ParticleMode> p_modes;     // Start/Stop/Clear 时间线
     std::vector<ParticleBurst> p_bursts;   // EmitParticle 爆发
     std::vector<ParticleTween> p_twens;    // 参数补间
     std::vector<ParticleAlphaKey> p_alpha; // colorOverLifetime 的 alpha 曲线
+    std::vector<ParticleColorKey> p_col_over; // colorOverLifetime 的 color 曲线
 };
 
 struct MoveDecoEvent {
@@ -949,12 +1065,13 @@ struct MoveDecoEvent {
     EaseType ease = EaseType::Linear;
     uint32_t mask = 0; // bitmask: 0=vis,1=px,2=py,3=rot,4=sx,5=sy,6=col,7=opac,8=depth,9=parx,10=pary,11=parox,12=paroy,13=img,14=maskType,15=useMaskDepth,16=maskFront,17=maskBack,18=pivotX,19=pivotY,20=relTo
     float pivot_x = 0.0f, pivot_y = 0.0f;
-    // relativeTo（DecPlacementType）：0=Tile 1=Camera 2=Global 3=LastPosition 4=不支持(RedPlanet/BluePlanet/CameraAspect)
-    uint8_t rel_to = 3;
+    // relativeTo（DecPlacementType）：0=Tile 1=Camera 2=Global 3=RedPlanet 4=BluePlanet 5=CameraAspect 6=LastPosition
+    uint8_t rel_to = 6;
     uint8_t masking_type = 0;
     uint8_t use_mask_depth = 0;
-    int32_t mask_front_depth = -1;
-    int32_t mask_back_depth = -1;
+    int32_t mask_front_depth = 0;
+    int32_t mask_back_depth = 0;
+    std::string mask_target_tag;
 };
 
 struct ChartSettings {
@@ -1055,6 +1172,7 @@ struct ChartSettings {
     EaseType planet_ease = EaseType::Linear;
     int32_t planet_ease_parts = 1;
     uint8_t planet_ease_behavior = 0;   // 0 = Mirror, 1 = Repeat
+    uint8_t stick_to_floors = 0;        // LevelData.cs:329 miscSettings.GetBool("stickToFloors")
 };
 
 // 原版 AnimateTrack（以及 level settings 的同名项）驱动的砖块出现/消失动画。
@@ -1114,6 +1232,7 @@ struct SetObjectEv {
     uint8_t track_glow_enabled = 0;  uint8_t has_track_glow_enabled = 0;
     uint32_t track_glow_color = 0x00000000u;  uint8_t has_track_glow_color = 0;
     uint8_t track_icon_outlines = 0; uint8_t has_track_icon_outlines = 0;
+    uint8_t sync_floor_depth = 0;    uint8_t has_sync_floor_depth = 0;
 };
 
 struct Chart {

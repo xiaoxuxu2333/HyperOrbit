@@ -1,9 +1,8 @@
 // 嵌入素材/工具的运行时释放与查找层。
 //
 // exe 里以 RCDATA("ASSETPAK") 形式带一份 assets.pak（见 tools/pack_assets.py），
-// 启动时按 pak 内容哈希解到 %LOCALAPPDATA%\HyperOrbit\runtime\p<sha>\ 下，
-// 之后 assets/sprites、assets/textures、assets/hitsounds、assets/lang 优先命中该目录，
-// 再退回 exe 旁边的 assets\ 与 D:\HyperOrbit\assets（开发机布局）。
+// 启动时按 pak 包头内置哈希解到 %LOCALAPPDATA%\HyperOrbit\runtime\p<hash64>\ 下，
+// 查找根按优先级为：exe_dir\..（开发目录）→ exe_dir（便携发布旁置）→ 嵌入包释放目录 → D:\HyperOrbit。
 #pragma once
 
 #include <string>

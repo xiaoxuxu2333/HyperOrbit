@@ -18,6 +18,7 @@ struct TileMoveActive {
     uint8_t has_scale = 0;
     uint8_t has_opacity = 0;
     float t = 1.0f;
+    int32_t gap_length = 0;
 };
 
 struct TileRecolorActive {
@@ -30,6 +31,8 @@ struct TileRecolorActive {
     float t = 1.0f;
     float glow = 100.0f;
     uint8_t has_glow = 0;
+    uint16_t color_seg = 0;
+    int32_t gap_length = 0;
 };
 
 struct DecoRenderItem {
@@ -51,6 +54,7 @@ struct DecoRenderItem {
     float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;
     int32_t seq = 0; // 收集顺序（= 谱面 decorations 下标顺序），用于同 depth 内的稳定叠放
     std::string_view tag; // 谱面 tag 原文（调试对拍用；指向 chart 内存，生命周期够）
+    std::string_view mask_target_tag;
     int32_t deco_filter_idx = -1;
 };
 
@@ -61,6 +65,7 @@ struct TextItem {
     float scale_x = 1.0f, scale_y = 1.0f;
     float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;
     uint8_t align = 0;
+    uint8_t font_id = 0;
     uint8_t rel_to = 0;
     uint8_t lock_rot = 0;
     uint8_t lock_scale = 0;
@@ -72,10 +77,15 @@ struct TextItem {
 struct ParticleItem {
     float x = 0.0f, y = 0.0f;
     float size = 8.0f;
+    float rot = 0.0f;
     float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;
     int32_t image_id = -1;   // 粒子贴图（decorationImage）；<0 表示原版默认白点
     int32_t depth = 0;
     int32_t seq = 0;
+    uint8_t masking_type = 0, use_mask_depth = 0, blend_mode = 0;
+    int32_t mask_front_depth = 0, mask_back_depth = 0;
+    std::string_view tag;
+    float uv_sx = 1.0f, uv_sy = 1.0f, uv_ox = 0.0f, uv_oy = 0.0f;
 };
 
 // ---- AddObject 对象装饰（kind==3）· Floor 副本 ----
@@ -101,6 +111,8 @@ struct ObjFloorDraw {
     float glow_r = 1.0f, glow_g = 1.0f, glow_b = 1.0f, glow_a = 0.0f;
     float glow_half = 1.0923f;  // 顶光半边（砖间距单位；light_white 3.2768 世界单位 /1.5 /2 × scale）
     int32_t depth = 0;
+    uint8_t icon = 0, icon_flip = 0, icon_outline = 0, red_swirl = 0, gray_ss = 0;
+    float icon_angle = 0.0f;
 };
 
 // ---- AddObject 对象装饰（kind==3）· Planet 副本 ----
@@ -125,10 +137,12 @@ struct ObjPlanetDraw {
     uint8_t pad_[3]{};
     float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;   // 本体 color（planetColor）
     float glow_r = 1.0f, glow_g = 1.0f, glow_b = 1.0f, glow_a = 0.0f;
+    float tail_r = 0.0f, tail_g = 0.0f, tail_b = 0.0f, tail_a = 0.0f;
     int32_t depth = 0;
 };
 
-struct VfxState {    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};    // 6.315：当前 CustomBackground 图像（chart.image_names 下标，-1 = 无）
+struct VfxPostScalars {
+    float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};    // 6.315：当前 CustomBackground 图像（chart.image_names 下标，-1 = 无）
     int32_t bg_img_id = -1;
     float bg_img_color[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     uint8_t bg_img_lock_rot = 1;
@@ -564,6 +578,19 @@ float np_green = 1.0f;
     float g2_fade = 0.0f;
     int g2_kind = 0;
 
+    // 批量通用滤镜状态（FilterType::GenFirst..Count-1 共用）
+    static constexpr size_t kGenFilterCap = 96;
+    struct GenFilterSlot {
+        bool on = false;
+        uint16_t tex_id = 0;
+        float time_x = 0.0f;
+        float p[8] = {};
+        uint32_t col[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
+    };
+    GenFilterSlot gen[kGenFilterCap]{};
+};
+
+struct VfxState : VfxPostScalars {
     struct OneShot {
         uint8_t kind = 0;
         int64_t t0 = 0, t1 = 0;
@@ -571,6 +598,7 @@ float np_green = 1.0f;
         uint32_t color = 0xFFFFFFFF;
         uint8_t i[6] = {0, 0, 0, 0, 0, 0};
         int32_t a = 0, b = 0;
+        int32_t gap_length = 0;
         EaseType ease = EaseType::Linear;
         float t = 0.0f;
     };
@@ -581,6 +609,17 @@ float np_green = 1.0f;
     std::vector<ParticleItem> particles;
     std::vector<ObjFloorDraw> obj_floors;   // AddObject-Floor 副本砖（每帧重建）
     std::vector<ObjPlanetDraw> obj_planets; // AddObject-Planet 副本（每帧重建）
+    struct SettledTileMove {
+        double dx = 0.0, dy = 0.0, drot_deg = 0.0;
+        float scale = 1.0f, opacity = 1.0f;
+        uint8_t has_scale = 0, has_opacity = 0;
+    };
+    std::vector<SettledTileMove> settled_tile_moves;
+    size_t settled_move_track_idx = 0;
+    double settled_move_max_pad = 0.0;
+    int32_t settled_move_min_floor = INT32_MAX;
+    int32_t settled_move_max_floor = INT32_MIN;
+    bool has_settled_tile_moves = false;
     std::vector<TileMoveActive> active_moves;
     std::vector<TileRecolorActive> active_recolors;
     int32_t move_min_floor = 0, move_max_floor = -1;
@@ -592,16 +631,19 @@ float np_green = 1.0f;
     struct DecoWork {
         int32_t floor = 0;
         int32_t image_id = -1;
+        uint32_t orig_idx = 0;
         std::string_view tag;
         uint8_t rel_to = 0;
         uint8_t visible = 1;
         uint8_t blend_mode = 0;
         uint8_t lock_rot = 0;
         uint8_t lock_scale = 0;
+        uint8_t stick_to_floor = 0;
         uint8_t masking_type = 0;
         uint8_t use_mask_depth = 0;
-        int32_t mask_front_depth = -1;
-        int32_t mask_back_depth = -1;
+        int32_t mask_front_depth = 0;
+        int32_t mask_back_depth = 0;
+        std::string_view mask_target_tag;
         float pos_x = 0.0f, pos_y = 0.0f;
         float pivot_x = 0.0f, pivot_y = 0.0f;
         float rot_deg = 0.0f;
@@ -614,6 +656,7 @@ float np_green = 1.0f;
         int32_t depth = 0;
         uint8_t kind = 0;
         uint8_t text_align = 0;
+        uint8_t font_id = 0;
         const std::string* text_ptr = nullptr;
         float font_size = 40.0f;
         float p_rate = 10.0f;
@@ -634,6 +677,7 @@ float np_green = 1.0f;
     // Cached tag-to-decoration index table (built once per chart)
     const Chart* cached_chart = nullptr;
     std::vector<std::vector<uint32_t>> move_targets;
+    std::vector<std::vector<uint32_t>> deco_move_events;
     std::vector<std::vector<uint32_t>> set_text_targets;
     std::vector<std::vector<uint32_t>> set_obj_targets;   // SetObject：事件 → 命中对象装饰
     // SetObject 改写后的对象装饰运行态（每帧从谱面初值重算再套事件；台账 6.494）
@@ -648,9 +692,15 @@ float np_green = 1.0f;
         float icon_angle = 0.0f;
         uint8_t color_type = 0, style = 0, glow_on = 0;
         uint8_t icon = 0, icon_flip = 0, icon_outline = 0, red_swirl = 0, gray_ss = 0;
+        uint8_t sync_floor_depth = 0;
     };
     std::vector<ObjState> obj_states;
     std::vector<ObjState> base_obj_states;
+    std::vector<ObjState> settled_obj_states;
+    size_t settled_obj_idx = 0;
+    size_t settled_text_idx = 0;
+    size_t settled_shake_idx = 0;
+    int64_t prev_eval_t_ns = INT64_MIN;
     // SetDefaultText（台账 6.495）：原版改的是 scrController.txtLevelName（Unity UI Text）的
     //   颜色 / Shadow.effectColor / anchoredPosition 偏移 / 文本，全部持久化不回落；
     //   文本为空时本引擎不画标题（探针播放取证：原版编辑器播放里也不画）。
@@ -663,14 +713,35 @@ float np_green = 1.0f;
     };
     HudTitle hud_title;
     std::vector<DecoWork> base_work_decos;
+    std::vector<DecoWork> settled_work_decos;
+    size_t settled_move_idx = 0;
     std::vector<DecoWork> work_decos;
+    std::vector<uint32_t> dirty_decos;
+    std::vector<uint8_t> dirty_deco_mark;
+    std::vector<uint32_t> sorted_deco_order;
+    // 6.629：tag 可见性快速索引——每个 tag 一组被 MoveDecorations 按可见性开关的装饰
+    //   （未被任何可见性事件命中的装饰，其 visible 就是谱面初值，不归入）。
+    //   每帧 eval_vfx 只遍历"当前时间戳可见性事件落在其上"的 tag 组，而不是 250 条全量。
+    struct TagVisGroup {
+        std::string tag;
+        std::vector<uint32_t> deco_idx;   // 有序去重后的 work_decos 下标
+        int64_t last_event_t_ns = INT64_MIN; // 该组最近一次可见性事件时间戳（粗筛用）
+    };
+    std::vector<TagVisGroup> tag_vis_groups;
+    // 6.629：未被任何可见性事件管理、谱面初值就是 false 的装饰下标集合（fast-path 直接跳过）
+    std::vector<uint32_t> deco_init_hidden;
+    bool settled_depth_dirty = false;
+    std::vector<DecoRenderItem> sort_deco_tmp;
+    std::vector<ParticleItem> sort_part_tmp;
+    std::vector<uint64_t> sort_keys_tmp;
 };
 
 // half_w / half_h = 相机可视半宽/半高（世界格）。relativeTo:Camera / CameraAspect 的装饰
 // 按原版 scrParallax.cs:84-89 走 ScreenToWorldPoint，需要用可视范围换算成世界坐标。
 void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end,
               double cam_x, double cam_y, double half_w, double half_h, VfxState& out,
-              double red_x = 0.0, double red_y = 0.0, double blue_x = 0.0, double blue_y = 0.0);
+              double red_x = 0.0, double red_y = 0.0, double blue_x = 0.0, double blue_y = 0.0,
+              const std::vector<std::pair<uint32_t, uint32_t>>* img_dims = nullptr);
 void eval_bg_filters(const Chart& chart, int64_t t_ns, VfxState& out);
 bool has_active_filters(const VfxState& v);
 void eval_deco_filters(const Chart& chart, int64_t t_ns, VfxState& vfx,
@@ -681,6 +752,20 @@ void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxSt
 void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st);
 // 进度条/玩家历史回退时清掉一次性状态
 void reset_runtime_fx(VfxState& st);
+
+struct TileMoveEval {
+    double dx = 0.0;
+    double dy = 0.0;
+    double drot_deg = 0.0;
+    float scale = 1.0f;
+    float opacity = 1.0f;
+};
+TileMoveEval eval_tile_move_at(const Chart& chart, int32_t floor, int64_t t_ns,
+                               float init_scale = 1.0f, float init_opacity = 1.0f);
+TileMoveEval eval_tile_move_vfx(const VfxState& vfx, int32_t floor,
+                                float init_scale = 1.0f, float init_opacity = 1.0f);
+
 void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     float& scale, float& opacity, uint32_t& color, uint8_t& style,
-                    float* glow_gain_io = nullptr, bool* recolored_out = nullptr);
+                    float* glow_gain_io = nullptr, bool* recolored_out = nullptr,
+                    float* rot_deg_io = nullptr, uint16_t* color_seg_io = nullptr);

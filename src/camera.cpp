@@ -1,6 +1,7 @@
 #include "camera.h"
 
 #include "config.h"
+#include "vfx.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -9,7 +10,7 @@
 namespace {
 constexpr double PI = 3.14159265358979323846;
 // 1 砖 = 1.5 世界单位（scrController.cs:379 tileSize = baseFloorDimensions.x*2，Long 默认）
-constexpr double kTileUnits = 1.5;
+[[maybe_unused]] constexpr double kTileUnits = 1.5;
 }
 
 void CameraController::init(const Chart& chart) {
@@ -145,7 +146,9 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
         return;
     }
     // If user sought backwards, replay events from 0 up to t_ns
+    bool replaying = false;
     if (t_ns < last_t_ns_) {
+        replaying = true;
         double saved_uz = user_zoom_;
         bool saved_lock = locked_follow_;
         reset(chart);
@@ -239,14 +242,23 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
         //   当前砖号不受影响（86.76 我方 tile=4346、原版 86.762 curFloor=4346），所以这不是全局时钟偏差，
         //   只作用在「动作生效」这一侧。
         const int64_t t0_ns = ev.t_ns + kActionLatencyNs;
+        const int64_t eval_t_ns = replaying ? t0_ns : t_ns;
 
-        const double old_ax = (base_rel_ == CamRelativeTo::Player) ? follow_x_ : base_anchor_x_;
-        const double old_ay = (base_rel_ == CamRelativeTo::Player) ? follow_y_ : base_anchor_y_;
+        auto player_anchor_at_ev = [&]() -> std::pair<double, double> {
+            if (!replaying || chart.tiles.empty()) return {follow_x_, follow_y_};
+            size_t fl = static_cast<size_t>(std::clamp<int32_t>(ev.floor, 0, static_cast<int32_t>(chart.tiles.size() - 1)));
+            const TileMoveEval fm = eval_tile_move_at(chart, static_cast<int32_t>(fl), eval_t_ns);
+            return {chart.tiles[fl].x + fm.dx, chart.tiles[fl].y + fm.dy};
+        };
+        const auto [p_ax, p_ay] = player_anchor_at_ev();
+        const double old_ax = (base_rel_ == CamRelativeTo::Player) ? p_ax : base_anchor_x_;
+        const double old_ay = (base_rel_ == CamRelativeTo::Player) ? p_ay : base_anchor_y_;
         auto resolve_anchor = [&](CamRelativeTo r) -> std::pair<double, double> {
-            if (r == CamRelativeTo::Player) return {follow_x_, follow_y_};
+            if (r == CamRelativeTo::Player) return {p_ax, p_ay};
             if (r == CamRelativeTo::Tile) {
                 size_t fl = static_cast<size_t>(std::clamp<int32_t>(ev.floor, 0, static_cast<int32_t>(chart.tiles.size() - 1)));
-                return {chart.tiles[fl].x, chart.tiles[fl].y};
+                const TileMoveEval fm = eval_tile_move_at(chart, static_cast<int32_t>(fl), eval_t_ns);
+                return {chart.tiles[fl].x + fm.dx, chart.tiles[fl].y + fm.dy};
             }
             if (r == CamRelativeTo::LastPosition) {
                 return {old_ax + offset_x_, old_ay + offset_y_};

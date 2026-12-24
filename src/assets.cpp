@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 
 namespace assets {
 namespace {
@@ -15,15 +16,6 @@ std::wstring g_exe_dir;
 std::wstring g_runtime;
 std::vector<std::wstring> g_roots;
 bool g_inited = false;
-
-uint32_t crc32_of(const uint8_t* p, size_t n) {
-    uint32_t crc = 0xFFFFFFFFu;
-    for (size_t i = 0; i < n; ++i) {
-        crc ^= p[i];
-        for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xEDB88320u & (~(crc & 1u) + 1u));
-    }
-    return ~crc;
-}
 
 std::wstring widen(const char* s) {
     if (!s || !*s) return std::wstring();
@@ -64,8 +56,9 @@ void make_dirs(const std::wstring& path) {
     CreateDirectoryW(path.c_str(), nullptr);
 }
 
-bool write_file(const std::wstring& path, const uint8_t* data, size_t size) {
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+bool write_file_atomic(const std::wstring& path, const uint8_t* data, size_t size) {
+    std::wstring tmp = path + L".tmp." + std::to_wstring(GetCurrentProcessId());
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     size_t off = 0;
@@ -77,7 +70,15 @@ bool write_file(const std::wstring& path, const uint8_t* data, size_t size) {
         off += wrote;
     }
     CloseHandle(h);
-    return ok;
+    if (!ok) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
 }
 
 const uint8_t* pak_data(size_t* out_size) {
@@ -87,7 +88,7 @@ const uint8_t* pak_data(size_t* out_size) {
     if (!g) return nullptr;
     void* p = LockResource(g);
     DWORD n = SizeofResource(nullptr, r);
-    if (!p || n < 12) return nullptr;
+    if (!p || n < 20) return nullptr;
     *out_size = n;
     return static_cast<const uint8_t*>(p);
 }
@@ -107,10 +108,10 @@ std::wstring entry_target(const std::wstring& name) {
 }
 
 void extract(const uint8_t* d, size_t n, const std::wstring& root) {
-    if (std::memcmp(d, "HORBPAK1", 8) != 0) return;
+    if (n < 20 || std::memcmp(d, "HORBPAK2", 8) != 0) return;
     uint32_t count = 0;
-    std::memcpy(&count, d + 8, 4);
-    size_t pos = 12;
+    std::memcpy(&count, d + 16, 4);
+    size_t pos = 20;
     std::vector<Rec> recs;
     recs.reserve(count);
     for (uint32_t i = 0; i < count; ++i) {
@@ -139,8 +140,38 @@ void extract(const uint8_t* d, size_t n, const std::wstring& root) {
         }
         size_t slash = target.find_last_of(L'\\');
         if (slash != std::wstring::npos) make_dirs(target.substr(0, slash));
-        write_file(target, d + r.off, r.size);
+        write_file_atomic(target, d + r.off, r.size);
     }
+}
+
+void remove_tree(const std::wstring& dir) {
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (std::wcscmp(fd.cFileName, L".") == 0 || std::wcscmp(fd.cFileName, L"..") == 0) continue;
+        std::wstring child = dir + L"\\" + fd.cFileName;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            remove_tree(child);
+            RemoveDirectoryW(child.c_str());
+        } else {
+            DeleteFileW(child.c_str());
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    RemoveDirectoryW(dir.c_str());
+}
+
+void cleanup_old_runtimes(const std::wstring& runtime_parent, const std::wstring& keep_tag) {
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((runtime_parent + L"\\p*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (keep_tag == fd.cFileName) continue;
+        remove_tree(runtime_parent + L"\\" + fd.cFileName);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
 }
 
 }  // namespace
@@ -151,14 +182,25 @@ void init() {
     g_exe_dir = exe_dir_of_self();
 
     size_t n = 0;
-    if (const uint8_t* pak = pak_data(&n)) {
+    if (const uint8_t* pak = pak_data(&n); pak && std::memcmp(pak, "HORBPAK2", 8) == 0) {
         wchar_t base[MAX_PATH * 2] = {};
         DWORD got = GetEnvironmentVariableW(L"LOCALAPPDATA", base, static_cast<DWORD>(std::size(base)));
         std::wstring local = got ? std::wstring(base, got) : (g_exe_dir + L"\\runtime");
+        uint64_t hash64 = 0;
+        std::memcpy(&hash64, pak + 8, 8);
         wchar_t tag[32] = {};
-        std::swprintf(tag, std::size(tag), L"p%08x", crc32_of(pak, n));
-        g_runtime = local + L"\\HyperOrbit\\runtime\\" + tag;
+        std::swprintf(tag, std::size(tag), L"p%016llx", static_cast<unsigned long long>(hash64));
+        std::wstring runtime_parent = local + L"\\HyperOrbit\\runtime";
+        g_runtime = runtime_parent + L"\\" + tag;
+        std::wstring mtx_name = std::wstring(L"Local\\HyperOrbit_AssetPak_") + tag;
+        HANDLE mtx = CreateMutexW(nullptr, FALSE, mtx_name.c_str());
+        if (mtx) WaitForSingleObject(mtx, 30000);
         extract(pak, n, g_runtime);
+        cleanup_old_runtimes(runtime_parent, tag);
+        if (mtx) {
+            ReleaseMutex(mtx);
+            CloseHandle(mtx);
+        }
     }
 
     g_roots.push_back(g_exe_dir + L"\\..");
