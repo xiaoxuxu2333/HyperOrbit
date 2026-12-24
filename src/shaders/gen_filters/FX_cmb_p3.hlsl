@@ -35,7 +35,7 @@ float4 FX_cmb_p3(float4 v1)
             T_r2.y = dot(T_r1.zw, T_r1.zw);
             T_r2.w = dot(T_r3.xy, T_r3.xy);
             T_r2.y = T_r2.w < T_r2.y ? 1.0 : 0.0;
-            T_r1.zw = T_r2.yy != 0 ? T_r3.xy : T_r1.zw;
+            T_r1.zw = T_r2.yy != 0 ? T_r1.zw : T_r3.xy;
             T_r2.z = asfloat(asint(T_r2.z) + 1);
         }   // endloop
         T_r1.xy = T_r1.zw;

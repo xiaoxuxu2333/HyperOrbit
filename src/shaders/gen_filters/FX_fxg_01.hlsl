@@ -32,7 +32,7 @@ float4 FX_fxg_01(float4 v0)
     T_r0.z = cb0[2].y * 0.15;
     T_r0.xw = abs(float2(T_r0.x, T_r0.w)) < T_r0.zz ? 1.0 : 0.0;
     T_r0.x = asfloat(asint(T_r0.x) | asint(T_r0.w));
-    T_r0.z = T_r0.x != 0 ? 1.0 : 0.0;
+    T_r0.z = T_r0.x != 0 ? 0.0 : 1.0;
     T_r0.x = asfloat(asint(T_r0.x) & asint(1.0));
     T_r0.z = T_r0.y * T_r0.z;
     T_r0.z = T_r0.z * 0.3;

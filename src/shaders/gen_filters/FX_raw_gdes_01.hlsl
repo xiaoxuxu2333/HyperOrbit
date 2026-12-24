@@ -41,7 +41,7 @@ float4 FX_raw_gdes_01(float4 v0)
     T_r2.xy = T_r2.zz * T_r2.xy;
     T_r2.z = 1.0;
     T_r2.xyz = sqrt(T_r2.xyz);
-    T_r0.xyz = T_r0.www != 0 ? T_r0.xyz : T_r2.xyz;
+    T_r0.xyz = T_r0.www != 0 ? T_r2.xyz : T_r0.xyz;
     T_r0.xyz = min(T_r0.xyz, float3(1.0, 1.0, 1.0));
     T_r0.xyz = T_r0.xyz * T_r1.www + (-T_r1.xyz);
     T_o0.xyz = cb0[2].zzz * T_r0.xyz + T_r1.xyz;

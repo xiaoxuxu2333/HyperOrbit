@@ -36,7 +36,7 @@ VSOut FX_vbloom_3(VSIn i)
     T_o0.xyzw = cb2[20].xyzw * T_r0.wwww + T_r1.xyzw;
     T_r0.x = cb0[2].y < 0.0 ? 1.0 : 0.0;
     T_r0.y = (-T_v1.y) + 1.0;
-    T_o1.y = T_r0.x != 0 ? T_v1.y : T_r0.y;
+    T_o1.y = T_r0.x != 0 ? T_r0.y : T_v1.y;
     T_o1.x = T_v1.x;
 
     VSOut o;

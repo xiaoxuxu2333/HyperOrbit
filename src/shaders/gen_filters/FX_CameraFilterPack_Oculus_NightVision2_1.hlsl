@@ -49,7 +49,7 @@ float4 FX_CameraFilterPack_Oculus_NightVision2_1(float4 v0)
     T_r2.yz = T_r0.zz >= float2(0.4, 0.6) ? 1.0 : 0.0;
     T_r0.z = T_r0.z + -0.4;
     T_r1.w = asfloat(asint(T_r2.y) & asint(1.0));
-    T_r2.y = T_r2.z != 0 ? -0.0 : -1.0;
+    T_r2.y = T_r2.z != 0 ? -1.0 : -0.0;
     T_r1.w = T_r1.w + T_r2.y;
     T_r0.z = T_r0.z * T_r1.w;
     T_r0.z = (-T_r0.z) * 5.0 + 1.0;

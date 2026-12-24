@@ -47,7 +47,7 @@ float4 FX_raw_oldfilm_cutting1_01(float4 v0)
     T_r0.z = dot(float3(0.2126, 0.7152, 0.0722), T_r2.xyz);
     T_r0.z = T_r0.z * cb0[2].z;
     T_r0.w = cb0[5].y < 0.0 ? 1.0 : 0.0;
-    T_r0.x = T_r0.w != 0 ? T_r0.x : T_r1.x;
+    T_r0.x = T_r0.w != 0 ? T_r1.x : T_r0.x;
     T_r2.x = cb0[2].x * cb0[2].y + T_r0.y;
     T_r2.y = T_r1.y * 0.01 + T_r0.x;
     T_r1.xyzw = t1.Sample(s1, T_r2.xy);

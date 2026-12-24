@@ -15,14 +15,14 @@ float4 FX_raw_screentile_ps(float4 v0)
     float4 T_r1;
     T_r0.xy = v0.xy * cb0[2].xy;
     T_r0.zw = (-T_r0.xy) >= T_r0.xy ? 1.0 : 0.0;
-    T_r0.zw = T_r0.zw != 0 ? float2(-1.0, -1.0) : float2(1.0, 1.0);
+    T_r0.zw = T_r0.zw != 0 ? float2(1.0, 1.0) : float2(-1.0, -1.0);
     T_r1.xy = T_r0.zw * (-T_r0.xy);
     T_r1.xy = frac(T_r1.xy);
     T_r0.zw = (-T_r0.zw) * T_r1.xy + float2(1.0, 1.0);
     T_r1.xy = T_r0.xy < float2(0.0, 0.0) ? 1.0 : 0.0;
-    T_r0.xy = T_r1.xy != 0 ? T_r0.xy : T_r0.zw;
+    T_r0.xy = T_r1.xy != 0 ? T_r0.zw : T_r0.xy;
     T_r0.zw = T_r0.xy >= (-T_r0.xy) ? 1.0 : 0.0;
-    T_r0.zw = T_r0.zw != 0 ? float2(-1.0, -1.0) : float2(1.0, 1.0);
+    T_r0.zw = T_r0.zw != 0 ? float2(1.0, 1.0) : float2(-1.0, -1.0);
     T_r0.xy = T_r0.zw * T_r0.xy;
     T_r0.xy = frac(T_r0.xy);
     T_r0.xy = T_r0.xy * T_r0.zw;

@@ -23,7 +23,7 @@ float4 FX_raw_aaa_bloodonscreen_1(float4 v0)
     T_r0.x = cb0[6].y < 0.0 ? 1.0 : 0.0;
     T_r1.xy = v0.xy * cb0[7].xy + cb0[7].zw;
     T_r0.y = (-T_r1.y) + 1.0;
-    T_r0.y = T_r0.x != 0 ? T_r1.y : T_r0.y;
+    T_r0.y = T_r0.x != 0 ? T_r0.y : T_r1.y;
     T_r0.zw = T_r0.yy * float2(0.2, 0.1) + float2(0.52, 0.52);
     T_r0.zw = (-T_r0.yy) * float2(0.5, 0.12) + T_r0.zw;
     T_r2.xy = T_r0.yy * float2(0.5, 0.12);
@@ -49,7 +49,7 @@ float4 FX_raw_aaa_bloodonscreen_1(float4 v0)
     T_r0.w = (-T_r0.y) * 0.08 + T_r0.w;
     T_r1.w = T_r0.y * 0.08;
     T_r0.y = (-T_r0.y) + 1.0;
-    T_r1.z = T_r0.x != 0 ? T_r1.y : T_r0.y;
+    T_r1.z = T_r0.x != 0 ? T_r0.y : T_r1.y;
     T_r0.x = cb0[2].z * T_r0.w + T_r1.w;
     T_r4.w = T_r2.y * 0.007812 + T_r0.x;
     T_r0.xy = T_r0.zz + float2(T_r4.y, T_r4.w);

@@ -14,7 +14,7 @@ float4 FX_raw_flipscreen_01(float4 v0)
     float4 T_r0;
     T_r0.xy = float2(0.0, 0.0) != cb0[2].xy ? 1.0 : 0.0;
     T_r0.zw = (-v0.xy) + float2(1.0, 1.0);
-    T_r0.xy = T_r0.xy != 0 ? v0.xy : T_r0.zw;
+    T_r0.xy = T_r0.xy != 0 ? T_r0.zw : v0.xy;
     T_o0.xyzw = t0.Sample(s0, T_r0.xy);
 
     return T_o0;

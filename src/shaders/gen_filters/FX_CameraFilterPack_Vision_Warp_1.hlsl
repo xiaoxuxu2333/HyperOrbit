@@ -25,7 +25,7 @@ float4 FX_CameraFilterPack_Vision_Warp_1(float4 v0)
     T_r0.z = 0.001 >= T_r0.z ? 1.0 : 0.0;
     T_r1.x = sin(T_r0.w);
     T_r0.w = T_r1.x / T_r0.w;
-    T_r0.z = T_r0.z != 0 ? abs(T_r0.w) : 1.0;
+    T_r0.z = T_r0.z != 0 ? 1.0 : abs(T_r0.w);
     T_r1.xyzw = t0.Sample(s0, T_r0.xy);
     T_r0.xy = (-T_r0.xy) + float2(0.5, 0.5);
     T_r0.x = dot(T_r0.xy, T_r0.xy);

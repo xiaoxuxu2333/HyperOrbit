@@ -40,7 +40,7 @@ float4 FX_vig_tunnel_1(float4 v0)
     T_r0.z = sqrt(T_r0.z);
     T_r0.w = T_r1.z >= (-T_r1.z) ? 1.0 : 0.0;
     T_r0.w = asfloat(asint(T_r0.w) & asint(T_r1.y));
-    T_r0.w = T_r0.w != 0 ? T_r1.x : (-T_r1.x);
+    T_r0.w = T_r0.w != 0 ? (-T_r1.x) : T_r1.x;
     T_r0.w = T_r0.w * 0.318309;
     T_r1.x = T_r0.w / cb0[2].w;
     T_r1.x = round(T_r1.x);

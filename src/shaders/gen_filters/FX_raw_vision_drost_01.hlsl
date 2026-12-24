@@ -40,7 +40,7 @@ float4 FX_raw_vision_drost_01(float4 v0)
     T_r0.w = T_r0.w < (-T_r0.w) ? 1.0 : 0.0;
     T_r1.x = T_r1.x >= (-T_r1.x) ? 1.0 : 0.0;
     T_r0.w = asfloat(asint(T_r0.w) & asint(T_r1.x));
-    T_r0.z = T_r0.w != 0 ? T_r0.z : (-T_r0.z);
+    T_r0.z = T_r0.w != 0 ? (-T_r0.z) : T_r0.z;
     T_r0.z = T_r0.z + 3.1415;
     T_r0.z = T_r0.z * 0.15916;
     T_r0.z = cb0[2].x * cb0[2].z + T_r0.z;

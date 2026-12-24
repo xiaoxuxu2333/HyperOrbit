@@ -28,7 +28,7 @@ float4 FX_raw_fx_dot_circle_01(float4 v0)
     T_r0.x = dot(T_r0.xy, T_r0.xy);
     T_r0.x = sqrt(T_r0.x);
     T_r0.x = T_r1.z < T_r0.x ? 1.0 : 0.0;
-    T_o0.xyzw = T_r0.xxxx != 0 ? T_r2.xyzw : float4(0.0, 0.0, 0.0, 0.0);
+    T_o0.xyzw = T_r0.xxxx != 0 ? float4(0.0, 0.0, 0.0, 0.0) : T_r2.xyzw;
 
     return T_o0;
 }

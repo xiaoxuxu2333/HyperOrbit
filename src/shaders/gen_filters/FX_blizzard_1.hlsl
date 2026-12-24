@@ -46,7 +46,7 @@ float4 FX_blizzard_1(float4 v0)
     T_r2.x = (-T_r0.x) + T_r1.y;
     T_r0.x = cb0[5].y < 0.0 ? 1.0 : 0.0;
     T_r1.y = (-v0.y) + 1.0;
-    T_r0.x = T_r0.x != 0 ? v0.y : T_r1.y;
+    T_r0.x = T_r0.x != 0 ? T_r1.y : v0.y;
     T_r2.y = T_r0.y * 0.5 + T_r0.x;
     T_r1.yw = T_r2.xy * cb0[2].ww;
     T_r2.xyzw = t1.Sample(s1, float2(T_r1.y, T_r1.w));

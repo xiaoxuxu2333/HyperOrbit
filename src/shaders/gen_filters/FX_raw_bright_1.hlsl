@@ -19,7 +19,7 @@ float4 FX_raw_bright_1(float4 v0)
     T_r0.xyz = T_r0.xxx + T_r1.xyz;
     T_r1.xyz = T_r1.xyz * cb0[2].xxx;
     T_r0.w = cb0[2].x < 1.0 ? 1.0 : 0.0;
-    T_o0.xyz = T_r0.www != 0 ? T_r0.xyz : T_r1.xyz;
+    T_o0.xyz = T_r0.www != 0 ? T_r1.xyz : T_r0.xyz;
     T_o0.w = 1.0;
 
     return T_o0;

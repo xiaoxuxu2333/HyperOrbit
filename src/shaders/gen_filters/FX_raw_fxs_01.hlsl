@@ -22,7 +22,7 @@ float4 FX_raw_fxs_01(float4 v0)
     T_r2.x = T_r2.x * 0.666667;
     T_r2.y = T_r2.x >= (-T_r2.x) ? 1.0 : 0.0;
     T_r2.x = frac(abs(T_r2.x));
-    T_r2.x = T_r2.y != 0 ? (-T_r2.x) : T_r2.x;
+    T_r2.x = T_r2.y != 0 ? T_r2.x : (-T_r2.x);
     T_r0.z = T_r0.z + (-T_r2.x);
     T_r2.x = T_r0.z * 4.0 + (-cb0[2].y);
     T_r2.x = T_r1.x < T_r2.x ? 1.0 : 0.0;

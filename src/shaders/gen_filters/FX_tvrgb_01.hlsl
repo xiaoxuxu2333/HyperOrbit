@@ -25,16 +25,16 @@ float4 FX_tvrgb_01(float4 v0)
     T_r0.xy = T_r0.ww * T_r0.xy;
     T_r0.xy = T_r0.xy / cb0[3].xy;
     T_r3.xyzw = t0.Sample(s0, T_r0.xy);
-    T_r0.xyz = T_r1.xyz != 0 ? (-float3(T_r2.x, T_r2.z, T_r2.z)) : T_r2.xyz;
+    T_r0.xyz = T_r1.xyz != 0 ? T_r2.xyz : (-float3(T_r2.x, T_r2.z, T_r2.z));
     T_r0.xyz = T_r0.www * T_r0.xyz;
     T_r0.xyz = T_r0.xyz < float3(5.0, 2.0, 4.0) ? 1.0 : 0.0;
     T_r1.xz = float2(0.0, 0.0);
     T_r2.y = 0.0;
     T_r1.y = T_r3.y;
     T_r2.z = T_r3.z;
-    T_r1.yz = T_r0.zz != 0 ? T_r2.yz : T_r1.yz;
+    T_r1.yz = T_r0.zz != 0 ? T_r1.yz : T_r2.yz;
     T_r3.yz = float2(0.0, 0.0);
-    T_r0.yzw = T_r0.yyy != 0 ? T_r1.xyz : T_r3.xyz;
+    T_r0.yzw = T_r0.yyy != 0 ? T_r3.xyz : T_r1.xyz;
     T_o0.xyz = asfloat(asint(T_r0.yzw) & asint(T_r0.xxx));
     T_o0.w = 1.0;
 

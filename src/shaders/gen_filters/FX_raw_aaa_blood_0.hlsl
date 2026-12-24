@@ -33,7 +33,7 @@ VSOut FX_raw_aaa_blood_0(VSIn i)
     float4 T_r1;
     T_r0.x = cb0[5].y < 0.0 ? 1.0 : 0.0;
     T_r0.y = (-T_v2.y) + 1.0;
-    T_o0.w = T_r0.x != 0 ? T_v2.y : T_r0.y;
+    T_o0.w = T_r0.x != 0 ? T_r0.y : T_v2.y;
     T_o0.xyz = float3(T_v2.x, T_v2.y, T_v2.x);
     T_r0.xyzw = T_v0.yyyy * cb1[1].xyzw;
     T_r0.xyzw = cb1[0].xyzw * T_v0.xxxx + T_r0.xyzw;

@@ -20,7 +20,7 @@ float4 FX_CameraFilterPack_Atmosphere_Snow_8bits_1(float4 v0)
     T_r1.yz = v0.xy * cb0[6].xy + cb0[6].zw;
     T_r2.x = cb0[5].y < 0.0 ? 1.0 : 0.0;
     T_r2.y = (-T_r1.z) + 1.0;
-    T_r1.w = T_r2.x != 0 ? T_r1.z : T_r2.y;
+    T_r1.w = T_r2.x != 0 ? T_r2.y : T_r1.z;
     T_r2.xy = float2(T_r1.y, T_r1.w) + float2(T_r1.y, T_r1.w);
     T_r3.xyzw = t0.Sample(s0, T_r1.yz);
     T_r1.y = T_r2.y * cb0[2].w;

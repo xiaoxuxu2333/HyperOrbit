@@ -68,15 +68,15 @@ float4 FX_raw_dtoon_01(float4 v0)
     T_r0.w = T_r0.z + T_r0.x;
     T_r0.w = T_r0.w * 12.8;
     T_r0.w = T_r0.w < T_r0.y ? 1.0 : 0.0;
-    T_r0.xyz = T_r0.www != 0 ? T_r0.xyz : float3(0.0, 0.0, 0.0);
+    T_r0.xyz = T_r0.www != 0 ? float3(0.0, 0.0, 0.0) : T_r0.xyz;
     T_r0.x = dot(T_r0.xyz, float3(0.2126, 0.7152, 0.0722));
     T_r1.xyzw = T_r0.xxxx * float4(0.9, 0.7, 0.5, 0.75);
     T_r0.yzw = T_r0.xxx * float3(0.25, 0.5, 0.9);
     T_r2.xyzw = float4(0.95, 0.75, 0.5, 0.25) < T_r0.xxxx ? 1.0 : 0.0;
-    T_r0.yz = T_r2.ww != 0 ? T_r0.yz : T_r1.zw;
-    T_r0.yz = T_r2.zz != 0 ? T_r0.yz : float2(T_r1.y, T_r1.x);
-    T_r0.yz = T_r2.yy != 0 ? T_r0.yz : float2(T_r0.w, T_r0.x);
-    T_o0.xy = T_r2.xx != 0 ? T_r0.yz : T_r0.xx;
+    T_r0.yz = T_r2.ww != 0 ? T_r1.zw : T_r0.yz;
+    T_r0.yz = T_r2.zz != 0 ? float2(T_r1.y, T_r1.x) : T_r0.yz;
+    T_r0.yz = T_r2.yy != 0 ? float2(T_r0.w, T_r0.x) : T_r0.yz;
+    T_o0.xy = T_r2.xx != 0 ? T_r0.xx : T_r0.yz;
     T_o0.z = T_r0.x;
     T_o0.w = 1.0;
 

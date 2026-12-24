@@ -21,7 +21,7 @@ float4 FX_raw_atmosphere_snow_8bits_01(float4 v0)
     T_r1.z = v0.x;
     T_r0.z = cb0[5].y < 0.0 ? 1.0 : 0.0;
     T_r0.w = (-v0.y) + 1.0;
-    T_r1.y = T_r0.z != 0 ? v0.y : T_r0.w;
+    T_r1.y = T_r0.z != 0 ? T_r0.w : v0.y;
     T_r0.zw = float2(T_r1.z, T_r1.y) + float2(T_r1.z, T_r1.y);
     T_r0.w = T_r0.w * cb0[2].w;
     T_r1.x = T_r0.w * 1.6 + T_r0.z;

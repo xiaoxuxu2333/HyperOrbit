@@ -35,7 +35,7 @@ float4 FX_CameraFilterPack_TV_Video3D_1(float4 v0)
         T_r3.z = T_r4.x * 0.2;
         T_r0.w = T_r4.x * 0.2 + T_r0.w;
         T_r0.w = T_r1.y < T_r0.w ? 1.0 : 0.0;
-        T_r2.xyz = T_r0.www != 0 ? T_r2.xyz : T_r3.xyz;
+        T_r2.xyz = T_r0.www != 0 ? T_r3.xyz : T_r2.xyz;
         T_r0.x = asfloat(asint(T_r0.x) + 1);
     }   // endloop
     T_r0.xw = T_r2.xy * float2(0.4, 0.4);

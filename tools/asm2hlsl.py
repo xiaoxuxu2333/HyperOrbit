@@ -401,10 +401,13 @@ class Gen:
             fn = {"round_ni": "round", "round_z": "trunc", "round_pi": "ceil"}[base]
             put("%s(%s)" % (fn, self.operand(args[0], n)))
         elif base == "movc":
+            # DXBC 语义：movc dst, src0, src1, src2  ⇒  dst = src0 ? src1 : src2
+            # （6.566 修正：此前写成 cond ? args[2] : args[1]，把两个分支对调了 ——
+            #   Crosshatch 的 sat_c 就是这样被读反的，靠 asm 手工复核才发现）
             cond = self.operand(args[0], n)
-            a = self.operand(args[1], n)   # cond 为 0 时取
-            b = self.operand(args[2], n)   # cond 非 0 时取
-            put("%s != 0 ? %s : %s" % (cond, b, a))
+            a = self.operand(args[1], n)   # cond 非 0 时取
+            b = self.operand(args[2], n)   # cond 为 0 时取
+            put("%s != 0 ? %s : %s" % (cond, a, b))
         elif base in ("lt", "ge", "eq", "ne"):
             a, b = self.operand(args[0], n), self.operand(args[1], n)
             sym = {"lt": "<", "ge": ">=", "eq": "==", "ne": "!="}[base]

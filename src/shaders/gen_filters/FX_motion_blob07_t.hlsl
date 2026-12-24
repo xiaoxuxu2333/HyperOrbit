@@ -31,7 +31,7 @@ float4 FX_motion_blob07_t(float4 v1)
     T_r1.x = cb0[18].w / T_r0.z;
     T_r1.xy = T_r0.xy * T_r1.xx;
     T_r1.z = cb0[18].w;
-    T_r0.xyz = T_r0.www != 0 ? T_r0.xyz : T_r1.xyz;
+    T_r0.xyz = T_r0.www != 0 ? T_r1.xyz : T_r0.xyz;
     T_r1.xyzw = t0.Sample(s0, v1.xy);
     T_r0.w = cb0[19].x * 2.25;
     T_r0.z = (-cb0[19].x) * 0.25 + T_r0.z;

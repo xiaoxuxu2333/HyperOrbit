@@ -59,7 +59,7 @@ float4 FX_raw_CameraFilterPackLegacy_Distortion_FishEye_p1(float4 v0)
             T_r0.w = T_r0.w * T_r1.y + T_r2.x;
             T_r0.z = min(T_r0.z, 1.0);
             T_r0.z = T_r0.z < (-T_r0.z) ? 1.0 : 0.0;
-            T_r0.z = T_r0.z != 0 ? T_r0.w : (-T_r0.w);
+            T_r0.z = T_r0.z != 0 ? (-T_r0.w) : T_r0.w;
             T_r0.xy = T_r0.zz * T_r0.xy;
             T_r0.xy = T_r0.xy * float2(0.5, 0.5);
             T_r0.z = T_r1.x * -22.214468;
@@ -79,7 +79,7 @@ float4 FX_raw_CameraFilterPackLegacy_Distortion_FishEye_p1(float4 v0)
             T_r0.w = T_r0.w * T_r1.x + T_r1.y;
             T_r0.z = min(T_r0.z, 1.0);
             T_r0.z = T_r0.z < (-T_r0.z) ? 1.0 : 0.0;
-            T_r0.z = T_r0.z != 0 ? T_r0.w : (-T_r0.w);
+            T_r0.z = T_r0.z != 0 ? (-T_r0.w) : T_r0.w;
             T_r0.xy = T_r0.xy / T_r0.zz;
             T_r1.zw = T_r0.xy + float2(0.5, 0.5);
         } else {

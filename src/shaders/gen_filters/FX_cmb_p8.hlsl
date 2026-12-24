@@ -46,7 +46,7 @@ float4 FX_cmb_p8(float4 v1)
     float4 T_r9;
     T_r0.x = cb0[3].y < 0.0 ? 1.0 : 0.0;
     T_r0.y = (-v1.y) + 1.0;
-    T_r1.y = T_r0.x != 0 ? v1.y : T_r0.y;
+    T_r1.y = T_r0.x != 0 ? T_r0.y : v1.y;
     T_r1.x = v1.x;
     T_r2.xyzw = t0.SampleLevel(s3, T_r1.xy, 0.0);
     T_r3.xyzw = t1.SampleLevel(s0, v1.xy, 0.0);
@@ -79,7 +79,7 @@ float4 FX_cmb_p8(float4 v1)
         T_r6.xyzw = T_r5.xyzw * float4(1.0, 1.0, -1.0, -1.0);
         T_r5.xyzw = T_r5.xyzw * float4(1.0, 1.0, -1.0, -1.0) + float4(v1.x, v1.y, v1.x, v1.y);
         T_r4.zw = (-float2(T_r5.y, T_r5.w)) + float2(1.0, 1.0);
-        T_r7.xy = T_r0.xx != 0 ? float2(T_r5.y, T_r5.w) : T_r4.zw;
+        T_r7.xy = T_r0.xx != 0 ? T_r4.zw : float2(T_r5.y, T_r5.w);
         T_r7.zw = float2(T_r5.x, T_r5.z);
         T_r8.xyzw = t2.SampleLevel(s2, float2(T_r7.z, T_r7.x), 0.0);
         T_r9.xyzw = t4.SampleLevel(s1, T_r5.xy, 0.0);

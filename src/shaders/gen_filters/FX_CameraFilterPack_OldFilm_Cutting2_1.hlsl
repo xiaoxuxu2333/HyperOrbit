@@ -44,7 +44,7 @@ float4 FX_CameraFilterPack_OldFilm_Cutting2_1(float4 v0)
     T_r1.xzw = float3(T_r1.x, T_r1.z, T_r1.w) * T_r2.xxx;
     T_r1.x = dot(float3(0.2126, 0.7152, 0.0722), float3(T_r1.x, T_r1.z, T_r1.w));
     T_r1.z = cb0[5].y < 0.0 ? 1.0 : 0.0;
-    T_r0.xy = T_r1.zz != 0 ? T_r0.xy : T_r0.zw;
+    T_r0.xy = T_r1.zz != 0 ? T_r0.zw : T_r0.xy;
     T_r2.y = T_r1.y * 0.01 + T_r0.y;
     T_r2.x = cb0[2].x * cb0[2].y + T_r0.x;
     T_r0.xyzw = t1.Sample(s1, T_r2.xy);

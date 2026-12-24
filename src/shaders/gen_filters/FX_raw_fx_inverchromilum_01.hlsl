@@ -38,7 +38,7 @@ float4 FX_raw_fx_inverchromilum_01(float4 v0)
     T_r1.y = max(T_r0.y, T_r0.x);
     T_r1.y = T_r1.y >= (-T_r1.y) ? 1.0 : 0.0;
     T_r1.x = asfloat(asint(T_r1.y) & asint(T_r1.x));
-    T_r1.y = T_r1.x != 0 ? T_r0.w : (-T_r0.w);
+    T_r1.y = T_r1.x != 0 ? (-T_r0.w) : T_r0.w;
     T_r0.w = T_r1.y * 0.63662;
     T_r0.x = T_r0.y + T_r0.x;
     T_r0.x = T_r0.z + T_r0.x;

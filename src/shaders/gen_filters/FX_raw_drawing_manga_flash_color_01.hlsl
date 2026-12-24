@@ -43,7 +43,7 @@ float4 FX_raw_drawing_manga_flash_color_01(float4 v0)
     T_r0.x = sqrt(T_r0.x);
     T_r0.y = T_r2.x >= (-T_r2.x) ? 1.0 : 0.0;
     T_r0.y = asfloat(asint(T_r0.y) & asint(T_r0.w));
-    T_r0.y = T_r0.y != 0 ? T_r0.z : (-T_r0.z);
+    T_r0.y = T_r0.y != 0 ? (-T_r0.z) : T_r0.z;
     T_r0.y = cb0[2].y * 3.141593 + T_r0.y;
     T_r0.z = cb0[2].y * 6.283185;
     T_r0.y = T_r0.y / T_r0.z;

@@ -18,7 +18,7 @@ float4 FX_cmb_p6(float4 v1)
     float4 T_r2;
     T_r0.x = cb0[3].y < 0.0 ? 1.0 : 0.0;
     T_r0.y = (-v1.y) + 1.0;
-    T_r0.y = T_r0.x != 0 ? v1.y : T_r0.y;
+    T_r0.y = T_r0.x != 0 ? T_r0.y : v1.y;
     T_r0.x = v1.x;
     T_r0.xyzw = t0.Sample(s1, T_r0.xy);
     T_r1.xyzw = float4(0.0, 0.0, 0.0, 0.0);

@@ -50,7 +50,7 @@ float4 FX_raw_drawing_manga_color_01(float4 v0)
     T_r1.x = T_r1.x * 3.15;
     T_r1.x = sin(T_r1.x);
     T_r1.y = T_r0.x < T_r0.y ? 1.0 : 0.0;
-    T_r0.w = T_r1.y != 0 ? T_r1.x : T_r0.w;
+    T_r0.w = T_r1.y != 0 ? T_r0.w : T_r1.x;
     T_o0.xyz = (-T_r0.www) * float3(0.125, 0.125, 0.125) + T_r0.xyz;
     T_o0.w = 1.0;
 

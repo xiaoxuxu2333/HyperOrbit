@@ -4523,14 +4523,19 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float cmax = max(col.r, max(col.g, col.b));
                 float3 sat_c = ((cmax - cmin) > 0.1) ? (col / max(cmax, 1e-6)) : float3(1.0, 1.0, 1.0);
                 float lum = dot(col, luma_w);
+                // 6.566：四档条纹的相位余数是 `v - round(v*0.1)*10`，不是 `v - floor(v*0.1)*10`。
+                //   真值 asm（Drawing_Crosshatch_1 L63-66 / 79-83 / 90-93 / 96-99）四处都是
+                //   `mul r,0.1` → `round_ni r,r` → `mad r,-r,l(10),v`，余数落在 [-5,5]；
+                //   用 floor 余数落在 [0,10)。Width(gp0) 默认 2 时，前者覆盖 ~70% 面积、后者只 ~20% ——
+                //   交叉线密度差 3.5 倍，是肉眼级差异（此前一直没对过这支的真值）。
                 float2 px = uv_u * res;
-                float s1 = px.x + px.y;
-                float s2 = px.x - px.y;
+                float px_sum = px.x + px.y;
+                float px_dif = px.x - px.y;
                 float3 outc = float3(1.0, 1.0, 1.0);
-                if (lum < 0.8 && (s1 - floor(s1 * 0.1) * 10.0) <= gp0) outc = sat_c * 0.8;
-                if (lum < 0.6 && (s2 - floor(s2 * 0.1) * 10.0) <= gp0) outc = sat_c * 0.6;
-                if (lum < 0.3 && ((s1 - 5.0) - floor((s1 - 5.0) * 0.1) * 10.0) <= gp0) outc = sat_c * 0.3;
-                if (lum < 0.15 && ((s2 - 5.0) - floor((s2 - 5.0) * 0.1) * 10.0) <= gp0) outc = float3(0.0, 0.0, 0.0);
+                if (lum < 0.8 && (px_sum - round(px_sum * 0.1) * 10.0) <= gp0) outc = sat_c * 0.8;
+                if (lum < 0.6 && (px_dif - round(px_dif * 0.1) * 10.0) <= gp0) outc = sat_c * 0.6;
+                if (lum < 0.3 && ((px_sum - 5.0) - round((px_sum - 5.0) * 0.1) * 10.0) <= gp0) outc = sat_c * 0.3;
+                if (lum < 0.15 && ((px_dif - 5.0) - round((px_dif - 5.0) * 0.1) * 10.0) <= gp0) outc = float3(0.0, 0.0, 0.0);
                 col = outc * edge;
                 break;
             }

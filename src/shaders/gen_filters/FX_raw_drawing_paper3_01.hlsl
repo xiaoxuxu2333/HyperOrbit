@@ -31,7 +31,7 @@ float4 FX_raw_drawing_paper3_01(float4 v0)
     T_r0.z = cb0[6].y < 0.0 ? 1.0 : 0.0;
     T_r1.xy = v0.xy * cb0[7].xy + cb0[7].zw;
     T_r0.w = (-T_r1.y) + 1.0;
-    T_r1.z = T_r0.z != 0 ? T_r1.y : T_r0.w;
+    T_r1.z = T_r0.z != 0 ? T_r0.w : T_r1.y;
     T_r2.xyzw = t1.Sample(s1, float2(T_r1.x, T_r1.z));
     T_r3.xyzw = float4(T_r2.z, T_r2.x, T_r2.x, T_r2.x) * float4(0.02, 0.834, 0.5952, 0.375);
     T_r4.x = T_r0.y * 0.083333 + T_r3.x;

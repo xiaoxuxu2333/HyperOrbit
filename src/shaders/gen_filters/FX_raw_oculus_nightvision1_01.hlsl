@@ -19,7 +19,7 @@ float4 FX_raw_oculus_nightvision1_01(float4 v0)
     T_r0.z = frac(abs(T_r0.x));
     T_r0.x = round(T_r0.x);
     T_r1.y = T_r0.x / cb0[4].y;
-    T_r0.x = T_r0.y != 0 ? (-T_r0.z) : T_r0.z;
+    T_r0.x = T_r0.y != 0 ? T_r0.z : (-T_r0.z);
     T_r0.x = T_r0.x * 2.0 + -1.0;
     T_r0.x = abs(T_r0.x) + 1.0;
     T_r0.x = log2(T_r0.x);
@@ -43,7 +43,7 @@ float4 FX_raw_oculus_nightvision1_01(float4 v0)
     T_r0.z = (-T_r0.y) + 1.0;
     T_r2.xyzw = T_r0.yyyy * float4(0.9, 1.0, 0.6, 1.0);
     T_r2.xyzw = T_r0.zzzz * float4(0.2, 0.5, 0.1, 1.0) + T_r2.xyzw;
-    T_r0.xyzw = T_r0.xxxx != 0 ? T_r2.xyzw : T_r1.xyzw;
+    T_r0.xyzw = T_r0.xxxx != 0 ? T_r1.xyzw : T_r2.xyzw;
     T_r1.xy = v0.xy + float2(-0.5, -0.5);
     T_r1.xy = abs(T_r1.xy) * cb0[4].xx;
     T_r1.x = (-T_r1.x) * T_r1.x + 1.0;

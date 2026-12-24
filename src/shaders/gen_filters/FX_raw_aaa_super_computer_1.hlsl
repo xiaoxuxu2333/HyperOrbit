@@ -70,9 +70,9 @@ float4 FX_raw_aaa_super_computer_1(float4 v0)
                 T_r6.xz = T_r8.xy * cb0[4].zz + T_r6.zw;
                 T_r7.x = max(abs(T_r6.z), abs(T_r6.x));
                 T_r6.xz = T_r7.xx < T_r5.yz ? 1.0 : 0.0;
-                T_r7.z = T_r6.z != 0 ? T_r5.z : T_r7.x;
+                T_r7.z = T_r6.z != 0 ? T_r7.x : T_r5.z;
                 T_r7.y = T_r5.y;
-                T_r5.yz = T_r6.xx != 0 ? T_r7.yz : T_r7.xy;
+                T_r5.yz = T_r6.xx != 0 ? T_r7.xy : T_r7.yz;
                 T_r5.w = asfloat(asint(T_r5.w) + 1);
             }   // endloop
             T_r4.zw = T_r5.yz;
@@ -110,9 +110,9 @@ float4 FX_raw_aaa_super_computer_1(float4 v0)
                     T_r7.yz = T_r8.xy * cb0[4].zz + T_r7.yz;
                     T_r8.x = max(abs(T_r7.z), abs(T_r7.y));
                     T_r7.yz = T_r8.xx < T_r6.zw ? 1.0 : 0.0;
-                    T_r8.z = T_r7.z != 0 ? T_r6.w : T_r8.x;
+                    T_r8.z = T_r7.z != 0 ? T_r8.x : T_r6.w;
                     T_r8.y = T_r6.z;
-                    T_r6.zw = T_r7.yy != 0 ? T_r8.yz : T_r8.xy;
+                    T_r6.zw = T_r7.yy != 0 ? T_r8.xy : T_r8.yz;
                     T_r7.x = asfloat(asint(T_r7.x) + 1);
                 }   // endloop
                 T_r5.xw = T_r6.zw;
@@ -149,7 +149,7 @@ float4 FX_raw_aaa_super_computer_1(float4 v0)
         T_r3.y = T_r2.y * T_r3.x;
         T_r3.y = T_r3.y * T_r1.w + T_r2.x;
         T_r3.x = T_r2.y * T_r3.x + T_r2.x;
-        T_r2.x = T_r2.w != 0 ? T_r3.y : T_r3.x;
+        T_r2.x = T_r2.w != 0 ? T_r3.x : T_r3.y;
         T_r2.yz = T_r2.yz * float2(0.7, 3.0);
         T_r2.w = asfloat(asint(T_r2.w) + 1);
     }   // endloop

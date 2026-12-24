@@ -23,7 +23,7 @@ float4 FX_raw_c_atmosphererainpro_01(float4 v0)
     T_r0.x = cb0[6].y < 0.0 ? 1.0 : 0.0;
     T_r1.xy = v0.xy * cb0[7].xy + cb0[7].zw;
     T_r0.y = (-T_r1.y) + 1.0;
-    T_r1.z = T_r0.x != 0 ? T_r1.y : T_r0.y;
+    T_r1.z = T_r0.x != 0 ? T_r0.y : T_r1.y;
     T_r0.xy = float2(T_r1.x, T_r1.z) * cb0[3].yy;
     T_r0.x = cb0[2].w * T_r0.y + T_r0.x;
     T_r2.x = T_r0.x * 3.0 + 0.1;

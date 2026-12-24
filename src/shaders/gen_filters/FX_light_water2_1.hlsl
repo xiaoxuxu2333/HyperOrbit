@@ -103,7 +103,7 @@ float4 FX_light_water2_1(float4 v0)
     T_r0.z = log2(T_r0.y);
     T_r0.x = T_r0.z * T_r0.x;
     T_r0.x = exp2(T_r0.x);
-    T_r0.x = T_r0.w != 0 ? T_r0.y : T_r0.x;
+    T_r0.x = T_r0.w != 0 ? T_r0.x : T_r0.y;
     T_r1.xyzw = t0.Sample(s0, T_r2.xy);
     T_o0.xyzw = T_r0.xxxx * T_r1.xyzw;
 

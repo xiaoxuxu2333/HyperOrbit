@@ -34,7 +34,7 @@ float4 FX_distortion_twist_square_01(float4 v0)
     T_r2.z = T_r0.x;
     T_r1.y = dot(float2(T_r0.z, T_r0.y), T_r2.yz);
     T_r1.x = dot(float2(T_r0.z, T_r0.y), T_r2.xy);
-    T_r0.xy = T_r0.ww != 0 ? T_r0.yz : T_r1.xy;
+    T_r0.xy = T_r0.ww != 0 ? T_r1.xy : T_r0.yz;
     T_r0.xy = T_r0.xy + cb0[4].xy;
     T_o0.xyzw = t0.Sample(s0, T_r0.xy);
 

@@ -69,7 +69,7 @@ float4 FX_raw_vhs_1(float4 v0)
     T_r1.y = T_r1.z < T_r1.x ? 1.0 : 0.0;
     T_r1.x = T_r1.x < T_r1.w ? 1.0 : 0.0;
     T_r1.x = asfloat(asint(T_r1.x) | asint(T_r1.y));
-    T_o0.xyzw = T_r1.xxxx != 0 ? T_r2.xyzw : T_r0.xyzw;
+    T_o0.xyzw = T_r1.xxxx != 0 ? T_r0.xyzw : T_r2.xyzw;
 
     return T_o0;
 }

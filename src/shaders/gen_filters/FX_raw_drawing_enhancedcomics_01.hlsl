@@ -35,7 +35,7 @@ float4 FX_raw_drawing_enhancedcomics_01(float4 v0)
     T_r0.zw = T_r0.zw < cb0[5].zw ? 1.0 : 0.0;
     T_r0.y = asfloat(asint(T_r0.z) & asint(T_r0.y));
     T_r0.y = asfloat(asint(T_r0.w) & asint(T_r0.y));
-    T_o0.xyz = T_r0.yyy != 0 ? T_r0.xxx : cb0[4].xyz;
+    T_o0.xyz = T_r0.yyy != 0 ? cb0[4].xyz : T_r0.xxx;
     T_o0.w = 1.0;
 
     return T_o0;

@@ -42,7 +42,7 @@ float4 FX_raw_va_01(float4 v0)
     T_r1.z = T_r1.z < (-T_r1.z) ? 1.0 : 0.0;
     T_r1.w = T_r1.w >= (-T_r1.w) ? 1.0 : 0.0;
     T_r1.z = asfloat(asint(T_r1.w) & asint(T_r1.z));
-    T_r1.y = T_r1.z != 0 ? T_r1.y : (-T_r1.y);
+    T_r1.y = T_r1.z != 0 ? (-T_r1.y) : T_r1.y;
     T_r1.z = dot(T_r0.zw, T_r0.zw);
     T_r1.z = sqrt(T_r1.z);
     T_r1.w = T_r1.z * cb0[2].y;

@@ -26,7 +26,7 @@ float4 FX_real_vhs_1(float4 v0)
     T_r0.w = T_r0.w * 0.318471;
     T_r1.x = T_r0.w >= (-T_r0.w) ? 1.0 : 0.0;
     T_r0.w = frac(abs(T_r0.w));
-    T_r0.w = T_r1.x != 0 ? (-T_r0.w) : T_r0.w;
+    T_r0.w = T_r1.x != 0 ? T_r0.w : (-T_r0.w);
     T_r0.w = T_r0.w * 3.14;
     T_r0.w = sin(T_r0.w);
     T_r0.w = T_r0.w * 43758.546875;
@@ -47,10 +47,10 @@ float4 FX_real_vhs_1(float4 v0)
     T_r0.x = v0.y + -0.05;
     T_r0.z = T_r0.x * T_r1.x + v0.x;
     T_r1.xw = v0.yy < float2(0.025, 0.015) ? 1.0 : 0.0;
-    T_r0.z = T_r1.x != 0 ? v0.x : T_r0.z;
+    T_r0.z = T_r1.x != 0 ? T_r0.z : v0.x;
     T_r0.x = T_r0.x * T_r1.y + T_r0.z;
     T_r1.x = T_r1.z * 0.015625;
-    T_r0.x = T_r1.w != 0 ? T_r0.z : T_r0.x;
+    T_r0.x = T_r1.w != 0 ? T_r0.x : T_r0.z;
     T_r0.x = T_r0.w * T_r1.x + T_r0.x;
     T_r0.z = (-T_r0.x) + 1.0;
     T_r1.y = cb1[0].x * 0.4;
@@ -62,7 +62,7 @@ float4 FX_real_vhs_1(float4 v0)
     T_r1.y = T_r1.y * 0.318471;
     T_r1.w = T_r1.y >= (-T_r1.y) ? 1.0 : 0.0;
     T_r1.y = frac(abs(T_r1.y));
-    T_r1.y = T_r1.w != 0 ? (-T_r1.y) : T_r1.y;
+    T_r1.y = T_r1.w != 0 ? T_r1.y : (-T_r1.y);
     T_r1.y = T_r1.y * 3.14;
     T_r1.y = sin(T_r1.y);
     T_r1.y = T_r1.y * 43758.546875;
@@ -73,7 +73,7 @@ float4 FX_real_vhs_1(float4 v0)
     T_r1.yw = float2(T_r1.y, T_r1.w) * float2(0.005, 0.318471);
     T_r2.z = T_r1.w >= (-T_r1.w) ? 1.0 : 0.0;
     T_r1.w = frac(abs(T_r1.w));
-    T_r1.w = T_r2.z != 0 ? (-T_r1.w) : T_r1.w;
+    T_r1.w = T_r2.z != 0 ? T_r1.w : (-T_r1.w);
     T_r1.w = T_r1.w * 3.14;
     T_r1.w = sin(T_r1.w);
     T_r1.w = T_r1.w * 43758.546875;
@@ -121,7 +121,7 @@ float4 FX_real_vhs_1(float4 v0)
     T_r2.xy = cb1[0].xx * float2(30.0, 3.75);
     T_r2.zw = T_r2.xy >= (-T_r2.xy) ? 1.0 : 0.0;
     T_r2.xy = frac(abs(T_r2.xy));
-    T_r2.xy = T_r2.zw != 0 ? (-T_r2.xy) : T_r2.xy;
+    T_r2.xy = T_r2.zw != 0 ? T_r2.xy : (-T_r2.xy);
     T_r2.xy = T_r2.xy * float2(8.0, 8.0);
     T_r2.xy = round(T_r2.xy);
     T_r1.w = T_r2.x * 0.125;
@@ -135,7 +135,7 @@ float4 FX_real_vhs_1(float4 v0)
     T_r4.xyz = (-T_r4.xyz) + float3(1.0, 1.0, 1.0);
     T_r2.yzw = T_r2.yzw + T_r2.yzw;
     T_r2.yzw = (-T_r2.yzw) * T_r4.xyz + float3(1.0, 1.0, 1.0);
-    T_r4.xyz = T_r1.xyz != 0 ? T_r2.yzw : float3(T_r0.w, T_r0.x, T_r0.y);
+    T_r4.xyz = T_r1.xyz != 0 ? float3(T_r0.w, T_r0.x, T_r0.y) : T_r2.yzw;
     T_r0.x = (-v0.y) * 0.125 + 1.0;
     T_r3.z = T_r2.x + T_r0.x;
     T_r0.xyzw = t2.Sample(s2, float2(T_r3.x, T_r3.z));

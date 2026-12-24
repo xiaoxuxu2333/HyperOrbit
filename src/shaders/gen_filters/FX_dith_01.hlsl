@@ -30,7 +30,7 @@ float4 FX_dith_01(float4 v0)
     T_r0.xy = T_r0.xy * float2(0.5, 0.5);
     T_r2.xy = T_r0.xy >= (-T_r0.xy) ? 1.0 : 0.0;
     T_r0.xy = frac(abs(T_r0.xy));
-    T_r0.xy = T_r2.xy != 0 ? (-T_r0.xy) : T_r0.xy;
+    T_r0.xy = T_r2.xy != 0 ? T_r0.xy : (-T_r0.xy);
     T_r0.xy = T_r0.xy + T_r0.xy;
     T_r0.xy = round(T_r0.xy);
     T_r0.x = T_r0.y + T_r0.x;

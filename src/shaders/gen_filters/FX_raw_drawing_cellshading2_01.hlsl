@@ -163,7 +163,7 @@ float4 FX_raw_drawing_cellshading2_01(float4 v0)
     T_r0.x = dot(T_r0.xyzw, T_r0.xyzw);
     T_r0.x = sqrt(T_r0.x);
     T_r0.x = T_r2.x < T_r0.x ? 1.0 : 0.0;
-    T_o0.xyz = T_r0.xxx != 0 ? T_r1.xyz : float3(0.0, 0.0, 0.0);
+    T_o0.xyz = T_r0.xxx != 0 ? float3(0.0, 0.0, 0.0) : T_r1.xyz;
     T_o0.w = T_r1.w;
 
     return T_o0;

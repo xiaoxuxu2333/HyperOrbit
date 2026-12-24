@@ -67,7 +67,7 @@ float4 FX_raw_glitch1_p1_t(float4 v0)
     T_r2.z = 0.0;
     T_r3.xy = saturate(T_r0.zw + float2(T_r2.x, T_r2.z));
     T_r0.z = (-T_r3.y) + 1.0;
-    T_r3.z = T_r0.y != 0 ? T_r3.y : T_r0.z;
+    T_r3.z = T_r0.y != 0 ? T_r0.z : T_r3.y;
     T_r3.xyzw = t0.Sample(s0, float2(T_r3.x, T_r3.z));
     T_r0.y = dot(T_r3.xyz, float3(-0.14713, -0.28886, 0.436));
     T_r1.x = T_r0.y / T_r1.x;

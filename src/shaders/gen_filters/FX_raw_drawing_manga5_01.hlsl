@@ -66,7 +66,7 @@ float4 FX_raw_drawing_manga5_01(float4 v0)
     T_r1.xyz = T_r1.yyy * T_r1.xxx + T_r2.xyz;
     T_r0.yzw = T_r0.yzw + T_r1.xyz;
     T_r1.w = 0.4 < T_r1.x ? 1.0 : 0.0;
-    T_r0.yzw = T_r1.www != 0 ? T_r1.xyz : T_r0.yzw;
+    T_r0.yzw = T_r1.www != 0 ? T_r0.yzw : T_r1.xyz;
     T_o0.xyz = T_r0.xxx + T_r0.yzw;
     T_o0.w = 1.0;
 

@@ -29,7 +29,7 @@ float4 FX_raw_drawing_curve_01(float4 v0)
     T_r0.w = T_r0.w / T_r2.x;
     T_r1.w = T_r0.w >= (-T_r0.w) ? 1.0 : 0.0;
     T_r0.w = frac(abs(T_r0.w));
-    T_r0.w = T_r1.w != 0 ? (-T_r0.w) : T_r0.w;
+    T_r0.w = T_r1.w != 0 ? T_r0.w : (-T_r0.w);
     T_r0.w = T_r2.x * T_r0.w;
     T_r1.w = cb0[2].y * 0.000391 + (-T_r0.w);
     T_r0.w = T_r0.w < T_r2.y ? 1.0 : 0.0;
@@ -43,7 +43,7 @@ float4 FX_raw_drawing_curve_01(float4 v0)
     T_r3.xyzw = T_r2.yyyy < float4(0.75, 0.63, 0.51, 0.39) ? 1.0 : 0.0;
     T_r2.yw = T_r2.yy < float2(0.27, 0.15) ? 1.0 : 0.0;
     T_r0.w = asfloat(asint(T_r0.w) & asint(T_r3.x));
-    T_r0.w = T_r0.w != 0 ? 1.0 : T_r1.w;
+    T_r0.w = T_r0.w != 0 ? T_r1.w : 1.0;
     T_r4.xy = cb0[2].yy * float2(0.000391, 0.000781) + float2(T_r0.z, T_r0.y);
     T_r0.xyz = cb0[2].yyy * float3(0.000586, 0.000977, 0.001172) + T_r0.xyz;
     T_r0.xyz = (-T_r1.xyz) * float3(0.03, 0.03, 0.03) + T_r0.xyz;
@@ -52,7 +52,7 @@ float4 FX_raw_drawing_curve_01(float4 v0)
     T_r0.xyz = T_r0.xyz / T_r2.xxx;
     T_r1.zw = T_r1.xy >= (-T_r1.xy) ? 1.0 : 0.0;
     T_r1.xy = frac(abs(T_r1.xy));
-    T_r1.xy = T_r1.zw != 0 ? (-T_r1.xy) : T_r1.xy;
+    T_r1.xy = T_r1.zw != 0 ? T_r1.xy : (-T_r1.xy);
     T_r1.xy = T_r2.xx * T_r1.xy;
     T_r1.z = cb0[2].y * 0.000781 + (-T_r1.x);
     T_r1.z = T_r1.z / T_r2.z;
@@ -62,10 +62,10 @@ float4 FX_raw_drawing_curve_01(float4 v0)
     T_r1.z = min(T_r0.w, T_r1.z);
     T_r1.x = T_r1.x < T_r2.z ? 1.0 : 0.0;
     T_r1.x = asfloat(asint(T_r3.y) & asint(T_r1.x));
-    T_r0.w = T_r1.x != 0 ? T_r0.w : T_r1.z;
+    T_r0.w = T_r1.x != 0 ? T_r1.z : T_r0.w;
     T_r1.xzw = T_r0.xyz >= (-T_r0.xyz) ? 1.0 : 0.0;
     T_r0.xyz = frac(abs(T_r0.xyz));
-    T_r0.xyz = float3(T_r1.x, T_r1.z, T_r1.w) != 0 ? (-T_r0.xyz) : T_r0.xyz;
+    T_r0.xyz = float3(T_r1.x, T_r1.z, T_r1.w) != 0 ? T_r0.xyz : (-T_r0.xyz);
     T_r0.xyz = T_r2.xxx * T_r0.xyz;
     T_r1.x = cb0[2].y * 0.001172 + (-T_r0.x);
     T_r1.zw = cb0[2].yy * float2(0.001172, 0.001563);
@@ -75,7 +75,7 @@ float4 FX_raw_drawing_curve_01(float4 v0)
     T_r1.x = min(T_r0.w, abs(T_r1.x));
     T_r0.x = T_r0.x < T_r1.z ? 1.0 : 0.0;
     T_r0.x = asfloat(asint(T_r3.z) & asint(T_r0.x));
-    T_r0.x = T_r0.x != 0 ? T_r0.w : T_r1.x;
+    T_r0.x = T_r0.x != 0 ? T_r1.x : T_r0.w;
     T_r0.w = cb0[2].y * 0.001563 + (-T_r1.y);
     T_r1.x = T_r1.y < T_r1.w ? 1.0 : 0.0;
     T_r0.w = T_r0.w / T_r1.w;
@@ -84,7 +84,7 @@ float4 FX_raw_drawing_curve_01(float4 v0)
     T_r0.w = abs(T_r0.w) + -0.25;
     T_r0.w = min(T_r0.x, T_r0.w);
     T_r1.x = asfloat(asint(T_r3.w) & asint(T_r1.x));
-    T_r0.x = T_r1.x != 0 ? T_r0.x : T_r0.w;
+    T_r0.x = T_r1.x != 0 ? T_r0.w : T_r0.x;
     T_r0.w = cb0[2].y * 0.001953 + (-T_r0.y);
     T_r0.w = T_r0.w / T_r2.x;
     T_r0.y = T_r0.y < T_r2.x ? 1.0 : 0.0;
@@ -93,7 +93,7 @@ float4 FX_raw_drawing_curve_01(float4 v0)
     T_r0.w = T_r0.w * 3.333333;
     T_r0.w = abs(T_r0.w) + -0.666667;
     T_r0.w = min(T_r0.x, T_r0.w);
-    T_r0.x = T_r0.y != 0 ? T_r0.x : T_r0.w;
+    T_r0.x = T_r0.y != 0 ? T_r0.w : T_r0.x;
     T_r0.y = cb0[2].y * 0.002344 + (-T_r0.z);
     T_r0.w = cb0[2].y * 0.002344;
     T_r0.y = T_r0.y / T_r0.w;
@@ -103,7 +103,7 @@ float4 FX_raw_drawing_curve_01(float4 v0)
     T_r0.y = T_r0.y * 5.0;
     T_r0.y = abs(T_r0.y) + -1.5;
     T_r0.y = min(T_r0.x, T_r0.y);
-    T_o0.xyz = T_r0.zzz != 0 ? T_r0.xxx : T_r0.yyy;
+    T_o0.xyz = T_r0.zzz != 0 ? T_r0.yyy : T_r0.xxx;
     T_o0.w = 1.0;
 
     return T_o0;

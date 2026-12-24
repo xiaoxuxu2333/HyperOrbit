@@ -21,17 +21,17 @@ float4 FX_raw_dl_01(float4 v0)
     T_r0.x = T_r0.x * T_r0.y;
     T_r0.y = T_r0.x >= (-T_r0.x) ? 1.0 : 0.0;
     T_r0.x = frac(abs(T_r0.x));
-    T_r0.x = T_r0.y != 0 ? (-T_r0.x) : T_r0.x;
+    T_r0.x = T_r0.y != 0 ? T_r0.x : (-T_r0.x);
     T_r0.y = max(T_r1.z, T_r1.y);
     T_r0.y = max(T_r0.y, T_r1.x);
     T_r0.y = T_r0.y * cb0[2].y;
     T_r0.z = T_r0.y >= (-T_r0.y) ? 1.0 : 0.0;
     T_r0.w = frac(abs(T_r0.y));
-    T_r0.z = T_r0.z != 0 ? (-T_r0.w) : T_r0.w;
+    T_r0.z = T_r0.z != 0 ? T_r0.w : (-T_r0.w);
     T_r0.x = T_r0.x < T_r0.z ? 1.0 : 0.0;
     T_r0.z = ceil(T_r0.y);
     T_r0.y = round(T_r0.y);
-    T_r0.x = T_r0.x != 0 ? T_r0.y : T_r0.z;
+    T_r0.x = T_r0.x != 0 ? T_r0.z : T_r0.y;
     T_o0.xyz = T_r0.xxx / cb0[2].yyy;
     T_o0.w = 1.0;
 

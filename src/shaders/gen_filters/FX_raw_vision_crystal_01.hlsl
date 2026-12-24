@@ -36,14 +36,14 @@ float4 FX_raw_vision_crystal_01(float4 v0)
     T_r2.xyzw = T_r4.xyzw * abs(float4(T_r0.x, T_r0.x, T_r0.y, T_r0.y)) + float4(T_r2.z, T_r2.w, T_r2.z, T_r2.w);
     T_r0.xy = T_r1.xy >= (-T_r1.xy) ? 1.0 : 0.0;
     T_r1.xy = frac(abs(T_r1.xy));
-    T_r0.xy = T_r0.xy != 0 ? (-T_r1.xy) : T_r1.xy;
+    T_r0.xy = T_r0.xy != 0 ? T_r1.xy : (-T_r1.xy);
     T_r0.xy = T_r0.xy + float2(-0.5, -0.5);
     T_r0.x = dot(abs(T_r0.xy), abs(T_r0.xy));
     T_r0.x = sqrt(T_r0.x);
     T_r0.z = 0.01 / T_r0.x;
     T_r1.xyzw = T_r2.xyzw >= (-T_r2.xyzw) ? 1.0 : 0.0;
     T_r2.xyzw = frac(abs(T_r2.xyzw));
-    T_r1.xyzw = T_r1.xyzw != 0 ? (-T_r2.xyzw) : T_r2.xyzw;
+    T_r1.xyzw = T_r1.xyzw != 0 ? T_r2.xyzw : (-T_r2.xyzw);
     T_r1.xyzw = T_r1.xyzw + float4(-0.5, -0.5, -0.5, -0.5);
     T_r1.x = dot(abs(T_r1.xy), abs(T_r1.xy));
     T_r1.y = dot(abs(T_r1.zw), abs(T_r1.zw));

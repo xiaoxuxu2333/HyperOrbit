@@ -20,7 +20,7 @@ float4 FX_raw_fx_hexagon_01(float4 v0)
     T_r0.z = T_r1.z * 0.5;
     T_r0.w = T_r0.z >= (-T_r0.z) ? 1.0 : 0.0;
     T_r0.z = frac(abs(T_r0.z));
-    T_r0.z = T_r0.w != 0 ? (-T_r0.z) : T_r0.z;
+    T_r0.z = T_r0.w != 0 ? T_r0.z : (-T_r0.z);
     T_r0.y = (-T_r0.z) * 0.032 + T_r0.y;
     T_r0.x = (-T_r1.z) * 0.027714 + T_r0.x;
     T_r0.z = T_r0.y * 31.25;
@@ -29,7 +29,7 @@ float4 FX_raw_fx_hexagon_01(float4 v0)
     T_r0.z = T_r2.z * 0.5;
     T_r0.w = T_r0.z >= (-T_r0.z) ? 1.0 : 0.0;
     T_r0.z = frac(abs(T_r0.z));
-    T_r0.z = T_r0.w != 0 ? (-T_r0.z) : T_r0.z;
+    T_r0.z = T_r0.w != 0 ? T_r0.z : (-T_r0.z);
     T_r0.z = (-T_r0.z) * 2.0 + T_r1.y;
     T_r0.y = (-T_r1.y) * 0.032 + T_r0.y;
     T_r0.w = 0.016 < T_r0.y ? 1.0 : 0.0;
@@ -38,11 +38,11 @@ float4 FX_raw_fx_hexagon_01(float4 v0)
     T_r0.x = T_r0.y < T_r0.x ? 1.0 : 0.0;
     T_r0.y = asfloat(asint(T_r0.w) & asint(1.0));
     T_r2.y = T_r0.y + T_r0.z;
-    T_r0.xyz = T_r0.xxx != 0 ? T_r2.xyz : T_r1.xyz;
+    T_r0.xyz = T_r0.xxx != 0 ? T_r1.xyz : T_r2.xyz;
     T_r0.xyz = T_r0.xyz * float3(0.027713, 0.032, 0.5);
     T_r1.x = T_r0.z >= (-T_r0.z) ? 1.0 : 0.0;
     T_r0.z = frac(abs(T_r0.z));
-    T_r0.z = T_r1.x != 0 ? (-T_r0.z) : T_r0.z;
+    T_r0.z = T_r1.x != 0 ? T_r0.z : (-T_r0.z);
     T_r0.w = T_r0.z * 0.032 + T_r0.y;
     T_o0.xyzw = t0.Sample(s0, float2(T_r0.x, T_r0.w));
 

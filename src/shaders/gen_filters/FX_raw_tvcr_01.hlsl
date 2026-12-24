@@ -77,7 +77,7 @@ float4 FX_raw_tvcr_01(float4 v0)
     T_r1.y = T_r0.w + -0.5;
     T_r1.zw = T_r0.ww >= float2(0.5, 0.6) ? 1.0 : 0.0;
     T_r0.w = asfloat(asint(T_r1.z) & asint(1.0));
-    T_r1.z = T_r1.w != 0 ? -0.0 : -1.0;
+    T_r1.z = T_r1.w != 0 ? -1.0 : -0.0;
     T_r0.w = T_r0.w + T_r1.z;
     T_r1.y = T_r0.w * T_r1.y;
     T_r1.y = (-T_r1.y) * 9.999998 + 1.0;

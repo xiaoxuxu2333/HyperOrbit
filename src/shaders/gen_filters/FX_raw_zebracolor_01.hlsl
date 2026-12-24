@@ -40,7 +40,7 @@ float4 FX_raw_zebracolor_01(float4 v0)
     T_r1.w = max(T_r1.y, T_r1.x);
     T_r1.w = T_r1.w >= (-T_r1.w) ? 1.0 : 0.0;
     T_r0.w = asfloat(asint(T_r0.w) & asint(T_r1.w));
-    T_r0.z = T_r0.w != 0 ? T_r0.z : (-T_r0.z);
+    T_r0.z = T_r0.w != 0 ? (-T_r0.z) : T_r0.z;
     T_r0.z = T_r0.z * cb0[4].x;
     T_r0.z = T_r0.z * 0.63662;
     T_r0.z = round(T_r0.z);

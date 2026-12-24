@@ -40,9 +40,9 @@ float4 FX_floormesh_ps(float4 v1, float4 v2)
         T_r0.xyzw = T_r0.xyzw * T_r1.xxxx;
         T_o0.xyzw = T_r0.xyzw * v1.wwww;
     }   // endif
-    T_r0.xy = cb0[14].ww != 0 ? cb0[2].zw : float2(0.5, 0.5);
-    T_r1.xyz = cb0[14].www != 0 ? cb0[11].xyz : float3(0.0, 0.0, 0.0);
-    T_r0.z = cb0[14].w != 0 ? cb0[12].z : 1.0;
+    T_r0.xy = cb0[14].ww != 0 ? float2(0.5, 0.5) : cb0[2].zw;
+    T_r1.xyz = cb0[14].www != 0 ? float3(0.0, 0.0, 0.0) : cb0[11].xyz;
+    T_r0.z = cb0[14].w != 0 ? 1.0 : cb0[12].z;
     T_r0.w = T_r1.z * 3.141529;
     T_r2.x = sin(T_r0.w);
     T_r3.x = cos(T_r0.w);
@@ -96,7 +96,7 @@ float4 FX_floormesh_ps(float4 v1, float4 v2)
     T_r1.z = asfloat(asint(T_r1.w) | asint(T_r1.z));
     T_r3.xyzw = t3.Sample(s3, float2(T_r2.x, T_r2.z));
     T_r3.xyzw = T_r3.xyzw * cb0[8].xyzw;
-    T_r1.z = T_r1.z != 0 ? 1.0 : 0.0;
+    T_r1.z = T_r1.z != 0 ? 0.0 : 1.0;
     T_r4.xyzw = T_r1.zzzz * T_r3.xyzw;
     T_r2.xyzw = t4.Sample(s4, float2(T_r2.x, T_r2.z));
     T_r5.xyzw = T_r1.zzzz * T_r2.xyzw;

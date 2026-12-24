@@ -26,7 +26,7 @@ float4 FX_raw_tv_led_1(float4 v0)
     T_r1.xw = float2(T_r1.x, T_r1.w) * cb0[2].zz;
     T_r1.xw = float2(T_r1.x, T_r1.w) / cb0[3].xy;
     T_r3.xyzw = t0.Sample(s0, float2(T_r1.x, T_r1.w));
-    T_r1.xw = T_r2.xy != 0 ? (-T_r2.zw) : T_r2.zw;
+    T_r1.xw = T_r2.xy != 0 ? T_r2.zw : (-T_r2.zw);
     T_r1.xw = float2(T_r1.x, T_r1.w) * cb0[2].zz;
     T_r2.xyz = float3(cb0[2].x, cb0[2].z, cb0[2].z) * float3(5.6, 0.333333, 0.666667);
     T_r2.yz = T_r1.xx < T_r2.yz ? 1.0 : 0.0;
@@ -38,11 +38,11 @@ float4 FX_raw_tv_led_1(float4 v0)
     T_r0.w = T_r0.w * 0.5;
     T_r0.y = T_r3.y;
     T_r1.z = T_r3.z;
-    T_r1.yz = T_r2.zz != 0 ? T_r1.yz : T_r0.yz;
+    T_r1.yz = T_r2.zz != 0 ? T_r0.yz : T_r1.yz;
     T_r4.yz = float2(0.0, 0.0);
     T_r1.x = 0.0;
     T_r4.x = T_r3.x;
-    T_r1.xyz = T_r2.yyy != 0 ? T_r1.xyz : T_r4.xyz;
+    T_r1.xyz = T_r2.yyy != 0 ? T_r4.xyz : T_r1.xyz;
     T_r0.xyz = asfloat(asint(T_r0.xxx) & asint(T_r1.xyz));
     T_r0.xyz = T_r0.xyz + T_r3.xyz;
     T_r1.xyz = T_r0.xyz + float3(-0.2, -0.2, -0.2);

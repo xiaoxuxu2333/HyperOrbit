@@ -83,7 +83,7 @@ float4 FX_raw_dlap_01(float4 v0)
     T_r1.x = T_r0.y + T_r0.x;
     T_r1.x = T_r0.z + T_r1.x;
     T_r1.x = T_r1.x < 2.4 ? 1.0 : 0.0;
-    T_o0.xyzw = T_r1.xxxx != 0 ? T_r0.xyzw : float4(0.0, 0.0, 0.0, 0.0);
+    T_o0.xyzw = T_r1.xxxx != 0 ? float4(0.0, 0.0, 0.0, 0.0) : T_r0.xyzw;
 
     return T_o0;
 }

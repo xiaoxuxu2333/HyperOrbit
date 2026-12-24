@@ -62,7 +62,7 @@ float4 FX_CameraFilterPack_Drawing_Manga2_1(float4 v0)
     T_r1.xyz = T_r0.www * T_r0.zzz + T_r2.xyz;
     T_r2.xyz = T_r0.yyy + T_r1.xyz;
     T_r0.z = 0.3 < T_r1.x ? 1.0 : 0.0;
-    T_r1.xyz = T_r0.zzz != 0 ? T_r1.xyz : T_r2.xyz;
+    T_r1.xyz = T_r0.zzz != 0 ? T_r2.xyz : T_r1.xyz;
     T_o0.xyz = T_r0.xxx * T_r0.yyy + T_r1.xyz;
     T_o0.w = 1.0;
 

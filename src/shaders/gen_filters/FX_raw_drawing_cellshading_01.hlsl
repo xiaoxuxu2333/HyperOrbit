@@ -124,7 +124,7 @@ float4 FX_raw_drawing_cellshading_01(float4 v0)
     T_o0.w = T_r1.w * 0.111111;
     T_r0.yzw = round(T_r0.yzw);
     T_r0.yzw = T_r0.yzw / cb0[4].yyy;
-    T_o0.xyz = T_r0.xxx != 0 ? T_r0.yzw : float3(0.0, 0.0, 0.0);
+    T_o0.xyz = T_r0.xxx != 0 ? float3(0.0, 0.0, 0.0) : T_r0.yzw;
 
     return T_o0;
 }

@@ -32,7 +32,7 @@ float4 FX_CameraFilterPack_Oculus_NightVision1_1(float4 v0)
     T_r1.x = T_r1.y * 2.0 + 0.5;
     T_r1.y = T_r0.w >= (-T_r0.w) ? 1.0 : 0.0;
     T_r0.w = frac(abs(T_r0.w));
-    T_r0.w = T_r1.y != 0 ? (-T_r0.w) : T_r0.w;
+    T_r0.w = T_r1.y != 0 ? T_r0.w : (-T_r0.w);
     T_r0.w = T_r0.w * 2.0 + -1.0;
     T_r0.w = abs(T_r0.w) + 1.0;
     T_r0.w = log2(T_r0.w);
@@ -47,7 +47,7 @@ float4 FX_CameraFilterPack_Oculus_NightVision1_1(float4 v0)
     T_r2.x = (-T_r0.w) + 1.0;
     T_r3.xyzw = T_r0.wwww * float4(0.9, 1.0, 0.6, 1.0);
     T_r2.xyzw = T_r2.xxxx * float4(0.2, 0.5, 0.1, 1.0) + T_r3.xyzw;
-    T_r1.xyzw = T_r0.zzzz != 0 ? T_r2.xyzw : T_r1.xyzw;
+    T_r1.xyzw = T_r0.zzzz != 0 ? T_r1.xyzw : T_r2.xyzw;
     T_r0.x = (-T_r0.x) * T_r0.x + 1.0;
     T_r0.x = (-T_r0.y) * T_r0.y + T_r0.x;
     T_o0.xyzw = T_r0.xxxx * T_r1.xyzw;

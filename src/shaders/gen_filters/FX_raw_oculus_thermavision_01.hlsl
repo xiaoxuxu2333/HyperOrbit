@@ -25,7 +25,7 @@ float4 FX_raw_oculus_thermavision_01(float4 v0)
     T_r0.y = T_r0.x / cb0[2].y;
     T_r0.x = T_r0.x >= cb0[2].y ? 1.0 : 0.0;
     T_r2.xyzw = T_r0.yyyy * float4(1.0, 0.0, -1.0, 0.0) + float4(0.0, 0.0, 1.0, 1.0);
-    T_o0.xyzw = T_r0.xxxx != 0 ? T_r2.xyzw : T_r1.xyzw;
+    T_o0.xyzw = T_r0.xxxx != 0 ? T_r1.xyzw : T_r2.xyzw;
 
     return T_o0;
 }

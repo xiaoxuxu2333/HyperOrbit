@@ -25,7 +25,7 @@ float4 FX_dc_01(float4 v0)
     T_r0.z = T_r0.x * -2.0 + 3.0;
     T_r0.x = T_r0.x * T_r0.x;
     T_r0.x = T_r0.x * T_r0.z;
-    T_o0.xyz = T_r0.yyy != 0 ? T_r0.xxx : float3(1.0, 0.0, 0.0);
+    T_o0.xyz = T_r0.yyy != 0 ? float3(1.0, 0.0, 0.0) : T_r0.xxx;
     T_o0.w = 1.0;
 
     return T_o0;

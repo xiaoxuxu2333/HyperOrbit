@@ -23,13 +23,13 @@ float4 FX_rl_01(float4 v0)
     T_r1.x = round(T_r0.y);
     T_r0.y = T_r0.x >= (-T_r0.x) ? 1.0 : 0.0;
     T_r0.x = frac(abs(T_r0.x));
-    T_r0.x = T_r0.y != 0 ? (-T_r0.x) : T_r0.x;
+    T_r0.x = T_r0.y != 0 ? T_r0.x : (-T_r0.x);
     T_r0.x = T_r0.x * 30.0;
     T_r0.y = T_r0.x >= (-T_r0.x) ? 1.0 : 0.0;
     T_r0.z = frac(abs(T_r0.x));
     T_r0.x = round(T_r0.x);
     T_r0.x = (-T_r0.x) + 30.0;
-    T_r0.y = T_r0.y != 0 ? (-T_r0.z) : T_r0.z;
+    T_r0.y = T_r0.y != 0 ? T_r0.z : (-T_r0.z);
     T_r0.y = T_r0.y * 50.0;
     T_r0.zw = v0.xy * cb0[5].xy + cb0[5].zw;
     T_r1.zw = T_r0.zw * float2(50.0, 30.0);
@@ -40,7 +40,7 @@ float4 FX_rl_01(float4 v0)
     T_r0.z = T_r0.z >= T_r0.x ? 1.0 : 0.0;
     T_r0.x = T_r0.w >= T_r0.x ? 1.0 : 0.0;
     T_r0.xz = asfloat(asint(float2(T_r0.x, T_r0.z)) & asint(float2(1.0, 1.0)));
-    T_r0.y = T_r0.y != 0 ? T_r0.z : 0.0;
+    T_r0.y = T_r0.y != 0 ? 0.0 : T_r0.z;
     T_r0.x = T_r0.y + T_r0.x;
     T_r0.x = min(T_r0.x, 1.0);
     T_r0.y = cb0[2].x * 10.0;
@@ -52,9 +52,9 @@ float4 FX_rl_01(float4 v0)
     T_r0.w = frac(T_r0.w);
     T_r1.y = T_r1.x >= (-T_r1.x) ? 1.0 : 0.0;
     T_r1.x = frac(abs(T_r1.x));
-    T_r1.x = T_r1.y != 0 ? (-T_r1.x) : T_r1.x;
+    T_r1.x = T_r1.y != 0 ? T_r1.x : (-T_r1.x);
     T_r1.x = T_r1.x >= 0.5 ? 1.0 : 0.0;
-    T_r1.x = T_r1.x != 0 ? -1.0 : 1.0;
+    T_r1.x = T_r1.x != 0 ? 1.0 : -1.0;
     T_r0.yz = T_r0.yz * T_r1.xx;
     T_r0.yz = T_r0.yz * T_r0.ww + T_r1.zw;
     T_r0.w = frac(T_r1.w);

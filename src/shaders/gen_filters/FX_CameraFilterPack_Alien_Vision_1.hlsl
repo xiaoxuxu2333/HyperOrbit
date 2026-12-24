@@ -61,7 +61,7 @@ float4 FX_CameraFilterPack_Alien_Vision_1(float4 v0)
     T_r1.y = T_r0.x * 0.241546 + 0.5;
     T_r2.xyz = (-float3(T_r1.x, T_r1.y, T_r1.x)) + T_r2.xyz;
     T_r0.xyw = T_r0.yyy * T_r2.xyz + float3(T_r1.x, T_r1.y, T_r1.x);
-    T_o0.xyz = T_r0.zzz != 0 ? float3(T_r0.x, T_r0.y, T_r0.w) : T_r3.xyz;
+    T_o0.xyz = T_r0.zzz != 0 ? T_r3.xyz : float3(T_r0.x, T_r0.y, T_r0.w);
     T_o0.w = 1.0;
 
     return T_o0;

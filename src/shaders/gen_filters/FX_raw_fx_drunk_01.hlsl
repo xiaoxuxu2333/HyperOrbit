@@ -29,7 +29,7 @@ float4 FX_raw_fx_drunk_01(float4 v0)
     T_r0.xyzw = T_r0.xyzw + float4(T_r1.y, T_r1.x, T_r1.y, T_r1.x);
     T_r3.xyzw = T_r0.xyzw >= (-T_r0.xyzw) ? 1.0 : 0.0;
     T_r0.xyzw = frac(abs(T_r0.xyzw));
-    T_r0.xyzw = T_r3.xyzw != 0 ? (-T_r0.xyzw) : T_r0.xyzw;
+    T_r0.xyzw = T_r3.xyzw != 0 ? T_r0.xyzw : (-T_r0.xyzw);
     T_r0.xyzw = log2(T_r0.xyzw);
     T_r0.xyzw = T_r0.xyzw * T_r2.xyzw;
     T_r0.xyzw = exp2(T_r0.xyzw);

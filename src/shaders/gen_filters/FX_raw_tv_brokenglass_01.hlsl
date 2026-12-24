@@ -21,7 +21,7 @@ float4 FX_raw_tv_brokenglass_01(float4 v0)
     T_r0.x = cb0[5].y < 0.0 ? 1.0 : 0.0;
     T_r1.xy = v0.xy * cb0[6].xy + cb0[6].zw;
     T_r0.y = (-T_r1.y) + 1.0;
-    T_r1.z = T_r0.x != 0 ? T_r1.y : T_r0.y;
+    T_r1.z = T_r0.x != 0 ? T_r0.y : T_r1.y;
     T_r0.xy = float2(T_r1.x, T_r1.z) * float2(0.5, 0.5);
     T_r0.xyzw = t0.Sample(s1, T_r0.xy);
     T_r2.xyzw = float4(T_r1.x, T_r1.z, T_r1.x, T_r1.z) * float4(0.5, 0.5, 0.5, 0.5) + float4(0.5, 0.0, 0.5, 0.5);

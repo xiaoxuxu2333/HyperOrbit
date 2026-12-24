@@ -33,7 +33,7 @@ float4 FX_raw_eyesvision_1_01(float4 v0)
     T_r1.xy = T_r1.xy * float2(0.8, 0.8) + float2(0.075, 0.05);
     T_r0.w = cb0[5].y < 0.0 ? 1.0 : 0.0;
     T_r1.zw = (-T_r0.yz) + float2(1.0, 1.0);
-    T_r1.zw = T_r0.ww != 0 ? T_r0.yz : T_r1.zw;
+    T_r1.zw = T_r0.ww != 0 ? T_r1.zw : T_r0.yz;
     T_r1.zw = T_r1.zw * cb0[2].zz;
     T_r1.zw = cb0[2].ww * cb0[2].xx + T_r1.zw;
     T_r0.w = cos(T_r1.w);

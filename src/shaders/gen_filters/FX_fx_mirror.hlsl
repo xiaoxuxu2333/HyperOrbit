@@ -16,7 +16,7 @@ float4 FX_fx_mirror(float4 v0)
     T_r0.xy = v0.xy * cb0[4].xy + cb0[4].zw;
     T_r0.zw = float2(0.5, 0.5) < T_r0.xy ? 1.0 : 0.0;
     T_r1.xy = (-T_r0.xy) + float2(1.0, 1.0);
-    T_r0.xy = T_r0.zw != 0 ? T_r0.xy : T_r1.xy;
+    T_r0.xy = T_r0.zw != 0 ? T_r1.xy : T_r0.xy;
     T_r0.xyzw = t0.Sample(s0, T_r0.xy);
     T_o0.xyz = T_r0.xyz;
     T_o0.w = 1.0;

@@ -16,7 +16,7 @@ float4 FX_raw_videobloom_04(float4 v1)
     T_r0.xyzw = t0.Sample(s0, v1.xy);
     T_r1.x = dot(T_r0.xyz, float3(0.3, 0.59, 0.11));
     T_r1.x = T_r1.x < cb0[5].x ? 1.0 : 0.0;
-    T_o0.xyzw = T_r1.xxxx != 0 ? T_r0.xyzw : float4(0.0, 0.0, 0.0, 0.0);
+    T_o0.xyzw = T_r1.xxxx != 0 ? float4(0.0, 0.0, 0.0, 0.0) : T_r0.xyzw;
 
     return T_o0;
 }

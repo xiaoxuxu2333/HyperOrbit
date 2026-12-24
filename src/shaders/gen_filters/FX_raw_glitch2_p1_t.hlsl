@@ -22,13 +22,13 @@ float4 FX_raw_glitch2_p1_t(float4 v0)
     T_r1.xyzw = float4(T_r0.z, T_r0.w, T_r0.z, T_r0.w) + float4(100.050003, -0.5, -0.5, -0.5);
     T_r2.xyzw = t0.Sample(s0, T_r0.zw);
     T_r3.xyzw = float4(T_r1.z, T_r1.w, T_r1.z, T_r1.w) * float4(500000.0, 500000.0, 4.5e-05, 4.5e-05);
-    T_r0.yz = T_r0.yy != 0 ? T_r1.zw : T_r3.zw;
+    T_r0.yz = T_r0.yy != 0 ? T_r3.zw : T_r1.zw;
     T_r4.xyzw = T_r0.xxxx < float4(0.2, 0.4, 0.6, 0.8) ? 1.0 : 0.0;
-    T_r0.yz = T_r4.ww != 0 ? T_r0.yz : T_r3.xy;
+    T_r0.yz = T_r4.ww != 0 ? T_r3.xy : T_r0.yz;
     T_r3.xyzw = T_r1.xyzw * float4(5e-05, 5e-05, 0.00045, 0.00045);
-    T_r0.yz = T_r4.zz != 0 ? T_r0.yz : T_r3.zw;
-    T_r0.yz = T_r4.yy != 0 ? T_r0.yz : T_r3.xy;
-    T_r1.xy = T_r4.xx != 0 ? T_r0.yz : T_r1.zw;
+    T_r0.yz = T_r4.zz != 0 ? T_r3.zw : T_r0.yz;
+    T_r0.yz = T_r4.yy != 0 ? T_r3.xy : T_r0.yz;
+    T_r1.xy = T_r4.xx != 0 ? T_r1.zw : T_r0.yz;
     T_r1.zw = float2(0.25, 0.35);
     T_r3.xyzw = t0.Sample(s0, float2(T_r1.x, T_r1.z));
     T_r4.xyzw = t0.Sample(s0, float2(T_r1.x, T_r1.w));
@@ -44,7 +44,7 @@ float4 FX_raw_glitch2_p1_t(float4 v0)
     T_r0.x = sin(T_r0.x);
     T_r0.x = T_r0.y * T_r0.x + T_r1.y;
     T_r0.y = T_r0.y < 0.5 ? 1.0 : 0.0;
-    T_r1.x = T_r0.y != 0 ? T_r1.y : T_r0.x;
+    T_r1.x = T_r0.y != 0 ? T_r0.x : T_r1.y;
     T_r0.x = sin(T_r3.x);
     T_r0.yw = cos(T_r3.yy);
     T_r1.xy = T_r0.xx * float2(T_r1.x, T_r1.z);

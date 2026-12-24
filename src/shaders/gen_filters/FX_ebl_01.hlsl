@@ -70,7 +70,7 @@ float4 FX_ebl_01(float4 v0)
     T_r0.x = T_r1.y + T_r1.x;
     T_r0.x = T_r1.z + T_r0.x;
     T_r0.x = T_r0.x < 2.4 ? 1.0 : 0.0;
-    T_o0.xyzw = T_r0.xxxx != 0 ? T_r1.xyzw : float4(0.0, 0.0, 0.0, 0.0);
+    T_o0.xyzw = T_r0.xxxx != 0 ? float4(0.0, 0.0, 0.0, 0.0) : T_r1.xyzw;
 
     return T_o0;
 }

@@ -20,7 +20,7 @@ float4 FX_raw_atmosphere_rain_1(float4 v0)
     float4 T_r4;
     T_r0.x = cb0[5].y < 0.0 ? 1.0 : 0.0;
     T_r0.y = (-v0.y) + 1.0;
-    T_r0.z = T_r0.x != 0 ? v0.y : T_r0.y;
+    T_r0.z = T_r0.x != 0 ? T_r0.y : v0.y;
     T_r0.y = v0.x;
     T_r0.xy = T_r0.yz * cb0[3].yy;
     T_r0.x = cb0[2].w * T_r0.y + T_r0.x;

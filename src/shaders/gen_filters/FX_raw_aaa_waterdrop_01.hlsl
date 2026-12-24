@@ -19,7 +19,7 @@ float4 FX_raw_aaa_waterdrop_01(float4 v0)
     float4 T_r3;
     T_r0.x = cb0[5].y < 0.0 ? 1.0 : 0.0;
     T_r0.y = (-cb0[2].z) + 1.0;
-    T_r0.x = T_r0.x != 0 ? cb0[2].z : T_r0.y;
+    T_r0.x = T_r0.x != 0 ? T_r0.y : cb0[2].z;
     T_r0.x = T_r0.x * cb0[2].x;
     T_r0.xyz = T_r0.xxx * float3(0.125, 0.225, 0.025);
     T_r1.xy = v0.xy * cb0[6].xy + cb0[6].zw;
