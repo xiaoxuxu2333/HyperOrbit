@@ -21,7 +21,7 @@ import sys
 import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CPP_FILE = os.path.join(ROOT, "src", "renderer_parts", "renderer_shared.h")
+CPP_FILE = os.path.join(ROOT, "src", "systems", "render", "renderer_parts", "renderer_shared.h")
 HLSL_FILE = os.path.join(ROOT, "src", "shaders", "post.hlsl")
 
 # 标量宽度（字节）

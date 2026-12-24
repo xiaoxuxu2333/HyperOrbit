@@ -86,21 +86,33 @@ if ($Fast) {
 }
 $libs = @('-ld3d12', '-ldxgi', '-ld3dcompiler', '-lole32', '-lcomdlg32', '-luuid', '-lgdi32', '-luser32',
     '-lshell32', '-lwindowscodecs', '-lwinmm', '-lpdh', '-lpsapi')
-$srcs = @('main', 'chart', 'camera', 'audio', 'keyviewer', 'vfx', 'renderer', 'renderer_build', 'renderer_record', 'sysmon', 'assets')
-# 事件 TU：src\events\*.cpp，一个事件一个文件，文件名即 TU 名。新增事件不用改本脚本。
+$srcs = [ordered]@{
+    'main'            = 'src\systems\flow\main.cpp'
+    'chart'           = 'src\systems\track\chart.cpp'
+    'sysmon'          = 'src\sysmon.cpp'
+    'assets'          = 'src\assets.cpp'
+    'camera'          = 'src\systems\camera\camera.cpp'
+    'audio'           = 'src\systems\audio\audio.cpp'
+    'keyviewer'       = 'src\systems\input\keyviewer.cpp'
+    'vfx'             = 'src\systems\post\vfx.cpp'
+    'renderer'        = 'src\systems\render\renderer.cpp'
+    'renderer_build'  = 'src\systems\render\renderer_build.cpp'
+    'renderer_record' = 'src\systems\render\renderer_record.cpp'
+}
+# 事件 TU：src\systems\events\*.cpp，一个事件一个文件，文件名即 TU 名。新增事件不用改本脚本。
 $tuRel = [ordered]@{}
-foreach ($name in $srcs) { $tuRel[$name] = "src\$name.cpp" }
-$eventDir = Join-Path $root 'src\events'
+foreach ($name in $srcs.Keys) { $tuRel[$name] = $srcs[$name] }
+$eventDir = Join-Path $root 'src\systems\events'
 if (Test-Path -LiteralPath $eventDir) {
     foreach ($f in (Get-ChildItem -LiteralPath $eventDir -Filter '*.cpp' | Sort-Object Name)) {
-        $tuRel[$f.BaseName] = "src\events\$($f.Name)"
+        $tuRel[$f.BaseName] = "src\systems\events\$($f.Name)"
     }
 }
-# 滤镜 TU：src\filters\*.cpp，一个滤镜一个文件，文件名即 FilterType 名（6.559）。
-$filterDir = Join-Path $root 'src\filters'
+# 滤镜 TU：src\systems\post\filters\*.cpp，一个滤镜一个文件，文件名即 FilterType 名（6.559）。
+$filterDir = Join-Path $root 'src\systems\post\filters'
 if (Test-Path -LiteralPath $filterDir) {
     foreach ($f in (Get-ChildItem -LiteralPath $filterDir -Filter '*.cpp' | Sort-Object Name)) {
-        $tuRel[$f.BaseName] = "src\filters\$($f.Name)"
+        $tuRel[$f.BaseName] = "src\systems\post\filters\$($f.Name)"
     }
 }
 
@@ -198,8 +210,8 @@ if ($usePch) {
     New-Item -ItemType Directory -Force -Path $pchDir | Out-Null
     $pchBody = @'
 // HyperOrbit PCH（build.ps1 生成物，非仓库源码）：只覆盖 renderer TU 的稳定头
-// 与 src\renderer_parts\header.inl 前 12 行 include 一一对应；改这里的 include 会触发 PCH 重建
-#include "renderer.h"
+// 与 src\systems\render\renderer_parts\*.inl 前几行 include 对应；改这里的 include 会触发 PCH 重建
+#include "systems/render/renderer.h"
 #include "config.h"
 #include "hud_font.h"
 

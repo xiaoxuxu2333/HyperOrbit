@@ -1,7 +1,7 @@
-# `src\systems` —— 11 个系统的分位与迁移顺序
+# `src\systems` —— 11 个系统的分位、顺序与现状
 
-这份表是**顺序真值**：先做谁、后做谁、为什么。下面的「现状」列是 2026-12-24 的实测，
-搬系统时按序号走，一次只搬一个，搬完要过 143 帧对拍（`different=0`）与四项门禁。
+这份表是**顺序真值**：先做谁、后做谁、为什么。第三列是 2026-12-24 搬迁后的真实路径与状态，
+「迁移纪律」见文末。**目录里没有任何空壳**：只有已经有代码的系统才有目录。
 
 ## 一、顺序与理由
 
@@ -19,28 +19,45 @@
 | 10 | 后处理系统 | 覆盖率最高（SetFilterAdvanced 47% + SetFilter 33%），但一行判定都不改，所以放这里 |
 | 11 | 音频系统 | 音乐 100%、打击音 13%、PlaySound 10 关。静音也能完整跑一局，所以垫底 |
 
-## 二、现状（今天这些代码在哪）
+## 二、现状（目录 ← 代码）
 
-| # | 系统 | 今天在哪 | 状态 |
+```
+src\
+├─ assets.cpp/.h  config.h  draw_order.h  easing.h  filter_order.h
+├─ hud_font.h  localization.h  sysmon.cpp/.h  hyperorbit.rc        ← 公共层 / 平台层，不属于某个系统
+├─ shaders\                                                       ← GPU 侧（post.hlsl 等 11 个文件 + gen\）
+└─ systems\
+   ├─ events\   60 个文件：53 个事件一文件 + one_shots.cpp 调度器 + 4 个公共头 + 2 个 temps 头
+   ├─ track\    chart.cpp（4628 行）/ chart.h                        ← 谱面解析 + 轨道几何（时间轴、行星角目前也在这一个 TU 里）
+   ├─ flow\     main.cpp（1117 行）                                  ← 主循环 + 播放器外壳（窗口过程也还在这个 TU 里）
+   ├─ render\   renderer.cpp / renderer_build.cpp / renderer_record.cpp / renderer.h + renderer_parts\ 18 个 .inl（15315 行）
+   ├─ camera\   camera.cpp（475）/ camera.h
+   ├─ post\     vfx.cpp（2030）/ vfx.h + filters\ ── 79 个滤镜 TU + eval.cpp + filter_temps.h + gen_meta.h
+   ├─ input\    keyviewer.cpp（299）/ keyviewer.h
+   └─ audio\    audio.cpp（905）/ audio.h
+```
+
+| # | 系统 | 目录 | 状态 |
 | --- | --- | --- | --- |
-| 1 | 时间 | `chart.cpp`（BPM / 段落表）+ `main.cpp` / `audio.cpp` 的 `steady_clock`；SetSpeed 落在 `events\SetSpeed.cpp`、进度在 `events\ev_common.h` 的 `eval_progress` | 跑：单调计时器。音频 DSP 时钟未接（`audio.cpp` 用 `QueryPerformanceCounter` 做播放推进） |
-| 2 | 轨道 | `chart.cpp` 4628 行 + `chart.h`（解析、连段、midspin）；几何在 `renderer_parts\render_tiles.inl` / `tiles.inl` | 跑：midspin / 连段已对拍 |
-| 3 | 行星 | `vfx.cpp` 的行星段 + `chart.h` 的行星角（`eval_autoplay` 在 `chart.cpp`） | 跑，但行星与蓝/红环尺寸偏大（≈`tileSize` 量级），开放项 |
-| 4 | 事件 | `src\events\`：53 个事件一文件 + `one_shots.cpp` 调度器 + 4 个公共头 | 跑。35 个事件的运行侧代码仍散在 `vfx.cpp` / `render_frame.inl` / `chart.h`+`main.cpp` / `audio.cpp`（台账 6.557） |
-| 5 | 输入 | `main.cpp` 的窗口过程（`WM_KEYDOWN`）+ `keyviewer.cpp` | 只采原始 keydown，**没有**异步按键缓冲 / 输入延迟补偿 |
-| 6 | 判定 | 无。只有 `chart.cpp` 的 `eval_autoplay` 推算行星落点 | **缺**：没有判定窗口、连击、准确率 —— 这就是「跑」和「玩」的差 |
-| 7 | 流程 | `main.cpp` 的 `AppState` + 播放器外壳 | **缺**：没有八态状态机（选歌 / 结算 / 重试都没有） |
-| 8 | 渲染 | `renderer.cpp` / `renderer_build.cpp` / `renderer_record.cpp` 三个 TU + `renderer_parts\` 18 个 `.inl`（15315 行）+ `renderer.h` | 跑：主体渲染最厚的一块 |
-| 9 | 相机 | `camera.cpp` + `camera.h` + `render_pc.inl` 的矩阵喂参 | 跑：MoveCamera 已实现 |
-| 10 | 后处理 | `vfx.cpp`（2030 行，装饰 / 粒子 / 后处理公共）+ `src\filters\` 82 文件 + `render_post.inl` + `post.hlsl` | 跑：79 个滤镜有求值代码；71 条枚举还是只解析不生效 |
-| 11 | 音频 | `audio.cpp` 905 行 + `audio.h` | 部分：音乐播放 + 打击音；DSP 时钟 / 输入偏移未做 |
+| 1 | 时间 | `systems\track\chart.cpp`（BPM / 段落 / 进度）+ `systems\flow\main.cpp` 的 `steady_clock`；SetSpeed 在 `systems\events\SetSpeed.cpp`，`eval_progress` 在 `events\ev_common.h` | 代码还在 track/flow 两个 TU 里，**未独立成 `systems\time\`** |
+| 2 | 轨道 | `systems\track\` + `systems\render\renderer_parts\render_tiles.inl` / `tiles.inl`（几何） | 已归位；`chart.cpp` 仍混装时间轴与行星角 |
+| 3 | 行星 | `systems\post\vfx.cpp` 的行星段 + `chart.cpp` 的 `eval_autoplay` | 代码散在 post/track，**未独立成 `systems\planet\`** |
+| 4 | 事件 | `systems\events\` | 已归位。35 个事件的运行侧代码仍散（台账 6.557） |
+| 5 | 输入 | `systems\input\keyviewer.*`；窗口过程 `WM_KEYDOWN` 仍在 `systems\flow\main.cpp` | 部分归位，**无异步按键缓冲 / 输入延迟补偿** |
+| 6 | 判定 | —— | **缺**：没有判定窗口、连击、准确率。目录都不建，因为没有一行代码 |
+| 7 | 流程 | `systems\flow\main.cpp` | 部分：没有八态状态机（选歌 / 结算 / 重试都没有） |
+| 8 | 渲染 | `systems\render\` | 已归位 |
+| 9 | 相机 | `systems\camera\` + `render_pc.inl` 的矩阵喂参 | 已归位 |
+| 10 | 后处理 | `systems\post\` | 已归位：79 个滤镜有求值代码，71 条枚举只解析不生效 |
+| 11 | 音频 | `systems\audio\` | 已归位：音乐 + 打击音；DSP 时钟 / 输入偏移未做 |
 
 ## 三、迁移纪律
 
-1. 一次只搬一个系统，按上面序号，不并行。
-2. 搬法是**纯搬迁**：块体一字不改，跨系统的累积量用引用成员接线（事件 6.558 / 滤镜 6.559 的套路）。
-3. 每个系统的验收不是「编译过」，是 `tools\repro_60fps.ps1` 143 帧逐帧 PNG 与搬前 **字节级一致**，
-   加上四项门禁（`check_postcb` / `embed_shaders --check` / `fidelity_check` / `comment_links_check`）。
-4. 结构改动只改 `build.ps1` 的 TU 通配，不改 `FrameConstants` CB 的字节布局、不改 `.horb` magic。
-5. 这里现在**只有这份说明**，没有空壳文件。真正开搬时才按序号建子目录，目录名用系统名英文短名
-   （`time` / `track` / `planet` / `events` / `input` / `judge` / `flow` / `render` / `camera` / `post` / `audio`）。
+1. **一次只搬一个系统**，按上面序号推进，不并行。
+2. 纯搬迁：块体一字不改；跨系统累积量用引用成员接线（6.558 事件 / 6.559 滤镜的套路）。
+3. 验收不是「编译过」，是 `tools\repro_60fps.ps1` **143 帧逐帧 PNG 与搬前字节级一致**，
+   加四项门禁（`check_postcb` / `embed_shaders --check` / `fidelity_check` / `comment_links_check`）。
+4. include 一律**从 `src` 根寻址**（`-I src`）：`#include "systems/track/chart.h"`。不要写 `../`。
+5. 新增 TU 只改 `build.ps1` 的 `$srcs` / 目录通配；不动 `FrameConstants` CB 的字节布局、不动 `.horb` magic。
+6. 还差的拆分（`time` / `planet` / `judge`）要**真拆代码**，不是建目录：`chart.cpp` 那个 3580 行的巨型解析函数
+   得先按「解析 / 时间轴 / 行星角」切开，`main.cpp` 得先把窗口过程拆出去。

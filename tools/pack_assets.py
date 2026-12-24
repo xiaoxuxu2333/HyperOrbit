@@ -2,9 +2,9 @@
 """把「引擎内置必需」的素材与最小 ffmpeg 打成单个 assets.pak，供构建期以 RCDATA 嵌入 exe。
 
 清单来源（自动，避免与代码脱节）：
-  1) src/renderer_parts/textures.inl 里 files[BS_COUNT] 数组的 L"..." 条目
+  1) src/systems/render/renderer_parts/textures.inl 里 files[BS_COUNT] 数组的 L"..." 条目
      （"x.png" → sprites/x.png；"..\\textures\\y.png" → textures/y.png；"..\\sprites\\y.png" → sprites/y.png）
-  2) src/renderer_parts/textures.inl 里 assets\\textures\\<name> 的过滤贴图（cfp_*.png / CameraFilterPack_*.png）
+  2) src/systems/render/renderer_parts/textures.inl 里 assets\\textures\\<name> 的过滤贴图（cfp_*.png / CameraFilterPack_*.png）
   3) assets/hitsounds/*.wav 全量
   4) assets/lang/Translations.json
   5) build/ffmpeg_min.exe（若存在）→ tools/ffmpeg.exe
@@ -36,7 +36,7 @@ def read(path):
 
 
 def builtin_entries():
-    text = read(os.path.join(SRC, "renderer_parts", "textures.inl"))
+    text = read(os.path.join(SRC, "systems", "render", "renderer_parts", "textures.inl"))
     m = re.search(r"files\[BS_COUNT\]\s*=\s*\{(.*?)\n\s*\};", text, re.S)
     if not m:
         sys.exit("找不到 files[BS_COUNT] 数组")
@@ -57,7 +57,7 @@ def builtin_entries():
 
 
 def filter_textures():
-    text = read(os.path.join(SRC, "renderer_parts", "textures.inl"))
+    text = read(os.path.join(SRC, "systems", "render", "renderer_parts", "textures.inl"))
     names = sorted(set(re.findall(r'L"textures\\\\([A-Za-z0-9_\-\. ]+\.png)"', text)))
     return [("textures/" + n, "textures\\" + n) for n in names]
 

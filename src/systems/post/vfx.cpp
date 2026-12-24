@@ -1,0 +1,2030 @@
+#include "systems/post/vfx.h"
+#include "config.h"
+
+#include "systems/post/filters/filter_temps.h"   // 6.559：滤镜求值体在 src\filters 下，一个滤镜一个 TU
+
+#include "systems/events/ev_common.h"
+#include "systems/events/events.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+#include <unordered_map>
+
+namespace {
+
+// 事件侧共用的小工具（kMoveStartLatencyNs / eval_progress / move_hits_floor / unpack_col / pack_col）
+//   现在只有一份，在 src\events\ev_common.h；这里只把它们拉进本 TU。
+using ho::events::eval_progress;
+using ho::events::kMoveStartLatencyNs;
+using ho::events::move_hits_floor;
+using ho::events::pack_col;
+using ho::events::unpack_col;
+
+// SRC: UnityEngine.Color.HSVToRGB —— AddObject-Floor 的 Rainbow 轨道色要用它（scrFloor.cs:1261）
+inline void hsv_to_rgb(float h, float s, float v, float out[3]) {
+    h = h - std::floor(h);
+    const float hh = h * 6.0f;
+    const int i = static_cast<int>(hh) % 6;
+    const float f = hh - std::floor(hh);
+    const float p = v * (1.0f - s);
+    const float q = v * (1.0f - s * f);
+    const float t = v * (1.0f - s * (1.0f - f));
+    switch (i) {
+    case 0: out[0] = v; out[1] = t; out[2] = p; break;
+    case 1: out[0] = q; out[1] = v; out[2] = p; break;
+    case 2: out[0] = p; out[1] = v; out[2] = t; break;
+    case 3: out[0] = p; out[1] = q; out[2] = v; break;
+    case 4: out[0] = t; out[1] = p; out[2] = v; break;
+    default: out[0] = v; out[1] = p; out[2] = q; break;
+    }
+}
+
+inline void rgb_to_hsv(const float c[3], float& h, float& s, float& v) {
+    const float mx = std::max(c[0], std::max(c[1], c[2]));
+    const float mn = std::min(c[0], std::min(c[1], c[2]));
+    const float d = mx - mn;
+    v = mx;
+    s = (mx > 1e-6f) ? (d / mx) : 0.0f;
+    if (d <= 1e-6f) { h = 0.0f; return; }
+    float r;
+    if (mx == c[0]) r = (c[1] - c[2]) / d + ((c[1] < c[2]) ? 6.0f : 0.0f);
+    else if (mx == c[1]) r = (c[2] - c[0]) / d + 2.0f;
+    else r = (c[0] - c[1]) / d + 4.0f;
+    h = r / 6.0f;
+}
+
+} // namespace
+
+static void eval_filters_for_plane(const Chart& chart, int64_t t_ns, uint8_t target_plane, VfxState& out);
+
+void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end,
+              double cam_x, double cam_y, double half_w, double half_h, VfxState& out,
+              double red_x, double red_y, double blue_x, double blue_y,
+              const std::vector<std::pair<uint32_t, uint32_t>>* img_dims) {
+    unpack_col(chart.settings.bg_color, out.bg_color);
+    bool has_bg_img = chart.settings.bg_has_image;
+    // 6.315：settings.bgImage 的图像（scnGame.cs:1905-1912 开局 SetCustomBG）
+    out.bg_img_id = chart.settings.bg_image_id;
+    unpack_col(chart.settings.bg_image_color, out.bg_img_color);
+    // 设置级四项（scnGame.cs:1912 的实参）——以前这里硬编码 1/0/1.0，等于设置面板不生效
+    out.bg_img_lock_rot = chart.settings.bg_lock_rot_set;
+    out.bg_img_mode = chart.settings.bg_display_mode_set;
+    out.bg_img_scaling = chart.settings.bg_scaling_set;
+    out.bg_img_loop = chart.settings.bg_loop_set;
+    out.bg_img_smooth = chart.settings.bg_image_smoothing;
+    // SRC: scrFloor.cs:1623-1655 SetTrackStyle —— 先按风格定 _ShadowColor 默认：
+    //   Standard/Gems 黑 0.45、Neon/NeonLight 白 0.35、Basic/Minimal 透明；谱面给了就整色覆盖。
+    {
+        uint32_t dflt = 0x73000000u;
+        const int st = static_cast<int>(chart.settings.track_style);
+        if (st == 1 || st == 2) dflt = 0x59FFFFFFu;
+        // 6.504 修正：SetTrackStyle 里清阴影的是 **Basic(3) 和 Minimal(5)**，Gems(4) 走 default
+        //   分支保持黑 0.45（旧代码把 4 也清了、把 5 漏成黑）。SRC: scrFloor.cs:1623-1655 四种分支。
+        else if (st == 3 || st == 5) dflt = 0x00000000u;
+        out.floor_shadow_color = chart.settings.has_track_shadow_color ? chart.settings.track_shadow_color : dflt;
+        out.floor_icon_outline = chart.settings.floor_icon_outlines;
+    }
+    // 事件求值：一个事件一个 TU（src\events\*.cpp）。下面各调用点按**原求值顺序**排列，
+    //   顺序本身有语义（后面的覆盖前面的），别随手动。
+    ho::events::EvCtx evc{chart, t_ns, static_cast<int32_t>(vis_start), static_cast<int32_t>(vis_end), out};
+
+    // SetBackground（BgColor 事件）
+    const bool had_bg_color_events = !chart.bg_color_events.empty();
+    ho::events::ev_bg_color(evc);
+    has_bg_img = had_bg_color_events ? (out.bg_img_id >= 0) : has_bg_img;
+    const bool has_bg_vid = !chart.settings.bg_video.empty();
+    const bool any_default_part = chart.settings.bg_default_tile || (chart.settings.bg_default_shape_type != 2);
+    out.default_bg_visible = !has_bg_img && !has_bg_vid && chart.settings.bg_show_default_if_no_image && any_default_part;
+
+    // Flash (Foreground and Background planes)
+    ho::events::ev_flash(evc);
+
+    // 6.209 证据（重要，纠正一个错误推断）：
+    //   `scrController.EnableHallOfMirrors()` 全部实现只有一句——
+    //     `scrCamera.instance.Bgcamstatic.clearFlags = homEnabled ? CameraClearFlags.Depth : CameraClearFlags.Color;`
+    //   即 HallOfMirrors **不是镜面 shader，而是「背景相机不清 Color」**：背景层逐帧叠上去、永不清屏。
+    //   背景层由 `Bgcamstatic` 渲染，而 `ffxFlashPlus.UpdateFlashLayer()` 把 Background 平面放到 **layer=10**
+    //   → layer 10 正是背景相机的层（主相机 culling=652183 不含 bit10，所以主画面看不到它，但背景层看得到）。
+    //   ⇒ Background Flash 是「画进背景层」的黑罩：HOM 开时它会按 (1-a) 逐帧擦掉背景累积，
+    //     这也是 90/86 段整屏亮度对不上的机制根源。
+    //   默认保持旧行为（整屏擦除，效果近似），`HYPERORBIT_BGFLASH=0` 可关掉做对照：
+    //     86.563 关掉后 full-G 由 42.2 变 202.0（原版 99.3）⇒ 光靠关/开都不对，
+    //     正确做法是「只对背景层累积 + 只对背景层擦除」，属待做（见 docs\待做清单.md）。
+    {
+        static const bool kBgFlashOff = [] {
+            const char* s = EngineConfig::get().raw("HYPERORBIT_BGFLASH");
+            return s != nullptr && std::atoi(s) == 0;
+        }();
+        if (kBgFlashOff) out.bg_flash[3] = 0.0f;
+    }
+
+    // 诊断开关：HYPERORBIT_NOFLASH=1 零掉两层闪白，用来判断"整帧恒定抬亮"是不是 Flash 残留
+    if (EngineConfig::get().noflash) {
+        out.bg_flash[3] = 0.0f;
+        out.fg_flash[3] = 0.0f;
+    }
+
+    // ShakeScreen
+    ho::events::ev_shake_screen(evc);
+
+    // Bloom
+    ho::events::ev_bloom(evc);
+
+    // ScalePlanets
+    ho::events::ev_scale_planets(evc);
+
+    // ScaleRadius
+    ho::events::ev_scale_radius(evc);
+
+    eval_filters_for_plane(chart, t_ns, 1, out);
+
+    // ScreenTile
+    ho::events::ev_screen_tile(evc);
+
+    // HallOfMirrors
+    ho::events::ev_hall_of_mirrors(evc);
+
+    // ScreenScroll（屏幕空间 UV 偏移 = 速度的时间积分）
+    ho::events::ev_screen_scroll(evc);
+
+    // SetPlanetRotation：不产生朝向角残留（原因见 set_planet_rotation.cpp）
+    ho::events::ev_set_planet_rotation(evc);
+
+    // Checkpoint 闪白（原版 scrCheckpoint 0.3 白闪，0.4s 衰减）
+    ho::events::ev_checkpoint(evc);
+    // 通关终点门白闪（SRC: scrController.cs:1927 OnLandOnPortal -> scrFlash.Flash(Color.white.WithAlpha(0.4f)), 0.4s 线性衰减）
+    if (!EngineConfig::get().noflash && chart.total_duration_ns > 0 && t_ns >= chart.total_duration_ns) {
+        double dt = static_cast<double>(t_ns - chart.total_duration_ns) / 1e9;
+        if (dt >= 0.0 && dt < 0.4) {
+            float a = static_cast<float>(0.4 * (1.0 - dt / 0.4));
+            if (a > out.extra_flash[3]) {
+                out.extra_flash[0] = 1.0f;
+                out.extra_flash[1] = 1.0f;
+                out.extra_flash[2] = 1.0f;
+                out.extra_flash[3] = a;
+            }
+        }
+    }
+
+    // MoveTrack / RecolorTrack：先清空，静态事件和一次性 tag 事件都往里加
+    out.active_moves.clear();
+    out.active_recolors.clear();
+
+    // tag 触发的一次性效果（SetConditionalEvents / SetInputEvent）：
+    //   过期剔除 + 按 kind 分发在 src\events\one_shots.cpp，各 kind 的求值体在各事件 TU。
+    ho::events::ev_one_shots(evc);
+
+    // 时间轴事件：MoveTrack / RecolorTrack 各自管自己的 active_* 列表与 move/recolor 砖窗口
+    ho::events::ev_move_track(evc);
+    ho::events::ev_recolor_track(evc);
+
+    // Decorations + MoveDecorations
+    out.bg_decos.clear();
+    out.fg_decos.clear();
+    out.mask_decos.clear();
+    out.text_items.clear();
+    out.particles.clear();
+    out.obj_floors.clear();
+    out.obj_planets.clear();
+    // SetDefaultText 改的是 HUD 关卡名，与装饰层无关：即使 0 装饰也要每帧求值
+    out.hud_title = VfxState::HudTitle{};
+    // SRC: LevelData.cs:337-338 —— SetDefaultText 未触发前，标题色取 miscSettings 的默认文本色
+    out.hud_title.color = chart.settings.hud_text_color;
+    out.hud_title.shadow = chart.settings.hud_text_shadow;
+    if (chart.decorations.empty() && chart.hud_text_events.empty()) return;
+
+    static const bool eqdepth_rev = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_EQDEPTH");
+        if (!s || !*s) return true;
+        if (s[0] == 'a' || s[0] == 'A' || s[0] == '0') return false;
+        if (s[0] == 'b' || s[0] == 'B') return false;
+        return true;
+    }();
+    static const bool eqdepth_bgrev = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_EQDEPTH");
+        return s && *s && (s[0] == 'b' || s[0] == 'B');
+    }();
+    if (out.cached_chart != &chart) {
+        out.cached_chart = &chart;
+        out.move_targets.assign(chart.move_deco_events.size(), {});
+        out.set_text_targets.assign(chart.set_text_events.size(), {});
+        std::unordered_map<std::string_view, std::vector<uint32_t>> tag_index;
+        for (uint32_t di = 0; di < chart.decorations.size(); ++di) {
+            std::string_view ts = chart.decorations[di].tag;
+            if (ts == "NO TAG") continue;
+            size_t i = 0;
+            while (i < ts.size()) {
+                while (i < ts.size() && (ts[i] == ' ' || ts[i] == '\t')) ++i;
+                size_t j = i;
+                while (j < ts.size() && ts[j] != ' ' && ts[j] != '\t') ++j;
+                if (j > i) tag_index[ts.substr(i, j - i)].push_back(di);
+                i = j;
+            }
+        }
+        for (size_t mi = 0; mi < chart.move_deco_events.size(); ++mi) {
+            std::string_view ms = chart.move_deco_events[mi].tag;
+            size_t i = 0;
+            while (i < ms.size()) {
+                while (i < ms.size() && (ms[i] == ' ' || ms[i] == '\t')) ++i;
+                size_t j = i;
+                while (j < ms.size() && ms[j] != ' ' && ms[j] != '\t') ++j;
+                if (j > i) {
+                    auto it = tag_index.find(ms.substr(i, j - i));
+                    if (it != tag_index.end()) {
+                        for (uint32_t di : it->second) out.move_targets[mi].push_back(di);
+                    }
+                }
+                i = j;
+            }
+        }
+        // Pre-sort decorations once by (depth desc, eqdepth_rev / eqdepth_bgrev) and store
+        // base_work_decos / settled_work_decos / work_decos sequentially in that order.
+        const size_t n_deco_total = chart.decorations.size();
+        out.sorted_deco_order.resize(n_deco_total);
+        for (size_t i = 0; i < n_deco_total; ++i) out.sorted_deco_order[i] = static_cast<uint32_t>(i);
+        std::sort(out.sorted_deco_order.begin(), out.sorted_deco_order.end(), [&](uint32_t a, uint32_t b) {
+            const int32_t da = chart.decorations[a].depth;
+            const int32_t db = chart.decorations[b].depth;
+            if (da != db) return da > db;
+            if (eqdepth_rev) return a > b;
+            if (eqdepth_bgrev && da >= 0) return a > b;
+            return a < b;
+        });
+        std::vector<uint32_t> orig_to_sorted(n_deco_total);
+        for (size_t si = 0; si < n_deco_total; ++si) {
+            orig_to_sorted[out.sorted_deco_order[si]] = static_cast<uint32_t>(si);
+        }
+        for (size_t mi = 0; mi < chart.move_deco_events.size(); ++mi) {
+            for (uint32_t& di : out.move_targets[mi]) di = orig_to_sorted[di];
+            if (out.move_targets[mi].size() > 1) {
+                std::sort(out.move_targets[mi].begin(), out.move_targets[mi].end());
+                out.move_targets[mi].erase(std::unique(out.move_targets[mi].begin(), out.move_targets[mi].end()), out.move_targets[mi].end());
+            }
+        }
+        out.deco_move_events.assign(n_deco_total, {});
+        for (size_t mi = 0; mi < chart.move_deco_events.size(); ++mi) {
+            for (uint32_t di : out.move_targets[mi]) {
+                out.deco_move_events[di].push_back(static_cast<uint32_t>(mi));
+            }
+        }
+        // 按 tag 归并"被可见性事件开关"的装饰。只有 mask bit0（visible）命中的事件才
+        //   纳入；纯位移/旋转/颜色事件不改变可见性，不需要进这个索引。
+        {
+            std::unordered_map<std::string, std::vector<uint32_t>> tag_vis;
+            std::unordered_map<std::string, int64_t> tag_vis_t;
+            for (size_t mi = 0; mi < chart.move_deco_events.size(); ++mi) {
+                const auto& md = chart.move_deco_events[mi];
+                if ((md.mask & (1u << 0)) == 0) continue;
+                for (uint32_t di : out.move_targets[mi]) {
+                    tag_vis[md.tag].push_back(di);
+                    tag_vis_t[md.tag] = std::max(tag_vis_t[md.tag], md.t_ns);
+                }
+            }
+            out.tag_vis_groups.clear();
+            for (auto& kv : tag_vis) {
+                auto& g = out.tag_vis_groups.emplace_back();
+                g.tag = kv.first;
+                g.deco_idx = std::move(kv.second);
+                std::sort(g.deco_idx.begin(), g.deco_idx.end());
+                g.deco_idx.erase(std::unique(g.deco_idx.begin(), g.deco_idx.end()), g.deco_idx.end());
+                g.last_event_t_ns = tag_vis_t[kv.first];
+            }
+            // 未被可见性事件管理、初值即 false 的装饰：fast-path 直接跳过整段求值。
+            out.deco_init_hidden.clear();
+            {
+                std::vector<uint8_t> managed(n_deco_total, 0);
+                for (const auto& g : out.tag_vis_groups)
+                    for (uint32_t di : g.deco_idx) managed[di] = 1;
+                for (size_t si = 0; si < n_deco_total; ++si) {
+                    if (!managed[si] && !chart.decorations[out.sorted_deco_order[si]].visible)
+                        out.deco_init_hidden.push_back(static_cast<uint32_t>(si));
+                }
+            }
+        }
+        for (size_t si = 0; si < chart.set_text_events.size(); ++si) {
+            std::string_view ms = chart.set_text_events[si].tag;
+            size_t i = 0;
+            while (i < ms.size()) {
+                while (i < ms.size() && (ms[i] == ' ' || ms[i] == '\t')) ++i;
+                size_t j = i;
+                while (j < ms.size() && ms[j] != ' ' && ms[j] != '\t') ++j;
+                if (j > i) {
+                    auto it = tag_index.find(ms.substr(i, j - i));
+                    if (it != tag_index.end()) {
+                        for (uint32_t di : it->second) out.set_text_targets[si].push_back(orig_to_sorted[di]);
+                    }
+                }
+                i = j;
+            }
+            if (out.set_text_targets[si].size() > 1) {
+                std::sort(out.set_text_targets[si].begin(), out.set_text_targets[si].end());
+                out.set_text_targets[si].erase(std::unique(out.set_text_targets[si].begin(), out.set_text_targets[si].end()), out.set_text_targets[si].end());
+            }
+        }
+        out.base_work_decos.resize(n_deco_total);
+        // SRC: ffxSetObjectPlus.cs:104-236 —— 与 MoveDecorations 同一套 tag 命中表；
+        //   原版目标限定 scrObjectDecoration（AddObject 生成），故这里也照走 tag（类型在套用时按 kind 判）。
+        out.set_obj_targets.assign(chart.set_object_events.size(), {});
+        for (size_t oi = 0; oi < chart.set_object_events.size(); ++oi) {
+            std::string_view ms = chart.set_object_events[oi].tag;
+            size_t i = 0;
+            while (i < ms.size()) {
+                while (i < ms.size() && (ms[i] == ' ' || ms[i] == '\t')) ++i;
+                size_t j = i;
+                while (j < ms.size() && ms[j] != ' ' && ms[j] != '\t') ++j;
+                if (j > i) {
+                    auto it = tag_index.find(ms.substr(i, j - i));
+                    if (it != tag_index.end()) {
+                        for (uint32_t di : it->second) out.set_obj_targets[oi].push_back(di);
+                    }
+                }
+                i = j;
+            }
+            if (out.set_obj_targets[oi].size() > 1) {
+                std::sort(out.set_obj_targets[oi].begin(), out.set_obj_targets[oi].end());
+                out.set_obj_targets[oi].erase(std::unique(out.set_obj_targets[oi].begin(), out.set_obj_targets[oi].end()),
+                                              out.set_obj_targets[oi].end());
+            }
+        }
+        // 对象装饰初值 = 谱面 AddObject 参数（渲染端逐帧从这里回落，再叠加 SetObject 事件）
+        out.base_obj_states.assign(chart.decorations.size(), VfxState::ObjState{});
+        for (size_t di = 0; di < chart.decorations.size(); ++di) {
+            const ObjectFields& of = chart.decorations[di].obj;
+            VfxState::ObjState& st = out.base_obj_states[di];
+            // 主色槽按对象类型取：Planet 用 planetColor，Floor 用 trackColor（两套字段互不通用）
+            st.color = (of.type == 1) ? of.planet_color : of.track_color;
+            st.tail = of.planet_tail_color;
+            st.color2 = of.track2_color;
+            st.glow = of.track_glow_color;
+            st.angle = of.track_angle;
+            st.opacity = of.track_opacity;
+            st.anim = of.track_color_anim;
+            st.color_type = of.track_color_type;
+            st.style = of.track_style;
+            st.glow_on = of.track_glow_en;
+            st.icon = of.track_icon;
+            st.icon_flip = of.track_icon_flipped;
+            st.icon_outline = of.track_icon_outline;
+            st.red_swirl = of.track_red_swirl;
+            st.gray_ss = of.track_gray_set_speed;
+            st.icon_angle = of.track_icon_angle;
+            st.sync_floor_depth = of.sync_floor_depth;
+        }
+        for (size_t si = 0; si < n_deco_total; ++si) {
+            const uint32_t orig_di = out.sorted_deco_order[si];
+            const Decoration& src = chart.decorations[orig_di];
+            VfxState::DecoWork& dst = out.base_work_decos[si];
+            dst.floor = src.floor;
+            dst.image_id = src.image_id;
+            dst.orig_idx = orig_di;
+            dst.tag = src.tag;
+            dst.rel_to = src.rel_to;
+            dst.visible = src.visible;
+            dst.blend_mode = src.blend_mode;
+            dst.lock_rot = src.lock_rot;
+            dst.lock_scale = src.lock_scale;
+            dst.stick_to_floor = src.stick_to_floor;
+            dst.masking_type = src.masking_type;
+            dst.use_mask_depth = src.use_mask_depth;
+            dst.mask_front_depth = src.mask_front_depth;
+            dst.mask_back_depth = src.mask_back_depth;
+            dst.mask_target_tag = src.mask_target_tag;
+            dst.pos_x = src.pos_x; dst.pos_y = src.pos_y;
+            dst.pivot_x = src.pivot_x; dst.pivot_y = src.pivot_y;
+            dst.rot_deg = src.rot_deg;
+            dst.scale_x = src.scale_x; dst.scale_y = src.scale_y;
+            dst.tile_x = src.tile_x; dst.tile_y = src.tile_y;
+            dst.opacity = src.opacity;
+            dst.parallax_x = src.parallax_x; dst.parallax_y = src.parallax_y;
+            dst.parallax_ox = src.parallax_ox; dst.parallax_oy = src.parallax_oy;
+            dst.color = src.color;
+            dst.depth = src.depth;
+            dst.kind = src.kind;
+            dst.text_align = src.text_align;
+            dst.font_id = src.font_id;
+            dst.text_ptr = &src.text;
+            dst.font_size = src.font_size;
+            dst.p_rate = src.p_rate;
+            dst.p_life = src.p_life;
+            dst.p_size = src.p_size;
+            dst.p_size_end = src.p_size_end;
+            dst.p_vx = src.p_vx; dst.p_vy = src.p_vy;
+            dst.p_vx2 = src.p_vx2; dst.p_vy2 = src.p_vy2;
+            dst.p_gravity = src.p_gravity;
+            dst.p_spread = src.p_spread;
+            dst.p_shape = src.p_shape;
+            dst.p_auto = src.p_auto;
+            dst.p_arc_mode = src.p_arc_mode;
+            dst.p_start = src.p_start;
+            dst.p_stop = src.p_stop;
+        }
+        out.settled_work_decos = out.base_work_decos;
+        out.work_decos = out.settled_work_decos;
+        out.dirty_decos.clear();
+        out.dirty_deco_mark.assign(out.work_decos.size(), 0);
+        out.settled_depth_dirty = false;
+        out.settled_move_idx = 0;
+        out.settled_obj_states = out.base_obj_states;
+        out.settled_obj_idx = 0;
+        out.settled_text_idx = 0;
+        out.prev_eval_t_ns = INT64_MIN;
+    }
+
+    if (t_ns < out.prev_eval_t_ns) {
+        out.settled_work_decos = out.base_work_decos;
+        out.work_decos = out.settled_work_decos;
+        out.dirty_decos.clear();
+        out.dirty_deco_mark.assign(out.work_decos.size(), 0);
+        out.settled_depth_dirty = false;
+        out.settled_move_idx = 0;
+        out.settled_obj_states = out.base_obj_states;
+        out.settled_obj_idx = 0;
+        out.settled_text_idx = 0;
+    } else {
+        for (uint32_t di : out.dirty_decos) {
+            out.work_decos[di] = out.settled_work_decos[di];
+            out.dirty_deco_mark[di] = 0;
+        }
+        out.dirty_decos.clear();
+    }
+    out.prev_eval_t_ns = t_ns;
+
+    auto apply_move_deco = [&](size_t mi, float u, std::vector<VfxState::DecoWork>& work_vec, bool track_dirty) {
+        const auto& md = chart.move_deco_events[mi];
+        for (uint32_t di : out.move_targets[mi]) {
+            if (track_dirty && !out.dirty_deco_mark[di]) {
+                out.dirty_deco_mark[di] = 1;
+                out.dirty_decos.push_back(di);
+            }
+            VfxState::DecoWork& d = work_vec[di];
+            const Decoration& orig = chart.decorations[d.orig_idx];
+            if (md.mask & (1u << 0)) d.visible = md.visible;
+            const bool rel_used = (md.mask & (1u << 20)) != 0;
+            const bool rel_last = rel_used && md.rel_to == 6;
+            if (rel_used && md.rel_to <= 4) d.rel_to = md.rel_to;
+            const float pos_mul = (d.rel_to == 1) ? chart.settings.tile_size : 1.0f;
+            if (md.mask & (1u << 1)) { const float x0 = d.pos_x; const float bx = rel_last ? x0 : orig.pos_x; d.pos_x = x0 + (bx + md.pos_x * pos_mul - x0) * u; }
+            if (md.mask & (1u << 2)) { const float y0 = d.pos_y; const float by = rel_last ? y0 : orig.pos_y; d.pos_y = y0 + (by + md.pos_y * pos_mul - y0) * u; }
+            if (md.mask & (1u << 3)) { const float r0 = d.rot_deg; d.rot_deg = r0 + (orig.rot_deg + md.rot_deg - r0) * u; }
+            if (md.mask & (1u << 4)) { const float sx0 = d.scale_x; d.scale_x = sx0 + (md.scale_x - sx0) * u; }
+            if (md.mask & (1u << 5)) { const float sy0 = d.scale_y; d.scale_y = sy0 + (md.scale_y - sy0) * u; }
+            if (md.mask & (1u << 6)) {
+                float c0[4], c1[4];
+                unpack_col(d.color, c0);
+                unpack_col(md.color, c1);
+                d.color = pack_col(
+                    c0[0] + (c1[0] - c0[0]) * u,
+                    c0[1] + (c1[1] - c0[1]) * u,
+                    c0[2] + (c1[2] - c0[2]) * u,
+                    c0[3] + (c1[3] - c0[3]) * u
+                );
+            }
+            if (md.mask & (1u << 7)) { const float o0 = d.opacity; d.opacity = o0 + (md.opacity - o0) * u; }
+            if (md.mask & (1u << 8)) d.depth = md.depth;
+            if (md.mask & (1u << 9)) { const double p0 = d.parallax_x; d.parallax_x = static_cast<float>(p0 + (md.parallax_x - p0) * u); }
+            if (md.mask & (1u << 10)) { const double p0 = d.parallax_y; d.parallax_y = static_cast<float>(p0 + (md.parallax_y - p0) * u); }
+            if (md.mask & (1u << 11)) { const double p0 = d.parallax_ox; d.parallax_ox = static_cast<float>(p0 + (md.parallax_ox - p0) * u); }
+            if (md.mask & (1u << 12)) { const double p0 = d.parallax_oy; d.parallax_oy = static_cast<float>(p0 + (md.parallax_oy - p0) * u); }
+            if ((md.mask & (1u << 13)) && md.image_id >= 0) d.image_id = md.image_id;
+            if (md.mask & (1u << 14)) d.masking_type = md.masking_type;
+            if (md.mask & (1u << 15)) d.use_mask_depth = md.use_mask_depth;
+            if (md.mask & (1u << 16)) d.mask_front_depth = md.mask_front_depth;
+            if (md.mask & (1u << 17)) d.mask_back_depth = md.mask_back_depth;
+            if (md.mask & (1u << 18)) { const float q0 = d.pivot_x; d.pivot_x = q0 + (md.pivot_x - q0) * u; }
+            if (md.mask & (1u << 19)) { const float q0 = d.pivot_y; d.pivot_y = q0 + (md.pivot_y - q0) * u; }
+            if (md.mask & (1u << 21)) d.mask_target_tag = md.mask_target_tag;
+        }
+    };
+
+    while (out.settled_move_idx < chart.move_deco_events.size()) {
+        const auto& md = chart.move_deco_events[out.settled_move_idx];
+        if (md.t_ns > t_ns || md.t_ns + std::max<int64_t>(0, md.duration_ns) > t_ns) break;
+        if (md.mask & (1u << 8)) out.settled_depth_dirty = true;
+        apply_move_deco(out.settled_move_idx, 1.0f, out.settled_work_decos, false);
+        for (uint32_t di : out.move_targets[out.settled_move_idx]) {
+            out.work_decos[di] = out.settled_work_decos[di];
+        }
+        ++out.settled_move_idx;
+    }
+    while (out.settled_text_idx < chart.set_text_events.size()) {
+        const auto& st = chart.set_text_events[out.settled_text_idx];
+        if (st.t_ns > t_ns) break;
+        for (uint32_t di : out.set_text_targets[out.settled_text_idx]) {
+            if (di < out.settled_work_decos.size() && out.settled_work_decos[di].kind == 1) {
+                out.settled_work_decos[di].text_ptr = &st.text;
+                out.work_decos[di].text_ptr = &st.text;
+            }
+        }
+        ++out.settled_text_idx;
+    }
+    bool frame_depth_dirty = out.settled_depth_dirty;
+    for (size_t mi = out.settled_move_idx; mi < chart.move_deco_events.size(); ++mi) {
+        const auto& md = chart.move_deco_events[mi];
+        if (md.t_ns > t_ns) break;
+        if (md.mask & (1u << 8)) frame_depth_dirty = true;
+        float u = eval_progress(t_ns, md.t_ns, md.duration_ns, md.ease);
+        apply_move_deco(mi, u, out.work_decos, true);
+    }
+
+    // ---- SetObject：对象装饰运行态（SRC: ffxSetObjectPlus.cs:104-236）----
+    if (!chart.set_object_events.empty()) {
+        auto lp_col = [](uint32_t a, uint32_t b, float u) -> uint32_t {
+            uint32_t o = 0;
+            for (int s = 0; s < 4; ++s) {
+                const int sh = s * 8;
+                const float ca = static_cast<float>((a >> sh) & 0xFFu);
+                const float cb2 = static_cast<float>((b >> sh) & 0xFFu);
+                const float v = ca + (cb2 - ca) * u;
+                o |= static_cast<uint32_t>(std::lround(std::clamp(v, 0.0f, 255.0f))) << sh;
+            }
+            return o;
+        };
+        auto apply_set_obj = [&](size_t oi, float u, std::vector<VfxState::ObjState>& states) {
+            const SetObjectEv& e = chart.set_object_events[oi];
+            for (uint32_t di : out.set_obj_targets[oi]) {
+                const Decoration& dc = chart.decorations[di];
+                if (dc.kind != 3) continue;
+                VfxState::ObjState& st = states[di];
+                if (e.has_sync_floor_depth) st.sync_floor_depth = e.sync_floor_depth;
+                if (dc.obj.type == 1) {
+                    if (dc.obj.planet_color_type == 4) {
+                        if (e.has_planet_color)      st.color = lp_col(st.color, e.planet_color, u);
+                        if (e.has_planet_tail_color) st.tail = lp_col(st.tail, e.planet_tail_color, u);
+                    }
+                } else if (dc.obj.type == 0) {
+                    if (e.has_track_angle) st.angle = st.angle + (e.track_angle - st.angle) * u;
+                    if (e.has_track_color_type) st.color_type = e.track_color_type;
+                    if (e.has_track_color_anim) st.anim = e.track_color_anim;
+                    if (e.has_sec_track_color) st.color2 = e.sec_track_color;
+                    if (e.has_track_color) {
+                        if (st.color_type == 0)   // Single 走补间
+                            st.color = lp_col(st.color, e.track_color, u);
+                        else
+                            st.color = e.track_color;
+                    }
+                    if (e.has_track_opacity) st.opacity = st.opacity + (e.track_opacity * 100.0f - st.opacity) * u;
+                    if (e.has_track_style) st.style = e.track_style;
+                    if (e.has_track_glow_enabled) st.glow_on = e.track_glow_enabled;
+                    if (e.has_track_glow_color) st.glow = lp_col(st.glow, e.track_glow_color, u);
+                    if (e.has_track_icon) st.icon = e.track_icon;
+                    if (e.has_track_icon_angle) st.icon_angle = st.icon_angle + (e.track_icon_angle - st.icon_angle) * u;
+                    if (e.has_track_icon_flipped) st.icon_flip = e.track_icon_flipped;
+                    if (e.has_track_icon_outlines) st.icon_outline = e.track_icon_outlines;
+                    if (e.has_track_red_swirl) st.red_swirl = e.track_red_swirl;
+                    if (e.has_track_gray_ss) st.gray_ss = e.track_gray_ss;
+                }
+            }
+        };
+        while (out.settled_obj_idx < chart.set_object_events.size()) {
+            const SetObjectEv& e = chart.set_object_events[out.settled_obj_idx];
+            if (e.t_ns > t_ns || e.t_ns + std::max<int64_t>(0, e.dur_ns) > t_ns) break;
+            apply_set_obj(out.settled_obj_idx, 1.0f, out.settled_obj_states);
+            ++out.settled_obj_idx;
+        }
+        out.obj_states = out.settled_obj_states;
+        for (size_t oi = out.settled_obj_idx; oi < chart.set_object_events.size(); ++oi) {
+            const SetObjectEv& e = chart.set_object_events[oi];
+            if (e.t_ns > t_ns) break;
+            const float u = eval_progress(t_ns, e.t_ns, e.dur_ns, e.ease);
+            apply_set_obj(oi, u, out.obj_states);
+        }
+    }
+
+    // SetDefaultText（SRC: ffxSetDefaultText.cs:105-154）：改的是常驻关卡名。
+    //   duration == 0 → 瞬设；否则 DOTween 从"当前值"补到目标（各字段独立，后到者覆盖前一条）。
+    //   文本 levelTitleText 永远是瞬设（:137 直接赋值，没有补间）。
+    for (size_t hi = 0; hi < chart.hud_text_events.size(); ++hi) {
+        const HudTextEv& e = chart.hud_text_events[hi];
+        if (e.t_ns > t_ns) break;
+        const float u = eval_progress(t_ns, e.t_ns, e.dur_ns, e.ease);
+        auto lp = [u](float a, float b) { return a + (b - a) * u; };
+        if (e.has_title) out.hud_title.text = e.title;
+        if (e.has_color) {
+            uint32_t o = 0;
+            for (int s = 0; s < 4; ++s) {
+                const int sh = s * 8;
+                const float ca = static_cast<float>((out.hud_title.color >> sh) & 0xFFu);
+                const float cb2 = static_cast<float>((e.title_color >> sh) & 0xFFu);
+                o |= static_cast<uint32_t>(std::lround(std::clamp(ca + (cb2 - ca) * u, 0.0f, 255.0f))) << sh;
+            }
+            out.hud_title.color = o;
+        }
+        if (e.has_shadow) {
+            uint32_t o = 0;
+            for (int s = 0; s < 4; ++s) {
+                const int sh = s * 8;
+                const float ca = static_cast<float>((out.hud_title.shadow >> sh) & 0xFFu);
+                const float cb2 = static_cast<float>((e.shadow_color >> sh) & 0xFFu);
+                o |= static_cast<uint32_t>(std::lround(std::clamp(ca + (cb2 - ca) * u, 0.0f, 255.0f))) << sh;
+            }
+            out.hud_title.shadow = o;
+        }
+        if (e.has_pos) {
+            out.hud_title.off_x = lp(out.hud_title.off_x, e.pos_x);
+            out.hud_title.off_y = lp(out.hud_title.off_y, e.pos_y);
+        }
+    }
+    static const char* kHudDbg = EngineConfig::get().raw("HYPERORBIT_HUDDBG");
+    if (kHudDbg) {
+        if (*kHudDbg) {
+            std::fprintf(stderr, "[HudTitle] now=%.3f ev=%zu text='%s' color=%08x shadow=%08x off=%.1f/%.1f\n",
+                         static_cast<double>(t_ns) / 1e9, chart.hud_text_events.size(),
+                         out.hud_title.text.c_str(), out.hud_title.color, out.hud_title.shadow,
+                         static_cast<double>(out.hud_title.off_x), static_cast<double>(out.hud_title.off_y));
+        }
+    }
+
+    const size_t n_tiles = chart.tiles.size();
+    const double now_sec = static_cast<double>(t_ns) / 1e9;
+    int32_t deco_seq = 0;
+    int stat_total = 0, stat_vis = 0, stat_op = 0, stat_scale = 0;
+    double kbg_dbg = 1.0;
+    // 2026-12-12（6.164）：HYPERORBIT_NODECO=1 整层关闭装饰，用来把「整屏过曝」拆成
+    //   「装饰贡献 vs 砖/背景/后处理贡献」两半。90.0 s 我方 191 vs 原版 82，需要先定位这一刀。
+    static const bool kNoDeco = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_NODECO");
+        return s && s[0] == '1';
+    }();
+    static const char* kSkipImgDeco = EngineConfig::get().raw("HYPERORBIT_SKIPIMG");
+    static const char* kSetObjDbg = EngineConfig::get().raw("HYPERORBIT_SETOBJDBG");
+    const bool kDecoDrop = EngineConfig::get().decdrop;
+    static const bool kTiledKeep = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_TILEDKEEP");
+        return s && *s && s[0] != '0';
+    }();
+    static const double kTiledBig = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_TILEDBIG");
+        return (s && *s) ? std::atof(s) : 0.0;
+    }();
+    static const std::string kZeroNameA = [] {
+        const char* s2 = EngineConfig::get().raw("HYPERORBIT_DECOZERO_NAME");
+        return std::string(s2 ? s2 : "");
+    }();
+    static const bool kDecoZ1 = [] {
+        const char* s3 = EngineConfig::get().raw("HYPERORBIT_DECOZ1");
+        return !(s3 && *s3 == '0');
+    }();
+    static const bool kHasDecoZ1 = EngineConfig::get().has("HYPERORBIT_DECOZ1");
+    static const double kCloudPar = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_CLOUDPAR");
+        return (s && *s) ? std::atof(s) : -1.0;
+    }();
+    static const bool kCloudAbs = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_CLOUDANCHOR");
+        return s && std::string(s) == "abs";
+    }();
+    static const char* kDecoTag = EngineConfig::get().raw("HYPERORBIT_DECOTAG");
+    static const char* kBMZero = EngineConfig::get().raw("HYPERORBIT_BMZERO");
+    static const double kPivotMode = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_PIVOT");
+        return (s && *s) ? std::atof(s) : 2.0;
+    }();
+    static const bool kZeroAsOne = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_DECOZERO");
+        return (s && s[0] == '1');
+    }();
+    static const bool kScaleYSX = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_SCALEYSX");
+        return (s && s[0] == '1');
+    }();
+    static const float kCloudScale = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_CLOUDSCALE");
+        return (s && *s) ? static_cast<float>(std::atof(s)) : 1.0f;
+    }();
+    static const float kCloudAlpha = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_CLOUDALPHA");
+        return (s && *s) ? static_cast<float>(std::atof(s)) : 1.0f;
+    }();
+    static const bool kLayerFlip = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_LAYERFLIP");
+        return s && *s && s[0] == '1';
+    }();
+    static const double kBgEnv = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_BGSCALE");
+        return (s && *s) ? std::atof(s) : -1.0;
+    }();
+    static const double kDepthFg = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_DEPTHFG");
+        return (s && *s) ? std::atof(s) : 1.0e9;
+    }();
+    static const float kDecoPpu = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_PPU");
+        return (s && *s) ? static_cast<float>(std::atof(s)) : 150.0f;
+    }();
+    static const bool kDecoList = EngineConfig::get().raw("HYPERORBIT_DECOLIST") != nullptr;
+    static const bool kDecoDbg = EngineConfig::get().raw("HYPERORBIT_DECODBG") != nullptr;
+    static const bool kDecoStat = EngineConfig::get().raw("HYPERORBIT_DECOSTAT") != nullptr;
+    static const bool kDecoScreen = EngineConfig::get().raw("HYPERORBIT_DECOSCREEN") != nullptr;
+    static const bool kZEq = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_DECOZ_EQ");
+        return s && *s == '1';
+    }();
+    const bool can_early_cull = (img_dims != nullptr && !kDecoList && !kDecoDbg && !kDecoStat && !kDecoScreen &&
+                                 !kZEq && !kZeroAsOne && !kScaleYSX && !kDecoDrop && kDecoTag == nullptr &&
+                                 kCloudScale == 1.0f);
+    const double cam_bound = half_w + half_h;
+    const size_t n_decos = out.work_decos.size();
+    // tag 可见性粗筛。谱面把装饰按 part 分组、用 MoveDecorations 开关可见性；未被任何
+    //   可见性事件命中的装饰，其 visible 就是谱面初值（常为 false），直接跳过整段求值。
+    //   只对"被可见性事件管理"的 tag 组做 fast-path；带调试 flag / 依赖可见性统计的路径保持全量。
+    const bool vis_fast_path = (img_dims != nullptr && !kDecoList && !kDecoDbg && !kDecoStat &&
+                                !kDecoScreen && !kDecoDrop && kDecoTag == nullptr);
+    std::vector<uint8_t> init_hidden;
+    if (vis_fast_path) {
+        init_hidden.assign(n_decos, 0);
+        for (uint32_t di : out.deco_init_hidden) init_hidden[di] = 1;
+    }
+    for (size_t si = 0; si < n_decos; ++si) {
+        if (kNoDeco) break;
+        if (vis_fast_path && init_hidden[si]) continue;
+        const auto& d = out.work_decos[si];
+        const size_t orig_di = static_cast<size_t>(d.orig_idx);
+        const int32_t cur_seq = static_cast<int32_t>(orig_di);
+        ++stat_total;
+        if (d.visible) ++stat_vis;
+        if (d.visible && d.opacity > 0.1f) ++stat_op;
+        if (d.visible && d.opacity > 0.1f && std::abs(d.scale_x) > 0.05f && std::abs(d.scale_y) > 0.05f) ++stat_scale;
+        // ---- 文字装饰（AddText / SetText）----
+        if (d.kind == 1) {
+            if (!d.visible || !d.text_ptr || d.text_ptr->empty() || d.opacity <= 0.1f) continue;
+            if (std::fabs(d.scale_x) < 1e-3f || std::fabs(d.scale_y) < 1e-3f) continue;
+            double ax = 0.0, ay = 0.0;
+            TileMoveEval fm{};
+            if (d.rel_to == 0 && n_tiles > 0) {
+                size_t fl = static_cast<size_t>(std::clamp<int32_t>(d.floor, 0, static_cast<int32_t>(n_tiles - 1)));
+                ax = chart.tiles[fl].x;
+                ay = chart.tiles[fl].y;
+                if (d.stick_to_floor) {
+                    fm = eval_tile_move_vfx(out, static_cast<int32_t>(fl), chart.tiles[fl].scale, chart.tiles[fl].opacity);
+                    ax += fm.dx;
+                    ay += fm.dy;
+                }
+            } else if (d.rel_to == 3) {
+                ax = red_x;
+                ay = red_y;
+            } else if (d.rel_to == 4) {
+                ax = blue_x;
+                ay = blue_y;
+            }
+            double rx = 0.0, ry = 0.0;
+            if (d.rel_to == 1) {
+                // relativeTo: Camera —— 屏幕归一化定位（scrDecoration.cs:392-400、scrParallax.cs:84-89）
+                //   screenRelativePos = (pos + pivotOffset)/20 + 0.5，再 ScreenToWorldPoint
+                const double sx = (d.pos_x + d.pivot_x) / 20.0 + 0.5;
+                const double sy = (d.pos_y + d.pivot_y) / 20.0 + 0.5;
+                rx = cam_x + (sx - 0.5) * 2.0 * half_w + d.parallax_ox;
+                ry = cam_y + (sy - 0.5) * 2.0 * half_h + d.parallax_oy;
+            } else {
+                const double pxf = d.parallax_x / 100.0;
+                const double pyf = d.parallax_y / 100.0;
+                rx = cam_x * pxf + (ax + d.pos_x) * (1.0 - pxf) + d.parallax_ox;
+                ry = cam_y * pyf + (ay + d.pos_y) * (1.0 - pyf) + d.parallax_oy;
+            }
+            float col[4];
+            unpack_col(d.color, col);
+            TextItem ti{};
+            ti.x = static_cast<float>(rx);
+            ti.y = static_cast<float>(ry);
+            ti.size_px = d.font_size;
+            ti.rot_deg = d.rot_deg + static_cast<float>(fm.drot_deg);
+            ti.scale_x = (d.scale_x / 100.0f) * fm.scale;
+            ti.scale_y = (d.scale_y / 100.0f) * fm.scale;
+            ti.r = col[0]; ti.g = col[1]; ti.b = col[2];
+            ti.a = col[3] * std::clamp(d.opacity / 100.0f, 0.0f, 1.0f) * fm.opacity;
+            ti.align = d.text_align;
+            ti.font_id = d.font_id;
+            ti.rel_to = d.rel_to;
+            ti.lock_rot = d.lock_rot;
+            ti.lock_scale = d.lock_scale;
+            ti.depth = d.depth;
+            ti.seq = cur_seq;
+            ti.text = *d.text_ptr;
+            out.text_items.push_back(std::move(ti));
+            continue;
+        }
+        // ---- 粒子装饰（AddParticle）：按时间确定性地撒点，无状态 ----
+        if (d.kind == 2) {
+            if (!d.visible || d.opacity <= 0.1f || d.p_rate <= 0.0f || d.p_life <= 0.0f) continue;
+            const Decoration& dc = chart.decorations[orig_di];
+            double ax = 0.0, ay = 0.0;
+            TileMoveEval fm{};
+            if (d.rel_to == 0 && n_tiles > 0) {
+                size_t fl = static_cast<size_t>(std::clamp<int32_t>(d.floor, 0, static_cast<int32_t>(n_tiles - 1)));
+                ax = chart.tiles[fl].x;
+                ay = chart.tiles[fl].y;
+                if (d.stick_to_floor) {
+                    fm = eval_tile_move_vfx(out, static_cast<int32_t>(fl), chart.tiles[fl].scale, chart.tiles[fl].opacity);
+                    ax += fm.dx;
+                    ay += fm.dy;
+                }
+            } else if (d.rel_to == 3) {
+                ax = red_x;
+                ay = red_y;
+            } else if (d.rel_to == 4) {
+                ax = blue_x;
+                ay = blue_y;
+            }
+            double rx = 0.0, ry = 0.0;
+            if (d.rel_to == 1) {
+                // relativeTo: Camera —— 屏幕归一化定位（scrDecoration.cs:392-400、scrParallax.cs:84-89）
+                //   screenRelativePos = (pos + pivotOffset)/20 + 0.5，再 ScreenToWorldPoint
+                const double sx = (d.pos_x + d.pivot_x) / 20.0 + 0.5;
+                const double sy = (d.pos_y + d.pivot_y) / 20.0 + 0.5;
+                rx = cam_x + (sx - 0.5) * 2.0 * half_w + d.parallax_ox;
+                ry = cam_y + (sy - 0.5) * 2.0 * half_h + d.parallax_oy;
+            } else {
+                const double pxf = d.parallax_x / 100.0;
+                const double pyf = d.parallax_y / 100.0;
+                rx = cam_x * pxf + (ax + d.pos_x) * (1.0 - pxf) + d.parallax_ox;
+                ry = cam_y * pyf + (ay + d.pos_y) * (1.0 - pyf) + d.parallax_oy;
+            }
+            float col[4];
+            unpack_col(d.color, col);
+            const double t0 = static_cast<double>(d.p_start);
+            if (now_sec < t0) continue;   // 还没被 SetParticle 点火的发射器不发粒子
+            // ---- HORB0078：SetParticle 的参数补间 + 三态开关 + EmitParticle 爆发 ----
+            // SRC: ffxSetParticlePlus.cs:128-241 —— 每个参数各自一条 DOTween，起点=事件时刻的当前值。
+            //   求值方式：从 AddParticle 的初值出发，按时间顺序把 ≤ t 的段落走一遍（上一段末值即下一段起点）。
+            auto tw_at = [&](uint8_t field, double base, double t) -> double {
+                double v = base;
+                for (const auto& tw : dc.p_twens) {
+                    if (tw.field != field) continue;
+                    if (t <= tw.t0) break;
+                    const double dur = (tw.dur > 1e-6) ? tw.dur : 1e-6;
+                    if (t >= tw.t0 + dur) v = tw.to;
+                    else v = v + (tw.to - v) * static_cast<double>(eval_ease(tw.ease, std::clamp((t - tw.t0) / dur, 0.0, 1.0)));
+                }
+                return v;
+            };
+            // targetMode 三态时间线（Start 播放 / Stop 停发 / Clear 停发并清屏）
+            bool on = d.p_auto != 0;
+            double since = (d.p_auto != 0) ? 0.0 : 1.0e18;
+            double off_at = 1.0e18;
+            double clear_at = -1.0e18;
+            for (const auto& m : dc.p_modes) {
+                if (m.t > now_sec) break;
+                if (m.mode == 0) {
+                    if (!on) { on = true; since = m.t; off_at = 1.0e18; }
+                } else if (m.mode == 1) {
+                    if (on) { on = false; off_at = m.t; }
+                } else {
+                    on = false; off_at = m.t; clear_at = m.t;
+                }
+            }
+            if (now_sec < t0) continue;
+            // World space 发射器：需要按 birth 时刻重放该装饰的位置与旋转
+            // 6.415 诊断：列出此刻真正在发射的粒子发射器（本轮 68s 粒子贡献 +43 mean 的来源定位）
+            static const bool kPartDbg = EngineConfig::get().raw("HYPERORBIT_PARTDBG") != nullptr;
+            if (kPartDbg) {
+                std::fprintf(stderr, "[Part] '%.*s' fl=%d vis=%d op=%.1f t0=%.2f on=%d since=%.2f rate=%.1f life=%.3f sz=%.1f sol=%.2f spread=%.1f a=%.3f max=%.0f sim=%.2f\n",
+                             static_cast<int>(d.tag.size()), d.tag.data(), static_cast<int>(d.floor), static_cast<int>(d.visible), d.opacity,
+                             t0, on ? 1 : 0, since, tw_at(PF_RATE, d.p_rate, now_sec), tw_at(PF_LIFE, d.p_life, now_sec),
+                             tw_at(PF_SIZE_LO, dc.p_size_lo, now_sec), tw_at(PF_SOL1, dc.p_sol1, now_sec), tw_at(PF_SPREAD, d.p_spread, now_sec),
+                             col[3], tw_at(PF_MAX, dc.p_max, now_sec), tw_at(PF_SIM, dc.p_sim, now_sec));
+                std::fprintf(stderr, "[PartCol] '%.*s' rgb=%.2f/%.2f/%.2f\n",
+                             static_cast<int>(d.tag.size()), d.tag.data(),
+                             static_cast<double>(col[0]), static_cast<double>(col[1]), static_cast<double>(col[2]));
+            }
+            const float sz_big = std::max(d.p_size, d.p_size_end);
+            bool has_size_tw = false;
+            bool has_life_or_sim_tw = false;
+            for (const auto& tw : dc.p_twens) {
+                if (tw.field == PF_SIZE_LO || tw.field == PF_SIZE_HI) has_size_tw = true;
+                if (tw.field == PF_LIFE || tw.field == PF_SIM) has_life_or_sim_tw = true;
+            }
+            if (sz_big <= 0.002f && !has_size_tw) continue;   // 直径 <0.2% 砖距 = 亚像素，原版也看不见
+            const int kill_limit = 3000;
+            const int max_p = std::max(1, static_cast<int>(tw_at(PF_MAX, dc.p_max, now_sec)));
+            int emitted_this = 0;
+            struct BirthEval {
+                bool valid = false;
+                double age = 0.0;
+                double life = 0.0;
+                float u = 0.0f;
+                double spread = 0.0;
+                double arc_rad = 0.0;
+                double eff_t = 0.0;
+                double vxm = 0.0, vxh = 0.0, vym = 0.0, vyh = 0.0;
+                double emit_rx = 0.0, emit_ry = 0.0;
+                double cs = 1.0, sn = 0.0;
+                double rlo = 0.0, rhi = 0.0;
+                double size_lo = 0.0, size_hi = 0.0;
+                double curve = 1.0;
+                float r_base = 1.0f, g_base = 1.0f, b_base = 1.0f, a_base = 1.0f;
+                double grav_dy = 0.0;
+            };
+            const double ts = std::max(0.1, static_cast<double>(chart.settings.tile_size));
+            const double r_spd = 5.0 / ts;
+            const float op_norm = std::clamp(d.opacity / 100.0f, 0.0f, 1.0f);
+            static const char* kSkipImg = EngineConfig::get().raw("HYPERORBIT_SKIPIMG");
+            const bool has_skip_img = (kSkipImg && *kSkipImg && static_cast<size_t>(d.image_id) < chart.image_names.size() &&
+                                       chart.image_names[static_cast<size_t>(d.image_id)].find(kSkipImg) != std::string::npos);
+
+            auto eval_birth = [&](double birth) -> BirthEval {
+                BirthEval be{};
+                const double sim = std::max(0.0, tw_at(PF_SIM, dc.p_sim, birth)) * static_cast<double>(chart.settings.song_pitch);
+                const double life = tw_at(PF_LIFE, d.p_life, birth);
+                if (life <= 1e-6) return be;
+                const double age_real = now_sec - birth;
+                if (age_real < 0.0) return be;
+                const double age = age_real * sim;
+                if (age > life) return be;
+                be.valid = true;
+                be.age = age;
+                be.life = life;
+                const float u = static_cast<float>(age / life);
+                be.u = u;
+                be.spread = tw_at(PF_SPREAD, d.p_spread, birth);
+                if (d.p_shape != 1) {
+                    be.arc_rad = std::clamp(tw_at(PF_ARC, dc.p_arc, birth), 0.0, 360.0) * (3.14159265358979323846 / 180.0);
+                }
+                const double d_avg = std::max(0.0, static_cast<double>(dc.p_drag0) + 0.5 * static_cast<double>(dc.p_drag1 - dc.p_drag0) * static_cast<double>(u));
+                be.eff_t = (d_avg > 1e-5) ? ((1.0 - std::exp(-d_avg * age)) / d_avg) : age;
+                be.vxm = tw_at(PF_VX_MEAN, d.p_vx, birth);
+                be.vxh = tw_at(PF_VX_HALF, d.p_vx2, birth);
+                be.vym = tw_at(PF_VY_MEAN, d.p_vy, birth);
+                be.vyh = tw_at(PF_VY_HALF, d.p_vy2, birth);
+                be.emit_rx = rx;
+                be.emit_ry = ry;
+                double emit_rot_deg = static_cast<double>(d.rot_deg) + fm.drot_deg;
+                if (dc.p_sim_space == 1) {
+                    const int64_t b_ns = static_cast<int64_t>(birth * 1e9);
+                    VfxState::DecoWork bw = out.base_work_decos[si];
+                    for (uint32_t mi : out.deco_move_events[si]) {
+                        const auto& md = chart.move_deco_events[mi];
+                        if (md.t_ns > b_ns) break;
+                        const float mu = eval_progress(b_ns, md.t_ns, md.duration_ns, md.ease);
+                        const bool r_used = (md.mask & (1u << 20)) != 0;
+                        const bool r_last = r_used && md.rel_to == 6;
+                        if (r_used && md.rel_to <= 4) bw.rel_to = md.rel_to;
+                        const float pmul = (bw.rel_to == 1) ? chart.settings.tile_size : 1.0f;
+                        if (md.mask & (1u << 1)) { const float x0 = bw.pos_x; const float bx = r_last ? x0 : dc.pos_x; bw.pos_x = x0 + (bx + md.pos_x * pmul - x0) * mu; }
+                        if (md.mask & (1u << 2)) { const float y0 = bw.pos_y; const float by = r_last ? y0 : dc.pos_y; bw.pos_y = y0 + (by + md.pos_y * pmul - y0) * mu; }
+                        if (md.mask & (1u << 3)) { const float r0 = bw.rot_deg; bw.rot_deg = r0 + (dc.rot_deg + md.rot_deg - r0) * mu; }
+                        if (md.mask & (1u << 9)) { const double p0 = bw.parallax_x; bw.parallax_x = static_cast<float>(p0 + (md.parallax_x - p0) * mu); }
+                        if (md.mask & (1u << 10)) { const double p0 = bw.parallax_y; bw.parallax_y = static_cast<float>(p0 + (md.parallax_y - p0) * mu); }
+                        if (md.mask & (1u << 11)) { const double p0 = bw.parallax_ox; bw.parallax_ox = static_cast<float>(p0 + (md.parallax_ox - p0) * mu); }
+                        if (md.mask & (1u << 12)) { const double p0 = bw.parallax_oy; bw.parallax_oy = static_cast<float>(p0 + (md.parallax_oy - p0) * mu); }
+                        if (md.mask & (1u << 18)) { const float q0 = bw.pivot_x; bw.pivot_x = q0 + (md.pivot_x - q0) * mu; }
+                        if (md.mask & (1u << 19)) { const float q0 = bw.pivot_y; bw.pivot_y = q0 + (md.pivot_y - q0) * mu; }
+                    }
+                    const double bpxf = bw.parallax_x / 100.0;
+                    const double bpyf = bw.parallax_y / 100.0;
+                    if (bw.rel_to == 1) {
+                        const double bsx = (bw.pos_x + bw.pivot_x) / 20.0 + 0.5;
+                        const double bsy = (bw.pos_y + bw.pivot_y) / 20.0 + 0.5;
+                        be.emit_rx = cam_x + (bsx - 0.5) * 2.0 * half_w + bw.parallax_ox;
+                        be.emit_ry = cam_y + (bsy - 0.5) * 2.0 * half_h + bw.parallax_oy;
+                    } else {
+                        be.emit_rx = cam_x * bpxf + (ax + bw.pos_x) * (1.0 - bpxf) + bw.parallax_ox;
+                        be.emit_ry = cam_y * bpyf + (ay + bw.pos_y) * (1.0 - bpyf) + bw.parallax_oy;
+                    }
+                    emit_rot_deg = static_cast<double>(bw.rot_deg) + fm.drot_deg;
+                }
+                const double pr = emit_rot_deg * 0.017453292519943295;
+                be.cs = std::cos(pr);
+                be.sn = std::sin(pr);
+                be.rlo = tw_at(PF_ROTOT_LO, dc.p_rotot_lo, birth);
+                be.rhi = tw_at(PF_ROTOT_HI, dc.p_rotot_hi, birth);
+                be.size_lo = tw_at(PF_SIZE_LO, dc.p_size_lo, birth);
+                be.size_hi = tw_at(PF_SIZE_HI, dc.p_size_hi, birth);
+                const double sol0 = tw_at(PF_SOL0, dc.p_sol0, birth);
+                const double sol1 = tw_at(PF_SOL1, dc.p_sol1, birth);
+                be.curve = sol0 + (sol1 - sol0) * static_cast<double>(u);
+                be.r_base = static_cast<float>(tw_at(PF_C_R, col[0], birth));
+                be.g_base = static_cast<float>(tw_at(PF_C_G, col[1], birth));
+                be.b_base = static_cast<float>(tw_at(PF_C_B, col[2], birth));
+                if (!dc.p_col_over.empty()) {
+                    float cr_o = dc.p_col_over.back().r, cg_o = dc.p_col_over.back().g, cb_o = dc.p_col_over.back().b;
+                    if (u <= dc.p_col_over.front().t) {
+                        cr_o = dc.p_col_over.front().r; cg_o = dc.p_col_over.front().g; cb_o = dc.p_col_over.front().b;
+                    } else {
+                        for (size_t i = 1; i < dc.p_col_over.size(); ++i) {
+                            const auto& k0 = dc.p_col_over[i - 1];
+                            const auto& k1 = dc.p_col_over[i];
+                            if (u <= k1.t) {
+                                const float span = std::max(1e-6f, k1.t - k0.t);
+                                const float f = (u - k0.t) / span;
+                                cr_o = k0.r + (k1.r - k0.r) * f;
+                                cg_o = k0.g + (k1.g - k0.g) * f;
+                                cb_o = k0.b + (k1.b - k0.b) * f;
+                                break;
+                            }
+                        }
+                    }
+                    be.r_base *= cr_o; be.g_base *= cg_o; be.b_base *= cb_o;
+                }
+                float a_over = 1.0f;
+                if (!dc.p_alpha.empty()) {
+                    a_over = dc.p_alpha.back().a;
+                    if (u <= dc.p_alpha.front().t) a_over = dc.p_alpha.front().a;
+                    else {
+                        for (size_t i = 1; i < dc.p_alpha.size(); ++i) {
+                            const auto& k0 = dc.p_alpha[i - 1];
+                            const auto& k1 = dc.p_alpha[i];
+                            if (u <= k1.t) {
+                                const float span = std::max(1e-6f, k1.t - k0.t);
+                                a_over = k0.a + (k1.a - k0.a) * ((u - k0.t) / span);
+                                break;
+                            }
+                        }
+                    }
+                }
+                be.a_base = static_cast<float>(tw_at(PF_C_A, col[3], birth)) * op_norm * a_over;
+                be.grav_dy = 0.5 * d.p_gravity * age * age;
+                return be;
+            };
+
+            int seq = 0;
+            auto spawn_from = [&](const BirthEval& be, uint32_t seed) {
+                if (emitted_this >= max_p) return;
+                if (static_cast<int>(out.particles.size()) > kill_limit) return;
+                if (be.a_base <= 0.001f || has_skip_img) return;
+                uint32_t h = seed * 2654435761u ^ (static_cast<uint32_t>(seq) * 2246822519u);
+                auto rnd = [&](int k) {
+                    uint32_t v = h + static_cast<uint32_t>(k) * 374761393u;
+                    v = (v ^ (v >> 13)) * 1274126177u;
+                    return static_cast<double>((v ^ (v >> 16)) & 0xFFFF) / 65535.0;
+                };
+                double sx = 0.0, sy = 0.0;
+                double radial_vx = 0.0, radial_vy = 0.0;
+                if (d.p_shape == 1) {
+                    const double hx = std::fabs(static_cast<double>(d.scale_x)) / 100.0 * 0.5;
+                    const double hy = std::fabs(static_cast<double>(d.scale_y)) / 100.0 * 0.5;
+                    sx = (rnd(1) * 2.0 - 1.0) * hx;
+                    sy = (rnd(2) * 2.0 - 1.0) * hy;
+                } else {
+                    double ang = 0.0;
+                    if (d.p_arc_mode == 1) {
+                        ang = 0.0;
+                    } else if (d.p_arc_mode == 2) {
+                        ang = (std::fmod(static_cast<double>(seq) * 0.61803398875, 1.0) - 0.5) * be.arc_rad;
+                    } else if (d.p_arc_mode == 3) {
+                        double ph = std::fmod(static_cast<double>(seq) * 0.25, 2.0);
+                        if (ph > 1.0) ph = 2.0 - ph;
+                        ang = (ph - 0.5) * be.arc_rad;
+                    } else {
+                        ang = (rnd(1) - 0.5) * be.arc_rad;
+                    }
+                    const double rad = std::sqrt(rnd(5)) * be.spread;
+                    const double cang = std::cos(ang), sang = std::sin(ang);
+                    sx = cang * rad;
+                    sy = sang * rad;
+                    radial_vx = cang * r_spd;
+                    radial_vy = sang * r_spd;
+                }
+                const double vx = be.vxm + (rnd(3) * 2.0 - 1.0) * be.vxh + radial_vx;
+                const double vy = be.vym + (rnd(4) * 2.0 - 1.0) * be.vyh + radial_vy;
+                const double lx = sx + vx * be.eff_t + ((d.rel_to == 0) ? static_cast<double>(d.pivot_x) : 0.0);
+                const double ly = sy + vy * be.eff_t + ((d.rel_to == 0) ? static_cast<double>(d.pivot_y) : 0.0);
+                const double size0 = be.size_lo + (be.size_hi - be.size_lo) * rnd(7);
+                const double size_world = size0 * be.curve;
+                if (size_world <= 0.0) return;
+                float half_tiles = static_cast<float>((size_world / ts) * 0.5);
+                if (half_tiles > 24.0f) half_tiles = 24.0f;
+                if (half_tiles < 0.001f) return;
+                ParticleItem pi{};
+                pi.x = static_cast<float>(be.emit_rx + be.cs * lx - be.sn * ly);
+                pi.y = static_cast<float>(be.emit_ry + be.sn * lx + be.cs * ly + be.grav_dy);
+                const double srot = static_cast<double>(dc.p_srot_lo) + static_cast<double>(dc.p_srot_hi - dc.p_srot_lo) * rnd(8);
+                const double rotot = be.rlo + (be.rhi - be.rlo) * rnd(9);
+                pi.rot = static_cast<float>(srot + rotot * be.age);
+                pi.size = half_tiles;
+                pi.r = be.r_base;
+                pi.g = be.g_base;
+                pi.b = be.b_base;
+                pi.a = be.a_base;
+                pi.image_id = d.image_id;
+                pi.depth = d.depth;
+                pi.seq = cur_seq;
+                pi.masking_type = d.masking_type;
+                pi.use_mask_depth = d.use_mask_depth;
+                pi.mask_front_depth = d.mask_front_depth;
+                pi.mask_back_depth = d.mask_back_depth;
+                pi.blend_mode = d.blend_mode;
+                pi.tag = d.tag;
+                if (dc.p_tile_x > 1 || dc.p_tile_y > 1) {
+                    const int tx = static_cast<int>(rnd(10) * dc.p_tile_x) % dc.p_tile_x;
+                    const int ty = static_cast<int>(rnd(11) * dc.p_tile_y) % dc.p_tile_y;
+                    pi.uv_sx = 1.0f / static_cast<float>(dc.p_tile_x);
+                    pi.uv_sy = 1.0f / static_cast<float>(dc.p_tile_y);
+                    pi.uv_ox = static_cast<float>(tx) * pi.uv_sx;
+                    pi.uv_oy = static_cast<float>(ty) * pi.uv_sy;
+                }
+                ++emitted_this;
+                out.particles.push_back(pi);
+            };
+            // ---- 连续发射（rate），只在「开」的时间窗内出生；Stop 后已出生的粒子继续存活到 life 结束 ----
+            const double max_life = std::max(0.01, static_cast<double>(std::max(dc.p_life_lo, dc.p_life_hi)));
+            const double const_sim = std::max(0.0, static_cast<double>(dc.p_sim)) * static_cast<double>(chart.settings.song_pitch);
+            const double const_max_age_real = (!has_life_or_sim_tw && const_sim > 1e-9)
+                                                  ? (static_cast<double>(d.p_life) / const_sim)
+                                                  : 1.0e18;
+            if (on || (off_at < 1.0e17 && (now_sec - off_at) <= max_life && clear_at < off_at)) {
+                const double win_a = std::max(since, clear_at);
+                double win_b = std::min(now_sec, off_at);
+                if (!dc.p_loop) win_b = std::min(win_b, since + static_cast<double>(dc.p_play_dur));
+                if (win_b >= win_a) {
+                    double birth = win_b;
+                    int guard = 0;
+                    while (birth >= win_a && guard < 4000) {
+                        if (static_cast<int>(out.particles.size()) > kill_limit || emitted_this >= max_p) break;
+                        if ((now_sec - birth) > const_max_age_real) break;
+                        const double rate = tw_at(PF_RATE, d.p_rate, birth);
+                        if (rate <= 1e-6) break;
+                        seq = guard;
+                        const BirthEval be = eval_birth(birth);
+                        if (be.valid) spawn_from(be, static_cast<uint32_t>(d.floor) * 7u + 1u);
+                        birth -= 1.0 / rate;
+                        ++guard;
+                    }
+                }
+            }
+            // ---- EmitParticle 爆发（SRC: ffxEmitParticlePlus.cs:19 particleSystem.Emit(count)）----
+            seq = 100000;
+            for (const auto& b : dc.p_bursts) {
+                if (b.t > now_sec) break;
+                if (b.t <= clear_at) { seq += b.count; continue; }
+                const BirthEval be = eval_birth(b.t);
+                if (!be.valid) { seq += b.count; continue; }
+                const size_t before = out.particles.size();
+                for (int32_t k = 0; k < b.count; ++k) {
+                    if (emitted_this >= max_p || static_cast<int>(out.particles.size()) > kill_limit) {
+                        seq += (b.count - k);
+                        break;
+                    }
+                    spawn_from(be, 0x9E37u + static_cast<uint32_t>(k));
+                    ++seq;
+                }
+                if (kPartDbg) {
+                    std::fprintf(stderr, "[BurstRun] tag='%.*s' t=%.3f now=%.3f want=%d added=%zu\n",
+                                 static_cast<int>(d.tag.size()), d.tag.data(), b.t, now_sec,
+                                 static_cast<int>(b.count), out.particles.size() - before);
+                }
+            }
+            continue;
+        }
+        // ---- AddObject 对象装饰（kind==3）：先接 Floor 副本（台账 6.489/6.490）----
+        // SRC scrDecoration.cs:619-645 参数解码；:857-883 SetType + SetFloor* 应用
+        // SRC scrObjectDecoration.cs:264-289 砖面/顶光；scrFloor.cs:257-262 角度/中旋
+        if (d.kind == 3) {
+            const Decoration& dc = chart.decorations[orig_di];
+            const ObjectFields& o = dc.obj;
+            // SetObject 运行态（台账 6.494）：无 SetObject 时 obj_states 未建，回落到谱面初值
+            VfxState::ObjState obj_st;
+            {
+                obj_st.color = (o.type == 1) ? o.planet_color : o.track_color;
+                obj_st.tail = o.planet_tail_color;
+                obj_st.color2 = o.track2_color; obj_st.glow = o.track_glow_color;
+                obj_st.angle = o.track_angle; obj_st.opacity = o.track_opacity;
+                obj_st.anim = o.track_color_anim; obj_st.color_type = o.track_color_type;
+                obj_st.style = o.track_style; obj_st.glow_on = o.track_glow_en;
+                obj_st.icon = o.track_icon; obj_st.icon_flip = o.track_icon_flipped;
+                obj_st.icon_outline = o.track_icon_outline; obj_st.red_swirl = o.track_red_swirl;
+                obj_st.gray_ss = o.track_gray_set_speed; obj_st.icon_angle = o.track_icon_angle;
+                obj_st.sync_floor_depth = o.sync_floor_depth;
+                if (!out.obj_states.empty()) obj_st = out.obj_states[orig_di];
+            }
+            if (!d.visible || d.opacity <= 0.1f || std::abs(d.scale_x) <= 0.05f) continue;
+            const int32_t obj_depth = (obj_st.sync_floor_depth && n_tiles > 0)
+                ? -std::clamp<int32_t>(d.floor, 0, static_cast<int32_t>(n_tiles - 1))
+                : d.depth;
+            if (o.type == 1) {   // ---- Planet 副本（6.492）----
+                // SRC scrObjectDecoration.cs:100-111 GetVisible：alpha==0 时 Planet 仍算可见
+                ObjPlanetDraw pd{};
+                const float pscale = std::abs(d.scale_x) / 100.0f;
+                pd.x = 0.0f;
+                pd.y = 0.0f;
+                pd.rot = static_cast<float>(d.rot_deg * (3.14159265358979323846 / 180.0));
+                pd.depth = obj_depth;
+                // 半宽真值（换算：1 内部单位 = tileSize 1.5 世界单位 = 165 px@1080p）
+                //   本体 = 0.7733 世界单位（white-planet-pixel ppu 1.2931）× 预制体 lsc 0.9
+                //   光晕 = 2.2 世界单位（bottomglow_E2 220²@ppu100）× lsc 1.0
+                //   —— 但 Glow 挂在 Pivot 下、Pivot 挂在 Planet(lsc 0.9) 下，世界尺寸要乘 0.9
+                pd.body_half = 0.7733f * 0.5f * 0.9f / 1.5f * pscale;   // = 0.2320
+                pd.glow_half = 2.2f * 0.5f * 0.9f / 1.5f * pscale;      // = 0.6600
+                float pc[4];
+                unpack_col(obj_st.color, pc);
+                // PlanetDecorationColorType { DefaultRed=0, DefaultBlue=1, Gold=2, Overseer=3, Custom=4 }
+                switch (o.planet_color_type) {
+                case 0:   // DefaultRed：EnableDefaultFireAndIceColor(isRed,0) → 本体 planet-red + color=white
+                    pd.tex = 1;
+                    pd.r = pd.g = pd.b = 1.0f;
+                    pd.glow_r = 1.0f; pd.glow_g = 0.0f; pd.glow_b = 0.0f;   // Color.red
+                    break;
+                case 1:   // DefaultBlue
+                    pd.tex = 2;
+                    pd.r = pd.g = pd.b = 1.0f;
+                    pd.glow_r = 0.0f; pd.glow_g = 0.0f; pd.glow_b = 1.0f;   // Color.blue
+                    break;
+                case 2:   // Gold：SwitchToGold → 本体 planetGold + GlowGold 预制体色 (1,0.902,0.004,0.502)
+                    pd.tex = 3;
+                    pd.r = pd.g = pd.b = 1.0f;
+                    pd.glow_r = 1.0f; pd.glow_g = 0.902f; pd.glow_b = 0.004f;
+                    pd.glow_a = 0.502f;
+                    break;
+                case 3:   // Overseer：SwitchToOverseer → sprite.color=(9/85,0.647,40/51)，GlowOv=(0,1,0.990,0.4)
+                    pd.tex = 0;
+                    pd.r = 9.0f / 85.0f; pd.g = 0.64705884f; pd.b = 40.0f / 51.0f;
+                    pd.glow_r = 0.0f; pd.glow_g = 1.0f; pd.glow_b = 0.990f;
+                    break;
+                default:  // Custom：EnableCustomColor + SetPlanetColor(planetColor)
+                    pd.tex = 0;
+                    pd.r = pc[0]; pd.g = pc[1]; pd.b = pc[2];
+                    pd.glow_r = pc[0]; pd.glow_g = pc[1]; pd.glow_b = pc[2];
+                    break;
+                }
+                pd.a = (o.planet_color_type == 4) ? pc[3] : 1.0f;
+                // SetCoreColor：glow alpha = 预制体初值 0.4 × color.a（Gold/Overseer 用自己预制体里的 alpha）
+                if (o.planet_color_type == 2) {
+                    /* Gold：0.502 已含初值，不再乘 */
+                } else if (o.planet_color_type == 3) {
+                    pd.glow_a = 0.400f;
+                } else {
+                    pd.glow_a = 0.4f * pd.a;
+                }
+                float tc[4];
+                unpack_col(obj_st.tail, tc);
+                pd.tail_r = tc[0]; pd.tail_g = tc[1]; pd.tail_b = tc[2];
+                pd.tail_a = (o.planet_color_type == 4) ? tc[3] : 0.0f;
+                out.obj_planets.push_back(pd);
+                continue;
+            }
+            if (o.type != 0) continue;   // 0=Floor；PlayerBubble 后续接
+            ObjFloorDraw fd{};
+            // 6.490 真值：对象装饰没有 parallax 组件，SetPosition 直接 return ⇒ 副本留在 prefab 原点
+            fd.x = 0.0f;
+            fd.y = 0.0f;
+            const float scale = std::abs(d.scale_x) / 100.0f;
+            fd.half = 0.95f * scale;
+            fd.glow_half = 1.0923f * scale;   // light_white 2.56 世界单位 × 1.28 /1.5 /2
+            fd.midspin = o.track_type;
+            fd.style = obj_st.style;
+            fd.depth = obj_depth;
+            fd.icon = obj_st.icon;
+            fd.icon_flip = obj_st.icon_flip;
+            fd.icon_outline = obj_st.icon_outline;
+            fd.red_swirl = obj_st.red_swirl;
+            fd.gray_ss = obj_st.gray_ss;
+            fd.icon_angle = obj_st.icon_angle;
+            const float rot = d.rot_deg;
+            fd.in_deg = 180.0f + rot;                       // SetFloorAngle: _angle0 = -180
+            // Midspin：SetFloorMidspin 固定 360°（scrFloor.cs:257-262），整块换成 arrMidspin 尖头砖；
+            //   尖头朝"行进方向"，与普通中旋砖同一个外层口径（见 emit_tile 的 is_midspin 分支）⇒ 出口 = 入口+180。
+            fd.out_deg = o.track_type ? (0.0f + rot)       // 180+180
+                                      : (180.0f - obj_st.angle + rot);  // _angle1 = 180 - angle
+            // 轨道色（scrFloor.cs:1807-1850 只设初值，:1244-1288 每帧按类型覆盖）
+            //   ⚠ 原版相位基准是 Unity Time.time（场景启动秒），我方只有谱面时间 ⇒ Glow/Blink/
+            //     Switch/Rainbow 的相位是"同周期、不同起点"，Single 类型不受影响。
+            const double anim = (obj_st.anim > 1e-4f) ? static_cast<double>(obj_st.anim) : 1.0;
+            const double now = now_sec;
+            constexpr double kPi = 3.14159265358979323846;
+            float c1[4], c2[4];
+            unpack_col(obj_st.color, c1);
+            unpack_col(obj_st.color2, c2);
+            float cr = c1[0], cg = c1[1], cb = c1[2];
+            switch (obj_st.color_type) {
+            case 1: {   // Glow：cos 往返
+                const float k = static_cast<float>((1.0 - std::cos(2.0 * kPi * (now / anim))) * 0.5);
+                cr = c1[0] + (c2[0] - c1[0]) * k;
+                cg = c1[1] + (c2[1] - c1[1]) * k;
+                cb = c1[2] + (c2[2] - c1[2]) * k;
+                break;
+            }
+            case 2: {   // Blink：线性 0→1
+                const float k = static_cast<float>(std::fmod(now, anim) / anim);
+                cr = c1[0] + (c2[0] - c1[0]) * k;
+                cg = c1[1] + (c2[1] - c1[1]) * k;
+                cb = c1[2] + (c2[2] - c1[2]) * k;
+                break;
+            }
+            case 3: {   // Switch：前半/后半
+                const bool second = std::fmod(now, anim) >= anim * 0.5;
+                cr = second ? c2[0] : c1[0];
+                cg = second ? c2[1] : c1[1];
+                cb = second ? c2[2] : c1[2];
+                break;
+            }
+            case 4: {   // Rainbow：色相循环，S/V 取 trackColor
+                float hh = 0.0f, ss = 0.0f, vv = 0.0f;
+                rgb_to_hsv(c1, hh, ss, vv);
+                float rgb[3] = {cr, cg, cb};
+                hsv_to_rgb(static_cast<float>(std::fmod(now / anim, 1.0)), ss, vv, rgb);
+                cr = rgb[0]; cg = rgb[1]; cb = rgb[2];
+                break;
+            }
+            default: break;   // Single（0）/ Volume（5，vTracker 未实现，取 trackColor）
+            }
+            fd.r = cr;
+            fd.g = cg;
+            fd.b = cb;
+            fd.a = std::clamp(obj_st.opacity / 100.0f, 0.0f, 1.0f);
+            // 顶光（scrObjectDecoration.cs:285-289）：color = trackGlowColor.WithAlpha(a*0.8*opacity)
+            float gc[4];
+            unpack_col(obj_st.glow, gc);
+            fd.glow_on = obj_st.glow_on;
+            fd.glow_r = gc[0];
+            fd.glow_g = gc[1];
+            fd.glow_b = gc[2];
+            fd.glow_a = gc[3] * 0.8f * fd.a;
+            out.obj_floors.push_back(fd);
+            if (kSetObjDbg) {
+                if (*kSetObjDbg) {
+                    std::fprintf(stderr,
+                                 "[SetObj] now=%.3f di=%zu color=%08x c2=%08x type=%u anim=%.3f opac=%.1f style=%u glow=%08x(%d) a=%.3f rgb=%.3f/%.3f/%.3f ev=%zu\n",
+                                 now_sec, orig_di, obj_st.color, obj_st.color2, static_cast<unsigned>(obj_st.color_type),
+                                 static_cast<double>(obj_st.anim), static_cast<double>(obj_st.opacity),
+                                 static_cast<unsigned>(obj_st.style), obj_st.glow, static_cast<int>(obj_st.glow_on),
+                                 static_cast<double>(fd.a), static_cast<double>(fd.r), static_cast<double>(fd.g),
+                                 static_cast<double>(fd.b), chart.set_object_events.size());
+                }
+            }
+            continue;
+        }
+        if (kDecoDrop) {
+            // 调试：列出被丢弃的装饰（visible / opacity / scale / image_id 全打出来），
+            // 用来定位「整组装饰没上屏」是可见性没打开、还是 image_id 没解析。
+            if (!d.visible || d.image_id < 0 || d.opacity <= 0.1f ||
+                std::abs(d.scale_x) <= 0.05f || std::abs(d.scale_y) <= 0.05f) {
+                const char* nm = (d.image_id >= 0 && static_cast<size_t>(d.image_id) < chart.image_names.size())
+                                     ? chart.image_names[static_cast<size_t>(d.image_id)].c_str() : "?";
+                std::fprintf(stderr, "[Drop] '%s' vis=%d op=%.1f sc=%.2f,%.2f id=%d tag='%.*s'\n",
+                             nm, static_cast<int>(d.visible), static_cast<double>(d.opacity),
+                             static_cast<double>(d.scale_x), static_cast<double>(d.scale_y),
+                             static_cast<int>(d.image_id), static_cast<int>(d.tag.size()), d.tag.data());
+            }
+        }
+        if (!d.visible || d.image_id < 0 || (d.masking_type != 1 && d.opacity <= 0.1f)) continue;
+        // 单轴 0 = 零面积，等价于不画（6.160 实验已否决「0 轴当 1」，见 HYPERORBIT_DECOZERO）
+        // 6.162 A/B：HYPERORBIT_DECOZERO_NAME=<子串> 时，只放行该贴图的单轴 0 层（并把它当 1）
+        // 6.167：tile≠1 的装饰在原版走 mesh/UV 重复路径，尺寸不受单轴 0 影响（贴图铺满 + 重复 tile 次），
+        //   而 tile==1 的普通装饰 0 轴仍是 0 面积。故只对 tiled 层放行 0 轴，其余保持旧规则。
+        // 6.168：只对"超大尺度"的 tiled 层放行 0 轴。88.5 s 的整屏灰罩家族 scale 形如
+        //   [4000,0] … [160000,0]（非零轴 ≥ 4000），而 84.5 s 被带坏的是 fog_tileable 之类小尺度 tile 层
+        //   （实测 SKIPIMG=2rekam_fog_tileable_1 使 84.5 从 26.1 掉回 19.6）。
+        // 6.170：默认改成**关**。IL 证据（temp\evidence\adofai_src\scrDecoration.cs:298 SetScale）：
+        //   pivotTrans.localScale = scale * camScaleMultiplier * (stickToFloor ? parentFloor.scale : 1)
+        //   camScaleMultiplier（同文件 :204）= cam.orthographicSize*0.2/(camZoom/100) * trueScaleMultiplier，
+        //   两个分量都有限且非零 → scale 里那个字面 0 原封不动进 localScale，SpriteRenderer 变成一个
+        //   **零面积四边形**（不画），tile 只写 material 的 RepeatX/RepeatY（scrVisualDecoration.cs:397-411），
+        //   **不改 size**。Mod 探针也直接读到这些层的 gsc=<大值>x0.000（如 clouddd 1600x0、sine 20x0、
+        //   txt5-* 4.364x0），与"不可见"一致。把 0 当 1 会把这些层画成横贯全屏的灰带/细线。
+        const bool tiled_deco = kTiledKeep &&
+                                (std::abs(d.tile_x - 1.0f) > 0.002f || std::abs(d.tile_y - 1.0f) > 0.002f) &&
+                                std::max(std::abs(d.scale_x), std::abs(d.scale_y)) >= kTiledBig;
+        bool zero_name_hit = false;
+        if (!kZeroNameA.empty() && static_cast<size_t>(d.image_id) < chart.image_names.size() &&
+            chart.image_names[static_cast<size_t>(d.image_id)].find(kZeroNameA) != std::string::npos)
+            zero_name_hit = true;
+        // 6.167：原版对「单轴 0」的装饰并不是丢掉，而是走 meshRenderer 路径、尺寸取贴图本身
+        //   （scrVisualDecoration.cs:185 meshRenderer.transform.localScale = texture.w/h / 100），
+        //   所以 0 轴等价于「1 个贴图宽/高」。A/B：HYPERORBIT_DECOZ1=0 关掉回到旧行为。
+        const bool zero_axis_keep = kDecoZ1;
+        if (!zero_name_hit && !tiled_deco && (std::abs(d.scale_x) <= 0.05f || std::abs(d.scale_y) <= 0.05f)) {
+            if (!zero_axis_keep) continue;
+        }
+        // 调试：HYPERORBIT_SKIPIMG=<文件名片段> 跳过指定贴图的装饰，用来逐个排除泛白来源
+        if (kSkipImgDeco != nullptr) {
+            if (*kSkipImgDeco && static_cast<size_t>(d.image_id) < chart.image_names.size() &&
+                chart.image_names[static_cast<size_t>(d.image_id)].find(kSkipImgDeco) != std::string::npos) continue;
+        }
+
+        double ax = 0.0, ay = 0.0;
+        TileMoveEval fm{};
+        if (d.rel_to == 0 && n_tiles > 0) {
+            size_t fl = static_cast<size_t>(std::clamp<int32_t>(d.floor, 0, static_cast<int32_t>(n_tiles - 1)));
+            ax = chart.tiles[fl].x;
+            ay = chart.tiles[fl].y;
+            if (d.stick_to_floor) {
+                fm = eval_tile_move_vfx(out, static_cast<int32_t>(fl), chart.tiles[fl].scale, chart.tiles[fl].opacity);
+                ax += fm.dx;
+                ay += fm.dy;
+            }
+        } else if (d.rel_to == 3) {
+            ax = red_x;
+            ay = red_y;
+        } else if (d.rel_to == 4) {
+            ax = blue_x;
+            ay = blue_y;
+        }
+        double rx = 0.0, ry = 0.0;
+        if (d.rel_to == 1) {
+            // relativeTo: Camera —— 屏幕归一化定位（scrDecoration.cs:392-400、scrParallax.cs:84-89）
+            const double sx = (d.pos_x + d.pivot_x) / 20.0 + 0.5;
+            const double sy = (d.pos_y + d.pivot_y) / 20.0 + 0.5;
+            rx = (sx - 0.5) * 2.0 * half_w + d.parallax_ox;
+            ry = (sy - 0.5) * 2.0 * half_h + d.parallax_oy;
+        } else {
+            const double pxf = d.parallax_x / 100.0;
+            const double pyf = d.parallax_y / 100.0;
+            rx = cam_x * pxf + (ax + d.pos_x) * (1.0 - pxf) + d.parallax_ox;
+            ry = cam_y * pyf + (ay + d.pos_y) * (1.0 - pyf) + d.parallax_oy;
+        }
+        // 实验（T25d）：云层视差锚点语义 A/B。
+        //   谱面真值：4_61 的 11 张云 position 分布在 ±600 tile、parallax 80/85/90、scale 1000–1400。
+        //   我方 base = 该装饰所在 floor 的 tile 坐标 + position（"Tile" 相对），乘 (1-pxf) 后散在 ±120 tile≈±4300 px；
+        //   原版 172 s 的暗云结构是屏幕中央一坨（约 ±8 tile）。⇒ 先把差异定位在「锚点/系数」这一维上：
+        //   HYPERORBIT_CLOUDPAR=k 给云层单独乘视差系数；HYPERORBIT_CLOUDANCHOR=abs 把锚点改成绝对 tile 空间（base=position）。
+        if ((kCloudPar >= 0.0 || kCloudAbs) && d.rel_to == 0 &&
+            static_cast<size_t>(d.image_id) < chart.image_names.size() &&
+            chart.image_names[static_cast<size_t>(d.image_id)].find("orj_onlycloud") != std::string::npos) {
+            const double base_x = kCloudAbs ? d.pos_x : (ax + d.pos_x);
+            const double base_y = kCloudAbs ? d.pos_y : (ay + d.pos_y);
+            const double npx = (kCloudPar >= 0.0) ? kCloudPar : d.parallax_x / 100.0;
+            const double npy = (kCloudPar >= 0.0) ? kCloudPar : d.parallax_y / 100.0;
+            rx = cam_x * npx + base_x * (1.0 - npx) + d.parallax_ox;
+            ry = cam_y * npy + base_y * (1.0 - npy) + d.parallax_oy;
+        }
+        const float eff_rot_deg = d.rot_deg + static_cast<float>(fm.drot_deg);
+        const float eff_scale_x = d.scale_x * fm.scale;
+        const float eff_scale_y = d.scale_y * fm.scale;
+        if (can_early_cull && d.masking_type == 0 && d.rel_to != 1 && d.lock_scale == 0 &&
+            static_cast<size_t>(d.image_id) < img_dims->size()) {
+            const auto [ow, oh] = (*img_dims)[static_cast<size_t>(d.image_id)];
+            if (ow > 0 && oh > 0) {
+                const double sx_abs = std::abs(static_cast<double>(eff_scale_x) * 0.01);
+                const double sy_abs = std::abs(static_cast<double>(eff_scale_y) * 0.01);
+                const double hw = (static_cast<double>(ow) / static_cast<double>(kDecoPpu)) * 0.5 * sx_abs;
+                const double hh = (static_cast<double>(oh) / static_cast<double>(kDecoPpu)) * 0.5 * sy_abs;
+                const double piv_pad = (d.pivot_x != 0.0f || d.pivot_y != 0.0f)
+                    ? (std::abs(static_cast<double>(d.pivot_x)) * (1.0 + sx_abs) + std::abs(static_cast<double>(d.pivot_y)) * (1.0 + sy_abs))
+                    : 0.0;
+                const double rad = hw + hh + piv_pad + 0.5;
+                if (std::abs(rx - cam_x) > cam_bound + rad || std::abs(ry - cam_y) > cam_bound + rad) continue;
+            }
+        }
+        float col[4];
+        unpack_col(d.color, col);
+        if (kDecoTag != nullptr && !d.tag.empty() && d.tag.find(kDecoTag) != std::string_view::npos) {
+            std::fprintf(stderr, "[Deco] tag='%s' img=%d vis=%d op=%.1f sc=%.1f,%.1f col=%.3f/%.3f/%.3f/%.3f depth=%d\n",
+                         std::string(d.tag).c_str(), d.image_id, static_cast<int>(d.visible),
+                         static_cast<double>(d.opacity), static_cast<double>(d.scale_x),
+                         static_cast<double>(d.scale_y), static_cast<double>(col[0]),
+                         static_cast<double>(col[1]), static_cast<double>(col[2]),
+                         static_cast<double>(col[3]), d.depth);
+        }
+        DecoRenderItem item{};
+        item.image_id = d.image_id;
+        item.depth = d.depth;
+        item.rel_to = d.rel_to;
+        item.blend_mode = d.blend_mode;
+        // 调试：HYPERORBIT_BMZERO=<子串,...> 贴图名命中则强制按 bl=0（普通 SRC_ALPHA/INV_SRC_ALPHA）绘制。
+        // 用途：隔离「可编程混合族（Overlay/SoftLight/Difference/Grab）实现是否整体偏亮」，
+        // 不改谱面、不改混合公式，只在绘制项上换一条路径。
+        if (kBMZero != nullptr && kBMZero[0] != '\0' && item.blend_mode != 0 &&
+            static_cast<size_t>(d.image_id) < chart.image_names.size()) {
+            const std::string& znm = chart.image_names[static_cast<size_t>(d.image_id)];
+            const std::string zkeys(kBMZero);
+            size_t zp = 0;
+            bool zhit = false;
+            while (zp <= zkeys.size()) {
+                size_t zq = zkeys.find(',', zp);
+                std::string one = zkeys.substr(zp, (zq == std::string::npos ? zkeys.size() : zq) - zp);
+                if (!one.empty() && znm.find(one) != std::string::npos) { zhit = true; break; }
+                if (zq == std::string::npos) break;
+                zp = zq + 1;
+            }
+            if (zhit) item.blend_mode = 0;
+        }
+        item.lock_rot = d.lock_rot;
+        item.lock_scale = d.lock_scale;
+        item.masking_type = d.masking_type;
+        item.use_mask_depth = d.use_mask_depth;
+        if (d.use_mask_depth && d.mask_back_depth < d.mask_front_depth) {
+            item.mask_front_depth = d.mask_back_depth;
+            item.mask_back_depth = d.mask_front_depth;
+        } else {
+            item.mask_front_depth = d.mask_front_depth;
+            item.mask_back_depth = d.mask_back_depth;
+        }
+        item.x = rx;
+        item.y = ry;
+        // SRC: scrDecoration.cs:235-237 `childTransform.localPosition = (pivotOffset + croppedPivotOffset) / trueScaleMultiplier`，
+        //      父级 `pivotTrans.localScale = scale * camScaleMultiplier`（:302）⇒ 子精灵世界中心 = 锚点 + pivotOffset（砖单位）。
+        //      pivotOffset 在父级局部系里（`pivotTrans.rotation` :295-302），所以先随 rot 旋转再叠加。
+        // 旧实现 rel_to==0 完全忽略 pivotOffset（SpriteConstants 里根本没这个字段），4_58 的 (3.4,0) 就丢了 ≈122 px。
+        // HYPERORBIT_PIVOT: 0=关 1=只加 pivotOffset 2=按源码加 pivotOffset*scale（**默认，已按源码取证**）
+        //   -1/-2 = 反号（仅用于确认符号）
+        //   源码依据：:235 `localPosition = pivotOffset/trueScale` + :302 `localScale = scale*trueScale`
+        //   ⇒ 父级局部系里的世界偏移 = pivotOffset * scale（分量相乘），再随 pivotTrans.rotation 旋转。
+        //   实测（172 s flare）：默认 0 时质心 y=437，切 2 后 y=338，原版 340（差 2 px）；
+        //   0–170 s 在 84/120/150 s 三处逐字节不变，故可安全设为默认。
+        if (kPivotMode != 0.0 && d.rel_to == 0 && (d.pivot_x != 0.0f || d.pivot_y != 0.0f)) {
+            const double pr = static_cast<double>(eff_rot_deg) * 0.017453292519943295;
+            const double cs = std::cos(pr), sn = std::sin(pr);
+            const bool useScale = (std::abs(kPivotMode) >= 2.0);
+            const double sx = useScale ? static_cast<double>(eff_scale_x) / 100.0 : 1.0;
+            const double sy = useScale ? static_cast<double>(eff_scale_y) / 100.0 : 1.0;
+            const double ox = static_cast<double>(d.pivot_x) * sx;
+            const double oy = static_cast<double>(d.pivot_y) * sy;
+            const double sgn = (kPivotMode < 0.0) ? -1.0 : 1.0;
+            item.x += static_cast<float>(sgn * (cs * ox - sn * oy));
+            item.y += static_cast<float>(sgn * (sn * ox + cs * oy));
+        }
+        item.pivot_x = d.pivot_x;
+        item.pivot_y = d.pivot_y;
+        item.rot_deg = eff_rot_deg;
+        item.scale_x = eff_scale_x / 100.0f;
+        item.scale_y = eff_scale_y / 100.0f;
+        // 2026-12-12（6.160）：谱面大量装饰把某一个轴的 scale 写成 0（如 rekam_cloud [1600,0]、
+        //   rekam_sine [100000,0]、2rekam_eyes2 [0,400]）。原版帧里这些层**肉眼可见且铺满屏**
+        //   （86.5 s Mod probe：rekam_cloud/light_flare2/rekam_1/rekam_2/rekam_sine 全在），
+        //   说明 0 轴不是「压成 0 高度」，而是「该轴不缩放」。旧实现把 0 轴当零尺寸直接丢弃，
+        //   于是 86.5 s 的背景云/光斑/文字整层消失（我方 mean 2.8 vs 原版 12.2 无 bloom）。
+        //   这里把 |scale|<0.0001 的轴改成 1.0（保留符号），HYPERORBIT_DECOZERO=0 可回退旧行为做 A/B。
+        {
+            bool zero_as_one = kZeroAsOne || tiled_deco;
+            if (kHasDecoZ1 && !kZeroAsOne && tiled_deco) zero_as_one = true;
+            if (!zero_as_one && !kZeroNameA.empty()) {
+                const std::string& nm = chart.image_names[static_cast<size_t>(d.image_id)];
+                if (nm.find(kZeroNameA) != std::string::npos) zero_as_one = true;
+            }
+            if (zero_as_one) {
+                if (std::abs(item.scale_x) < 1e-4f) item.scale_x = (item.scale_x < 0.0f) ? -1.0f : 1.0f;
+                if (std::abs(item.scale_y) < 1e-4f) item.scale_y = (item.scale_y < 0.0f) ? -1.0f : 1.0f;
+            }
+        }
+        if (kScaleYSX && std::abs(item.scale_y) < 1e-4f && std::abs(item.scale_x) >= 1e-4f) {
+            item.scale_y = item.scale_x;
+        }
+        if (kCloudScale != 1.0f && kCloudScale > 0.0f &&
+            static_cast<size_t>(d.image_id) < chart.image_names.size()) {
+            const std::string& nm = chart.image_names[static_cast<size_t>(d.image_id)];
+            if (nm.find("orj_onlycloud") != std::string::npos) {
+                item.scale_x *= kCloudScale;
+                item.scale_y *= kCloudScale;
+            }
+        }
+        item.tile_x = d.tile_x;
+        item.tile_y = d.tile_y;
+        item.r = col[0];
+        item.g = col[1];
+        item.b = col[2];
+        item.a = col[3] * std::clamp(d.opacity / 100.0f, 0.0f, 1.0f) * fm.opacity;
+        // 必须放在 item.a 赋值之后（谱面 opacity/color 在这里才落到 a 上），否则会被覆盖掉。
+        if (kCloudAlpha != 1.0f && kCloudAlpha > 0.0f &&
+            static_cast<size_t>(d.image_id) < chart.image_names.size()) {
+            const std::string& nm = chart.image_names[static_cast<size_t>(d.image_id)];
+            if (nm.find("orj_onlycloud") != std::string::npos) item.a *= kCloudAlpha;
+        }
+        item.seq = cur_seq;
+        item.tag = d.tag;
+        item.mask_target_tag = d.mask_target_tag;
+
+        const bool is_bg_layer = (d.depth >= 0);
+        const double kBgAuto = 1.0;
+        const double kBgScale = (kBgEnv > 0.0) ? kBgEnv : kBgAuto;
+        kbg_dbg = kBgScale;
+        if (is_bg_layer && kBgScale > 0.0 && kBgScale != 1.0) {
+            item.x = static_cast<float>(cam_x + (item.x - cam_x) / kBgScale);
+            item.y = static_cast<float>(cam_y + (item.y - cam_y) / kBgScale);
+            item.scale_x = static_cast<float>(item.scale_x / kBgScale);
+            item.scale_y = static_cast<float>(item.scale_y / kBgScale);
+        }
+        if (d.masking_type == 1) {
+            out.mask_decos.push_back(item);
+        } else {
+            bool to_bg = (is_bg_layer != kLayerFlip);
+            if (static_cast<double>(d.depth) >= kDepthFg) to_bg = false;
+            if (to_bg) out.bg_decos.push_back(item);
+            else out.fg_decos.push_back(item);
+        }
+    }
+
+    if (EngineConfig::get().has("HYPERORBIT_DECOSTAT")) {
+        std::fprintf(stderr, "[DStat] total=%d vis=%d op_ok=%d scale_ok=%d enq_bg=%zu enq_fg=%zu text=%zu part=%zu kbg=%.3f half_h=%.3f\n",
+                     stat_total, stat_vis, stat_op, stat_scale, out.bg_decos.size(), out.fg_decos.size(),
+                     out.text_items.size(), out.particles.size(), kbg_dbg, static_cast<double>(half_h));
+    }
+    // 同 depth（= 同 sortingLayer + 同 sortingOrder）内的先后。
+    // 实测真值（BURN t=38.000 decos）：180.png(seq 0/3/7, Bg/order0) 盖住同位置 90.png(seq 120,
+    // Bg/order0)，说明 Unity 在同 order 下是"先创建的在上层" ⇒ 该帧需要 seq 降序绘制。
+    // 6.339 转正：Unity 在同 sortingLayer + sortingOrder 下“先创建的在上层”，
+    // 因此同 depth 默认按 seq 降序绘制。要退回旧升序做 A/B，显式设
+    // HYPERORBIT_DECO_EQDEPTH=asc/0；=bg 只反 Bg 层（本轮用于分离 quick 影响）。
+    // 6.339：同 depth 顺序由顶部 eqdepth_rev / eqdepth_bgrev 决定。
+    auto cmp_depth = [](const DecoRenderItem& a, const DecoRenderItem& b) {
+        if (a.depth != b.depth) return a.depth > b.depth;
+        if (eqdepth_rev) return a.seq > b.seq;
+        if (eqdepth_bgrev && a.depth >= 0) return a.seq > b.seq;
+        return a.seq < b.seq;
+    };
+    auto radix_sort_items = [&](auto& vec, auto& tmp, auto cmp_fn) {
+        const size_t n = vec.size();
+        if (n <= 1) return;
+        if (n <= 32) {
+            std::stable_sort(vec.begin(), vec.end(), cmp_fn);
+            return;
+        }
+        out.sort_keys_tmp.resize(n * 2);
+        uint64_t* k0 = out.sort_keys_tmp.data();
+        uint64_t* k1 = k0 + n;
+        tmp.resize(n);
+        uint64_t min_k = UINT64_MAX, max_k = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const int32_t d = vec[i].depth;
+            const int32_t s = vec[i].seq;
+            const uint32_t kd = ~static_cast<uint32_t>(static_cast<uint32_t>(d) ^ 0x80000000u);
+            const bool rev = eqdepth_rev || (eqdepth_bgrev && d >= 0);
+            const uint32_t ks = rev
+                ? ~static_cast<uint32_t>(static_cast<uint32_t>(s) ^ 0x80000000u)
+                : (static_cast<uint32_t>(s) ^ 0x80000000u);
+            const uint64_t key = (static_cast<uint64_t>(kd) << 32) | ks;
+            k0[i] = key;
+            if (key < min_k) min_k = key;
+            if (key > max_k) max_k = key;
+        }
+        const uint64_t diff_bits = min_k ^ max_k;
+        bool in_tmp = false;
+        for (int pass = 0; pass < 8; ++pass) {
+            const int sh = pass * 8;
+            if (((diff_bits >> sh) & 0xFFull) == 0ull) continue;
+            uint32_t cnt[256] = {};
+            const uint64_t* src_k = in_tmp ? k1 : k0;
+            uint64_t* dst_k = in_tmp ? k0 : k1;
+            auto* src_v = in_tmp ? tmp.data() : vec.data();
+            auto* dst_v = in_tmp ? vec.data() : tmp.data();
+            for (size_t i = 0; i < n; ++i) {
+                ++cnt[(src_k[i] >> sh) & 0xFFu];
+            }
+            uint32_t off[256];
+            uint32_t acc = 0;
+            for (int b = 0; b < 256; ++b) {
+                off[b] = acc;
+                acc += cnt[b];
+            }
+            for (size_t i = 0; i < n; ++i) {
+                const uint32_t b = static_cast<uint32_t>((src_k[i] >> sh) & 0xFFu);
+                const uint32_t pos = off[b]++;
+                dst_k[pos] = src_k[i];
+                dst_v[pos] = src_v[i];
+            }
+            in_tmp = !in_tmp;
+        }
+        if (in_tmp) {
+            std::memcpy(vec.data(), tmp.data(), n * sizeof(vec[0]));
+        }
+    };
+    if (frame_depth_dirty) {
+        radix_sort_items(out.bg_decos, out.sort_deco_tmp, cmp_depth);
+        radix_sort_items(out.fg_decos, out.sort_deco_tmp, cmp_depth);
+    }
+    std::stable_sort(out.text_items.begin(), out.text_items.end(), [](const TextItem& a, const TextItem& b) {
+        if (a.depth != b.depth) return a.depth > b.depth;
+        if (eqdepth_rev) return a.seq > b.seq;
+        if (eqdepth_bgrev && a.depth >= 0) return a.seq > b.seq;
+        return a.seq < b.seq;
+    });
+    radix_sort_items(out.particles, out.sort_part_tmp, [](const ParticleItem& a, const ParticleItem& b) {
+        if (a.depth != b.depth) return a.depth > b.depth;
+        if (eqdepth_rev) return a.seq > b.seq;
+        if (eqdepth_bgrev && a.depth >= 0) return a.seq > b.seq;
+        return a.seq < b.seq;
+    });
+    std::stable_sort(out.obj_floors.begin(), out.obj_floors.end(), [](const ObjFloorDraw& a, const ObjFloorDraw& b) {
+        return a.depth > b.depth;
+    });
+    std::stable_sort(out.obj_planets.begin(), out.obj_planets.end(), [](const ObjPlanetDraw& a, const ObjPlanetDraw& b) {
+        return a.depth > b.depth;
+    });
+
+    // 调试：HYPERORBIT_DECODBG=1 打印本帧“大面积不透明”的装饰，用来排查整屏泛白是哪个装饰造成的
+    if (EngineConfig::get().decodbg) {
+        auto dump = [&](const std::vector<DecoRenderItem>& v, const char* tag) {
+            int n = 0;
+            for (const auto& it : v) {
+                if (n++ > 120) break;
+                const char* nm = (it.image_id >= 0 && static_cast<size_t>(it.image_id) < chart.image_names.size())
+                                     ? chart.image_names[static_cast<size_t>(it.image_id)].c_str() : "?";
+                std::fprintf(stderr, "[Deco] %s img=%d '%s' a=%.3f rgb=%.2f,%.2f,%.2f sc=%.1fx%.1f depth=%d blend=%d tile=%.1fx%.1f pos=%.1f,%.1f\n",
+                             tag, it.image_id, nm, it.a, it.r, it.g, it.b, it.scale_x, it.scale_y, it.depth, static_cast<int>(it.blend_mode),
+                             it.tile_x, it.tile_y, it.x, it.y);
+            }
+        };
+        dump(out.fg_decos, "FG");
+        dump(out.bg_decos, "BG");
+    }
+
+    // 调试：HYPERORBIT_DECOFULL=1 把**全部**入队装饰逐条打印（不过滤、不截断），
+    // 用于与 Mod 的 decos.txt 做逐条对表（原版有 490 条 enabled=1，我方这次只画了 64 条）。
+    if (EngineConfig::get().has("HYPERORBIT_DECOFULL")) {
+        auto dump_all = [&](const std::vector<DecoRenderItem>& v, const char* tag) {
+            for (const auto& it : v) {
+                const char* nm = (it.image_id >= 0 && static_cast<size_t>(it.image_id) < chart.image_names.size())
+                                     ? chart.image_names[static_cast<size_t>(it.image_id)].c_str() : "?";
+                std::fprintf(stderr, "[DFull] %s seq=%d '%s' a=%.3f rgb=%.2f,%.2f,%.2f sc=%.3f,%.3f rot=%.1f dep=%d pos=%.1f,%.1f\n",
+                             tag, it.seq, nm, it.a, it.r, it.g, it.b, it.scale_x, it.scale_y, it.rot_deg,
+                             it.depth, it.x, it.y);
+            }
+        };
+        dump_all(out.fg_decos, "DEF");
+        dump_all(out.bg_decos, "BG");
+    }
+}
+
+TileMoveEval eval_tile_move_at(const Chart& chart, int32_t floor, int64_t t_ns,
+                               float init_scale, float init_opacity) {
+    TileMoveEval res{0.0, 0.0, 0.0, init_scale, init_opacity};
+    // SRC: ffxMoveFloorPlus.cs:98-129 —— 目标 = `target.startPos + offset`（**绝对量**，基准永远是路径原位），
+    //   每 key 一个 DOTween；后开始的事件先 `Kill(complete: true)` 掉前一个 ⇒ 任一时刻只有"最晚开始"那条在动，
+    //   而它的起点是上一条的**目标值**（Kill 先把数值补到终点），不是上一条当时的动画值 ⇒ 位移不累积。
+    double tgt_dx = 0.0, tgt_dy = 0.0, tgt_rot = 0.0;
+    float tgt_scale = init_scale, tgt_op = init_opacity;
+    for (const auto& mv : chart.move_track_events) {
+        if (mv.t_ns > t_ns) break;
+        if (!move_hits_floor(floor, mv.start_floor, mv.end_floor, mv.gap_length)) continue;
+        const float t = eval_progress(t_ns - kMoveStartLatencyNs, mv.t_ns, mv.duration_ns, mv.ease);
+        if (mv.has_dx) { res.dx = tgt_dx + (static_cast<double>(mv.dx) - tgt_dx) * t; tgt_dx = mv.dx; }
+        if (mv.has_dy) { res.dy = tgt_dy + (static_cast<double>(mv.dy) - tgt_dy) * t; tgt_dy = mv.dy; }
+        if (mv.has_rot) { res.drot_deg = tgt_rot + (static_cast<double>(mv.rot_deg) - tgt_rot) * t; tgt_rot = mv.rot_deg; }
+        if (mv.has_scale) { res.scale = tgt_scale + (mv.scale - tgt_scale) * t; tgt_scale = mv.scale; }
+        if (mv.has_opacity) { res.opacity = tgt_op + (mv.opacity - tgt_op) * t; tgt_op = mv.opacity; }
+    }
+    return res;
+}
+
+TileMoveEval eval_tile_move_vfx(const VfxState& vfx, int32_t floor,
+                                float init_scale, float init_opacity) {
+    TileMoveEval res{0.0, 0.0, 0.0, init_scale, init_opacity};
+    if (floor < vfx.move_min_floor || floor > vfx.move_max_floor) return res;
+    // settled = 已收尾那批事件的**目标值**（等价于 DOTween Kill(complete:true) 后的落点）
+    double tgt_dx = 0.0, tgt_dy = 0.0, tgt_rot = 0.0;
+    float tgt_scale = init_scale, tgt_op = init_opacity;
+    if (vfx.has_settled_tile_moves && floor >= 0 && static_cast<size_t>(floor) < vfx.settled_tile_moves.size()) {
+        const auto& s = vfx.settled_tile_moves[static_cast<size_t>(floor)];
+        tgt_dx = s.dx; tgt_dy = s.dy; tgt_rot = s.drot_deg;
+        if (s.has_scale) tgt_scale = s.scale;
+        if (s.has_opacity) tgt_op = s.opacity;
+    }
+    res.dx = tgt_dx; res.dy = tgt_dy; res.drot_deg = tgt_rot;
+    res.scale = tgt_scale; res.opacity = tgt_op;
+    for (const auto& mv : vfx.active_moves) {
+        if (!move_hits_floor(floor, mv.start_floor, mv.end_floor, mv.gap_length)) continue;
+        if (mv.has_dx) { res.dx = tgt_dx + (static_cast<double>(mv.dx) - tgt_dx) * mv.t; tgt_dx = mv.dx; }
+        if (mv.has_dy) { res.dy = tgt_dy + (static_cast<double>(mv.dy) - tgt_dy) * mv.t; tgt_dy = mv.dy; }
+        if (mv.has_rot) { res.drot_deg = tgt_rot + (static_cast<double>(mv.rot_deg) - tgt_rot) * mv.t; tgt_rot = mv.rot_deg; }
+        if (mv.has_scale) { res.scale = tgt_scale + (mv.scale - tgt_scale) * mv.t; tgt_scale = mv.scale; }
+        if (mv.has_opacity) { res.opacity = tgt_op + (mv.opacity - tgt_op) * mv.t; tgt_op = mv.opacity; }
+    }
+    return res;
+}
+
+void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
+                    float& scale, float& opacity, uint32_t& color, uint8_t& style,
+                    float* glow_gain_io, bool* recolored_out, float* rot_deg_io,
+                    uint16_t* color_seg_io, int64_t dbg_now_ns, float* move_own_w_out) {
+    const bool check_mv = (floor >= vfx.move_min_floor && floor <= vfx.move_max_floor);
+    const bool check_rc = (floor >= vfx.recolor_min_floor && floor <= vfx.recolor_max_floor);
+    if (!check_mv && !check_rc) return;
+
+    if (check_mv) {
+        // SRC: ffxMoveFloorPlus.cs:98-148 —— 目标 = startPos + targetPosV3（绝对量），每 key 一个 DOTween；
+        //   后来者 `Kill(complete:true)` 掉前一个，新 tween 的起点是上一条的**目标值**（Kill 先补到终点），
+        //   不是当时的动画值 ⇒ 同砖多条事件不累加，任一时刻只有最晚开始那条在动。
+        double tgt_dx = 0.0, tgt_dy = 0.0, tgt_rot = 0.0;
+        float tgt_scale = scale, tgt_op = opacity;
+        if (vfx.has_settled_tile_moves && floor >= 0 && static_cast<size_t>(floor) < vfx.settled_tile_moves.size()) {
+            const auto& s = vfx.settled_tile_moves[static_cast<size_t>(floor)];
+            tgt_dx = s.dx;
+            tgt_dy = s.dy;
+            tgt_rot = s.drot_deg;
+            if (s.has_scale) tgt_scale = s.scale;
+            if (s.has_opacity) tgt_op = s.opacity;
+        }
+        scale = tgt_scale;
+        opacity = tgt_op;
+        double dx = tgt_dx, dy = tgt_dy, drot = tgt_rot;
+        float own_w = -1.0f;   // 6.554：最晚一条落在本砖上的 MoveTrack ⇒ 1-u
+        for (const auto& mv : vfx.active_moves) {
+            if (!move_hits_floor(floor, mv.start_floor, mv.end_floor, mv.gap_length)) continue;
+            if (mv.has_dx) { dx = tgt_dx + (static_cast<double>(mv.dx) - tgt_dx) * mv.t; tgt_dx = mv.dx; }
+            if (mv.has_dy) { dy = tgt_dy + (static_cast<double>(mv.dy) - tgt_dy) * mv.t; tgt_dy = mv.dy; }
+            if (mv.has_rot) { drot = tgt_rot + (static_cast<double>(mv.rot_deg) - tgt_rot) * mv.t; tgt_rot = mv.rot_deg; }
+            if (mv.has_scale) { scale = tgt_scale + (mv.scale - tgt_scale) * mv.t; tgt_scale = mv.scale; }
+            if (mv.has_opacity) { opacity = tgt_op + (mv.opacity - tgt_op) * mv.t; tgt_op = mv.opacity; }
+            own_w = 1.0f - mv.t;
+        }
+        if (own_w < 0.0f) {
+            // 没有在飞的 MoveTrack：若这块砖的移动已结算（跑完且位置就是绝对目标），动画位移同样不该再叠上去
+            const bool settled_here = vfx.has_settled_tile_moves && floor >= 0 &&
+                static_cast<size_t>(floor) < vfx.settled_tile_moves.size() &&
+                vfx.settled_tile_moves[static_cast<size_t>(floor)].has_move;
+            own_w = settled_here ? 0.0f : -1.0f;
+        }
+        if (move_own_w_out) *move_own_w_out = own_w;
+        x += dx;
+        y += dy;
+        if (rot_deg_io) *rot_deg_io += static_cast<float>(drot);
+    }
+
+    if (check_rc) for (const auto& rc : vfx.active_recolors) {
+        if (!move_hits_floor(floor, rc.start_floor, rc.end_floor, rc.gap_length)) continue;
+        if (rc.color_seg != 0 && color_seg_io) {
+            *color_seg_io = rc.color_seg;
+            if (recolored_out) *recolored_out = false;
+        } else if (rc.has_color) {
+            if (color_seg_io) *color_seg_io = 0;
+            float c0[4], c1[4];
+            unpack_col(color, c0);
+            unpack_col(rc.color, c1);
+            color = pack_col(
+                c0[0] + (c1[0] - c0[0]) * rc.t,
+                c0[1] + (c1[1] - c0[1]) * rc.t,
+                c0[2] + (c1[2] - c0[2]) * rc.t,
+                c0[3] + (c1[3] - c0[3]) * rc.t
+            );
+            if (recolored_out) *recolored_out = true;
+        }
+        if (rc.has_style) {
+            style = rc.style;
+        }
+        if (rc.has_glow && glow_gain_io) {
+            float tg = (std::max)(0.0f, rc.glow / 100.0f);
+            *glow_gain_io = *glow_gain_io + (tg - *glow_gain_io) * rc.t;
+        }
+    }
+
+    // HYPERORBIT_TILEPOS=lo,hi：打印本帧每块砖**最终施加后**的位置（砖单位）/旋转/缩放，
+    //   用于拿 temp\N_core_data\data_full\tiles.csv（真值 world÷1.5）逐砖对拍 MoveTrack。
+    {
+        struct TpRange { int lo = 0, hi = -1; };
+        static const TpRange tp = [] {
+            TpRange r{};
+            if (const char* s = std::getenv("HYPERORBIT_TILEPOS")) std::sscanf(s, "%d,%d", &r.lo, &r.hi);
+            return r;
+        }();
+        if (tp.hi >= 0 && check_mv && floor >= tp.lo && floor <= tp.hi) {
+            std::fprintf(stderr, "[TilePos] %d %.4f %.4f rot=%.2f sc=%.3f a=%.3f t=%.4f\n",
+                         floor, x, y, rot_deg_io ? static_cast<double>(*rot_deg_io) : 0.0,
+                         static_cast<double>(scale), static_cast<double>(opacity),
+                         static_cast<double>(dbg_now_ns) * 1e-9);
+        }
+    }
+}
+
+void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxState& st) {
+    if (tag.empty() || chart.tagged_actions.empty()) return;
+    auto lo = std::lower_bound(chart.tagged_actions.begin(), chart.tagged_actions.end(), tag,
+                               [](const TaggedAction& a, const std::string& v) { return a.tag < v; });
+    for (auto it = lo; it != chart.tagged_actions.end() && it->tag == tag; ++it) {
+        VfxState::OneShot o{};
+        o.kind = it->kind;
+        o.t0 = t_ns;
+        o.t1 = (it->dur_ns > 0) ? (t_ns + it->dur_ns) : t_ns;
+        for (int i = 0; i < 6; ++i) { o.f[i] = it->f[i]; o.i[i] = it->i[i]; }
+        o.color = it->color;
+        o.a = it->a; o.b = it->b;
+        o.gap_length = it->gap_length;
+        o.ease = it->ease;
+        if (st.one_shots.size() < 256) st.one_shots.push_back(o);
+    }
+}
+
+void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st) {
+    if (chart.cond_events.empty()) return;
+    if (t_ns < st.cond_base_ns) {
+        reset_runtime_fx(st);
+    }
+    while (st.cond_cursor < chart.cond_events.size() && chart.cond_events[st.cond_cursor].t_ns <= t_ns) {
+        const auto& ce = chart.cond_events[st.cond_cursor];
+        if (!ce.perfect.empty()) {
+            size_t p = 0;
+            while (p <= ce.perfect.size()) {
+                size_t sp = ce.perfect.find(' ', p);
+                if (sp == std::string::npos) sp = ce.perfect.size();
+                if (sp > p) {
+                    trigger_tag(chart, ce.perfect.substr(p, sp - p), ce.t_ns, st);
+                }
+                if (sp == ce.perfect.size()) break;
+                p = sp + 1;
+            }
+        }
+        ++st.cond_cursor;
+    }
+    st.cond_base_ns = t_ns;
+}
+
+void reset_runtime_fx(VfxState& st) {
+    st.one_shots.clear();
+    st.cond_cursor = 0;
+    st.cond_base_ns = 0;
+}
+
+static void eval_filters_from_list(const std::vector<FilterEvent>& events, int64_t t_ns,
+                                   int target_plane, VfxState& out) {
+    // 6.559：79 个滤镜的求值体已按滤镜切到 src\filters\<FilterType>.cpp，
+    //   骨架（初始化 / 事件循环 / 收尾）在 src\filters\eval.cpp。
+    ho::filters::eval_all(events, t_ns, target_plane, out);
+}
+
+static void eval_filters_for_plane(const Chart& chart, int64_t t_ns, uint8_t target_plane, VfxState& out) {
+    eval_filters_from_list(chart.filter_events, t_ns, static_cast<int>(target_plane), out);
+}
+
+void eval_bg_filters(const Chart& chart, int64_t t_ns, VfxState& out) {
+    out = VfxState{};
+    eval_filters_for_plane(chart, t_ns, 0, out);
+}
+
+static bool deco_tag_matches(std::string_view deco_tags, std::string_view ev_tags) {
+    if (deco_tags.empty() || ev_tags.empty()) return false;
+    size_t i = 0;
+    while (i < ev_tags.size()) {
+        while (i < ev_tags.size() && ev_tags[i] == ' ') ++i;
+        size_t j = i;
+        while (j < ev_tags.size() && ev_tags[j] != ' ') ++j;
+        if (j > i) {
+            std::string_view tok = ev_tags.substr(i, j - i);
+            size_t a = 0;
+            while (a < deco_tags.size()) {
+                while (a < deco_tags.size() && deco_tags[a] == ' ') ++a;
+                size_t b = a;
+                while (b < deco_tags.size() && deco_tags[b] != ' ') ++b;
+                if (b > a && deco_tags.substr(a, b - a) == tok) return true;
+                a = b;
+            }
+        }
+        i = j;
+    }
+    return false;
+}
+
+void eval_deco_filters(const Chart& chart, int64_t t_ns, VfxState& vfx,
+                       std::vector<VfxState>& out_states) {
+    out_states.clear();
+    if (chart.deco_filter_events.empty()) return;
+    bool any_due = false;
+    for (const auto& dfe : chart.deco_filter_events) {
+        if (dfe.ev.t_ns <= t_ns) { any_due = true; break; }
+    }
+    if (!any_due) return;
+
+    std::unordered_map<std::string_view, int32_t> tag_cache;
+    std::vector<FilterEvent> matched;
+    auto process_list = [&](std::vector<DecoRenderItem>& list) {
+        for (DecoRenderItem& d : list) {
+            d.deco_filter_idx = -1;
+            if (d.tag.empty()) continue;
+            auto it = tag_cache.find(d.tag);
+            if (it != tag_cache.end()) {
+                d.deco_filter_idx = (it->second >= 0) ? it->second : -1;
+                continue;
+            }
+            matched.clear();
+            for (const auto& dfe : chart.deco_filter_events) {
+                if (dfe.ev.t_ns > t_ns) break;
+                if (deco_tag_matches(d.tag, dfe.tag)) matched.push_back(dfe.ev);
+            }
+            int32_t res = -2;
+            if (!matched.empty()) {
+                VfxState st{};
+                eval_filters_from_list(matched, t_ns, -1, st);
+                if (has_active_filters(st)) {
+                    res = static_cast<int32_t>(out_states.size());
+                    out_states.push_back(std::move(st));
+                }
+            }
+            tag_cache.emplace(d.tag, res);
+            d.deco_filter_idx = (res >= 0) ? res : -1;
+        }
+    };
+    process_list(vfx.bg_decos);
+    process_list(vfx.fg_decos);
+}
+
+bool has_active_filters(const VfxState& v) {
+    if (v.chroma_on || v.arcade_on || v.ws_v_on || v.sharpen_on || v.comp_on ||
+        v.neon_on || v.led_on || v.bliz_on || v.rain_on || v.static_on ||
+        v.vhs_on || v.glitch_on || v.eq_on || v.sc_on || v.edge_edge_on ||
+        v.cs_on || v.rgbc_on || v.er_on || v.diss_on || v.fc_on || v.eg_on ||
+        v.lw_on || v.funk_on || v.e80_on || v.mars_on || v.bcs_on ||
+        v.cbright_on || v.cbleach_on || v.edge_on || v.edge_fade > 0.0001f ||
+        v.tvold_on || v.tvrgb_on || v.lap_on || v.lap_fade > 0.0001f ||
+        v.gb_on || v.toon_on || v.comics_on || v.dlines_on || v.fxgrid_on ||
+        v.fxscan_on || v.thr_on || v.cargb_on || v.rgbmul_on || v.mirror_on ||
+        v.dc_on || v.yuv_on || v.hsv_on || v.heat_on || v.fcp_on || v.bf_on ||
+        v.lens_on || v.spot_on || v.tvflip_on || v.flush_on || v.dotc_on ||
+        v.fly_on || v.zebra_on || v.vig_on || v.vigh_on || v.tun_on ||
+        v.np_on || v.cnoise_on || v.cdith_on || v.bnoise_on || v.tar_on ||
+        v.ctv_on || v.tvd_on || v.tvq_on || v.dd2_on || v.dfg_on || v.tvh_on ||
+        v.dd_on || v.gl2_on || v.tvnoise_on || v.glow_color_on || v.glow_on ||
+        v.bh_on || v.om2_on || v.gtherma_on || v.gneon_on || v.g2_on) {
+        return true;
+    }
+    if (std::fabs(v.radial_blur) > 0.0001f || std::fabs(v.radial16_blur) > 0.0001f) return true;
+    if (v.blur_movie > 0.5f && v.blur_radius > 0.0f) return true;
+    for (size_t fi = 0; fi < static_cast<size_t>(FilterType::Count); ++fi) {
+        float neutral = 0.0f;
+        if (fi == static_cast<size_t>(FilterType::Fisheye)) neutral = 0.5f;
+        else if (fi == static_cast<size_t>(FilterType::Waves)) neutral = -1.0f;
+        else if (fi == static_cast<size_t>(FilterType::LightWater)) neutral = -1.0f;
+        if (v.filter_val[fi] != neutral) return true;
+    }
+    for (size_t g = 0; g < VfxState::kGenFilterCap; ++g) {
+        if (v.gen[g].on) return true;
+    }
+    return false;
+}
