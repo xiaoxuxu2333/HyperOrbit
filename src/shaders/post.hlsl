@@ -4486,7 +4486,10 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 }
                 float3 ed = (abs(m_tr * 0.111111 - m_bl * 0.111111) + abs(m_tl * 0.111111 - m_br * 0.111111)) * 0.5;
                 float edge_v = length(ed);
-                float3 quant = floor(sum_c * 0.777778) / max(gp1, 1e-6);
+                // 6.565：量化必须 round 不是 floor。真值 asm `round_ni r5.xyzw`（CellShading2_1 L118；
+                //   CellShading_1 L125 同）；floor 会把 [n, n+0.5) 整段压到下一级，ColorLevel=4 时
+                //   边缘一侧最多差 0.125 色阶、且系统性偏暗（round 是 round-to-nearest-even，HLSL round() 同义）。
+                float3 quant = round(sum_c * 0.777778) / max(gp1, 1e-6);
                 if (gk == 42) {
                     float3 blur_c = 0.0;
                     for (int by = -2; by <= 2; ++by) {

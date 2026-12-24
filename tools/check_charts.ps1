@@ -10,6 +10,8 @@ git 对谱面改动完全看不见，git-based 守卫会永远 PASS，属于假�
 
   清单: tools\charts_manifest.txt（被 git 跟踪，被篡改在 git diff 里看得见）
   判据: 已登记谱面哈希变了 → FAIL；谱面消失 → 提示（不算失败）；新谱 → 提示（不算失败）
+  例外: `backup.adofai` 不进守卫 —— 它是原版关卡编辑器的自动备份产物，每次保存都会重写，
+        不作为谱面素材使用（用户口径）。守它只会恒红。
 #>
 [CmdletBinding()]
 param(
@@ -27,7 +29,9 @@ if (-not (Test-Path $chartsDir)) {
     exit 1
 }
 
-$files = @(Get-ChildItem -Path $chartsDir -Recurse -File -Filter *.adofai | Sort-Object FullName)
+$files = @(Get-ChildItem -Path $chartsDir -Recurse -File -Filter *.adofai |
+    Where-Object { $_.Name -ne 'backup.adofai' } |
+    Sort-Object FullName)
 $now = @{}
 foreach ($f in $files) {
     $rel = $f.FullName.Substring($root.Length + 1)
