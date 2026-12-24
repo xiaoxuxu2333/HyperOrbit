@@ -2812,17 +2812,23 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     }
 
     // Sepia
-    // SRC: temp\rdc\ps\sepia_398.asm（原版 frame1858 / ev398 ps_4_0 逐行，CB0[2].z = k = intensity/100）：
-    //   dp3   r0.w = dot(c, (0.222, 0.707, 0.071))
-    //   add   r1   = c - r0.w
-    //   mad   c'   = k * r1 + c
-    //   mad   out  = k * (0.437, 0.171, 0.078) + c'
-    // ⇒ out = c + k*(c - lum) + k*(0.437, 0.171, 0.078)，无 lerp、无 saturate（8bit 靶自动钳）。
-    //   旧实现（0.393/0.769/0.189 矩阵 + lerp + clamp）是错的：k=1 时原版把亮度差放大 2 倍再加底色偏移。
-    //   实测校验：v=0,k=0.5 → (56,22,10)；v=204,k=0.5 → (255,226,214)。
+    // SRC: temp\evidence\shaders_asm\camerafilterpacklegacy_color_sepia_1.asm（ps_4_0 逐行，CB0[2].z = k = _Intensity）：
+    //   sample r0   = c
+    //   dp3    r0.w = dot(c, (0.222, 0.707, 0.071))        ⇒ lum
+    //   add    r1   = -r0.xyzx + r0.wwww                   ⇒ r1 = lum - c    ← 方向是 lum 减 c！
+    //   mad    r0   = k * r1 + r0                          ⇒ c + k*(lum - c)
+    //   mad    o0   = k * (0.437, 0.171, 0.078) + r0       ⇒ + k*tint
+    // ⇒ out = c + k*(lum - c) + k*(0.437, 0.171, 0.078)，无 lerp、无 saturate（8bit 靶自动钳）。
+    //   方向是 lum-c：把颜色朝亮度收缩再染棕 ⇒ 饱和色必然塌成棕。
+    //   2026-12-25 修正：旧代码写成 (col - lum)，符号反了 —— 那是"把颜色从亮度推开"，
+    //   纯红 (1,0,0) 代入仍是 (1,0,0)，六色块完全不褐化（第四层 sepia 谱 meanΔ 22.19、>8% 22.88% 就是他）。
+    //   真值逐点校验（k=1；stimulus 由 invert 谱 255-inv 反推）：
+    //     红(255,0,0)→(168,100,76)  绿(0,255,0)→(255,224,200)  蓝(0,0,255)→(129,62,38)
+    //     青(0,255,255)→(255,242,218) 品红(255,0,255)→(186,118,95) 黄(255,255,0)→(255,255,255)
+    //   注：旧注释用灰值 v=0 / v=204 校验，灰时 lum==c、差恒为 0，符号错根本测不出来。
     {
         float lum = dot(col, float3(0.222, 0.707, 0.071));
-        col = col + sepia * (col - lum) + sepia * float3(0.437, 0.171, 0.078);
+        col = col + sepia * (lum - col) + sepia * float3(0.437, 0.171, 0.078);
     }
 
     // Film Grain（EXACT：Film_Grain ps_4_0，见 filmGrain() 的逐指令注释）
@@ -5484,7 +5490,8 @@ float4 PostSingleFilterPS(PostVSOut i) : SV_TARGET {
         }
     } else if (op == 3u) {
         float lum = dot(col, float3(0.222, 0.707, 0.071));
-        col = col + sepia * (col - lum) + sepia * float3(0.437, 0.171, 0.078);
+        // 方向必须是 lum - col（CameraFilterPackLegacy/Color_Sepia ps_4_0：add r1, -c, lum）
+        col = col + sepia * (lum - col) + sepia * float3(0.437, 0.171, 0.078);
     } else if (op == 6u) {
         if (invert > 0.01) col = lerp(col, 1.0 - col, saturate(invert));
     } else if (op == 7u) {

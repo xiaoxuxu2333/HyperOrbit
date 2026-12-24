@@ -1,5 +1,5 @@
-outdir=D:\HyperOrbit\temp\cmpfx_truth
-chart=D:\HyperOrbit\charts\filters\one\compression.adofai
+outdir=D:\HyperOrbit\temp\sep_truth
+chart=D:\HyperOrbit\charts\filters\one\sepia.adofai
 start=0
 shots=
 auto=1
