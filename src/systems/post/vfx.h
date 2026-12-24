@@ -338,6 +338,11 @@ struct VfxPostScalars {
     bool  f50_on = false;
     float f50_time = 1.0f;
     float f50_fade = 1.0f;
+    // 6.577：legacy "HexagonBlack" → CameraFilterPackLegacy_FX_Hexagon_Black（IL temp\evidence\il_4set.txt）
+    //   字段 TimeX(.ctor 1) / Value(.ctor 1)；PS 只读 _Value 与 _ScreenResolution.xy（_TimeX 被优化掉）。
+    //   强度 = `Mathf.Max(0.2, I)`（ffxSetFilterPlus.cs:161）⇒ 恒非零，只能靠 enabled 关。
+    bool  hb_on = false;
+    float hb_value = 1.0f;
     bool mars_on = false;
     float mars_fade = 0.0f;
     float mars_dist = 1.0f;

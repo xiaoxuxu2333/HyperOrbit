@@ -574,6 +574,11 @@ float lap_fade;
     float f50_on;
     float f50_time;           // _TimeX（1 + Σ启用时长）
     float f50_fade;           // _Fade（恒 1.0）
+    // 6.577：HexagonBlack（legacy SetFilter "HexagonBlack" → CameraFilterPackLegacy_FX_Hexagon_Black）
+    //   IL temp\evidence\il_4set.txt：字段 TimeX(.ctor 1) / Value(.ctor 1)，PS 只读 _Value 与
+    //   _ScreenResolution.xy；强度 = Mathf.Max(0.2, I)。
+    float hb_on;
+    float hb_value;           // _Value（max(0.2, intensity/100)）
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).

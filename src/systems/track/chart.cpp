@@ -461,6 +461,8 @@ if (has("Grain") || has("Noise") || has("Static")) return FilterType::Grain;
     // 6.576：legacy 同组的 FiftiesTV → CameraFilterPackLegacy_TV_50。
     //   谱面里 filter 字段就写 "FiftiesTV"（SetFilter 事件），组件名是 TV_50，两者不同源。
     if (has("FiftiesTV")) return FilterType::FiftiesTV;
+    // 6.577：legacy "HexagonBlack" → CameraFilterPackLegacy_FX_Hexagon_Black。
+    if (has("HexagonBlack")) return FilterType::HexagonBlack;
     // 6.374：CameraFilterPack/FX_EarthQuake（eq_p1.asm）。名字独有，不与其它子串冲突。
     //   ⚠ 原版这条是 SetFilterAdvanced（ffxSetFilterAdvancedPlus）：filter 字段被
     //   Type.GetType(filterName + ", Assembly-CSharp-firstpass") 反射取类型，强度只走

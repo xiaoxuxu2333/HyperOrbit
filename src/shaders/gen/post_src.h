@@ -362,6 +362,10 @@ float bloom_src_sel;      // 0 = A(t3) / 1 = 乒乓 A(t28) / 2 = 乒乓 B(t29)
 float f50_on;
 float f50_time;
 float f50_fade;
+// 6.577：HexagonBlack（legacy SetFilter "HexagonBlack" → CameraFilterPackLegacy_FX_Hexagon_Black）
+//   顺序必须与 C++ PostConstants 尾部一致：hb_on / hb_value
+float hb_on;
+float hb_value;
 };
 
 Texture2D gScene : register(t0);
@@ -2221,6 +2225,92 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         // 92-93：out = lerp(p1, lum*gain, _Fade) —— 三通道同值 ⇒ 灰度；_Fade 恒 1
         float3 fgrey = float3(flum * fgain, flum * fgain, flum * fgain);
         col = lerp(float3(fp1, uv.y), fgrey, fF);
+    }
+
+    // 6.577：CameraFilterPackLegacy_FX_Hexagon_Black（legacy SetFilter "HexagonBlack"）
+    //   EXACT 转写 temp\evidence\shaders\CameraFilterPack_FX_Hexagon_Black_1.asm（ps_4_0，60 行）。
+    //   常量归属由 asm 用法反推：cb0[3].xy=_ScreenResolution.xy、cb0[4].x=_Value、
+    //   cb0[5]=_MainTex_ST（恒等）。PS **不读 _TimeX**（IL 里有 SetFloat，编译后该 uniform 被优化掉）。
+    //   IL 真值 temp\evidence\il_4set.txt：Value .ctor 1.0，SetFilter 写 Mathf.Max(0.2, I)
+    //   ⇒ 强度恒 ≥0.2，只能靠 enabled 关。
+    //   骨架：uv→像素→六边形轴向坐标(round+frac)→取格中心三点求边缘距离→smoothstep 压黑。
+    if (hb_on > 0.5) {
+        float  hW  = 1.0 / inv_w;
+        float  hH  = 1.0 / inv_h;
+        float4 r0 = float4(0, 0, 0, 0);
+        float4 r1 = float4(0, 0, 0, 0);
+        float4 r2 = float4(0, 0, 0, 0);
+        float4 r3 = float4(0, 0, 0, 0);
+        float4 r4 = float4(0, 0, 0, 0);
+        float4 r5 = float4(0, 0, 0, 0);
+        float2 hUv = float2(uv.x, 1.0 - uv.y);                 // v0.xy（Unity 语义）
+        // 20-21：ST 恒等 → uv；再换成像素
+        r0.zw = hUv * float2(hW, hH);
+        r1.x  = hW * hb_value;                                  // 22：_ScreenResolution.x · _Value
+        // 23
+        r1.yzw = r1.xxx * float3(0.010825, 0.009375, 0.010825);
+        // 24：轴向坐标（y/x/y 三分量，分母是 r1.z / r1.y / r1.z）
+        r2.xyz = float3(r0.w, r0.z, r0.w) / float3(r1.z, r1.y, r1.z);
+        // 25-27：符号 + frac + round（往最近格中心靠）
+        r0.zw = (r2.yz >= (-r2.yz)) ? float2(1.0, 1.0) : float2(0.0, 0.0);
+        r3.xy = frac(abs(r2.yz));
+        r2.xyz = round(r2.xyz);
+        r0.zw = (r0.zw != 0.0) ? r3.xy : (-r3.xy);
+        // 29
+        r0.zw = float2(r1.w, r1.z) * r0.zw;
+        // 30-31
+        r1.yz = r1.xx * float2(0.003125, 0.005413);
+        r1.w  = r1.y / r1.z;
+        // 32-38：三个候选邻格的方向判定
+        r3.x  = r0.z * r1.w;
+        r1.y  = r0.z * r1.w + (-r1.y);
+        r1.y  = (r0.w < r1.y) ? 1.0 : 0.0;
+        r3.yz = r1.xx * float2(0.003125, 0.00625) + (-r3.xx);
+        r1.w  = (r0.w < r3.x) ? 1.0 : 0.0;
+        r3.xy = (r0.ww < r3.yz) ? float2(1.0, 1.0) : float2(0.0, 0.0);
+        r0.z  = (r1.z < r0.z) ? 1.0 : 0.0;
+        // 39-45：按判定在四邻格里挑一个（r2.y/z 是 round 后的格号）
+        r4.xyzw = float4(r2.y, r2.z, r2.y, r2.z) + float4(-1.0, -1.0, -1.0, 0.0);
+        r5.z  = (r3.y != 0.0) ? r4.y : r2.z;
+        r5.xy = r2.yz + float2(0.0, -1.0);
+        r3.yz = (r1.w != 0.0) ? r5.xy : r4.zw;
+        r0.zw = (r0.z != 0.0) ? float2(r5.x, r5.z) : r3.yz;
+        r2.w  = (r1.y != 0.0) ? r4.y : r2.z;
+        r1.yw = (r3.x != 0.0) ? r4.xy : float2(r2.y, r2.w);
+        // 46-51：行奇偶（r2.x 是三分量里那个没参与格号的分量）
+        r2.x  = r2.x * 0.5;
+        r2.y  = (r2.x >= (-r2.x)) ? 1.0 : 0.0;
+        r2.x  = frac(abs(r2.x));
+        r2.x  = (r2.y != 0.0) ? r2.x : (-r2.x);
+        r2.x  = (0.0 < r2.x) ? 1.0 : 0.0;
+        r0.zw = (r2.x != 0.0) ? float2(r1.y, r1.w) : r0.zw;
+        // 52-58：格内偏移 → 采样坐标的格内修正量
+        r1.y  = r0.w * 0.5;
+        r1.w  = (r1.y >= (-r1.y)) ? 1.0 : 0.0;
+        r1.y  = frac(abs(r1.y));
+        r1.y  = (r1.w != 0.0) ? r1.y : (-r1.y);
+        r1.y  = dot(r1.yy, r1.zz);
+        r0.z  = dot(r0.zz, r1.zz);
+        r2.x  = (-r1.y) + r0.z;
+        r0.z  = r1.x * 0.009375;
+        r2.y  = r0.z * r0.w;
+        // 61-63：回到 UV 并采样
+        r0.zw = r1.xx * float2(0.010825, 0.00625) + r2.xy;
+        r0.xy = (-hUv) * float2(hW, hH) + r0.zw;
+        r0.zw = r0.zw / float2(hW, hH);
+        r2.xyzw = float4(SceneColAt(clamp(float2(r0.z, 1.0 - r0.w), 0.0, 1.0)), 1.0);
+        // 65-74：六边形边缘距离 → 1 - smoothstep
+        r0.y  = dot(abs(r0.xy), float2(0.5, 0.866025));
+        r0.x  = max(abs(r0.x), r0.y);
+        r0.y  = r1.x * 0.00625 + (-1.0);
+        r0.z  = r1.x * 0.00625 + (-r0.y);
+        r0.x  = r0.x * 1.154701 + (-r0.y);
+        r0.y  = 1.0 / r0.z;
+        r0.x  = saturate(r0.y * r0.x);
+        r0.y  = r0.x * (-2.0) + 3.0;
+        r0.x  = r0.x * r0.x;
+        r0.x  = (-r0.y) * r0.x + 1.0;
+        col = r0.x * r2.xyz;
     }
 
     // 6.362：CameraFilterPackLegacy_Blizzard —— EXACT 结构，逐行翻译 temp\evidence\shaders\blizzard_1.asm

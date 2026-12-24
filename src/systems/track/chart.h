@@ -227,6 +227,10 @@ enum class FilterType : uint8_t {
     //   L609 的通用批量通道接管（`filter_id >= GenFirst` 直接 continue），追加在尾部会被它吞掉，
     //   派发分支永远进不去（6.576 踩过：画面有 TV 效果但 _TimeX 恒 1）。
     FiftiesTV,
+    // 6.577：legacy SetFilter "HexagonBlack" → CameraFilterPackLegacy_FX_Hexagon_Black（PS 60 行）。
+    //   强度不走 intensity 原值而是 `max(0.2, I)`（ffxSetFilterPlus.cs:161），所以必须单开字段，
+    //   不能塞进通用通道的单一 target。同样必须在 GenFirst 之前。
+    HexagonBlack,
     // ---- 批量通用通道（GenFirst..Count-1 统一走 VfxState::gen[] + PostConstants::gp[]）----
     GenFirst,
     DistortionAspiration,

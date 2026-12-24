@@ -163,5 +163,6 @@ void apply_ElectricGradient(FilterTemps&);
 void apply_Funk(FilterTemps&);
 void apply_EightiesTV(FilterTemps&);
 void apply_FiftiesTV(FilterTemps&);
+void apply_HexagonBlack(FilterTemps&);
 
 }  // namespace ho::filters

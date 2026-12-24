@@ -61,6 +61,9 @@ static PostConstants build_pc_impl(
     pc.f50_on      = v.f50_on ? 1.0f : 0.0f;
     pc.f50_time    = v.f50_time;
     pc.f50_fade    = v.f50_fade;
+    // 6.577：HexagonBlack（FX_Hexagon_Black）
+    pc.hb_on       = v.hb_on ? 1.0f : 0.0f;
+    pc.hb_value    = v.hb_value;
     // 6.398：Colors_Brightness（单参数 B）
     pc.cbright_on  = v.cbright_on ? 1.0f : 0.0f;
     pc.cbright_val = v.cbright_val;
