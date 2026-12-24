@@ -293,6 +293,7 @@ public class Probe : MonoBehaviour
     static GameObject refWhiteGo = null;
     static bool dumpCamRT = false;   // 6.307：直接读 scrCamera 的 camRT（世界层离屏 RT），判定 0.70 压暗发生在 RT 内还是合成时
     static bool noPart = false;   // 6.269：关掉全部 ParticleSystemRenderer，判定灰场是不是粒子云
+    static bool killDeco = false; // 关掉整类装饰（见 MatchAblate 上方 killdeco 段）
     static bool killGlow = false;   // 6.270：关掉砖块 topGlow/bottomGlow 发光层，判定灰场是不是砖块发光
     static bool killSprite = false; // 6.270：把全部 SpriteRenderer 的 enabled 置 false（每帧压），比 nosprite 的 alpha=0 更硬
     static bool noSprite = false;   // 6.269：把所有 SpriteRenderer 的 alpha 归零，判定整屏灰场是「精灵内容」还是「后处理」
@@ -651,6 +652,7 @@ public class Probe : MonoBehaviour
                 else if (k == "killsprite") killSprite = (v == "1" || v.ToLowerInvariant() == "true");
                 else if (k == "nosprite") noSprite = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "nopart") noPart = (v == "1" || v.ToLowerInvariant() == "true");
+            else if (k == "killdeco") killDeco = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "ablateexact") ablateExact = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "nohud") nohud = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "uidump") uiDump = (v == "1" || v.ToLowerInvariant() == "true");
@@ -1474,6 +1476,31 @@ public class Probe : MonoBehaviour
             if (v.spriteRenderer.enabled) { v.spriteRenderer.enabled = false; n++; ablHits.Add(DecoDesc(v.spriteRenderer, sp, v.decorationTag)); }
         }
         if (n > 0 || paintMode) Log("ablated docs=" + ablHits.Count + " paint=" + paintMode);
+        // killdeco：整类关掉装饰（scrDecorationManager 里全部 visual/object 装饰，含其子粒子），
+        // 用来做「轨道+相机」这一档。按名字/层一个个列不现实：本谱 250 个装饰分布在 Bg/Default 两层，
+        // 只按层关会漏掉 Default 的那 46 个。
+        if (killDeco)
+        {
+            try
+            {
+                scrDecorationManager dm2 = scrDecorationManager.instance;
+                int nd = 0;
+                if (dm2 != null && dm2.allDecorations != null)
+                {
+                    for (int i = 0; i < dm2.allDecorations.Count; i++)
+                    {
+                        scrDecoration d2 = dm2.allDecorations[i];
+                        if (d2 == null) continue;
+                        SpriteRenderer[] srs2 = d2.GetComponentsInChildren<SpriteRenderer>(true);
+                        for (int k = 0; k < srs2.Length; k++) { if (srs2[k] != null && srs2[k].enabled) { srs2[k].enabled = false; nd++; } }
+                        ParticleSystemRenderer[] prs2 = d2.GetComponentsInChildren<ParticleSystemRenderer>(true);
+                        for (int k = 0; k < prs2.Length; k++) { if (prs2[k] != null && prs2[k].enabled) { prs2[k].enabled = false; nd++; } }
+                    }
+                }
+                if (nd > 0 && ablateLogCount < 5) { Log("killdeco disabled renderers=" + nd); ablateLogCount++; }
+            }
+            catch (Exception e2) { if (ablateLogCount < 2) Log("killdeco fail " + e2.Message); }
+        }
         // ablateany：不限装饰表，扫全场景 SpriteRenderer（含粒子系统的渲染器），按 sprite/自身/父级名字匹配
         if (ablateAny)
         {
@@ -2793,7 +2820,7 @@ public class Probe : MonoBehaviour
         if (dumpFlash) DumpFlash();
 
         bool abWindow = (abFrom < 0.0) || (t >= abFrom && t <= abTo);
-        if (abWindow && (ablate.Count > 0 || ablateSo.Count > 0 || ablateAny || ablateLayer.Count > 0 || killAll || killMesh || meshList || meshFilter.Count > 0 || noPlanet || noSprite || noPart || killGlow || killSprite || paintCov > 0f || probeX >= 0f || probeIdxMin >= 0 || hideTex.Count > 0))
+        if (abWindow && (ablate.Count > 0 || ablateSo.Count > 0 || ablateAny || ablateLayer.Count > 0 || killDeco || killAll || killMesh || meshList || meshFilter.Count > 0 || noPlanet || noSprite || noPart || killGlow || killSprite || paintCov > 0f || probeX >= 0f || probeIdxMin >= 0 || hideTex.Count > 0))
         {
             int n = ApplyAblation();
             if (n > 0 && ablateLogCount < 5) { Log("ablated " + n + " renderers at t=" + F(t)); ablateLogCount++; }

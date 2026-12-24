@@ -44,7 +44,7 @@ $cfgBackup = Get-Content -LiteralPath $cfg -Raw -ErrorAction SilentlyContinue
 # 四档消融：档位越高保留越多。A=只轨道+相机（也是最省的一档）
 # 关键：每档的差别只在这几个开关上，改一处就必须写清依据（见 docs\原版对齐台账.md）
 $levels = @{
-  1 = @('killbg=1', 'noplanet=1', 'nopart=1', 'killsprite=1')          # 只留砖与相机（连装饰一起压掉）
+  1 = @('killbg=1', 'noplanet=1', 'nopart=1', 'killdeco=1', 'nobloom=1', 'killflash=1', 'nofilter=1')  # 干净底：只有砖+相机
   2 = @('killbg=1', 'noplanet=1')                                       # 加装饰
   3 = @('killbg=1', 'noplanet=1', 'nobloom=0')                          # 加屏效（bloom/flash 不抑制）
   4 = @()                                                               # 全开（滤镜也在）
