@@ -3875,7 +3875,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float2 hsp = float2(hs * 0.009375, hs * 0.010825);
                 float3 d3 = float3(ppx.y / hsp.y, ppx.x / hsp.x, ppx.y / hsp.y);
                 float2 f2 = float2(d3.y >= 0 ? frac(d3.y) : -frac(-d3.y), d3.z >= 0 ? frac(d3.z) : -frac(-d3.z));
-                float3 c3 = floor(d3);
+                float3 c3 = round(d3);   // 6.567：真值 `round_ni T_r2.xyz`（轴向格取整），非 floor
                 float2 fm = f2 * float2(hsp.y, hsp.x);
                 float s1 = hs * 0.00625, s2 = hs * 0.003125, s3 = hs * 0.005413;
                 float sl = s2 / s3;
@@ -3946,21 +3946,21 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 break;
             }
             case 13: { // Retro_Loading
-                float r0x = (floor(gen_time + 1.0) + gp0 * gen_time * 50.0) * 0.000667;
+                float r0x = (round(gen_time + 1.0) + gp0 * gen_time * 50.0) * 0.000667;
                 float f0 = r0x >= 0 ? frac(r0x) : -frac(-r0x);
                 float f30 = f0 * 30.0;
-                float bar_y = 30.0 - floor(f30);
+                float bar_y = 30.0 - round(f30);
                 float bar_x = (f30 >= 0 ? frac(f30) : -frac(-f30)) * 50.0;
                 float2 g = uv_u * float2(50.0, 30.0);
-                float2 gi = floor(g);
+                float2 gi = round(g);
                 float mask_bar = min(((gi.y >= bar_y) ? 1.0 : 0.0) + ((gi.x >= bar_x) ? 0.0 : ((gi.y + 1.0 >= bar_y) ? 1.0 : 0.0)), 1.0);
                 float sgn = (((gi.y * 0.5) >= 0 ? frac(gi.y * 0.5) : -frac(-(gi.y * 0.5))) >= 0.5) ? 1.0 : -1.0;
                 float r0w = frac(cos(gi.y) * 10000.0);
-                float2 ng = g + float2(-floor(gp0 * gen_time * 10.0) * sgn * r0w, 0.0);
+                float2 ng = g + float2(-round(gp0 * gen_time * 10.0) * sgn * r0w, 0.0);
                 float mask_grid = ((frac(g.y) >= 0.1) && (frac(ng.x) >= 0.1)) ? 1.0 : 0.0;
-                float h0 = frac(sin(dot(floor(ng), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
-                float h1 = frac(sin(dot(floor(ng + float2(0.1, 0.0)), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
-                float h2 = frac(sin(dot(floor(ng - float2(0.1, 0.0)), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
+                float h0 = frac(sin(dot(round(ng), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
+                float h1 = frac(sin(dot(round(ng + float2(0.1, 0.0)), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
+                float h2 = frac(sin(dot(round(ng - float2(0.1, 0.0)), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
                 float3 s3 = smoothstep(0.0, 1.0, min(float3(h1, h0, h2) * float3(h1, h0, h2) * 4.0, 1.0));
                 float3 step_c = float3(s3.x >= 0.25 ? 1.0 : 0.0, s3.y >= 0.25 ? 1.0 : 0.0, s3.z >= 0.25 ? 1.0 : 0.0);
                 col = col + step_c * mask_grid;
@@ -3997,7 +3997,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             }
             case 15: { // Oculus_NightVision1
                 float lc = max(gp2, 1.0);
-                float line_y = floor(uv_u.y * lc) / lc;
+                float line_y = round(uv_u.y * lc) / lc;   // 6.567：真值 `round_ni r1.x, uv.y*lc`，非 floor
                 float n = SceneColAt(float2(uv_u.x + gen_time * 9.0, 1.0 - (line_y + gen_time * 7.0))).x;
                 float3 s = SceneColAt(float2(uv_u.x + n * 0.01, 1.0 - line_y));
                 float lum = dot(s, float3(0.2, 0.5, 0.3));
@@ -4107,7 +4107,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float2 d = uv_u - 0.5;
                 float r2 = dot(d * d, d.yx * d.yx) + 0.83;
                 float2 u_dist = lerp(uv_u, (d * 1.2) * r2 + 0.5, gp4);
-                float n = frac(cos(dot(u_dist * floor(gen_time * 8.0), float2(12.9898, 78.233))) * 43758.546875) * gp5;
+                // 6.567：噪声时间种子取整是 `round_ni r0.x, cb0[2].x*8`，非 floor。
+                float n = frac(cos(dot(u_dist * round(gen_time * 8.0), float2(12.9898, 78.233))) * 43758.546875) * gp5;
                 float3 s = SceneColAt(float2(u_dist.x, 1.0 - u_dist.y)) + n * 0.5;
                 float rv = length(0.5 - uv_u);
                 float v1 = smoothstep(0.0, 1.0, saturate((rv - (gp2 + 0.15)) * 2.857143));
@@ -4159,10 +4160,11 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float scan = pow(max(cos(u1.y * 0.3 * 1.5 + gen_time * 3.5) * 0.35 + 0.35, 1e-6), 1.7) * 0.7 + 0.4;
                 sc *= scan;
                 float lum = dot(sc, float3(0.222, 0.707, 0.071));
-                float rx = floor(u1.x * 250.0);
-                float ry = floor(u1.y * 250.0);
+                // 6.567：扫描线/噪声单元是 `round_ni`（250 行像素化 + 亮度档位），三处均为 round。
+                float rx = round(u1.x * 250.0);
+                float ry = round(u1.y * 250.0);
                 float h = frac(cos(dot(float2(rx, ry) * gen_time * 0.001, float2(12.9898, 78.233))) * 43758.546875) + 0.25;
-                float bar = min(floor(cos(u1.y * 6.0 + gen_time * 2.6) + 1.95), 1.0);
+                float bar = min(round(cos(u1.y * 6.0 + gen_time * 2.6) + 1.95), 1.0);
                 float flk = cos(gen_time * 110.0) * 0.01 + 1.0;
                 float g = min(h, 1.1) * min(bar, 1.1);
                 float3 tv50 = lum * (h * bar + flk);
@@ -4176,7 +4178,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float2 g = uv_u * 256.0 + gen_time;
                 float step_s = max(gp0 * 2.0, 1e-4);
                 for (int k = 0; k < 6; ++k) {
-                    float2 ci = floor(g);
+                    float2 ci = round(g);   // 6.567：真值 `round_ni T_r3.zw, T_r3.xy`，非 floor
                     float2 cf = frac(g);
                     float s = cos(dot(ci, float2(7.0, 31.0)) + gen_time * 0.01);
                     float4 f4 = frac((s + float4(0.035, 0.01, 0.0, 0.7)) * 13.54517);
@@ -4214,7 +4216,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 break;
             }
             case 26: { // TV_Video3D
-                float2 q = floor(uv_u * 500.0) * 0.002;
+                // 6.567：体素化网格是 `round_ni r0.xyz, uv*500`（TVVideo3D_1 L26），非 floor。
+                float2 q = round(uv_u * 500.0) * 0.002;
                 float3 hit = float3(0.0, 0.0, 0.0);
                 for (int k = 0; k < 64; ++k) {
                     float y = q.y - float(k) * 0.002;
@@ -4335,10 +4338,10 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 break;
             }
             case 33: { // FX_Hexagon
-                float ix = floor(uv_u.x * 36.082848);
+                float ix = round(uv_u.x * 36.082848);   // 6.567：真值 `round_ni T_r0.zz`
                 float rx = uv_u.x - ix * 0.027714;
                 float ry = uv_u.y - frac(ix * 0.5) * 0.032;
-                float iy = floor(ry * 31.25);
+                float iy = round(ry * 31.25);           // 6.567：真值 `round_ni T_r0.z`
                 float fy = ry - iy * 0.032;
                 bool pick1 = (abs(0.5 - fy * 31.249998) * 0.018476) < rx;
                 float hx = pick1 ? ix : (ix - 1.0);
@@ -4352,7 +4355,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float2 ppx = uv_u * res;
                 float hs = res.x * gp0;
                 float2 hsp = float2(hs * 0.009375, hs * 0.010825);
-                float2 cell = floor(ppx / float2(hsp.y, hsp.x));
+                float2 cell = round(ppx / float2(hsp.y, hsp.x));   // 6.567：真值 `round_ni T_r2.xyz`，非 floor
                 float2 hpos = cell * float2(hsp.y, hsp.x) + float2(hs * 0.010825, hs * 0.00625);
                 float2 hd = hpos - ppx;
                 float3 hc = SceneColAt(float2(hpos.x / res.x, 1.0 - hpos.y / res.y));
@@ -4370,12 +4373,12 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float2 p = uv_u * 2.0 - 1.0;
                 float2 rp = float2(sa * p.y - ca * p.x, sa * p.x + ca * p.y) * zm;
                 float3 q = float3(rp.y, rp.x, rp.y);
-                float3 qi = floor(q * float3(6.666667, 6.666667, 1.666667));
+                float3 qi = round(q * float3(6.666667, 6.666667, 1.666667));   // 6.567：真值 `round_ni T_r1.xyz`
                 float3 rf = q - qi * float3(0.15, 0.15, 0.6);
                 float4 s4 = saturate((rf.xxyy - float4(0.02, 0.06, 0.02, 0.06)) * float4(33.333332, 50.0, 33.333332, 50.0));
                 float4 sm = s4 * s4 * (3.0 - 2.0 * s4);
                 float m = sm.x * (1.0 - sm.y) + sm.z * (1.0 - sm.w);
-                float cz = q.y - floor(q.y * 2.0) * 0.5;
+                float cz = q.y - round(q.y * 2.0) * 0.5;   // 6.567：真值 `round_ni r1.y, r0.y*2`
                 float3 pat = abs(float3(rf.z, cz, 1.0) * m * float3(gp1, gp2, gp3));
                 col = col + pat;
                 break;
@@ -4415,7 +4418,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 // 6.534 命名勘误（ctor_scan_main_6534.md §2）：IL 字段 `color`、SetColor 属性名 **"_color"**
                 //   （下划线 + 小写，不是 "_Color"）；我方走 gc0，逻辑不变。
                 float tl = max(gp0, 1.0);
-                float2 cell = floor(uv_u * tl) / tl;
+                float2 cell = round(uv_u * tl) / tl;   // 6.567：真值 `round_ni T_r0.zw, uv*tl`
                 float fx = uv_u.x * tl - floor(uv_u.x * tl) - 0.5;
                 float3 c_cell = SceneColAt(float2(cell.x, 1.0 - cell.y));
                 float d = min(dot(float2(fx * fx - gp2, fx * fx - gp3), float2(fx * fx - gp2, fx * fx - gp3)) * 12.0, 1.0);
@@ -4469,7 +4472,10 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float2 px = uv_u * rx;
                 float n = frac(sin(dot(px, float2(8.5, 0.05))) * 10000.0 * (abs(sin(dot(px, float2(6.5, 0.5)))) + 0.1));
                 float thr = best1 / max(best1 + best2, 1e-6) + n * 0.75;
-                float chk = (px.x + px.y) - floor((px.x + px.y) * 0.5) * 2.0;
+                // 6.567：锯齿阈值是 `v - round(v*0.5)*2`，真值 asm `round_ni r1.y, r1.x*0.5` →
+                //   `mad r1.x, -r1.y, l(2), r1.x`（FX_8bits_1 L136-138），值域 [-1,1]；
+                //   用 floor 则值域 [0,2) —— 与 thr(≈[0,1.75]) 比较后抖动花纹整体错位。
+                float chk = (px.x + px.y) - round((px.x + px.y) * 0.5) * 2.0;
                 col = (thr < chk) ? col1 : col2;
                 break;
             }
@@ -4628,7 +4634,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float v_p = uv_u.x * 0.707106 - uv_u.y * 0.707106;
                 float d = sin(k * u_p) * 0.25 + sin(k * v_p) * 0.25 + 0.5;
                 float3 b = col + edge * d * 0.5;
-                float q = floor(1.4) * 0.357143;
+                float q = round(1.4) * 0.357143;   // 6.567：真值 `round_ni r0.w, 1.4`（常量折叠=1.0，floor 同值但算子不一致）
                 float h = (uv_u.x < uv_u.y) ? cos((uv_u.x * 480.0 - uv_u.y * 480.0) * q * 3.15) : cos((uv_u.x * 480.0 + uv_u.y * 480.0) * q * 3.15);
                 col = b - h * 0.125;
                 break;
@@ -4639,9 +4645,10 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float2 p = uv_u - float2(gp2, gp3);
                 float a = atan2(p.y, p.x);
                 float r = length(p);
-                float ang_n = floor((a + gp0 * 3.141593) / max(gp0 * 6.283185, 1e-5) * 700.0);
+                // 6.567：射线角度档位与时间档位都是 `round_ni`（MangaFlashWhite_1 L52-56），非 floor。
+                float ang_n = round((a + gp0 * 3.141593) / max(gp0 * 6.283185, 1e-5) * 700.0);
                 float spd = max(gp1, 1.0);
-                float tf = max(floor(spd * gen_time) / spd, 0.1);
+                float tf = max(round(spd * gen_time) / spd, 0.1);
                 float h = frac(cos(dot(float2(ang_n * tf * 0.001429, 1.414214), float2(12.9898, 78.233))) * 43758.546875) * 0.7 + 0.3;
                 float ray = (h < tf) ? abs(r * 1.414214 - h) : 0.0;
                 if (gk == 48) col = col - gp4 * ray;
@@ -4692,7 +4699,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float a = gp3 * gen_time * 10.0;
                 float sa, ca;
                 sincos(a, sa, ca);
-                float2 jitter = floor(float2(ca, sa) * 0.02);
+                float2 jitter = round(float2(ca, sa) * 0.02);   // 6.567：真值 `round_ni T_r0.xy`，非 floor
                 float4 pap1 = SamplePaperTex(gk, i.uv);
                 float2 off = jitter * 0.083333 + pap1.z * 0.02;
                 float2 p_off = off * 0.007812;
@@ -4805,7 +4812,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             }
             case 67: { // TV_Horror (gGenTex[11])
                 float w = col.r + (col.g * (col.r + col.g + col.b) * 0.333333) / max(col.b, 1e-4);
-                float z = floor(sin(gen_time) * 12.0) * 0.0625;
+                float z = round(sin(gen_time) * 12.0) * 0.0625;   // 6.567：真值 `round_ni`，非 floor
                 float4 fx1 = gGenTex[11].Sample(gNoiseSamp, i.uv);
                 float4 fx2 = gGenTex[11].Sample(gNoiseSamp, float2(i.uv.x, z) + gp1 * (col.rg - 0.5));
                 float4 res = fx1 * (w * fx2);

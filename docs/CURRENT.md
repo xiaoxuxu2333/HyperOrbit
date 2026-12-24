@@ -3,13 +3,12 @@
 
 ## 当前状态
 
-- **基线 6.555**：MoveTrack 四条语义一致化（6.547）+ RepeatEvents 步长修正（6.548）+ 7 砖闭环几何全等（6.549）+
+- **基线 6.567**：MoveTrack 四条语义一致化（6.547）+ RepeatEvents 步长修正（6.548）+ 7 砖闭环几何全等（6.549）+
   **逐帧 60 fps 对拍 143/143 帧、max|dp| 0.0184 砖**（6.550/6.552；帧数每轮抖 2 帧，别写死）。复跑 `tools\repro_60fps.ps1`。
 - **动画层与 MoveTrack 一致（6.554/6.555，已修，画面级）**：散开位移曾是**叠加层**、`beatsBehind:-100` 把 `startD` 推到极过去 ⇒
   整层永存。现在：① 砖被 MoveTrack 起跑后按 `own_w=1-u` 递减吃掉散开、结算后归零（`render_tiles.inl` `type_disp`）；
   ② `type_disp` 窗口开播前就整段结束（`startD+dur<=0`）一律不施加 —— 真值 675 帧里 tile0..6 `rot≡0`、位置全在基准格。
-  逐帧串图 `temp\Nintro1_60p\sheet.png`；数值闸门看不见这层（`[TilePos]` 打在动画前）。
-- **遗留画面差（另立，非 MoveTrack）**：行星 + 蓝/红环明显比真值大、真值该区间几乎看不到环，量级 = `tileSize`（Long=1.5）。
+  逐帧串图 `temp\Nintro1_60p\sheet.png`；数值闸门看不见这层。**遗留画面差（另立）**：行星 + 蓝/红环比真值大一个 `tileSize`。
 - **`[TilePos]` 是半盲探针**：打在动画层之前，只覆盖 MoveTrack 位置；动画/散开必须看像素（6.551 教训）。原版散开用 `Random.Range`、
   我方用 `anim_hash1` 复现 ⇒ 该层 mid-flight 天生不可逐值对拍。
 - **事件代码在 `src\events\<事件>.cpp`，一事件一 TU（6.558 起 53 个）**：`events.h` 只放 `EvCtx` + 运行侧入口，
@@ -20,14 +19,15 @@
   接线表 `filter_temps.h`（`FilterTemps` 39 个成员），元数据 `gen_meta.h`。切法见 6.559。
 - **滤镜源码自动导出（6.563/6.564）**：`tools\dxbc2asm.py`（`D3DDisassemble`）把 `.dxbc` 反汇编成 asm，
   `tools\asm2hlsl.py` 再转成 `src\shaders\gen_filters\` 的 **799 个可读 HLSL**（481 PS + 318 VS，42396 行），
-  `fxc ps_4_0/vs_4_0` **799/799** 编译过；cb 走 `cbuffer CBn : register(bn)`，`icb[]` 与 `indexableTemp` 都还原成数组。
-  **6.565/6.566 验穿通路**：生成物可当真值（`tools\gen_vs_post_audit.py`，146 真名里 138 支可对拍），
-  已校出 CellShading 一处、Crosshatch 四处 `floor`→`round`（条纹覆盖率 20%→70%），并反查出 `asm2hlsl.py` 的 `movc` 分支对调（已修、799 重生成仍 799/799）；337 条里只有 70 条有真名可编译版。
+  `fxc ps_4_0/vs_4_0` **799/799** 编译过；cb 还原成 `cbuffer`，`icb[]`/`indexableTemp` 还原成数组。
+- **6.565-6.567 验穿通路**：生成物可当真值（`tools\gen_vs_post_audit.py`，146 真名里 138 支可对拍），已校手写侧 20 支
+  31 处 `floor`→`round`（565 CellShading 1 / 566 Crosshatch 4 / 567 的 16 支 27 处），反查出 `asm2hlsl.py` 的 `movc`
+  分支对调（已修，799 重生成仍 799/799）；337 条里 70 条有真名可编译版，余 3 支（FXAscii 格宽 ×8 / Snow8bits
+  对称小数 + 双 scale / DigitalMatrix 十档量化）整段不同待重写。
 - **验收口径与门禁**：刺激图目检 + 参数真值（`docs\工程记忆.md` §59）；`check.ps1`/`verify4.ps1` 已停用，`temp\baselines*` 只作历史。门禁真源是 `tools\dev_check.ps1`，6.565 起**全绿**（`backup.adofai` 已移出 `check_charts` 守卫）。
 - **本轮任务**：`charts\N by 土豆(original ver.)\…\level.adofai`（1916 砖 / 1801 事件）对标竞品 ~1000 fps，**未达标**。
-- **探针开关**：`HYPERORBIT_TILEPOS=lo,hi`、`HYPERORBIT_MTLIST`、`HYPERORBIT_MTDBG`、`HYPERORBIT_NOANIM`、`HYPERORBIT_NOVISWIN`。
-- **取证管线**：`tools\orbitprobe`（`framedump=1` 落 frames/tiles/decos/filters.csv，`nodisk=1` 只推时钟）、`tools\raw2png.py`
-  转帧、`tools\frame_export.py` 出逐帧 PNG/并排图/联络表/mp4；比对 `tools\cmp_tiles.py`（同刻配对，读真值目录自带 `tiles.csv`）。
+- **探针与取证**：`HYPERORBIT_TILEPOS=lo,hi`、`MTLIST`、`MTDBG`、`NOANIM`、`NOVISWIN`；`tools\orbitprobe`（`framedump=1` 落
+  frames/tiles/decos/filters.csv，`nodisk=1` 只推时钟）→ `raw2png.py` 转帧 → `frame_export.py` 出 PNG/联络表/mp4；比对 `cmp_tiles.py`。
 
 ## 实测基线（RTX 3060 / 1600×900 / Fast，去前 60 帧）
 
