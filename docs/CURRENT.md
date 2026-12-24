@@ -25,19 +25,14 @@
   坑：谱面 `filter` 字段写的是 **`Filter` 枚举名**（`"SuperDot"`），`parse_filter_type` 只认 shader 名（`"FX_superDot"`）⇒ 事件被解析成 `None` 整条丢掉；
   同批 6 支中招（`Drawing`/`Handheld`/`NightVision`/`Weird3D`/`WaterDrop`/`SuperDot`，`LightWater` 因 `has("LightWater")` 侥幸命中、矩阵里有值可作对照）。
   ⇒ **raw 矩阵对这批支的「空跑」判定无效**，6.580 WaterDrop「原版退化」的实测支撑作废（`_ScreenResolution` 推理仍成立，只是没测过）。12 支 SetFilter **9/12** 有结论：**6.583** 出清 `Handheld`（补 `has("Handheld")` 一行即生效，TU 6.420 就有；meanΔ 65.85 / `>8` 99.75%）与 `Weird3D`（新 TU，PS 无 `cb0[*]` ⇒ 纯静态，80 步列扫描 + 四邻梯度，**三档 MD5 全同** `347AE53D8FD5`、meanΔ 91.44 / `>8` 96.04%，每像素 ≈170 次采样是本项目最重的一支）；剩 `NightVision`、`Drawing`（卡第五张 SRV）、`Petals`×2。**6.584 解析全量审计**（`tools\filter_parse_audit.py`，184 分支 / 0 翻译失败）：335 谱的 filter 值里补前 8 个解析成 `None`，补 `WaterDrop`/`Drawing`/`NightVision` 三个枚举名后**三支全部出画面**（`id` 165/167/124，meanΔ 26.97 / 101.21 / 98.34）—— 根因是它们一直走 **gen-pass 通用通道**（`post.hlsl` L4033 `switch (gk)`，C++ `g2_kind_of`），实现早就在、只缺解析映射；**更正 6.580/6.581**：WaterDrop 非「原版退化」、Drawing 不卡第五张 SRV（纸纹理 `gGenTex[2]` 程序化生成，`gk==58`）。12 支现 **10/12** 有画面，剩 `Petals`×2（CPU 粒子 `FallingPetals`）。**6.585 `TV_Vignetting` 判「原版资源缺失、不实装」**：组件 `Resources.Load("CameraFilterPack_TV_Vignetting1")` 的贴图在 337 条清单里不存在（只有不带 1 的），采样未绑定纹理的结果平台相关、不可复刻；组件本身三处有保护（shader 缺失直通、SetTexture 传 null 不抛、类存在不触发 NRE）⇒ 不是硬崩溃而是效果不可信，显式 `return FilterType::None`（`docs\主程序集未实现滤镜覆盖表.md` L85 记的「近似 ≈ Vignette」不采纳）。
+  **6.586 第三层口径翻转**：重跑 14 支 Advanced 探针谱，13 支四帧 MD5 全同、`id`/`en`/`int` 全对 ⇒ 非解析问题；扫全谱定案 **原版谱（67 个含滤镜事件）只用到 35 种组合**，13 支空跑里 **12 支原版 0 次**（只在我方 166 个探针谱里），唯一覆盖的 `FX_EarthQuake` 是 `props=null` ⇒ 按 IL「未传字段写 0」原版本身恒等。探针谱普遍直通的根因是**建谱脚本把 `filterProperties` 写成 JSON 对象**，而 `chart.cpp:1929` 的 `sc.read_string` 只认原版那种**字符串** ⇒ 参数整串丢（引擎对原版谱解析正确，不改解析器）。**⇒ 第三层按「原版谱真实用例」已满**，此后不以探针谱 raw 矩阵作判据；未验项（`Color_Switching`/`GaussianBlur`/`BlurFocus`/`VHS`/`Contrast` 无单支画面记录）见台账 6.586 末段。
 - **验收口径与门禁**：刺激图目检 + 参数真值（`docs\工程记忆.md` §59）；`check.ps1`/`verify4.ps1` 已停用，`temp\baselines*` 只作历史。门禁真源 `tools\dev_check.ps1`，6.565 起**全绿**（`backup.adofai` 已移出 `check_charts` 守卫）。本轮任务谱 `charts\N by 土豆(original ver.)\…\level.adofai`（1916 砖 / 1801 事件）对标 ~1000 fps，**未达标**。
 - **探针与取证**：`HYPERORBIT_TILEPOS=lo,hi`、`MTLIST`、`MTDBG`、`NOANIM`、`NOVISWIN`；`tools\orbitprobe`（`framedump=1` 落
   frames/tiles/decos/filters.csv，`nodisk=1` 只推时钟）→ `raw2png.py` 转帧 → `frame_export.py` 出 PNG/联络表/mp4；比对 `cmp_tiles.py`。
 
 ## 实测基线（RTX 3060 / 1600×900 / Fast，去前 60 帧）
 
-| 时间点 | wait | p50 | 该段滤镜 |
-| --- | --- | --- | --- |
-| t=120 | 3.856 ms | 5.224 ms（191 FPS） | Bloom+Grain+Contrast |
-| t=139 | 1.360 ms | 1.798 ms（556 FPS） | MotionBlur200+Fisheye47 |
-| t=205 | 3.776 ms | 5.017 ms（199 FPS） | MB300+Fisheye47+Contrast |
-| t=350 | — | 2.039 ms（490 FPS） | Focus100+MB200+Fisheye48 |
-| 对照 | 0.141 ms | 1706 FPS（NOFILTER+NOBLOOM） | 纯场景 / 1249（留 bloom）/ 197（留滤镜） |
+- t=120 p50 5.224 ms（191 FPS，Bloom+Grain+Contrast）｜t=139 1.798 ms（556 FPS，MB200+Fisheye47）｜t=205 5.017 ms（199 FPS，MB300+Fisheye47+Contrast）｜t=350 2.039 ms（490 FPS，Focus100+MB200+Fisheye48）｜对照 NOFILTER+NOBLOOM 0.141 ms（1706 FPS），留 bloom 1249、留滤镜 197。
 
 ## 瓶颈与下一步
 
