@@ -24,6 +24,8 @@ tools/*
 !tools/orbitprobe/
 tools/orbitprobe/*.dll
 tools/orbitprobe/*.exe
+# 备份文件一律不入库（历史上两次 .bak 混进过提交）
+tools/**/*.bak*
 # adofai_t5_gui：T5 工程源码已不在本机，只留 GUI 二进制 + 构建脚本作遗产（exe 不进 git）
 !tools/adofai_t5_gui/
 tools/adofai_t5_gui/*.exe
