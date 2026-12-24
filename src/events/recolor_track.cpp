@@ -33,4 +33,11 @@ void ev_recolor_track(EvCtx& c) {
     }
 }
 
+// SetConditionalEvents 的 TFX_RECOLOR 一次性版本（prog 由 ev_one_shots 按 t0/t1 算好）。
+void os_recolor_track(const VfxState::OneShot& o, float prog, int32_t vis_start, int32_t vis_end, VfxState& out) {
+    if (o.b >= vis_start && o.a < vis_end) {
+        out.active_recolors.push_back({o.a, o.b, o.color, o.i[2], o.i[0], o.i[1], prog, 100.0f, 0, 0, o.gap_length});
+    }
+}
+
 }  // namespace ho::events

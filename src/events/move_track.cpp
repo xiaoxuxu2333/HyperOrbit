@@ -110,4 +110,13 @@ void ev_move_track(EvCtx& c) {
     }
 }
 
+// SetConditionalEvents 的 TFX_MOVETRACK 一次性版本：tag 触发后也压一条 active_moves，
+//   与时间轴那条走同一条渲染路径（prog 由 ev_one_shots 按 t0/t1 算好）。
+void os_move_track(const VfxState::OneShot& o, float prog, int32_t vis_start, int32_t vis_end, VfxState& out) {
+    if (o.b >= vis_start && o.a < vis_end) {
+        out.active_moves.push_back({o.a, o.b, o.f[0], o.f[1], o.f[2], o.f[3], o.f[4],
+                                    o.i[0], o.i[1], o.i[2], o.i[3], o.i[4], prog, o.gap_length});
+    }
+}
+
 }  // namespace ho::events

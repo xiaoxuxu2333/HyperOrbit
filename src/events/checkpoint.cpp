@@ -1,0 +1,26 @@
+// Checkpoint（检查点）—— SRC: scrCheckpoint.cs
+//
+// 踩到检查点砖时 scrCheckpoint 打一次 0.3 白闪、0.4 s 线性衰减；这里把它折进 extra_flash
+//   （extra_flash 是「盖在 fg_flash 之上的一层白」）。
+#include "events.h"
+
+#include "ev_common.h"
+
+namespace ho::events {
+
+void ev_checkpoint(EvCtx& c) {
+    const Chart& chart = c.chart;
+    VfxState& out = c.out;
+    out.extra_flash[0] = out.extra_flash[1] = out.extra_flash[2] = out.extra_flash[3] = 0.0f;
+    for (const auto& cp : chart.checkpoints) {
+        if (cp.t_ns > c.t_ns) break;
+        double dt = static_cast<double>(c.t_ns - cp.t_ns) / 1e9;
+        if (dt < 0.4) {
+            float a = static_cast<float>(0.3 * (1.0 - dt / 0.4));
+            out.extra_flash[0] = 1.0f; out.extra_flash[1] = 1.0f;
+            out.extra_flash[2] = 1.0f; out.extra_flash[3] = a;
+        }
+    }
+}
+
+}  // namespace ho::events

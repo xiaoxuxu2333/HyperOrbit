@@ -13,26 +13,13 @@
 
 namespace {
 
-inline void unpack_col(uint32_t abgr, float out[4]) {
-    out[0] = ((abgr >> 0) & 0xFF) / 255.0f;
-    out[1] = ((abgr >> 8) & 0xFF) / 255.0f;
-    out[2] = ((abgr >> 16) & 0xFF) / 255.0f;
-    out[3] = ((abgr >> 24) & 0xFF) / 255.0f;
-}
-
-inline uint32_t pack_col(float r, float g, float b, float a) {
-    auto cl = [](float v) -> uint32_t {
-        int iv = static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
-        return static_cast<uint32_t>(iv);
-    };
-    return (cl(a) << 24) | (cl(b) << 16) | (cl(g) << 8) | cl(r);
-}
-
-// 事件侧共用的小工具（kMoveStartLatencyNs / eval_progress / move_hits_floor）现在只有一份，
-//   在 src\events\ev_common.h；这里只把它们拉进本 TU。
+// 事件侧共用的小工具（kMoveStartLatencyNs / eval_progress / move_hits_floor / unpack_col / pack_col）
+//   现在只有一份，在 src\events\ev_common.h；这里只把它们拉进本 TU。
 using ho::events::eval_progress;
 using ho::events::kMoveStartLatencyNs;
 using ho::events::move_hits_floor;
+using ho::events::pack_col;
+using ho::events::unpack_col;
 
 // SRC: UnityEngine.Color.HSVToRGB —— AddObject-Floor 的 Rainbow 轨道色要用它（scrFloor.cs:1261）
 inline void hsv_to_rgb(float h, float s, float v, float out[3]) {
@@ -98,54 +85,20 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         out.floor_shadow_color = chart.settings.has_track_shadow_color ? chart.settings.track_shadow_color : dflt;
         out.floor_icon_outline = chart.settings.floor_icon_outlines;
     }
-    if (!chart.bg_color_events.empty()) {
-        for (const auto& ev : chart.bg_color_events) {
-            if (ev.t_ns > t_ns) break;
-            unpack_col(ev.color, out.bg_color);
-            if (ev.flags & 1u) {
-                if (ev.image_id >= 0) {
-                    out.bg_img_id = ev.image_id;
-                    unpack_col(ev.image_color, out.bg_img_color);
-                    out.bg_img_lock_rot = ev.bg_lock_rot;
-                    out.bg_img_mode = ev.bg_display_mode;
-                    out.bg_img_scaling = ev.bg_scaling;
-                    out.bg_img_loop = ev.bg_loop;
-                } else {
-                    out.bg_img_id = -1;
-                }
-            }
-        }
-        has_bg_img = out.bg_img_id >= 0;
-    }
+    // 事件求值：一个事件一个 TU（src\events\*.cpp）。下面各调用点按**原求值顺序**排列，
+    //   顺序本身有语义（后面的覆盖前面的），别随手动。
+    ho::events::EvCtx evc{chart, t_ns, static_cast<int32_t>(vis_start), static_cast<int32_t>(vis_end), out};
+
+    // SetBackground（BgColor 事件）
+    const bool had_bg_color_events = !chart.bg_color_events.empty();
+    ho::events::ev_bg_color(evc);
+    has_bg_img = had_bg_color_events ? (out.bg_img_id >= 0) : has_bg_img;
     const bool has_bg_vid = !chart.settings.bg_video.empty();
     const bool any_default_part = chart.settings.bg_default_tile || (chart.settings.bg_default_shape_type != 2);
     out.default_bg_visible = !has_bg_img && !has_bg_vid && chart.settings.bg_show_default_if_no_image && any_default_part;
 
     // Flash (Foreground and Background planes)
-    out.bg_flash[0] = out.bg_flash[1] = out.bg_flash[2] = out.bg_flash[3] = 0.0f;
-    out.fg_flash[0] = out.fg_flash[1] = out.fg_flash[2] = out.fg_flash[3] = 0.0f;
-    for (const auto& fl : chart.flash_events) {
-        if (fl.t_ns > t_ns) break;
-        float u = eval_progress(t_ns, fl.t_ns, fl.duration_ns, fl.ease);
-        float sc[4], ec[4];
-        unpack_col(fl.start_color, sc);
-        unpack_col(fl.end_color, ec);
-        float sa = fl.start_opacity;
-        float ea = fl.end_opacity;
-        float r = sc[0] + (ec[0] - sc[0]) * u;
-        float g = sc[1] + (ec[1] - sc[1]) * u;
-        float b = sc[2] + (ec[2] - sc[2]) * u;
-        float a = std::clamp(sa + (ea - sa) * u, 0.0f, 1.0f);
-        float* dst = (fl.plane == 0) ? out.bg_flash : out.fg_flash;
-        dst[0] = r; dst[1] = g; dst[2] = b; dst[3] = a;
-        if (EngineConfig::get().decodbg) {
-            std::fprintf(stderr, "[Flash] t=%.3f dur=%.3f plane=%d sc=%08X ec=%08X op=%.2f->%.2f u=%.3f a=%.3f\n",
-                         static_cast<double>(fl.t_ns) / 1e9, static_cast<double>(fl.duration_ns) / 1e9,
-                         static_cast<int>(fl.plane), fl.start_color, fl.end_color,
-                         static_cast<double>(fl.start_opacity), static_cast<double>(fl.end_opacity),
-                         static_cast<double>(u), static_cast<double>(a));
-        }
-    }
+    ho::events::ev_flash(evc);
 
     // 6.209 证据（重要，纠正一个错误推断）：
     //   `scrController.EnableHallOfMirrors()` 全部实现只有一句——
@@ -173,129 +126,33 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     }
 
     // ShakeScreen
-    out.shake_dx = 0.0;
-    out.shake_dy = 0.0;
-    if (t_ns < out.prev_eval_t_ns || out.cached_chart != &chart) out.settled_shake_idx = 0;
-    while (out.settled_shake_idx < chart.shake_events.size()) {
-        const auto& sh = chart.shake_events[out.settled_shake_idx];
-        if (sh.t_ns > t_ns || sh.t_ns + std::max<int64_t>(0, sh.duration_ns) >= t_ns) break;
-        ++out.settled_shake_idx;
-    }
-    double sec = static_cast<double>(t_ns) / 1e9;
-    for (size_t si = out.settled_shake_idx; si < chart.shake_events.size(); ++si) {
-        const auto& sh = chart.shake_events[si];
-        if (sh.t_ns > t_ns) break;
-        if (sh.duration_ns <= 0 || t_ns > sh.t_ns + sh.duration_ns) continue;
-        double u = std::clamp(static_cast<double>(t_ns - sh.t_ns) / static_cast<double>(sh.duration_ns), 0.0, 1.0);
-        double env = sh.fade_out ? (1.0 - eval_ease(sh.ease, u)) : 1.0;
-        double amp = (sh.strength / 100.0) * 0.45 * env;
-        double freq = 45.0 + std::clamp(static_cast<double>(sh.intensity), 0.0, 200.0) * 0.6;
-        out.shake_dx += std::sin(sec * freq * 6.2831853 + 0.7) * amp;
-        out.shake_dy += std::cos(sec * freq * 5.7182818 + 1.9) * amp;
-    }
+    ho::events::ev_shake_screen(evc);
 
     // Bloom
-    out.bloom_intensity = 0.0f;
-    out.bloom_threshold = 0.5f;
-    out.bloom_color[0] = out.bloom_color[1] = out.bloom_color[2] = 1.0f;
-    for (const auto& bl : chart.bloom_events) {
-        if (bl.t_ns > t_ns) break;
-        if (!bl.enabled) {
-            out.bloom_intensity = 0.0f;
-            continue;
-        }
-        float u = eval_progress(t_ns, bl.t_ns, bl.duration_ns, bl.ease);
-        // ffxBloomPlus.cs:58-59 —— threshold = GetFloat("threshold")/100、intensity = GetFloat("intensity")/100，
-        // 两者都**不截断**，直接写进 VideoBloom.Threshold / MasterAmount（DOTween 原值）。
-        // 谱面里 Bloom(777) 就是 7.77；旧代码把 intensity 硬钳在 4.0，导致 84 s 的红泛光只有原版一半。
-        float target_i = std::max(0.0f, bl.intensity / 100.0f);
-        float target_t = std::max(0.0f, bl.threshold / 100.0f);
-        float bc[4];
-        unpack_col(bl.color, bc);
-        out.bloom_intensity = out.bloom_intensity + (target_i - out.bloom_intensity) * u;
-        out.bloom_threshold = out.bloom_threshold + (target_t - out.bloom_threshold) * u;
-        out.bloom_color[0] = out.bloom_color[0] + (bc[0] - out.bloom_color[0]) * u;
-        out.bloom_color[1] = out.bloom_color[1] + (bc[1] - out.bloom_color[1]) * u;
-        out.bloom_color[2] = out.bloom_color[2] + (bc[2] - out.bloom_color[2]) * u;
-    }
+    ho::events::ev_bloom(evc);
 
     // ScalePlanets
-    out.planet_scale[0] = out.planet_scale[1] = out.planet_scale[2] = 1.0f;
-    for (const auto& sp : chart.scale_planet_events) {
-        if (sp.t_ns > t_ns) break;
-        float u = eval_progress(t_ns, sp.t_ns, sp.duration_ns, sp.ease);
-        float target = std::clamp(sp.scale, 0.05f, 8.0f);
-        if (sp.target == 0 || sp.target == 1) out.planet_scale[0] += (target - out.planet_scale[0]) * u;
-        if (sp.target == 0 || sp.target == 2) out.planet_scale[1] += (target - out.planet_scale[1]) * u;
-        if (sp.target == 0 || sp.target == 3) out.planet_scale[2] += (target - out.planet_scale[2]) * u;
-    }
+    ho::events::ev_scale_planets(evc);
 
     // ScaleRadius
-    out.orbit_radius = 1.0f;
-    if (!chart.scale_radius_events.empty()) {
-        auto it = std::upper_bound(chart.scale_radius_events.begin(), chart.scale_radius_events.end(), t_ns,
-                                   [](int64_t t, const auto& e) { return t < e.t_ns; });
-        if (it != chart.scale_radius_events.begin()) out.orbit_radius = std::clamp((it - 1)->scale, 0.05f, 10.0f);
-    }
+    ho::events::ev_scale_radius(evc);
 
     eval_filters_for_plane(chart, t_ns, 1, out);
 
     // ScreenTile
-    out.screen_tile_x = 1.0f;
-    out.screen_tile_y = 1.0f;
-    for (const auto& st : chart.screen_tile_events) {
-        if (st.t_ns > t_ns) break;
-        float u = eval_progress(t_ns, st.t_ns, st.duration_ns, st.ease);
-        out.screen_tile_x += (st.tile_x - out.screen_tile_x) * u;
-        out.screen_tile_y += (st.tile_y - out.screen_tile_y) * u;
-    }
+    ho::events::ev_screen_tile(evc);
 
     // HallOfMirrors
-    out.hall_of_mirrors = false;
-    for (const auto& hm : chart.hall_of_mirrors_events) {
-        if (hm.t_ns > t_ns) break;
-        out.hall_of_mirrors = (hm.enabled != 0);
-    }
+    ho::events::ev_hall_of_mirrors(evc);
 
-    // ---- 2.9：ScreenScroll（屏幕空间 UV 偏移 = 速度的时间积分） ----
-    out.scroll_x = 0.0f;
-    out.scroll_y = 0.0f;
-    {
-        for (size_t i = 0; i < chart.scroll_events.size(); ++i) {
-            const auto& se = chart.scroll_events[i];
-            if (se.t_ns > t_ns) break;
-            if (se.x == 0.0f && se.y == 0.0f) {
-                out.scroll_x = 0.0f;
-                out.scroll_y = 0.0f;
-                continue;
-            }
-            int64_t seg_end = (i + 1 < chart.scroll_events.size()) ? chart.scroll_events[i + 1].t_ns : t_ns;
-            seg_end = std::min(seg_end, t_ns);
-            double dt = static_cast<double>(seg_end - se.t_ns) / 1e9;
-            if (dt > 0.0) {
-                out.scroll_x += se.x * static_cast<float>(dt);
-                out.scroll_y += se.y * static_cast<float>(dt);
-            }
-        }
-    }
+    // ScreenScroll（屏幕空间 UV 偏移 = 速度的时间积分）
+    ho::events::ev_screen_scroll(evc);
 
-    // ---- HORB0077：SetPlanetRotation 不再走这里 ----
-    // 旧实现把事件当成"行星朝向角覆盖/累加"（读 rotation / relativeToPrev），但原版该事件
-    // 只有 ease / easeParts / easePartBehavior，语义是"行星沿砖行进的位移比例缓动"
-    // （scrPlanet.cs:460 scrMisc.EasedAngle），已改由 Tile::planet_ease* 在 eval_autoplay 里消费。
-    out.planet_rot_deg = 0.0f;
+    // SetPlanetRotation：不产生朝向角残留（原因见 set_planet_rotation.cpp）
+    ho::events::ev_set_planet_rotation(evc);
 
-    // ---- 2.9：Checkpoint 闪白（原版 scrCheckpoint 0.3 白闪，0.4s 衰减） ----
-    out.extra_flash[0] = out.extra_flash[1] = out.extra_flash[2] = out.extra_flash[3] = 0.0f;
-    for (const auto& cp : chart.checkpoints) {
-        if (cp.t_ns > t_ns) break;
-        double dt = static_cast<double>(t_ns - cp.t_ns) / 1e9;
-        if (dt < 0.4) {
-            float a = static_cast<float>(0.3 * (1.0 - dt / 0.4));
-            out.extra_flash[0] = 1.0f; out.extra_flash[1] = 1.0f;
-            out.extra_flash[2] = 1.0f; out.extra_flash[3] = a;
-        }
-    }
+    // Checkpoint 闪白（原版 scrCheckpoint 0.3 白闪，0.4s 衰减）
+    ho::events::ev_checkpoint(evc);
     // 通关终点门白闪（SRC: scrController.cs:1927 OnLandOnPortal -> scrFlash.Flash(Color.white.WithAlpha(0.4f)), 0.4s 线性衰减）
     if (!EngineConfig::get().noflash && chart.total_duration_ns > 0 && t_ns >= chart.total_duration_ns) {
         double dt = static_cast<double>(t_ns - chart.total_duration_ns) / 1e9;
@@ -313,128 +170,12 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     // MoveTrack / RecolorTrack：先清空，静态事件和一次性 tag 事件都往里加
     out.active_moves.clear();
     out.active_recolors.clear();
-    int32_t vs = static_cast<int32_t>(vis_start);
-    int32_t ve = static_cast<int32_t>(vis_end);
 
-    // ---- 2.9：tag 触发的一次性效果（SetConditionalEvents / SetInputEvent） ----
-    out.cam_dx = 0.0f;
-    out.cam_dy = 0.0f;
-    if (!out.one_shots.empty()) {
-        out.one_shots.erase(std::remove_if(out.one_shots.begin(), out.one_shots.end(),
-                                           [&](const VfxState::OneShot& o) {
-                                               if (o.kind == TFX_SHAKE) return t_ns > o.t1;
-                                               if (o.kind == TFX_FLASH && o.f[1] <= 0.001f) return o.t1 + 5000000000LL < t_ns;
-                                               return false;
-                                           }),
-                            out.one_shots.end());
-    }
-    for (const auto& o : out.one_shots) {
-        if (t_ns < o.t0) continue;
-        float u = eval_progress(t_ns, o.t0, o.t1 - o.t0, o.ease);
-        float prog = (o.t1 <= o.t0) ? 1.0f : u;
-        switch (o.kind) {
-        case TFX_FLASH: {
-            float sc[4], ec[4];
-            unpack_col(o.color, sc);
-            ec[0] = static_cast<float>(((o.a >> 0) & 0xFF)) / 255.0f;
-            ec[1] = static_cast<float>(((o.a >> 8) & 0xFF)) / 255.0f;
-            ec[2] = static_cast<float>(((o.a >> 16) & 0xFF)) / 255.0f;
-            ec[3] = static_cast<float>(((static_cast<uint32_t>(o.a) >> 24) & 0xFF)) / 255.0f;
-            float r = sc[0] + (ec[0] - sc[0]) * prog;
-            float g = sc[1] + (ec[1] - sc[1]) * prog;
-            float b = sc[2] + (ec[2] - sc[2]) * prog;
-            float a = std::clamp(o.f[0] + (o.f[1] - o.f[0]) * prog, 0.0f, 1.0f);
-            float* dst = (o.i[0] == 0) ? out.bg_flash : out.fg_flash;
-            dst[0] = r; dst[1] = g; dst[2] = b; dst[3] = a;
-            break;
-        }
-        case TFX_SHAKE:
-            if (o.t1 > o.t0 && t_ns <= o.t1) {
-                double raw_u = std::clamp(static_cast<double>(t_ns - o.t0) / static_cast<double>(o.t1 - o.t0), 0.0, 1.0);
-                double env = o.i[0] ? (1.0 - eval_ease(o.ease, raw_u)) : 1.0;
-                double amp = (o.f[0] / 100.0) * 0.45 * env;
-                double freq = 45.0 + std::clamp(static_cast<double>(o.f[1]), 0.0, 200.0) * 0.6;
-                out.shake_dx += std::sin(sec * freq * 6.2831853 + 0.7) * amp;
-                out.shake_dy += std::cos(sec * freq * 5.7182818 + 1.9) * amp;
-            }
-            break;
-        case TFX_BLOOM: {
-            if (!o.i[0]) {
-                out.bloom_intensity = 0.0f;
-                break;
-            }
-            float target_i = std::max(0.0f, o.f[1] / 100.0f);
-            float target_t = std::max(0.0f, o.f[0] / 100.0f);
-            float bc[4];
-            unpack_col(o.color, bc);
-            out.bloom_intensity += (target_i - out.bloom_intensity) * prog;
-            out.bloom_threshold += (target_t - out.bloom_threshold) * prog;
-            out.bloom_color[0] += (bc[0] - out.bloom_color[0]) * prog;
-            out.bloom_color[1] += (bc[1] - out.bloom_color[1]) * prog;
-            out.bloom_color[2] += (bc[2] - out.bloom_color[2]) * prog;
-            break;
-        }
-        case TFX_FILTER:
-            if (o.i[2]) {
-                for (size_t fi = 1; fi < static_cast<size_t>(FilterType::Count); ++fi) {
-                    if (fi != o.i[0]) out.filter_val[fi] = 0.0f;
-                }
-            }
-            if (o.i[0] > 0 && o.i[0] < static_cast<uint8_t>(FilterType::Count)) {
-                float target = o.i[1] ? std::clamp(o.f[0] / 100.0f, 0.0f, 3.0f) : 0.0f;
-                out.filter_val[o.i[0]] += (target - out.filter_val[o.i[0]]) * prog;
-            }
-            break;
-        case TFX_BGCOLOR:
-            unpack_col(o.color, out.bg_color);
-            out.default_bg_visible = !(o.i[0] != 0) && chart.settings.bg_show_default_if_no_image &&
-                                     (chart.settings.bg_default_tile || (chart.settings.bg_default_shape_type != 2));
-            break;
-        case TFX_SCREENTILE:
-            out.screen_tile_x += (o.f[0] - out.screen_tile_x) * prog;
-            out.screen_tile_y += (o.f[1] - out.screen_tile_y) * prog;
-            break;
-        case TFX_SCROLL:
-            if (o.f[0] == 0.0f && o.f[1] == 0.0f) {
-                out.scroll_x = 0.0f;
-                out.scroll_y = 0.0f;
-            } else {
-                const double dt_s = std::max(0.0, static_cast<double>(t_ns - o.t0) / 1e9);
-                out.scroll_x += o.f[0] * static_cast<float>(dt_s);
-                out.scroll_y += o.f[1] * static_cast<float>(dt_s);
-            }
-            break;
-        case TFX_HALL:
-            out.hall_of_mirrors = (o.i[0] != 0);
-            break;
-        case TFX_CAMERA:
-            if (o.i[0]) { out.cam_dx += (o.f[0] - out.cam_dx) * prog; out.cam_dy += (o.f[1] - out.cam_dy) * prog; }
-            break;
-        case TFX_SCALE_PLANETS: {
-            float target = std::clamp(o.f[0], 0.05f, 8.0f);
-            if (o.i[0] == 0 || o.i[0] == 1) out.planet_scale[0] += (target - out.planet_scale[0]) * prog;
-            if (o.i[0] == 0 || o.i[0] == 2) out.planet_scale[1] += (target - out.planet_scale[1]) * prog;
-            if (o.i[0] == 0 || o.i[0] == 3) out.planet_scale[2] += (target - out.planet_scale[2]) * prog;
-            break;
-        }
-        case TFX_MOVETRACK:
-            if (o.b >= vs && o.a < ve) {
-                out.active_moves.push_back({o.a, o.b, o.f[0], o.f[1], o.f[2], o.f[3], o.f[4],
-                                            o.i[0], o.i[1], o.i[2], o.i[3], o.i[4], prog, o.gap_length});
-            }
-            break;
-        case TFX_RECOLOR:
-            if (o.b >= vs && o.a < ve) {
-                out.active_recolors.push_back({o.a, o.b, o.color, o.i[2], o.i[0], o.i[1], prog, 100.0f, 0, 0, o.gap_length});
-            }
-            break;
-        default: break;
-        }
-    }
+    // tag 触发的一次性效果（SetConditionalEvents / SetInputEvent）：
+    //   过期剔除 + 按 kind 分发在 src\events\one_shots.cpp，各 kind 的求值体在各事件 TU。
+    ho::events::ev_one_shots(evc);
 
-    // 事件求值：一个事件一个 TU（src\events\*.cpp），这里只负责按时间轴顺序调度。
-    //   MoveTrack / RecolorTrack 各自管自己的 active_* 列表和 move/recolor 砖窗口。
-    ho::events::EvCtx evc{chart, t_ns, vs, ve, out};
+    // 时间轴事件：MoveTrack / RecolorTrack 各自管自己的 active_* 列表与 move/recolor 砖窗口
     ho::events::ev_move_track(evc);
     ho::events::ev_recolor_track(evc);
 

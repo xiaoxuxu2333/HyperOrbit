@@ -15,6 +15,22 @@ namespace ho::events {
 //   只作用于 MoveTrack；其它轨道效果（Recolor 等）是否同样延迟未验（台账 6.547 §5）。
 inline constexpr int64_t kMoveStartLatencyNs = 25000000;
 
+// ADOFAI 谱面 / 事件的颜色都是 ABGR（低字节 R）；渲染侧到处要用，唯一实现在这里。
+inline void unpack_col(uint32_t abgr, float out[4]) {
+    out[0] = ((abgr >> 0) & 0xFF) / 255.0f;
+    out[1] = ((abgr >> 8) & 0xFF) / 255.0f;
+    out[2] = ((abgr >> 16) & 0xFF) / 255.0f;
+    out[3] = ((abgr >> 24) & 0xFF) / 255.0f;
+}
+
+inline uint32_t pack_col(float r, float g, float b, float a) {
+    auto cl = [](float v) -> uint32_t {
+        int iv = static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+        return static_cast<uint32_t>(iv);
+    };
+    return (cl(a) << 24) | (cl(b) << 16) | (cl(g) << 8) | cl(r);
+}
+
 inline float eval_progress(int64_t t_ns, int64_t start_ns, int64_t dur_ns, EaseType ease) {
     if (t_ns <= start_ns) return 0.0f;
     if (dur_ns <= 0) return 1.0f;
