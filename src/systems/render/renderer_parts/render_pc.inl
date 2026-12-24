@@ -349,10 +349,10 @@ static PostConstants build_pc_impl(
         }();
         pc.arcade_d = v.arcade_d * kArcScale;
     }
-        // 组件的 _TimeX 从最近一次开启起累加（原版是组件自己的 age）。
-        // hud.time_sec 是绝对 ns/1e9 的同一时间轴，所以直接用 arcade_t0_ns 换算。
-        double at = hud.time_sec - static_cast<double>(v.arcade_t0_ns) / 1e9;
-        pc.arcade_time = static_cast<float>(at < 0.0 ? 0.0 : at);
+        // 6.578：_TimeX 由 eval 侧算好（1 + Σ启用时长，>100 归零），见 eval.cpp 的 arcade 收尾块。
+        //   旧法 `hud.time_sec - arcade_t0_ns` 每次重开都归零 ⇒ 谱面三档取样点都落在「开」后 1.5 s，
+        //   三帧逐位相同（MD5 8D53D9BBB498），与原版「关闭冻结、重开续涨」不符。
+        pc.arcade_time = v.arcade_time;
         {
             float sh = (v.ws_h_size >= 0.0f) ? (v.ws_h_size + 1.0f) : 0.0f;
             float sv = (v.ws_v_size >= 0.0f) ? (v.ws_v_size + 1.0f) : 0.0f;

@@ -1814,7 +1814,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         //   ⇒ 目标 = c0×gain×m（**不含 sc**），加回时不再乘 m，只把 base 补上 sc。
         //   反解校验：我方 ARCSCALE=1 时 base R=6.8（原版 7 ✓）、T=7.3/255（因含 sc≈0.4），
         //     去掉 sc 后 T=18.3/255 ⇒ bloom=0.71×0.072=13.0/255 ⇒ G/R=(6.8+13)/6.8=2.9 ≈ 原版 3.0 ✓
-        if (arcade_on > 0.5 && arcade_d > 0.5) {
+        if (arcade_on > 0.5 && arcade_d > 0.001) {   // 6.578：d 现在恒 0.3，门限只判"开没开"
             float2 duv2 = (uv - 0.5) * 2.2;
             float wx2 = duv2.x * (1.0 + duv2.y * 0.2 * (duv2.y * 0.2));
             float wy2 = duv2.y * (1.0 + wx2 * 0.25 * (wx2 * 0.25));
@@ -2899,7 +2899,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             //   若源里含 m·sc（我方旧法，G=1.105R×0.625）加回 1.11 倍最多 0.785R，差 2.3×；
             //   若源是 c0×gain（1.105R/0.625=1.77R）再乘 m·sc 加回 = 1.26R，叠加 gate 实测≈1.8R ✓。
             //   x=120 处开/关 bloom 都是 (4,4,4) ⇒ bloom 被 m 硬切 ⇒ 加回必须在 m·sc **之前**。
-            if (arcade_d > 0.5) {
+            if (arcade_d > 0.001) {   // 6.578："两段模式"开关，不再依赖强度 >0.5
                 c *= m * float3(2.66, 2.94, 2.66);   // 6.251：只留 m 与增益，sc 挪到第二段单独乘
             } else {
                 c *= m * sc * float3(2.66, 2.94, 2.66);

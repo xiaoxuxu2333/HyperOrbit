@@ -190,8 +190,8 @@ struct VfxPostScalars {
     bool arcade_on_leg = false;
     bool arcade_on_adv = false;
     float arcade_d = 0.0f;
-    float arcade_time = 0.0f;   // 组件自己的 _TimeX（从最近一次开启起累加）
-    int64_t arcade_t0_ns = 0;   // 开启时刻（算 _TimeX 用）
+    float arcade_time = 0.0f;   // 6.578：_TimeX = 1 + Σ启用时长（关闭冻结、重开续涨，>100 归零）
+    int64_t arcade_t0_ns = 0;   // 仅调试打印用（最近一次开启时刻）
     // TV_WideScreen 的 Size（事件的 filter_Size，未换算；<0 = 没给）
     float ws_h_size = -1.0f;
     float ws_v_size = -1.0f;

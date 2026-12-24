@@ -9,12 +9,8 @@ namespace ho::filters {
 void apply_Arcade(FilterTemps& F) {
     auto& fe = F.fe;
     auto& out = F.out;
-    auto ap = [&F](bool p, float g, float c, float cur) { return F.ap(p, g, c, cur); };
-    auto& u = F.u;
 
             // CameraFilterPack_TV_ARCADE（EXACT：temp\evidence\shaders\arcade_1.asm）
-            // 参数只有 _Distortion（= filter_Fade 或 SetFilter 的 intensity，都是 %），/100 后 clamp。
-            // shader 里 mad_sat 与最终 lerp 都按 [0,1] 处理，所以 100 与 1.0 等价。
             // 6.171：legacy（SetFilter "Arcade" → CameraFilterPackLegacy_TV_ARCADE）与 advanced
             //   （SetFilterAdvanced CameraFilterPack_TV_ARCADE）是**两个独立组件**，必须分开记开关：
             //   谱面 floor 4316 两条都开，之后 4325-4384 有一串 legacy `SetFilter Fisheye
@@ -25,10 +21,30 @@ void apply_Arcade(FilterTemps& F) {
             if (fe.advanced) out.arcade_on_adv = (fe.enabled != 0);
             else out.arcade_on_leg = (fe.enabled != 0);
             out.arcade_on = out.arcade_on_leg || out.arcade_on_adv;
-            float d = ap(fe.cp_fade >= 0.0f, fe.cp_fade / 100.0f, fe.intensity / 100.0f, out.arcade_d);
-            if (d > 1.0f) d = 1.0f;
-            if (d < 0.0f) d = 0.0f;
-            out.arcade_d += (d - out.arcade_d) * u;
+            // 6.578：`_TimeX` 与 TV_50/TV_80/Funk 同口径 —— 原版 `CameraFilterPackLegacy_TV_ARCADE.OnRenderImage`
+            //   （temp\evidence\il_arcade.txt L41-57）每帧 `TimeX += deltaTime`，`>100` 归零，再 SetFloat("_TimeX")。
+            //   .ctor 给 1.0。所以是「1 + Σ启用时长，>100 归零」，且**跨开关累积**（关闭期间冻结、重开接着涨）。
+            //   此前 render_pc.inl 用 `hud.time_sec - arcade_t0_ns`（每次重开从 0 起）⇒ 谱面 arcade 三档
+            //   都在「开」后 1.5 s 取样 ⇒ 三帧逐位相同（MD5 8D53D9BBB498），相位与真实播放不符。
+            if (fe.enabled) {
+                if (F.arc_on_t < 0) F.arc_on_t = fe.t_ns;
+            } else {
+                if (F.arc_on_t >= 0) { F.arc_acc_ns += std::max<int64_t>(0, fe.t_ns - F.arc_on_t); F.arc_on_t = -1; }
+            }
+            // 6.578：`_Distortion` 恒 = shader Properties 默认 0.3，intensity 完全不参与。
+            //   证据（两份 IL + 一份 shader props，全部取真值）：
+            //   ① legacy 组件 CameraFilterPackLegacy_TV_ARCADE 只有 SCShader/TimeX/SCMaterial 三个字段
+            //      （temp\evidence\il_arcade.txt），OnRenderImage 只 SetFloat("_TimeX") ⇒ 没有字段可写 _Distortion。
+            //   ② advanced 组件 CameraFilterPack_TV_ARCADE 有 Fade（.ctor 1.0），但 OnRenderImage 写的是
+            //      `SetFloat("Fade", Fade)`（temp\evidence\il_arcade_adv.txt L58-61）—— shader 里根本没有
+            //      叫 `Fade` 的 uniform（只有 _MainTex/_TimeX/_Distortion/_ScreenResolution）⇒ 这次 SetFloat
+            //      打在空气上，Fade 字段是**死字段**。
+            //   ③ shader `CameraFilterPackLegacy/TV_ARCADE` 的 `_Distortion` 是 Range 默认 **0.3**
+            //      （temp\evidence\sh_props_def.py）。
+            //   故此前「arcade_d = intensity/100」是错的：谱面 intensity=0 时 d=0 ⇒ 整支被当成
+            //   恒等，raw 矩阵把 Arcade 判成"空跑"。原版是恒定 0.3、与谱面强度无关。
+            //   副作用：三档 intensity（0/50/100）在原版应给出**逐位相同**的画面，这正好当验证判据。
+            out.arcade_d = 0.3f;
             if (fe.enabled) out.arcade_t0_ns = fe.t_ns;
             return;
 }

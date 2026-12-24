@@ -141,6 +141,8 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
     int64_t e80_on_t = -1;
     int64_t f50_acc_ns = 0;    // 6.576：FiftiesTV(TV_50) 同口径
     int64_t f50_on_t = -1;
+    int64_t arc_acc_ns = 0;    // 6.578：Arcade(TV_ARCADE) 同口径（原版 OnRenderImage 每帧 += deltaTime）
+    int64_t arc_on_t = -1;
     uint8_t filter_from_adv[static_cast<size_t>(FilterType::Count)]{};
     // 6.535：advanced / legacy 缺省语义分路（本轮核心）
     //   真值 `temp\evidence\adofai_src\ffxSetFilterAdvancedPlus.cs`：
@@ -170,7 +172,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         const bool adv_reset_before = (fid_i < kFidCap) ? adv_reset[fid_i] : false;
         // 三态取值：given（本次给了）/ 0（advanced 首启没给）/ current 或 .ctor（已初始化过没给）
         FilterTemps F{fe, u, out, adv_sem, adv_started_before, adv_reset_before,
-                    bliz_acc_ns, bliz_on_t, bn_acc_ns, bn_on_t, comp_acc_ns, comp_on_t, ctv_on_t, dd2_acc_ns, dd2_on_t, dd_on_t, dfg_on_t, e80_acc_ns, e80_on_t, f50_acc_ns, f50_on_t, filter_from_adv, flush_acc_ns, flush_on_t, funk_acc_ns, funk_on_t, fxscan_on_t, gb_on_t, gl2_on_t, led_acc_ns, led_on_t, rain_acc_ns, rain_on_t, tar_acc_ns, tar_on_t, tflip_acc_ns, tflip_on_t, tv_seen, tv_t0_ns, tvd_on_t, tvh_acc_ns, tvh_on_t, tvo_on_t, tvq_on_t, zebra_acc_ns, zebra_on_t};
+                    bliz_acc_ns, bliz_on_t, bn_acc_ns, bn_on_t, comp_acc_ns, comp_on_t, ctv_on_t, dd2_acc_ns, dd2_on_t, dd_on_t, dfg_on_t, e80_acc_ns, e80_on_t, f50_acc_ns, f50_on_t, filter_from_adv, flush_acc_ns, flush_on_t, funk_acc_ns, funk_on_t, fxscan_on_t, gb_on_t, gl2_on_t, led_acc_ns, led_on_t, rain_acc_ns, rain_on_t, tar_acc_ns, tar_on_t, tflip_acc_ns, tflip_on_t, tv_seen, tv_t0_ns, tvd_on_t, tvh_acc_ns, tvh_on_t, tvo_on_t, tvq_on_t, zebra_acc_ns, zebra_on_t, arc_acc_ns, arc_on_t};
         // 三态取值的转发（原 [&] lambda 本体已搬进 FilterTemps::ap，这里只留名字）
         auto ap = [&F](bool provided, float given, float ctor_def, float current) -> float {
             return F.ap(provided, given, ctor_def, current);
@@ -1200,6 +1202,18 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         out.f50_on = out.filter_val[static_cast<size_t>(FilterType::FiftiesTV)] > 0.5f;
         if (const char* fto = EngineConfig::get().raw("HYPERORBIT_F50TIME"))
             out.f50_time = static_cast<float>(std::atof(fto));
+    }
+    // 6.578：Arcade(TV_ARCADE) 的 _TimeX —— 与 Funk/TV_80/TV_50 同一口径（1 + Σ启用时长，>100 归零）。
+    //   真值：legacy 组件 OnRenderImage 每帧 `TimeX += deltaTime`、`>100` 归零（il_arcade.txt L41-57），
+    //   .ctor 给 1.0。**不是**「距最近一次开启的时长」——关闭期间要冻结、重开接着涨。
+    {
+        double acc = static_cast<double>(arc_acc_ns) / 1e9;
+        if (arc_on_t >= 0) acc += static_cast<double>(std::max<int64_t>(0, t_ns - arc_on_t)) / 1e9;
+        double at2 = 1.0 + acc;
+        if (at2 > 100.0) at2 = 0.0;
+        out.arcade_time = static_cast<float>(at2);
+        if (const char* ato = EngineConfig::get().raw("HYPERORBIT_ARCTIME"))
+            out.arcade_time = static_cast<float>(std::atof(ato));
     }
     // 6.362：Blizzard 的 _TimeX 与 Compression/LED 同口径（1 + Σ启用时长；>100 归零）
     {
