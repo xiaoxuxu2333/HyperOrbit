@@ -1,3 +1,4 @@
+#include "parse_temps.h"
 // RecolorTrack（SRC: ffxRecolorFloorPlus.cs）
 //
 // 与 MoveTrack 的差别：不做 settled 缓存，每帧把「已开始且与可见窗口相交」的整批事件按
@@ -38,6 +39,41 @@ void os_recolor_track(const VfxState::OneShot& o, float prog, int32_t vis_start,
     if (o.b >= vis_start && o.a < vis_end) {
         out.active_recolors.push_back({o.a, o.b, o.color, o.i[2], o.i[0], o.i[1], prog, 100.0f, 0, 0, o.gap_length});
     }
+}
+
+void store_recolor_track(ParseTemps& T) {
+    auto& raw_recolors = T.raw_recolors;
+    auto& floor = T.floor;
+    auto& dur_val = T.dur_val;
+    auto& ao_val = T.ao_val;
+    auto& mgap_len = T.mgap_len;
+    auto& c_has_col = T.c_has_col;
+    auto& c_has_style = T.c_has_style;
+    auto& c_col = T.c_col;
+    auto& c_style = T.c_style;
+    auto& cam_ease = T.cam_ease;
+    auto& st_off = T.st_off;
+    auto& en_off = T.en_off;
+    auto& st_rel = T.st_rel;
+    auto& en_rel = T.en_rel;
+    auto& ev_tag = T.ev_tag;
+    auto& cs_has_c2 = T.cs_has_c2;
+    auto& cs_has_type = T.cs_has_type;
+    auto& cs_has_pulse = T.cs_has_pulse;
+    auto& cs_has_dur = T.cs_has_dur;
+    auto& cs_has_plen = T.cs_has_plen;
+    auto& cs_c2 = T.cs_c2;
+    auto& cs_type = T.cs_type;
+    auto& cs_pulse = T.cs_pulse;
+    auto& cs_dur = T.cs_dur;
+    auto& cs_plen = T.cs_plen;
+    auto& cs_glow = T.cs_glow;
+    auto& cs_has_glow = T.cs_has_glow;
+                        raw_recolors.push_back({floor, dur_val, ao_val, st_off, en_off, st_rel, en_rel, c_col, static_cast<uint8_t>(c_style), c_has_col, c_has_style, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag,
+                                                cs_c2, cs_has_c2, cs_type, cs_has_type, cs_pulse, cs_has_pulse,
+                                                static_cast<float>(cs_dur), static_cast<float>(cs_plen), cs_has_dur, cs_has_plen,
+                                                static_cast<float>(cs_glow), cs_has_glow, mgap_len});
+                    
 }
 
 }  // namespace ho::events

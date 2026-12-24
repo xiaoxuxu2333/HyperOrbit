@@ -3,6 +3,7 @@
 //   tile_x/tile_y 是「屏幕里横向/纵向铺几格」，默认 1.0；按 ease 进度插值到目标值。
 //   os_screen_tile 是 SetConditionalEvents 的 TFX_SCREENTILE 一次性版本。
 #include "events.h"
+#include "parse_temps.h"
 
 #include "ev_common.h"
 
@@ -24,6 +25,19 @@ void ev_screen_tile(EvCtx& c) {
 void os_screen_tile(const VfxState::OneShot& o, float prog, VfxState& out) {
     out.screen_tile_x += (o.f[0] - out.screen_tile_x) * prog;
     out.screen_tile_y += (o.f[1] - out.screen_tile_y) * prog;
+}
+
+void store_screen_tile(ParseTemps& T) {
+    auto& raw_screen_tiles = T.raw_screen_tiles;
+    auto& floor = T.floor;
+    auto& dur_val = T.dur_val;
+    auto& ao_val = T.ao_val;
+    auto& cam_ease = T.cam_ease;
+    auto& st_x = T.st_x;
+    auto& st_y = T.st_y;
+    auto& ev_tag = T.ev_tag;
+                        raw_screen_tiles.push_back({floor, dur_val, ao_val, st_x, st_y, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                    
 }
 
 }  // namespace ho::events

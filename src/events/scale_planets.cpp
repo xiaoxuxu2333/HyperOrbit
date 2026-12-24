@@ -3,6 +3,7 @@
 //   target：0=全部、1=红、2=蓝、3=第三个；scale 钳在 [0.05, 8]。
 //   os_scale_planets 是 SetConditionalEvents 的 TFX_SCALE_PLANETS 一次性版本。
 #include "events.h"
+#include "parse_temps.h"
 
 #include "ev_common.h"
 
@@ -29,6 +30,19 @@ void os_scale_planets(const VfxState::OneShot& o, float prog, VfxState& out) {
     if (o.i[0] == 0 || o.i[0] == 1) out.planet_scale[0] += (target - out.planet_scale[0]) * prog;
     if (o.i[0] == 0 || o.i[0] == 2) out.planet_scale[1] += (target - out.planet_scale[1]) * prog;
     if (o.i[0] == 0 || o.i[0] == 3) out.planet_scale[2] += (target - out.planet_scale[2]) * prog;
+}
+
+void store_scale_planets(ParseTemps& T) {
+    auto& raw_scale_planets = T.raw_scale_planets;
+    auto& floor = T.floor;
+    auto& dur_val = T.dur_val;
+    auto& ao_val = T.ao_val;
+    auto& pscale = T.pscale;
+    auto& cam_ease = T.cam_ease;
+    auto& sp_target = T.sp_target;
+    auto& ev_tag = T.ev_tag;
+                        raw_scale_planets.push_back({floor, dur_val, ao_val, pscale, sp_target, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                    
 }
 
 }  // namespace ho::events

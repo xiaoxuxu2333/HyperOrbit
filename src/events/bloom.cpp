@@ -4,6 +4,7 @@
 //              硬钳在 4.0，导致 84 s 的红泛光只有原版一半，见台账 6.2xx）；
 //   os_bloom   SetConditionalEvents 的 TFX_BLOOM 一次性版本。
 #include "events.h"
+#include "parse_temps.h"
 
 #include "ev_common.h"
 
@@ -50,6 +51,21 @@ void os_bloom(const VfxState::OneShot& o, float prog, VfxState& out) {
     out.bloom_color[0] += (bc[0] - out.bloom_color[0]) * prog;
     out.bloom_color[1] += (bc[1] - out.bloom_color[1]) * prog;
     out.bloom_color[2] += (bc[2] - out.bloom_color[2]) * prog;
+}
+
+void store_bloom(ParseTemps& T) {
+    auto& raw_blooms = T.raw_blooms;
+    auto& floor = T.floor;
+    auto& dur_val = T.dur_val;
+    auto& ao_val = T.ao_val;
+    auto& cam_ease = T.cam_ease;
+    auto& ev_col = T.ev_col;
+    auto& bl_en = T.bl_en;
+    auto& ev_int = T.ev_int;
+    auto& bl_thresh = T.bl_thresh;
+    auto& ev_tag = T.ev_tag;
+                        raw_blooms.push_back({floor, dur_val, ao_val, bl_thresh, ev_int, ev_col, bl_en, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                    
 }
 
 }  // namespace ho::events

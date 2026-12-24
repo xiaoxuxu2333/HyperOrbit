@@ -4,6 +4,7 @@
 //   ev_bg_color   时间轴版本：按 t_ns 把「最后一条已起跑的事件」整色覆盖到 out.bg_color / bg_img_*；
 //   os_bg_color   SetConditionalEvents 的 TFX_BGCOLOR 一次性版本。
 #include "events.h"
+#include "parse_temps.h"
 
 #include "ev_common.h"
 
@@ -36,6 +37,29 @@ void os_bg_color(const VfxState::OneShot& o, float prog, const Chart& chart, Vfx
     unpack_col(o.color, out.bg_color);
     out.default_bg_visible = !(o.i[0] != 0) && chart.settings.bg_show_default_if_no_image &&
                              (chart.settings.bg_default_tile || (chart.settings.bg_default_shape_type != 2));
+}
+
+void store_custom_background(ParseTemps& T) {
+    auto& out = T.out;
+    auto& img_map = T.img_map;
+    auto& raw_bgs = T.raw_bgs;
+    auto& floor = T.floor;
+    auto& ao_val = T.ao_val;
+    auto& ev_col = T.ev_col;
+    auto& bg_img_name = T.bg_img_name;
+    auto& bg_img_col = T.bg_img_col;
+    auto& bg_mode = T.bg_mode;
+    auto& bg_lock = T.bg_lock;
+    auto& bg_loop = T.bg_loop;
+    auto& bg_scaling = T.bg_scaling;
+    auto& ev_tag = T.ev_tag;
+                        const int32_t bg_im = bg_img_name.empty()
+                                                  ? -1
+                                                  : intern_image(out.image_names, img_map, bg_img_name);
+                        raw_bgs.push_back({floor, ao_val, ev_col, static_cast<uint8_t>(bg_im >= 0 ? 1 : 0),
+                                           ev_tag, bg_im, std::string(), bg_img_col, bg_mode, bg_lock,
+                                           bg_loop, bg_scaling});
+                    
 }
 
 }  // namespace ho::events

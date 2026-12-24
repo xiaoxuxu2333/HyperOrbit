@@ -5,6 +5,7 @@
 //   x=y=0 的事件表示「清零回位」（原版把 scroll 归零）。
 //   os_screen_scroll 是 SetConditionalEvents 的 TFX_SCROLL 一次性版本（一次给 dt 积分）。
 #include "events.h"
+#include "parse_temps.h"
 
 #include "ev_common.h"
 
@@ -45,6 +46,19 @@ void os_screen_scroll(const VfxState::OneShot& o, float prog, int64_t t_ns, VfxS
         out.scroll_x += o.f[0] * static_cast<float>(dt_s);
         out.scroll_y += o.f[1] * static_cast<float>(dt_s);
     }
+}
+
+void store_screen_scroll(ParseTemps& T) {
+    auto& raw_scrolls = T.raw_scrolls;
+    auto& floor = T.floor;
+    auto& ao_val = T.ao_val;
+    auto& ev_tag = T.ev_tag;
+    auto& sc_x = T.sc_x;
+    auto& sc_y = T.sc_y;
+    auto& sc_has_x = T.sc_has_x;
+    auto& sc_has_y = T.sc_has_y;
+                        raw_scrolls.push_back({floor, ao_val, sc_has_x ? sc_x : 0.0, sc_has_y ? sc_y : 0.0, ev_tag});
+                    
 }
 
 }  // namespace ho::events

@@ -4,6 +4,7 @@
 //   它把偏移按进度收敛到目标后累加进 cam_dx/cam_dy（cam_dx/cam_dy 每帧在 ev_one_shots 里清零）。
 //   时间轴版本（ffxMoveCameraPlus）还在 src\camera.cpp，下一批搬进来。
 #include "events.h"
+#include "parse_temps.h"
 
 #include "ev_common.h"
 
@@ -14,6 +15,25 @@ void os_cam(EvCtx& c, const VfxState::OneShot& o, float prog) {
         c.out.cam_dx += (o.f[0] - c.out.cam_dx) * prog;
         c.out.cam_dy += (o.f[1] - c.out.cam_dy) * prog;
     }
+}
+
+void store_move_camera(ParseTemps& T) {
+    auto& raw_cams = T.raw_cams;
+    auto& floor = T.floor;
+    auto& dur_val = T.dur_val;
+    auto& ao_val = T.ao_val;
+    auto& cam_rel = T.cam_rel;
+    auto& cam_ease = T.cam_ease;
+    auto& has_pos = T.has_pos;
+    auto& has_rot = T.has_rot;
+    auto& has_zoom = T.has_zoom;
+    auto& cam_x = T.cam_x;
+    auto& cam_y = T.cam_y;
+    auto& cam_rot = T.cam_rot;
+    auto& cam_zoom = T.cam_zoom;
+    auto& ev_tag = T.ev_tag;
+                        raw_cams.push_back({floor, cam_rel, cam_ease, has_pos, has_rot, has_zoom, cam_x, cam_y, cam_rot, cam_zoom, dur_val, ao_val, ev_tag});
+                    
 }
 
 }  // namespace ho::events

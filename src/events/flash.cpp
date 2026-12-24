@@ -3,6 +3,7 @@
 //   ev_flash   时间轴版本：一条事件的 start→end 颜色与透明度按 ease 进度插值，直接覆盖该平面；
 //   os_flash   SetConditionalEvents 的 TFX_FLASH 一次性版本（o.a 是目标色 ABGR，o.f[0]/f[1] 是起止不透明度）。
 #include "events.h"
+#include "parse_temps.h"
 
 #include "config.h"
 #include "ev_common.h"
@@ -54,6 +55,22 @@ void os_flash(const VfxState::OneShot& o, float prog, VfxState& out) {
     float a = std::clamp(o.f[0] + (o.f[1] - o.f[0]) * prog, 0.0f, 1.0f);
     float* dst = (o.i[0] == 0) ? out.bg_flash : out.fg_flash;
     dst[0] = r; dst[1] = g; dst[2] = b; dst[3] = a;
+}
+
+void store_flash(ParseTemps& T) {
+    auto& raw_flashes = T.raw_flashes;
+    auto& floor = T.floor;
+    auto& dur_val = T.dur_val;
+    auto& ao_val = T.ao_val;
+    auto& cam_ease = T.cam_ease;
+    auto& fl_scol = T.fl_scol;
+    auto& fl_ecol = T.fl_ecol;
+    auto& fl_sop = T.fl_sop;
+    auto& fl_eop = T.fl_eop;
+    auto& fl_plane = T.fl_plane;
+    auto& ev_tag = T.ev_tag;
+                        raw_flashes.push_back({floor, dur_val, ao_val, fl_scol, fl_ecol, fl_sop, fl_eop, fl_plane, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                    
 }
 
 }  // namespace ho::events

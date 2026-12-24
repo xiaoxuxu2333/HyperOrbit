@@ -4,6 +4,7 @@
 //   `scrCamera.instance.Bgcamstatic.clearFlags = homEnabled ? Depth : Color;`
 // 即背景层逐帧叠上去、永不清屏。这里只翻一个 bool，渲染侧照这个标志决定是否清背景层。
 #include "events.h"
+#include "parse_temps.h"
 
 #include "ev_common.h"
 
@@ -22,6 +23,16 @@ void ev_hall_of_mirrors(EvCtx& c) {
 void os_hall_of_mirrors(const VfxState::OneShot& o, float prog, VfxState& out) {
     (void)prog;
     out.hall_of_mirrors = (o.i[0] != 0);
+}
+
+void store_hall_of_mirrors(ParseTemps& T) {
+    auto& raw_halls = T.raw_halls;
+    auto& floor = T.floor;
+    auto& ao_val = T.ao_val;
+    auto& bl_en = T.bl_en;
+    auto& ev_tag = T.ev_tag;
+                        raw_halls.push_back({floor, ao_val, bl_en, ev_tag});
+                    
 }
 
 }  // namespace ho::events

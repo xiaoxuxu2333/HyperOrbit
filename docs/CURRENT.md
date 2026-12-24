@@ -13,11 +13,11 @@
 - **遗留画面差（另立，非 MoveTrack）**：行星 + 蓝/红环明显比真值大、真值该区间几乎看不到环，量级 = `tileSize`（Long=1.5）。
 - **`[TilePos]` 是半盲探针**：打在动画层之前，只覆盖 MoveTrack 位置；动画/散开必须看像素（6.551 的教训）。原版散开用
   `Random.Range`、我方用 `anim_hash01` 复现 ⇒ 该层 mid-flight 天生不可逐值对拍。
-- **事件代码在 `src\events\<事件>.cpp`**：一个事件一个 TU，`events.h` 只放 `EvCtx` + 入口声明，`ev_common.h` 放共用小工具，
-  新增事件只加文件、`build.ps1` 自动收。已搬 16 个（MoveTrack/RecolorTrack/Flash/ShakeScreen/Bloom/ScalePlanets/ScaleRadius/
-  ScreenTile/HallOfMirrors/ScreenScroll/BgColor/Checkpoint/SetPlanetRotation/tag 版 Filter·Camera/一次性效果调度）；
-  **SetSpeed/Twirl/Pause/Hold/MultiPlanet/PositionTrack 没有运行侧**（parse 时折进 `Tile`），要搬得连 parse 一起切。
-  全量地图见台账 6.557 末表。
+- **事件代码在 `src\events\<事件>.cpp`，一个事件一个 TU（6.558 起是 53 个）**：`events.h` 只放 `EvCtx` + 运行侧入口，
+  读谱落库在 `parse_temps.h` 的 `store_<事件>()` + `deco_temps.h` 的 `store_add_*()`；读谱产物结构体在 `raw_events.h`，
+  共用小工具在 `parse_helpers.h`。目录里 54 个 cpp = **53 个事件 + `one_shots.cpp`（调度器）**；`chart.cpp` 两个落库链
+  每分支只剩一行调用（4615 行）。缺口：FreeRoam 三件未实装，Bookmark/EditorComment/AutoPlayTiles 原版无播放侧效果。
+  全量地图与切法见台账 6.557 / 6.558。
 - **验收口径**：刺激图目检 + 参数真值（细则 `docs\工程记忆.md` §59）。`tools\check.ps1`、`verify4.ps1` 已停用，
   `temp\baselines*` 只作历史记录，不是准入闸门。
 - **门禁**：`tools\dev_check.ps1`（真源就是脚本，本文不复述）。当前唯一恒失败是 `check_charts.ps1`：两张 `backup.adofai`

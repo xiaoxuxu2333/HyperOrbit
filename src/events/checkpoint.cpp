@@ -3,6 +3,7 @@
 // 踩到检查点砖时 scrCheckpoint 打一次 0.3 白闪、0.4 s 线性衰减；这里把它折进 extra_flash
 //   （extra_flash 是「盖在 fg_flash 之上的一层白」）。
 #include "events.h"
+#include "parse_temps.h"
 
 #include "ev_common.h"
 
@@ -21,6 +22,17 @@ void ev_checkpoint(EvCtx& c) {
             out.extra_flash[2] = 1.0f; out.extra_flash[3] = a;
         }
     }
+}
+
+void store_checkpoint(ParseTemps& T) {
+    auto& raw_icons = T.raw_icons;
+    auto& raw_checks = T.raw_checks;
+    auto& floor = T.floor;
+    auto& ao_val = T.ao_val;
+    auto& chk_off = T.chk_off;
+                        raw_icons.push_back({floor, FI_CHECKPOINT, 0, 0, 0.0f});
+                        raw_checks.push_back({floor, ao_val, chk_off});
+                    
 }
 
 }  // namespace ho::events

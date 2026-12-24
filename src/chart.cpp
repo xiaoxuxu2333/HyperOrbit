@@ -1,4 +1,6 @@
 #include "chart.h"
+#include "events/parse_temps.h"
+#include "events/deco_temps.h"
 #include "localization.h"
 
 #include "config.h"
@@ -78,23 +80,7 @@ inline bool get_file_info(const std::string& path, uint64_t& size_out, uint64_t&
     return true;
 }
 
-inline uint32_t parse_hex_color(const char* s, size_t len, uint32_t fallback) {
-    if (len < 6) return fallback;
-    auto hex = [](char c) -> uint32_t {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-        if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-        return 0;
-    };
-    uint32_t r = (hex(s[0]) << 4) | hex(s[1]);
-    uint32_t g = (hex(s[2]) << 4) | hex(s[3]);
-    uint32_t b = (hex(s[4]) << 4) | hex(s[5]);
-    uint32_t a = 255;
-    if (len >= 8) {
-        a = (hex(s[6]) << 4) | hex(s[7]);
-    }
-    return (a << 24) | (b << 16) | (g << 8) | r; // ABGR for D3D11 R8G8B8A8_UNORM
-}
+
 
 struct GradAlphaKey {
     double t;
@@ -755,12 +741,7 @@ struct FastScanner {
     }
 };
 
-struct SetSpeedEv {
-    int32_t floor;
-    uint8_t is_mult;
-    double val;
-    double angle_offset;
-};
+
 
 // AnimateTrack 的枚举字段既可能写成字符串（"Fade"）也可能写成数字（6），两种都吃
 inline uint8_t read_anim_type(FastScanner& sc, std::string& tmp) {
@@ -772,806 +753,74 @@ inline uint8_t read_anim_type(FastScanner& sc, std::string& tmp) {
 }
 
 
-struct MultiPlanetEv {
-    int32_t floor;
-    uint8_t planets;
-};
 
-struct PauseEv {
-    int32_t floor;
-    double duration_beats;
-};
 
-// HORB0075：Hold 事件（scnGame.cs:488-502 / scrLevelMaker.cs:598-648）
-//   duration = 额外绕转圈数（整数拍，0=不额外绕圈仅半圈/转角；>0 则多绕 duration 整圈即 duration*2 拍）
-//   dist_mult = distanceMultiplier/100（砖体长度倍率，100 → ×1）
-struct HoldEv {
-    int32_t floor;
-    int32_t duration;
-    double dist_mult;
-    uint8_t landing_anim;
-};
 
-struct RawHoldSoundEv {
-    int32_t floor = 0;
-    double angle_offset = 0.0;
-    uint8_t start_sound = 0;
-    uint8_t loop_sound = 0;
-    uint8_t end_sound = 0;
-    uint8_t mid_sound = 2;
-    uint8_t mid_type = 0;
-    uint8_t mid_rel = 1;
-    float mid_delay_beats = 0.5f;
-    float volume = 1.0f;
-};
 
-struct PosTrackEv {
-    int32_t floor;
-    double dx, dy;
-    double rot;
-    double scale;
-    double opacity;
-    uint8_t just_this_tile;
-    uint8_t editor_only;
-    uint8_t has_scale;
-    uint8_t has_opacity;
-    uint8_t has_rot;
-    uint8_t stick = 0;
-    uint8_t has_stick = 0;
-};
 
-struct ColorTrackEv {
-    int32_t floor;
-    uint8_t has_color;
-    uint8_t has_style;
-    uint32_t color;
-    TrackStyle style;
-    uint8_t has_outline = 0;
-    uint8_t outline = 0;
-    uint8_t just_this_tile = 0;
-};
 
-struct HideEv {
-    int32_t floor;
-    uint8_t has_hide_icon;
-    uint8_t hide_icon;
-    uint8_t hide_judgment;   // 1 = 该砖不弹判定字
-};
 
-struct RawCamEv {
-    int32_t floor = 0;
-    CamRelativeTo rel = CamRelativeTo::Unset;
-    EaseType ease = EaseType::Unset;
-    uint8_t has_pos = 0;
-    uint8_t has_rot = 0;
-    uint8_t has_zoom = 0;
-    double pos_x = 0.0;
-    double pos_y = 0.0;
-    double rot = 0.0;
-    double zoom = 100.0;
-    double duration_beats = 0.0;
-    double angle_offset = 0.0;
-    std::string event_tag;
-};
 
-struct RawFlashEv {
-    int32_t floor = 0;
-    double duration_beats = 0.0;
-    double angle_offset = 0.0;
-    uint32_t start_color = 0xFFFFFFFF;
-    uint32_t end_color = 0xFFFFFFFF;
-    double start_opacity = 100.0;
-    double end_opacity = 0.0;
-    uint8_t plane = 1;
-    EaseType ease = EaseType::Linear;
-    std::string event_tag;
-};
 
-struct RawShakeEv {
-    int32_t floor = 0;
-    double duration_beats = 0.0;
-    double angle_offset = 0.0;
-    double strength = 100.0;
-    double intensity = 100.0;
-    uint8_t fade_out = 1;
-    EaseType ease = EaseType::Linear;
-    std::string event_tag;
-};
 
-struct RawBgEv {
-    int32_t floor = 0;
-    double angle_offset = 0.0;
-    uint32_t color = 0xFF000000;
-    uint8_t has_image = 0;
-    std::string event_tag;
-    // 6.315：CustomBackground 的图像真值（ffxCustomBackgroundPlus.cs / scnGame.cs:1767-1773）
-    int32_t image_id = -1;
-    std::string image_name;
-    uint32_t image_color = 0xFFFFFFFF;
-    uint8_t display_mode = 0;   // 0=FitToScreen 1=Unscaled 2=Tiled
-    uint8_t lock_rot = 0;
-    uint8_t loop_bg = 0;
-    float scaling = 1.0f;
-};
 
-struct RawFpsEv {   // SetFrameRate（ffxSetFrameRatePlus.cs）
-    int32_t floor = 0;
-    double angle_offset = 0.0;
-    uint8_t enabled = 0;
-    float fps = 0.0f;
-};
 
-struct RawBloomEv {
-    int32_t floor = 0;
-    double duration_beats = 0.0;
-    double angle_offset = 0.0;
-    double threshold = 50.0;
-    double intensity = 100.0;
-    uint32_t color = 0xFFFFFFFF;
-    uint8_t enabled = 1;
-    EaseType ease = EaseType::Linear;
-    std::string event_tag;
-};
 
-struct RawScalePlanetEv {
-    int32_t floor = 0;
-    double duration_beats = 0.0;
-    double angle_offset = 0.0;
-    double scale = 100.0;
-    uint8_t target = 0;
-    EaseType ease = EaseType::Linear;
-    std::string event_tag;
-};
 
-struct RawScaleRadiusEv {
-    int32_t floor = 0;
-    double scale = 100.0;
-};
 
-// SetParticle：按 tag 启动/停止某个粒子发射器（原版语义：autoPlay=false 的发射器只有在 Start 之后才发）
-// SRC: ffxSetParticlePlus.cs:113-127（targetMode 三态）+ :128-241（各参数各自一条 DOTween）
-// SRC: ADOFAI\LevelEvent.cs:315 `disabled[key] = !dict.ContainsKey(key)` —— 谱面没写的键
-//      ⇒ disabled=true ⇒ Decode 里 useXxx=false ⇒ **该参数完全不动**（不是写成 0）。
-struct RawSetParticleEv {
-    int32_t floor = 0;
-    std::string tag;
-    uint8_t mode = 0;               // 0=Start 1=Stop 2=Clear（原版 targetMode 是三态）
-    double duration_beats = 0.0;
-    double angle_offset = 0.0;
-    EaseType ease = EaseType::Linear;
-    uint8_t has_color = 0, has_life = 0, has_size = 0, has_sol = 0, has_vel = 0;
-    uint8_t has_radius = 0, has_rate = 0, has_max = 0, has_sim = 0, has_arc = 0;
-    uint8_t has_shape = 0, has_lockrot = 0, has_lockscale = 0, has_rotot = 0;
-    uint32_t color = 0xFFFFFFFFu;
-    double life = 1.0, size = 10.0, sol0 = 100.0, sol1 = 100.0;
-    double size_lo = 10.0, size_hi = 10.0;   // particleSize 随机区间（原版 MinMaxCurve）
-    double vx0 = 0.0, vx1 = 0.0, vy0 = 0.0, vy1 = 0.0;
-    double radius = 1.0, rate = 10.0, maxp = 1000.0, sim = 1.0, arc = 360.0;
-    uint8_t shape = 0;
-    uint8_t lock_rot = 0, lock_scale = 0;
-    double rot_over_time = 0.0;
-    double rotot_lo = 0.0, rotot_hi = 0.0;
-    uint8_t active = 1;             // 谱面 active:false ⇒ 原版跳过（scnGame.cs:1015）
-};
 
-// EmitParticle：立刻喷 count 颗（SRC: ffxEmitParticlePlus.cs:19）
-struct RawEmitParticleEv {
-    int32_t floor = 0;
-    std::string tag;
-    int32_t count = 0;
-    double angle_offset = 0.0;
-};
 
-struct RawMoveTrackEv {
-    int32_t floor = 0;
-    double duration_beats = 0.0;
-    double angle_offset = 0.0;
-    int32_t start_off = 0, end_off = 0;
-    uint8_t start_rel = 0, end_rel = 0;
-    double dx = 0.0, dy = 0.0, rot_deg = 0.0, scale = 100.0, opacity = 100.0;
-    uint8_t has_dx = 0, has_dy = 0, has_rot = 0, has_scale = 0, has_opacity = 0;
-    int32_t gap_length = 0;
-    EaseType ease = EaseType::Linear;
-    std::string event_tag;
-};
 
-struct RawRecolorTrackEv {
-    int32_t floor = 0;
-    double duration_beats = 0.0;
-    double angle_offset = 0.0;
-    int32_t start_off = 0, end_off = 0;
-    uint8_t start_rel = 0, end_rel = 0;
-    uint32_t color = 0xFFFFFFFF;
-    uint8_t style = 0;
-    uint8_t has_color = 0, has_style = 0;
-    EaseType ease = EaseType::Linear;
-    std::string event_tag;
-    // SRC: ffxRecolorFloorPlus.cs:137-151 —— RecolorTrack 与 ChangeTrack 用同一组
-    //   trackColor* 字段（secondaryTrackColor / trackColorType / trackColorPulse /
-    //   trackPulseLength / trackColorAnimDuration）。原版 ColorFloor 把它们整组换掉，
-    //   这里必须一起存，否则 Blink 双色与色波全部丢失（只剩单色）。
-    uint32_t color2 = 0xFFFFFFFF;
-    uint8_t has_color2 = 0;
-    uint8_t type = 0, has_type = 0;
-    uint8_t pulse = 0, has_pulse = 0;
-    float anim_dur = 0.0f, pulse_len = 0.0f;
-    uint8_t has_anim_dur = 0, has_pulse_len = 0;
-    float glow = 100.0f;
-    uint8_t has_glow = 0;
-    int32_t gap_length = 0;
-};
 
-struct RawColorEv {
-    int32_t floor = 0;
-    uint32_t color1 = 0xFFFFFFFF, color2 = 0xFFFFFFFF;
-    uint8_t has_color1 = 0, has_color2 = 0;
-    uint8_t type = 0, has_type = 0;
-    uint8_t pulse = 0, has_pulse = 0;
-    float anim_dur = 0.0f;
-    float pulse_len = 0.0f;
-    uint8_t has_anim_dur = 0, has_pulse_len = 0;
-    uint8_t style = 0, has_style = 0;
-    // 原版 trackTexture / trackTextureScale：空字符串 = 恢复默认砖面贴图
-    std::string tex;
-    float tex_scale = 1.0f;
-    uint8_t has_tex = 0, has_tex_scale = 0;
-    // 原版 trackGlowIntensity（百分比，100 = 默认）
-    float glow = 100.0f;
-    uint8_t has_glow = 0;
-    uint8_t just_this_tile = 0;
-};
 
-struct RawFilterEv {
-    int32_t floor = 0;
-    double duration_beats = 0.0;
-    double angle_offset = 0.0;
-    double intensity = 100.0;
-    FilterType filter = FilterType::None;
-    uint8_t enabled = 1;
-    uint8_t disable_others = 0;
-    EaseType ease = EaseType::Linear;
-    double cp_radius = -1.0;
-    double cp_factor = -1.0;
-    int32_t cp_fast = 1;
-    uint8_t cp_movie = 0;
-    double cp_aber = -1.0;
-    double cp_fade = -1.0;
-    double cp_zoomfade = -1.0;
-    double cp_zoomspeed = -1.0;
-    uint8_t cp_chroma = 0;
-    double cp_tvfade = -1.0;
-    double cp_tvadd = -1.0;
-    double cp_tvdist = -1.0;
-    uint8_t cp_tvnoise = 0;
-    double cp_glow_amount = 0.0;
-    double cp_glow_thr = 0.0;
-    double cp_glow_prec = 0.0;
-    double cp_glow_int = 0.0;
-    uint32_t cp_glow_rgb = 0xFFFFFFu;
-    uint8_t cp_glow = 0;
-    double cp_smooth = -1.0;
-    double cp_bright = -1e9;   // 6.398：Colors_Brightness 的 filter__Brightness（%，-1e9 = 字段没出现）
-    double cp_bleach = -1e9;   // 6.399：Colors_BleachBypass 的 filter_Value（%）
-    double cp_edge_gain = -1e9; // 6.415：Edge_Sigmoid 的 filter_Gain（%）
-    double cp_tvrgb_dist = -1e9; // 6.416：TV_Rgb 的 filter_Distortion（%）
-    double cp_gb_bright = -1e9;  // 6.420：FX_8bits_gb 的 filter_Brightness
-    double cp_toon_thr = -1e9;   // 6.421：Drawing_Toon 的 filter_Threshold
-    double cp_toon_dot = -1e9;   // 6.421：Drawing_Toon 的 filter_DotSize
-    double cp_comics_dot = -1e9; // 6.422：Drawing_Comics 的 filter_DotSize
-    double cp_lines_s = -1e9;    // 6.423：Drawing_Lines 的 filter_Number
-    double cp_lines_p = -1e9;    // 6.423：Drawing_Lines 的 filter_Random
-    double cp_fxgrid_s = -1e9;   // 6.425：FX_Grid 的 filter_Distortion
-    double cp_scan_size = -1e9;  // 6.426：FX_Scan 的 filter_Size
-    double cp_scan_speed = -1e9; // 6.426：FX_Scan 的 filter_Speed
-    double cp_cthr = -1e9;       // 6.427：Colors_Threshold 的 filter_Threshold
-    double cp_np_gamma = -1e9;   // 6.430：Colors_NewPosterize 的 filter_Gamma（.ctor 1）
-    double cp_np_colors = -1e9;  // 6.430：filter_Colors（.ctor 11）
-    double cp_np_green = -1e9;   // 6.430：filter_Green_Mod（.ctor 1）
-    uint8_t advanced = 0;   // 1 = SetFilterAdvanced（见 chart.h FilterEvent）
-    std::string event_tag;
-    double cp_movx = 0.5, cp_movy = 0.5;
-    uint8_t plane = 1;      // 0 = Background, 1 = Foreground
-    double fp_color = -1e9;   // 6.376：Color_Switching 的 filter_Color（int 模式 0..5）
-    // 6.378：Colors_RgbClamp 的 8 个上下限（未出现的字段留 -1e9，由 push 时按 .ctor 缺省补 0/1）
-    double fp_r0 = -1e9, fp_r1 = -1e9, fp_g0 = -1e9, fp_g1 = -1e9;
-    double fp_b0 = -1e9, fp_b1 = -1e9, fp_s0 = -1e9, fp_s1 = -1e9;
-    // 6.379：EXTRA_Rotation 的 Rotation/PositionX/PositionY（缺省 -1e9 ⇒ push 时按 .ctor 补 0/50/50）
-    double fp_rot = -1e9, fp_posx = -1e9, fp_posy = -1e9;
-    // 6.376：EdgeEdge 三通道 Amplifier（缺省 -1e9 ⇒ push 时补 0）
-    double fp_amp_r = -1e9, fp_amp_g = -1e9, fp_amp_b = -1e9;
-    // 6.375：SuperComputer _AlphaHexa（缺省 -1e9 ⇒ push 时补 0）
-    double fp_sc_alpha = -1e9;
-    // 6.374：EarthQuake Speed/X/Y（缺省 -1e9 ⇒ push 时补 0）
-    double fp_eq_speed = -1e9, fp_eq_x = -1e9, fp_eq_y = -1e9;
-    // 6.380-6.382：Dissipation 1 参 / FullColors 12 参 / ElectricGradient 2 参
-    double fp_diss = -1e9;
-    // 6.431：Colors_Adjust_ColorRGB 四参
-    double fp_car_r = -1e9, fp_car_g = -1e9, fp_car_b = -1e9, fp_car_br = -1e9;
-    double fp_rr = -1e9, fp_rg = -1e9, fp_rb = -1e9;
-    double fp_gr = -1e9, fp_gg = -1e9, fp_gb = -1e9;
-    double fp_br = -1e9, fp_bg = -1e9, fp_bb = -1e9;
-    double fp_cr = -1e9, fp_cg = -1e9, fp_cb = -1e9;
-    double fp_sw = -1e9, fp_fd = -1e9;
-    uint32_t fp_rgbcol = 0xFFFFFFu;   // 6.433：Color_RGB 的 filter_ColorRGB（hex）
-    double fp_dc_col = -1e9;          // 6.435：Colors_DarkColor 的 filter_Alpha（百分比，乘到 lerp 因子上）
-    double fp_yuv_y = -1e9, fp_yuv_u = -1e9, fp_yuv_v = -1e9;   // 6.436
-    double fp_hsv_h = -1e9, fp_hsv_s = -1e9, fp_hsv_v = -1e9;   // 6.437
-    double fp_heat_dis = -1e9, fp_bf_size = -1e9, fp_bf_dis = -1e9, fp_cp_gamma = -1e9;   // 6.438-6.440
-    double fp_lens_cx = -1e9, fp_lens_cy = -1e9, fp_lens_dis = -1e9, fp_spot_r = -1e9;   // 6.441-6.442
-    double fp_flush_value = -1e9;   // 6.444
-    double fp_dotc_n = -1e9;   // 6.446
-    double fp_fly_dist = -1e9, fp_fly_fade = -1e9;   // 6.447
-    double fp_zebra_value = -1e9;   // 6.449：FX_ZebraColor 的 filter_Value
-    double fp_vig_size = -1e9;      // 6.450/6.451：Circle/HV 的 filter_Size（%，-1e9 = 未出现）
-    // 6.452：Vision_Tunnel 的 filter_Value / filter_Value2 / filter_Intensity（%）
-    double fp_tun_val = -1e9, fp_tun_val2 = -1e9, fp_tun_int = -1e9;
-    uint8_t target_type = 0;   // 0 = Camera, 1 = Decoration
-    std::string deco_tag;
-    float gp[8] = {};
-    uint32_t gcol[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
-    uint8_t gp_mask = 0;
-    uint8_t gcol_mask = 0;
-    // 6.533：「是否提供」与「参数值」拆开（见 chart.h FilterEvent 同名字段的注释）。
-    //   pf_mask: bit0 = filter_Fade 给了、bit1 = filter_ZoomFade、bit2 = filter_ZoomSpeed。
-    uint8_t pf_mask = 0;   // bit3 = filter_Aberration 给了
-    uint8_t cp_hole = 0;      // 1 = Blur_Tilt_Shift_Hole（原 cp_zoomfade = −100 的合成哨兵）
-    uint8_t cp_vintage = 0;   // 1 = TV_VHS vintage（原 cp_zoomfade = −100 的合成哨兵）
-    uint8_t pad_m = 0;
-};
 
-struct GenPropSpec {
-    FilterType ft;
-    uint8_t slot;
-    uint8_t kind; // 0=float(/100), 1=raw, 2=color(col[slot]), 3=vec2(p[slot], p[slot+1])
-    const char* name;
-};
 
-static constexpr GenPropSpec kGenPropSpecs[] = {
-    {FilterType::DistortionAspiration, 0, 0, "filter_Value"},
-    {FilterType::DistortionAspiration, 1, 0, "filter_PosX"},
-    {FilterType::DistortionAspiration, 2, 0, "filter_PosY"},
-    {FilterType::DistortionAspiration, 3, 0, "filter_Value4"},
-    {FilterType::DistortionBlackHole, 0, 0, "filter_PositionX"},
-    {FilterType::DistortionBlackHole, 1, 0, "filter_PositionY"},
-    {FilterType::DistortionBlackHole, 2, 0, "filter_Size"},
-    {FilterType::DistortionBlackHole, 3, 0, "filter_Distortion"},
-    {FilterType::DistortionWaterDrop, 0, 0, "filter_CenterX"},
-    {FilterType::DistortionWaterDrop, 1, 0, "filter_CenterY"},
-    {FilterType::DistortionWaterDrop, 2, 0, "filter_WaveIntensity"},
-    {FilterType::DistortionWaterDrop, 3, 1, "filter_NumberOfWaves"},
-    {FilterType::VisionAura, 0, 0, "filter_Twist"},
-    {FilterType::VisionAura, 1, 0, "filter_PosX"},
-    {FilterType::VisionAura, 2, 0, "filter_PosY"},
-    {FilterType::VisionAura, 3, 0, "filter_Speed"},
-    {FilterType::VisionAura, 0, 2, "filter_Color"},
-    {FilterType::VisionAuraDistortion, 0, 0, "filter_Twist"},
-    {FilterType::VisionAuraDistortion, 1, 0, "filter_PosX"},
-    {FilterType::VisionAuraDistortion, 2, 0, "filter_PosY"},
-    {FilterType::VisionAuraDistortion, 3, 0, "filter_Speed"},
-    {FilterType::VisionAuraDistortion, 0, 2, "filter_Color"},
-    {FilterType::VisionCrystal, 0, 0, "filter_Value"},
-    {FilterType::VisionCrystal, 1, 0, "filter_X"},
-    {FilterType::VisionCrystal, 2, 0, "filter_Y"},
-    {FilterType::VisionCrystal, 3, 0, "filter_Value4"},
-    {FilterType::VisionDrost, 0, 0, "filter_Intensity"},
-    {FilterType::VisionDrost, 1, 0, "filter_Speed"},
-    {FilterType::VisionDrost, 2, 0, "filter_Value3"},
-    {FilterType::VisionDrost, 3, 0, "filter_Value4"},
-    {FilterType::VisionPlasma, 0, 0, "filter_Value"},
-    {FilterType::VisionPlasma, 1, 0, "filter_Value2"},
-    {FilterType::VisionPlasma, 2, 0, "filter_Intensity"},
-    {FilterType::VisionPlasma, 3, 0, "filter_Value4"},
-    {FilterType::VisionWarp, 0, 0, "filter_Value"},
-    {FilterType::VisionWarp, 1, 0, "filter_Value2"},
-    {FilterType::VisionWarp, 2, 0, "filter_Value3"},
-    {FilterType::VisionWarp, 3, 0, "filter_Value4"},
-    {FilterType::VisionWarp2, 0, 0, "filter_Value"},
-    {FilterType::VisionWarp2, 1, 0, "filter_Value2"},
-    {FilterType::VisionWarp2, 2, 0, "filter_Intensity"},
-    {FilterType::VisionWarp2, 3, 0, "filter_Value4"},
-    {FilterType::AAASuperHexagon, 0, 0, "filter_HexaSize"},
-    {FilterType::AAASuperHexagon, 1, 0, "filter__BorderSize"},
-    {FilterType::AAASuperHexagon, 2, 0, "filter__AlphaHexa"},
-    {FilterType::AAASuperHexagon, 3, 0, "filter__SpotSize"},
-    {FilterType::AAASuperHexagon, 4, 0, "filter_Radius"},
-    {FilterType::AAASuperHexagon, 5, 3, "filter_center"},
-    {FilterType::AAASuperHexagon, 0, 2, "filter__BorderColor"},
-    {FilterType::AAASuperHexagon, 1, 2, "filter__HexaColor"},
-    {FilterType::SpecialBubble, 0, 0, "filter_X"},
-    {FilterType::SpecialBubble, 1, 0, "filter_Y"},
-    {FilterType::SpecialBubble, 2, 0, "filter_Rate"},
-    {FilterType::SpecialBubble, 3, 0, "filter_Value4"},
-    {FilterType::RetroLoading, 0, 0, "filter_Speed"},
-    {FilterType::AtmosphereSnow8bits, 0, 0, "filter_Threshold"},
-    {FilterType::AtmosphereSnow8bits, 1, 0, "filter_Size"},
-    {FilterType::AtmosphereSnow8bits, 2, 0, "filter_DirectionX"},
-    {FilterType::AtmosphereSnow8bits, 3, 0, "filter_Fade"},
-    {FilterType::OculusNightVision1, 0, 0, "filter_Distortion"},
-    {FilterType::OculusNightVision1, 1, 0, "filter_Vignette"},
-    {FilterType::OculusNightVision1, 2, 0, "filter_Linecount"},
-    {FilterType::OculusNightVision2, 0, 0, "filter_FadeFX"},
-    {FilterType::OculusNightVision3, 0, 0, "filter_Greenness"},
-    {FilterType::OculusNightVision5, 0, 0, "filter_FadeFX"},
-    {FilterType::OculusNightVision5, 1, 0, "filter__Size"},
-    {FilterType::OculusNightVision5, 2, 0, "filter__Smooth"},
-    {FilterType::OculusNightVision5, 3, 0, "filter__Dist"},
-    {FilterType::OculusThermaVision, 0, 0, "filter_Therma_Variation"},
-    {FilterType::OculusThermaVision, 1, 0, "filter_Contrast"},
-    {FilterType::OculusThermaVision, 2, 0, "filter_Burn"},
-    {FilterType::OculusThermaVision, 3, 0, "filter_SceneCut"},
-    {FilterType::NightVision4, 0, 0, "filter_FadeFX"},
-    {FilterType::NightVisionFX, 0, 0, "filter_OnOff"},
-    {FilterType::NightVisionFX, 1, 0, "filter_Greenness"},
-    {FilterType::NightVisionFX, 2, 0, "filter_Vignette"},
-    {FilterType::NightVisionFX, 3, 0, "filter_Vignette_Alpha"},
-    {FilterType::NightVisionFX, 4, 0, "filter_Distortion"},
-    {FilterType::NightVisionFX, 5, 0, "filter_Noise"},
-    {FilterType::NightVisionFX, 6, 0, "filter_Intensity"},
-    {FilterType::NightVisionFX, 7, 0, "filter_Line"},
-    {FilterType::AlienVision, 0, 0, "filter_Therma_Variation"},
-    {FilterType::AlienVision, 1, 0, "filter_Speed"},
-    {FilterType::AlienVision, 2, 0, "filter_Burn"},
-    {FilterType::AlienVision, 3, 0, "filter_SceneCut"},
-    {FilterType::TV50, 0, 0, "filter_Fade"},
-    {FilterType::TVTiles, 0, 0, "filter_Size"},
-    {FilterType::TVTiles, 1, 0, "filter_Intensity"},
-    {FilterType::TVTiles, 2, 0, "filter_StretchX"},
-    {FilterType::TVTiles, 3, 0, "filter_StretchY"},
-    {FilterType::TVTiles, 4, 0, "filter_Fade"},
-    {FilterType::TVVcr, 0, 0, "filter_Distortion"},
-    {FilterType::FXAscii, 0, 0, "filter_Value"},
-    {FilterType::FXAscii, 1, 0, "filter_Fade"},
-    {FilterType::FXDarkMatter, 0, 0, "filter_Speed"},
-    {FilterType::FXDarkMatter, 1, 0, "filter_Intensity"},
-    {FilterType::FXDarkMatter, 2, 0, "filter_PosX"},
-    {FilterType::FXDarkMatter, 3, 0, "filter_PosY"},
-    {FilterType::FXDarkMatter, 4, 0, "filter_Zoom"},
-    {FilterType::FXDarkMatter, 5, 0, "filter_DarkIntensity"},
-    {FilterType::FXDigitalMatrix, 0, 0, "filter_Size"},
-    {FilterType::FXDigitalMatrix, 1, 0, "filter_ColorR"},
-    {FilterType::FXDigitalMatrix, 2, 0, "filter_ColorG"},
-    {FilterType::FXDigitalMatrix, 3, 0, "filter_ColorB"},
-    {FilterType::FXDigitalMatrix, 4, 0, "filter_Speed"},
-    {FilterType::FXDigitalMatrixDistortion, 0, 0, "filter_Size"},
-    {FilterType::FXDigitalMatrixDistortion, 1, 0, "filter_Distortion"},
-    {FilterType::FXDigitalMatrixDistortion, 2, 0, "filter_Speed"},
-    {FilterType::FXDrunk, 0, 0, "filter_Value"},
-    {FilterType::FXDrunk, 1, 0, "filter_Speed"},
-    {FilterType::FXDrunk, 2, 0, "filter_Distortion"},
-    {FilterType::FXDrunk, 3, 0, "filter_DistortionWave"},
-    {FilterType::FXDrunk, 4, 0, "filter_Wavy"},
-    {FilterType::FXDrunk, 5, 0, "filter_Fade"},
-    {FilterType::FXDrunk, 6, 0, "filter_ColoredChange"},
-    {FilterType::FXDrunk, 7, 0, "filter_ColoredSaturate"},
-    {FilterType::FXDrunk2, 0, 0, "filter_Value"},
-    {FilterType::FXDrunk2, 1, 0, "filter_Value2"},
-    {FilterType::FXDrunk2, 2, 0, "filter_Value3"},
-    {FilterType::FXDrunk2, 3, 0, "filter_Value4"},
-    {FilterType::FXHexagonBlack, 0, 0, "filter_Value"},
-    {FilterType::FXHypno, 0, 0, "filter_Speed"},
-    {FilterType::FXHypno, 1, 0, "filter_Red"},
-    {FilterType::FXHypno, 2, 0, "filter_Green"},
-    {FilterType::FXHypno, 3, 0, "filter_Blue"},
-    {FilterType::FXPlasma, 0, 0, "filter_Value"},
-    {FilterType::FXScreens, 0, 0, "filter_Tiles"},
-    {FilterType::FXScreens, 1, 0, "filter_Speed"},
-    {FilterType::FXScreens, 2, 0, "filter_PosX"},
-    {FilterType::FXScreens, 3, 0, "filter_PosY"},
-    {FilterType::FXScreens, 0, 2, "filter_color"},
-    {FilterType::FX8bits, 0, 1, "filter_ResolutionX"},
-    {FilterType::FX8bits, 1, 1, "filter_ResolutionY"},
-    {FilterType::FX8bits, 2, 0, "filter_Brightness"},
-    {FilterType::DrawingCellShading, 0, 0, "filter_EdgeSize"},
-    {FilterType::DrawingCellShading, 1, 0, "filter_ColorLevel"},
-    {FilterType::DrawingCellShading2, 0, 0, "filter_EdgeSize"},
-    {FilterType::DrawingCellShading2, 1, 0, "filter_ColorLevel"},
-    {FilterType::DrawingCellShading2, 2, 0, "filter_Blur"},
-    {FilterType::DrawingCrosshatch, 0, 0, "filter_Width"},
-    {FilterType::DrawingCurve, 0, 0, "filter_Size"},
-    {FilterType::DrawingEnhancedComics, 0, 0, "filter_DotSize"},
-    {FilterType::DrawingEnhancedComics, 1, 0, "filter__ColorR"},
-    {FilterType::DrawingEnhancedComics, 2, 0, "filter__ColorG"},
-    {FilterType::DrawingEnhancedComics, 3, 0, "filter__ColorB"},
-    {FilterType::DrawingEnhancedComics, 4, 0, "filter__Blood"},
-    {FilterType::DrawingEnhancedComics, 5, 0, "filter__SmoothStart"},
-    {FilterType::DrawingEnhancedComics, 6, 0, "filter__SmoothEnd"},
-    {FilterType::DrawingEnhancedComics, 0, 2, "filter_ColorRGB"},
-    {FilterType::DrawingManga, 0, 0, "filter_DotSize"},
-    {FilterType::DrawingMangaColor, 0, 0, "filter_DotSize"},
-    {FilterType::DrawingMangaFlash, 0, 0, "filter_Size"},
-    {FilterType::DrawingMangaFlash, 1, 1, "filter_Speed"},
-    {FilterType::DrawingMangaFlash, 2, 0, "filter_PosX"},
-    {FilterType::DrawingMangaFlash, 3, 0, "filter_PosY"},
-    {FilterType::DrawingMangaFlash, 4, 0, "filter_Intensity"},
-    {FilterType::DrawingMangaFlashColor, 0, 0, "filter_Size"},
-    {FilterType::DrawingMangaFlashColor, 1, 1, "filter_Speed"},
-    {FilterType::DrawingMangaFlashColor, 2, 0, "filter_PosX"},
-    {FilterType::DrawingMangaFlashColor, 3, 0, "filter_PosY"},
-    {FilterType::DrawingMangaFlashColor, 4, 0, "filter_Intensity"},
-    {FilterType::DrawingMangaFlashColor, 0, 2, "filter_Color"},
-    {FilterType::DrawingMangaFlashWhite, 0, 0, "filter_Size"},
-    {FilterType::DrawingMangaFlashWhite, 1, 1, "filter_Speed"},
-    {FilterType::DrawingMangaFlashWhite, 2, 0, "filter_PosX"},
-    {FilterType::DrawingMangaFlashWhite, 3, 0, "filter_PosY"},
-    {FilterType::DrawingMangaFlashWhite, 4, 0, "filter_Intensity"},
-    {FilterType::DrawingManga2, 0, 0, "filter_DotSize"},
-    {FilterType::DrawingManga3, 0, 0, "filter_DotSize"},
-    {FilterType::DrawingManga4, 0, 0, "filter_DotSize"},
-    {FilterType::DrawingManga5, 0, 0, "filter_DotSize"},
-    {FilterType::DrawingNewCellShading, 0, 0, "filter_Threshold"},
-    {FilterType::AAAWaterDrop, 0, 0, "filter_Distortion"},
-    {FilterType::AAAWaterDrop, 1, 0, "filter_SizeX"},
-    {FilterType::AAAWaterDrop, 2, 0, "filter_SizeY"},
-    {FilterType::AAAWaterDrop, 3, 0, "filter_Speed"},
-    {FilterType::DrawingBluePrint, 0, 0, "filter_Pencil_Size"},
-    {FilterType::DrawingBluePrint, 1, 0, "filter_Pencil_Correction"},
-    {FilterType::DrawingBluePrint, 2, 0, "filter_Intensity"},
-    {FilterType::DrawingBluePrint, 3, 0, "filter_Speed_Animation"},
-    {FilterType::DrawingBluePrint, 4, 0, "filter_Corner_Lose"},
-    {FilterType::DrawingBluePrint, 5, 0, "filter_Fade_Paper_to_BackColor"},
-    {FilterType::DrawingBluePrint, 6, 0, "filter_Fade_With_Original"},
-    {FilterType::DrawingBluePrint, 0, 2, "filter_Pencil_Color"},
-    {FilterType::DrawingBluePrint, 1, 2, "filter_Back_Color"},
-    {FilterType::DrawingPaper, 0, 0, "filter_Pencil_Size"},
-    {FilterType::DrawingPaper, 1, 0, "filter_Pencil_Correction"},
-    {FilterType::DrawingPaper, 2, 0, "filter_Intensity"},
-    {FilterType::DrawingPaper, 3, 0, "filter_Speed_Animation"},
-    {FilterType::DrawingPaper, 4, 0, "filter_Corner_Lose"},
-    {FilterType::DrawingPaper, 5, 0, "filter_Fade_Paper_to_BackColor"},
-    {FilterType::DrawingPaper, 6, 0, "filter_Fade_With_Original"},
-    {FilterType::DrawingPaper, 0, 2, "filter_Pencil_Color"},
-    {FilterType::DrawingPaper, 1, 2, "filter_Back_Color"},
-    {FilterType::DrawingPaper2, 0, 0, "filter_Pencil_Size"},
-    {FilterType::DrawingPaper2, 1, 0, "filter_Pencil_Correction"},
-    {FilterType::DrawingPaper2, 2, 0, "filter_Intensity"},
-    {FilterType::DrawingPaper2, 3, 0, "filter_Speed_Animation"},
-    {FilterType::DrawingPaper2, 4, 0, "filter_Corner_Lose"},
-    {FilterType::DrawingPaper2, 5, 0, "filter_Fade_Paper_to_BackColor"},
-    {FilterType::DrawingPaper2, 6, 0, "filter_Fade_With_Original"},
-    {FilterType::DrawingPaper2, 0, 2, "filter_Pencil_Color"},
-    {FilterType::DrawingPaper2, 1, 2, "filter_Back_Color"},
-    {FilterType::DrawingPaper3, 0, 0, "filter_Pencil_Size"},
-    {FilterType::DrawingPaper3, 1, 0, "filter_Pencil_Correction"},
-    {FilterType::DrawingPaper3, 2, 0, "filter_Intensity"},
-    {FilterType::DrawingPaper3, 3, 0, "filter_Speed_Animation"},
-    {FilterType::DrawingPaper3, 4, 0, "filter_Corner_Lose"},
-    {FilterType::DrawingPaper3, 5, 0, "filter_Fade_Paper_to_BackColor"},
-    {FilterType::DrawingPaper3, 6, 0, "filter_Fade_With_Original"},
-    {FilterType::DrawingPaper3, 0, 2, "filter_Pencil_Color"},
-    {FilterType::DrawingPaper3, 1, 2, "filter_Back_Color"},
-    {FilterType::EyesVision1, 0, 0, "filter__EyeWave"},
-    {FilterType::EyesVision1, 1, 0, "filter__EyeSpeed"},
-    {FilterType::EyesVision1, 2, 0, "filter__EyeMove"},
-    {FilterType::EyesVision1, 3, 0, "filter__EyeBlink"},
-    {FilterType::EyesVision2, 0, 0, "filter__EyeWave"},
-    {FilterType::EyesVision2, 1, 0, "filter__EyeSpeed"},
-    {FilterType::EyesVision2, 2, 0, "filter__EyeMove"},
-    {FilterType::EyesVision2, 3, 0, "filter__EyeBlink"},
-    {FilterType::OldFilmCutting1, 0, 0, "filter_Luminosity"},
-    {FilterType::OldFilmCutting1, 1, 0, "filter_Vignette"},
-    {FilterType::OldFilmCutting1, 2, 0, "filter_Negative"},
-    {FilterType::OldFilmCutting1, 3, 0, "filter_Speed"},
-    {FilterType::OldFilmCutting2, 0, 0, "filter_Luminosity"},
-    {FilterType::OldFilmCutting2, 1, 0, "filter_Vignette"},
-    {FilterType::OldFilmCutting2, 2, 0, "filter_Negative"},
-    {FilterType::OldFilmCutting2, 3, 0, "filter_Speed"},
-    {FilterType::TVBrokenGlass, 0, 0, "filter_LightReflect"},
-    {FilterType::TVBrokenGlass, 1, 0, "filter_Broken_Small"},
-    {FilterType::TVBrokenGlass, 2, 0, "filter_Broken_Medium"},
-    {FilterType::TVBrokenGlass, 3, 0, "filter_Broken_High"},
-    {FilterType::TVBrokenGlass, 4, 0, "filter_Broken_Big"},
-    {FilterType::TVBrokenGlass2, 0, 0, "filter_Bullet_1"},
-    {FilterType::TVBrokenGlass2, 1, 0, "filter_Bullet_2"},
-    {FilterType::TVBrokenGlass2, 2, 0, "filter_Bullet_3"},
-    {FilterType::TVBrokenGlass2, 3, 0, "filter_Bullet_4"},
-    {FilterType::TVBrokenGlass2, 4, 0, "filter_Bullet_5"},
-    {FilterType::TVBrokenGlass2, 5, 0, "filter_Bullet_6"},
-    {FilterType::TVBrokenGlass2, 6, 0, "filter_Bullet_7"},
-    {FilterType::TVBrokenGlass2, 7, 0, "filter_Bullet_8"},
-    {FilterType::TVHorror, 0, 0, "filter_Fade"},
-    {FilterType::TVHorror, 1, 0, "filter_Distortion"},
-    // 6.531：g8 缺失项（gen 通道）。槽位=asm 用法反推（真值见 impl_spec_twist_flip_water.md §1.4/§3.4/§4.4）
-    //   属性键名沿用原版组件字段名（filter_<字段>），大写/下划线写法待真实谱面核对。
-    {FilterType::DistortionTwist, 0, 0, "filter_Distortion"},
-    {FilterType::DistortionTwist, 1, 0, "filter_CenterX"},
-    {FilterType::DistortionTwist, 2, 0, "filter_CenterY"},
-    {FilterType::DistortionTwist, 3, 0, "filter_Size"},
-    {FilterType::DistortionTwistSquare, 0, 0, "filter_Distortion"},
-    {FilterType::DistortionTwistSquare, 1, 0, "filter_CenterX"},
-    {FilterType::DistortionTwistSquare, 2, 0, "filter_CenterY"},
-    {FilterType::DistortionTwistSquare, 3, 0, "filter_Size"},
-    {FilterType::FlipScreen, 0, 4, "filter_flipX"},
-    {FilterType::FlipScreen, 1, 4, "filter_flipY"},
-    {FilterType::LightWaterOld, 0, 0, "filter_Alpha"},
-    {FilterType::LightWaterOld, 1, 0, "filter_Distance"},
-    {FilterType::LightWaterOld, 2, 0, "filter_Size"},
-};
 
-static void parse_gen_filter_props(FilterType ft, std::string_view props, RawFilterEv& rf) {
-    if (props.empty()) return;
-    auto find_key = [&](const char* name, size_t& val_pos) -> bool {
-        const size_t nlen = std::strlen(name);
-        size_t q = props.find(name);
-        while (q != std::string_view::npos) {
-            size_t r = q + nlen;
-            if (r >= props.size() || (!std::isdigit(static_cast<unsigned char>(props[r])) && props[r] != '_' && !std::isalpha(static_cast<unsigned char>(props[r])))) {
-                while (r < props.size() && (props[r] == ' ' || props[r] == ':' || props[r] == '"')) ++r;
-                val_pos = r;
-                return true;
-            }
-            q = props.find(name, q + 1);
-        }
-        return false;
-    };
-    for (const auto& sp : kGenPropSpecs) {
-        if (sp.ft != ft) continue;
-        size_t vp = 0;
-        if (!find_key(sp.name, vp) || vp >= props.size()) continue;
-        if (sp.kind == 0 || sp.kind == 1) {
-            double v = std::atof(props.data() + vp);
-            rf.gp[sp.slot] = static_cast<float>(sp.kind == 0 ? v / 100.0 : v);
-            rf.gp_mask |= static_cast<uint8_t>(1u << sp.slot);
-        } else if (sp.kind == 4) {
-            // 6.531：布尔属性（谱面写 "true"/"false"，也可能写 1/0）
-            //   atof("true") = 0 ⇒ 必须显式判定字符串
-            const bool tv = (props.compare(vp, 4, "true") == 0);
-            const double v = tv ? 1.0 : std::atof(props.data() + vp);
-            rf.gp[sp.slot] = static_cast<float>(v != 0.0 ? 1.0 : 0.0);
-            rf.gp_mask |= static_cast<uint8_t>(1u << sp.slot);
-        } else if (sp.kind == 2) {
-            size_t end = vp;
-            while (end < props.size() && props[end] != '"' && props[end] != ',' && props[end] != ' ' && props[end] != '}') ++end;
-            rf.gcol[sp.slot] = parse_hex_color(props.data() + vp, end - vp, 0xFFFFFFFFu);
-            rf.gcol_mask |= static_cast<uint8_t>(1u << sp.slot);
-        } else if (sp.kind == 3) {
-            if (props[vp] == '[') ++vp;
-            while (vp < props.size() && props[vp] == ' ') ++vp;
-            double x = std::atof(props.data() + vp);
-            size_t comma = props.find(',', vp);
-            double y = (comma != std::string_view::npos) ? std::atof(props.data() + comma + 1) : 0.0;
-            rf.gp[sp.slot] = static_cast<float>(x);
-            rf.gp[sp.slot + 1] = static_cast<float>(y);
-            rf.gp_mask |= static_cast<uint8_t>((1u << sp.slot) | (1u << (sp.slot + 1)));
-        }
-    }
-}
 
-struct RawScreenTileEv {
-    int32_t floor = 0;
-    double duration_beats = 0.0;
-    double angle_offset = 0.0;
-    double tile_x = 1.0, tile_y = 1.0;
-    EaseType ease = EaseType::Linear;
-    std::string event_tag;
-};
 
-struct RawHallEv {
-    int32_t floor = 0;
-    double angle_offset = 0.0;
-    uint8_t enabled = 1;
-    std::string event_tag;
-};
 
-struct RawMoveDecoEv {
-    int32_t floor = 0;
-    double duration_beats = 0.0;
-    double angle_offset = 0.0;
-    std::string tag;
-    std::string event_tag;
-    int32_t image_id = -1;
-    double px = 0.0, py = 0.0, rot_deg = 0.0, sx = 100.0, sy = 100.0, opacity = 100.0;
-    double par_x = 0.0, par_y = 0.0, par_ox = 0.0, par_oy = 0.0;
-    uint32_t color = 0xFFFFFFFF;
-    int32_t depth = 0;
-    uint8_t visible = 1;
-    EaseType ease = EaseType::Linear;
-    uint32_t mask = 0;
-    double piv_x = 0.0, piv_y = 0.0;
-    uint8_t rel_to = 6;   // 0=Tile 1=Camera 2=Global 3=RedPlanet 4=BluePlanet 5=未支持 6=LastPosition
-    uint8_t masking_type = 0;
-    uint8_t use_mask_depth = 0;
-    int32_t mask_front_depth = 0;
-    int32_t mask_back_depth = 0;
-    std::string mask_target_tag;
-};
 
-struct RawRepeatEv {
-    int32_t floor = 0;
-    uint8_t is_floor = 0; // 0=Beat, 1=Floor
-    int32_t repetitions = 0;
-    int32_t floor_count = 0;
-    double interval = 1.0;
-    uint8_t exec_cur = 1;
-    std::string tag;
-    int32_t gap_length = 0;
-};
 
-// 原版 AnimateTrack 事件（scnGame L466-483）：只记"这段区间用什么动画"，其余交给渲染
-struct RawAnimEv {
-    int32_t floor = 0;
-    uint8_t has_ap = 0, ap = 0;   // trackAnimation / 已按 disabled 归零
-    uint8_t has_dp = 0, dp = 0;   // trackDisappearAnimation
-    float ba = 3.0f, bb = 4.0f;   // beatsAhead / beatsBehind
-};
 
-// ---- 2.9 新增事件的原始记录（HORB0023）----
-struct RawScrollEv {
-    int32_t floor = 0;
-    double angle_offset = 0.0;
-    double sx = 0.0, sy = 0.0;
-    std::string event_tag;
-};
-// HORB0077：SetPlanetRotation（"设置星球轨道"）—— 不再是"角度覆盖"，而是行星位移缓动状态。
-// SRC: LevelEditorProperties SetPlanetRotation = { ease: Enum:Ease, easeParts: Int 1..128,
-//      easePartBehavior: Enum:EasePartBehavior(Mirror/Repeat) }；scnGame.cs:385-387 写状态，
-//      :635-637 逐砖落库，消费端 scrPlanet.cs:460 scrMisc.EasedAngle。
-struct RawPlanetEaseEv {
-    int32_t floor = 0;
-    EaseType ease = EaseType::Linear;
-    int32_t parts = 1;
-    uint8_t behavior = 0;   // 0 = Mirror, 1 = Repeat
-};
-// HORB0077：ScaleMargin（"定时窗口大小"）—— 逐砖判定窗缩放百分比。
-// SRC: LevelEditorProperties ScaleMargin = { scale: Float 25..200, 默认 100, 单位 % }
-struct RawScaleMarginEv {
-    int32_t floor = 0;
-    float scale_pct = 100.0f;
-};
-struct RawCondEv {
-    int32_t floor = 0;
-    double angle_offset = 0.0;
-    std::string perfect, early, late, very_early, very_late, too_early, too_late, miss, loss, oncp;
-    std::string hit_tag, barely_tag;
-};
-struct RawInputEv {
-    int32_t floor = 0;
-    double angle_offset = 0.0;
-    uint8_t target = 0, state = 0;
-    std::string tag;
-};
-struct RawSoundEv {
-    int32_t floor = 0;
-    double angle_offset = 0.0;
-    double duration_beats = 0.0;
-    std::string hitsound;      // 名字（"Kick"/"Snare"/自定义键）
-    int32_t hitsound_id = -1;  // 若是内置枚举名，映射到下标
-    float volume = 1.0f;
-    float pitch = 1.0f;
-    double offset_ms = 0.0;
-    double dur_ms = 0.0;
-    uint8_t is_hold = 0;
-    uint8_t is_play_sound = 0;
-    std::string event_tag;
-};
-struct RawDimEv {
-    int32_t floor = 0;
-    double len = 100.0, wid = 100.0;
-};
-struct RawTapEv {
-    int32_t floor = 0;
-    int32_t taps = 1;
-};
-struct RawIconEv {
-    int32_t floor = 0;
-    uint8_t icon = FI_NONE;
-    uint8_t flip = 0, gray = 0;
-    float angle = 0.0f;
-};
-struct RawHudTextEv {
-    int32_t floor = 0;
-    double duration_beats = 0.0;
-    double angle_offset = 0.0;
-    std::string title;
-    uint32_t color = 0xFFFFFFFF;
-    uint8_t has_title = 0, has_color = 0, has_pos = 0;
-    double px = 0.0, py = 0.0;
-    EaseType ease = EaseType::Linear;
-    // SRC: ffxSetDefaultText.cs:160-171 —— defaultTextShadowColor / levelTitlePosition
-    uint32_t shadow = 0x00000000u;
-    uint8_t has_shadow = 0;
-    std::string congrats_text;
-    std::string perfect_text;
-};
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 // 原版 HitSound 枚举 → 索引（我们只用来区分"有没有换击打音"，音色按索引映射）
 // 原版 HitSound 枚举顺序（temp\evidence\adofai_src\HitSound.cs）
@@ -1608,14 +857,7 @@ inline uint8_t parse_floor_icon(const std::string& s) {
     return FI_OTHER;
 }
 
-inline int32_t intern_image(std::vector<std::string>& names, std::unordered_map<std::string, int32_t>& map, const std::string& fn) {    if (fn.empty()) return -1;
-    auto it = map.find(fn);
-    if (it != map.end()) return it->second;
-    int32_t id = static_cast<int32_t>(names.size());
-    names.push_back(fn);
-    map.emplace(fn, id);
-    return id;
-}
+
 
 inline bool has_tag_token(std::string_view tag_str, std::string_view target) {
     if (tag_str.empty() || target.empty()) return false;
@@ -1697,21 +939,7 @@ void build_tile_blocks(Chart& c) {
     c.tile_density = (area > 1e-6) ? (static_cast<double>(n) / area) : 1.0;
 }
 
-// Unity 富文本标签剥离（<b>/<i>/<size=..>/<color=..> 等）。源码里 decText 的显示由 Unity Text 解析 RichTag，
-// 本渲染器不支持富文本，只能先剥成纯文本；`[[键]]` 本地化替换需要 RDString 表，暂不处理（保留原样）。
-static std::string strip_rich_tags(const std::string& s) {
-    std::string out;
-    out.reserve(s.size());
-    for (size_t i = 0; i < s.size();) {
-        if (s[i] == '<') {
-            const size_t close = s.find('>', i);
-            if (close != std::string::npos && close - i <= 32) { i = close + 1; continue; }
-        }
-        out.push_back(s[i]);
-        ++i;
-    }
-    return out;
-}
+
 
 static void dump_bloom_events(const Chart& c) {
     if (!EngineConfig::get().dumpbloom) return;
@@ -1842,12 +1070,11 @@ std::vector<HoldEv> holds;
     std::vector<RawTapEv> raw_taps;
     std::vector<RawIconEv> raw_icons;
     std::vector<RawHudTextEv> raw_hudtexts;
-    struct RawSetTextEv { int32_t floor = 0; double angle_offset = 0.0; std::string tag; std::string text; };
+
     std::vector<RawSetTextEv> raw_set_texts;
-    // SRC: ffxSetObjectPlus.cs:238-283 —— SetObject 原始参数（时序在收尾统一换算）
-    struct RawSetObjEv { int32_t floor = 0; double angle_offset = 0.0; SetObjectEv ev{}; double duration_beats = 0.0; };
+
     std::vector<RawSetObjEv> raw_set_objects;
-    struct RawChk { int32_t floor; double ao; int32_t off; };
+
     std::vector<RawChk> raw_checks;
     std::unordered_map<std::string, int32_t> img_map;
 
@@ -2388,6 +1615,78 @@ std::vector<HoldEv> holds;
                         return true;
                     };
 
+                    ho::events::ParseTemps T{
+                        out, img_map, twirl_floors, setspeeds, multiplanets, pauses,
+                        holds, postracks, colortracks, hides, raw_cams, raw_flashes,
+                        raw_shakes, raw_bgs, raw_setparticles, raw_emitparticles, raw_blooms, raw_fps,
+                        raw_scale_planets, raw_scale_radii, raw_moves, raw_recolors, raw_filters, raw_screen_tiles,
+                        raw_halls, raw_move_decos, raw_repeats, raw_anims, raw_colors, raw_scrolls,
+                        raw_planet_eases, raw_scale_margins, raw_conds, raw_inputs, raw_sounds, raw_holdsounds,
+                        raw_dims, raw_taps, raw_icons, raw_hudtexts, raw_set_texts, raw_set_objects,
+                        raw_checks, floor, et, ev_active, is_mult, has_speed_type,
+                        has_mult, has_bpm_val, bpm_val, mult_val, dur_val, ao_val,
+                        dm_val, pl_val, px, py, prot, pscale,
+                        popac, pjust, pedit, phas_x, phas_y, phas_scale,
+                        phas_opac, phas_rot, pstick, phas_stick, mgap_len, c_has_col,
+                        c_has_style, c_has_outline, c_outline, c_col, c_style, h_has_icon,
+                        h_icon, h_judge, cam_rel, cam_ease, has_pos, has_rot,
+                        has_zoom, cam_x, cam_y, cam_rot, cam_zoom, st_off,
+                        en_off, st_rel, en_rel, fl_scol, fl_ecol, ev_col,
+                        bg_img_name, bg_img_col, bg_mode, bg_lock, bg_loop, bg_scaling,
+                        fl_sop, fl_eop, fl_plane, sh_fade, bl_en, sp_target,
+                        fps_en, fps_val, sh_str, ev_int, bl_thresh, has_ev_int,
+                        f_type, f_dis_others, f_tilt_shift_hole, f_vintage, f_target_type, f_deco_tag,
+                        fp_raw, fp_radius, fp_intensity, fp_factor, fp_wave_int, fp_pix,
+                        fp_glitch_adv, fp_smooth, fp_color, fp_r0, fp_r1, fp_g0,
+                        fp_g1, fp_b0, fp_b1, fp_s0, fp_s1, fp_rot,
+                        fp_posx, fp_posy, fp_amp_r, fp_amp_g, fp_amp_b, fp_sc_alpha,
+                        fp_eq_speed, fp_eq_x, fp_eq_y, fp_diss, fp_car_r, fp_car_g,
+                        fp_car_b, fp_car_br, fp_rr, fp_rg, fp_rb, fp_gr,
+                        fp_gg, fp_gb, fp_br, fp_bg, fp_bb, fp_cr,
+                        fp_cg, fp_cb, fp_sw, fp_fd, fp_rgbcol, fp_dc_col,
+                        fp_yuv_y, fp_yuv_u, fp_yuv_v, fp_hsv_h, fp_hsv_s, fp_hsv_v,
+                        fp_heat_dis, fp_bf_size, fp_bf_dis, fp_cp_gamma, fp_lens_cx, fp_lens_cy,
+                        fp_lens_dis, fp_spot_r, fp_flush_value, fp_dotc_n, fp_fly_dist, fp_fly_fade,
+                        fp_zebra_value, fp_vig_size, fp_tun_val, fp_tun_val2, fp_tun_int, cp_hole,
+                        cp_vintage, fp_fast, f_movie, cp_aber, cp_fade, cp_zoomfade,
+                        cp_zoomspeed, tv_fade, tv_add, tv_dist, cp_noise, cp_bright,
+                        cp_bleach, cp_edge_gain, cp_tvrgb_dist, cp_gb_bright, cp_toon_thr, cp_toon_dot,
+                        cp_comics_dot, cp_lines_s, cp_lines_p, cp_fxgrid_s, cp_scan_size, cp_scan_speed,
+                        cp_cthr, cp_np_gamma, cp_np_colors, cp_np_green, av_c, av_p,
+                        av_n, gp_amount, gp_thr, gp_prec, gp_int, gp_rgb,
+                        f_tvnoise, cp_movx, cp_movy, st_x, st_y, ev_tag,
+                        deco_tag, deco_img, ev_target_mode, d_sx, d_sy, d_has_sx,
+                        d_has_sy, d_vis, par_x, par_y, par_ox, par_oy,
+                        d_depth, md_mask, mpiv_x, mpiv_y, mrel, md_mask_type,
+                        md_use_mdepth, md_mfront, md_mback, md_mask_target, rep_is_floor, rep_exec,
+                        rep_cnt, rep_fcount, rep_interval, an_has_ap, an_ap, an_has_dp,
+                        an_dp, an_ba, an_bb, dis_ap, dis_dp, cs_has_c2,
+                        cs_has_type, cs_has_pulse, cs_has_dur, cs_has_plen, cs_c2, cs_type,
+                        cs_pulse, cs_dur, cs_plen, cs_has_tex, cs_has_txs, dis_tex,
+                        dis_txs, cs_tex, cs_txs, cs_glow, cs_has_glow, sc_x,
+                        sc_y, sc_has_x, sc_has_y, pr_parts, pr_behavior, cond_p,
+                        cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl,
+                        cond_miss, cond_loss, cond_oncp, cond_hit, cond_barely, in_tag,
+                        in_target, in_state, snd_hitsound, hold_start, hold_loop, hold_end,
+                        hold_mid, hold_mid_type, hold_mid_rel, snd_vol, snd_pitch, snd_off,
+                        snd_dur, hold_vol, hold_mid_delay, hold_landing_anim, dim_len, dim_wid,
+                        tap_cnt, chk_off, fi_icon, fi_flip, fi_gray, fi_angle,
+                        hud_title, dec_text_val, hud_col, hud_has_title, hud_has_col, hud_shadow,
+                        hud_has_shadow, hud_px, hud_py, hud_has_pos, hud_congrats, hud_perfect,
+                        so_pcol, so_pcol2, so_has_pcol, so_has_pcol2, so_angle, so_has_angle,
+                        so_col, so_col2, so_has_col, so_has_col2, so_coltype_str, so_style_str,
+                        so_has_coltype_str, so_has_style_str, so_anim, so_has_anim, so_opac, so_has_opac,
+                        so_icon, so_has_icon, so_icon_angle, so_has_icon_angle, so_icon_flip, so_has_icon_flip,
+                        so_red_swirl, so_has_red_swirl, so_gray_ss, so_has_gray_ss, so_glow_en, so_has_glow_en,
+                        so_glow_col, so_has_glow_col, so_outline, so_has_outline, so_sync_depth, so_has_sync_depth,
+                        dim_has_len, dim_has_wid, spc_col, spc_life, spc_size, spc_sol,
+                        spc_vel, spc_rad, spc_rate, spc_max, spc_sim, spc_arc,
+                        spc_shape, spc_lrot, spc_lscale, spc_rotot, spc_life_v, spc_size_v,
+                        spc_sol0, spc_sol1, spc_size_lo, spc_size_hi, spc_vx0, spc_vx1,
+                        spc_vy0, spc_vy1, spc_rad_v, spc_rate_v, spc_max_v, spc_sim_v,
+                        spc_arc_v, spc_shape_v, spc_lrot_v, spc_lscale_v, spc_rotot_v, spc_rotot_lo,
+                        spc_rotot_hi, emit_count_v, spc_alpha
+                    };
                     while (true) {
                         sc.skip_ws();
                         int kch = sc.peek();
@@ -3272,413 +2571,103 @@ std::vector<HoldEv> holds;
 
                     if (!ev_active) continue;
                     if (et == "Twirl") {
-                        twirl_floors.push_back(floor);
+                        ho::events::store_twirl(T);
                     } else if (et == "SetSpeed") {
-                        if (!has_speed_type && has_mult && !has_bpm_val) is_mult = 1;
-                        setspeeds.push_back({floor, is_mult, is_mult ? mult_val : bpm_val, ao_val});
+                        ho::events::store_set_speed(T);
                     } else if (et == "MultiPlanet") {
-                        multiplanets.push_back({floor, pl_val});
+                        ho::events::store_multi_planet(T);
                     } else if (et == "Pause") {
-                        pauses.push_back({floor, dur_val});
+                        ho::events::store_pause(T);
                     } else if (et == "Hold") {
-                        // SRC: scnGame.cs:488-502 / scrLevelMaker.cs:598-648
-                        // 退化角度（≈0° 或 ≈360°）在铺砖循环中按 entry_deg/exit_deg/chir 精确判定，此处保留原始参数
-                        const int32_t hdur = static_cast<int32_t>(std::llround(dur_val));
-                        if (hdur >= 0) {
-                            const double dm = (dm_val > 0.0) ? (dm_val / 100.0) : 1.0;
-                            holds.push_back({floor, hdur, dm, hold_landing_anim});
-                        }
+                        ho::events::store_hold(T);
                     } else if (et == "PositionTrack") {
-                        if (!pedit) {
-                            postracks.push_back({floor, px, py, prot, pscale, popac, pjust, pedit, phas_scale, phas_opac, phas_rot, pstick, phas_stick});
-                        }
+                        ho::events::store_position_track(T);
                     } else if (et == "ColorTrack") {
-                        colortracks.push_back({floor, c_has_col, c_has_style, c_col, c_style, c_has_outline, c_outline, pjust});
-                        RawColorEv ce;
-                        ce.floor = floor;
-                        ce.color1 = c_col;         ce.has_color1 = c_has_col;
-                        ce.color2 = cs_c2;         ce.has_color2 = cs_has_c2;
-                        ce.type = cs_type;         ce.has_type = cs_has_type;
-                        ce.pulse = cs_pulse;       ce.has_pulse = cs_has_pulse;
-                        ce.style = static_cast<uint8_t>(c_style); ce.has_style = c_has_style;
-                        ce.anim_dur = static_cast<float>(cs_dur);   ce.has_anim_dur = cs_has_dur;
-                        ce.pulse_len = static_cast<float>(cs_plen); ce.has_pulse_len = cs_has_plen;
-                        ce.tex = cs_tex;                            ce.has_tex = dis_tex ? 0 : cs_has_tex;
-                        ce.tex_scale = static_cast<float>(cs_txs);  ce.has_tex_scale = dis_txs ? 0 : cs_has_txs;
-                        ce.glow = static_cast<float>(cs_glow);      ce.has_glow = cs_has_glow;
-                        ce.just_this_tile = pjust;
-                        raw_colors.push_back(ce);
+                        ho::events::store_color_track(T);
                     } else if (et == "Hide") {
-                        hides.push_back({floor, h_has_icon, h_icon, h_judge});
+                        ho::events::store_hide(T);
                     } else if (et == "MoveCamera") {
-                        raw_cams.push_back({floor, cam_rel, cam_ease, has_pos, has_rot, has_zoom, cam_x, cam_y, cam_rot, cam_zoom, dur_val, ao_val, ev_tag});
+                        ho::events::store_move_camera(T);
                     } else if (et == "Flash") {
-                        raw_flashes.push_back({floor, dur_val, ao_val, fl_scol, fl_ecol, fl_sop, fl_eop, fl_plane, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                        ho::events::store_flash(T);
                     } else if (et == "ShakeScreen") {
-                        raw_shakes.push_back({floor, dur_val, ao_val, sh_str, ev_int, sh_fade, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                        ho::events::store_shake_screen(T);
                     } else if (et == "CustomBackground") {
-                        const int32_t bg_im = bg_img_name.empty()
-                                                  ? -1
-                                                  : intern_image(out.image_names, img_map, bg_img_name);
-                        raw_bgs.push_back({floor, ao_val, ev_col, static_cast<uint8_t>(bg_im >= 0 ? 1 : 0),
-                                           ev_tag, bg_im, std::string(), bg_img_col, bg_mode, bg_lock,
-                                           bg_loop, bg_scaling});
+                        ho::events::store_custom_background(T);
                     } else if (et == "Bloom") {
-                        raw_blooms.push_back({floor, dur_val, ao_val, bl_thresh, ev_int, ev_col, bl_en, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                        ho::events::store_bloom(T);
                     } else if (et == "SetFrameRate") {
-                        // SRC: ffxSetFrameRatePlus.cs:15-19 + scrCamera.cs:587-616
-                        raw_fps.push_back({floor, ao_val, fps_en, static_cast<float>(fps_val)});
+                        ho::events::store_set_frame_rate(T);
                     } else if (et == "ScalePlanets") {
-                        raw_scale_planets.push_back({floor, dur_val, ao_val, pscale, sp_target, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                        ho::events::store_scale_planets(T);
                     } else if (et == "ScaleRadius") {
-                        raw_scale_radii.push_back({floor, pscale});
+                        ho::events::store_scale_radius(T);
                     } else if (et == "SetParticle") {
-                        // SRC: ffxSetParticlePlus.cs:113-241
-                        //   · targetMode 三态：Start 播放 / Stop 停发 / Clear 停发并清屏（:115-127）
-                        //   · 其余参数各自一条 DOTween，**只有谱面里出现过的键**才补间
-                        //     （LevelEvent.cs:315 键缺失 ⇒ disabled ⇒ useXxx=false ⇒ 参数不动）
-                        // 6.478 修正：旧的「没带参数就按 Stop 落库」（6.416）是误读 —— 键缺失不是「写成 0」，
-                        //   而是「完全不动」。SUPERMIX 的 32 条 SetParticle 全是纯开关，按源码必须真的开火。
-                        RawSetParticleEv sp{};
-                        sp.floor = floor;
-                        sp.tag = deco_tag;
-                        sp.mode = static_cast<uint8_t>(ev_target_mode == "Stop" ? 1 : ev_target_mode == "Clear" ? 2 : 0);
-                        sp.duration_beats = dur_val;
-                        sp.angle_offset = ao_val;
-                        sp.ease = (cam_ease == EaseType::Unset) ? EaseType::Linear : cam_ease;
-                        sp.has_color = spc_col; sp.color = (ev_col & 0x00FFFFFFu) | (static_cast<uint32_t>(std::lround(std::clamp(spc_alpha, 0.0f, 1.0f) * 255.0f)) << 24);
-                        sp.has_life = spc_life; sp.life = spc_life_v;
-                        sp.has_size = spc_size; sp.size = spc_size_v;
-                        sp.size_lo = spc_size_lo; sp.size_hi = spc_size_hi;
-                        sp.has_sol = spc_sol; sp.sol0 = spc_sol0; sp.sol1 = spc_sol1;
-                        sp.has_vel = spc_vel;
-                        sp.vx0 = spc_vx0; sp.vx1 = spc_vx1; sp.vy0 = spc_vy0; sp.vy1 = spc_vy1;
-                        sp.has_radius = spc_rad; sp.radius = spc_rad_v;
-                        sp.has_rate = spc_rate; sp.rate = spc_rate_v;
-                        sp.has_max = spc_max; sp.maxp = spc_max_v;
-                        sp.has_sim = spc_sim; sp.sim = spc_sim_v;
-                        sp.has_arc = spc_arc; sp.arc = spc_arc_v;
-                        sp.has_shape = spc_shape; sp.shape = static_cast<uint8_t>(spc_shape_v);
-                        sp.has_lockrot = spc_lrot; sp.lock_rot = static_cast<uint8_t>(spc_lrot_v);
-                        sp.has_lockscale = spc_lscale; sp.lock_scale = static_cast<uint8_t>(spc_lscale_v);
-                        sp.has_rotot = spc_rotot; sp.rot_over_time = spc_rotot_v;
-                        sp.rotot_lo = spc_rotot_lo; sp.rotot_hi = spc_rotot_hi;
-                        sp.active = ev_active;   // scnGame.cs:1015
-                        raw_setparticles.push_back(std::move(sp));
+                        ho::events::store_set_particle(T);
                     } else if (et == "EmitParticle") {
-                        // SRC: ffxEmitParticlePlus.cs:15-21+26 —— 立刻对命中 tag 的发射器 Emit(count)
-                        if (ev_active) raw_emitparticles.push_back({floor, deco_tag, emit_count_v, ao_val});
+                        ho::events::store_emit_particle(T);
                     } else if (et == "MoveTrack") {
-                        // 6.547：MoveTrack 的 "scale" 在谱面里几乎都写成数组（`"scale": [500, 500]`），
-                        //   上面 "scale" 键走的是数组分支，只填装饰用的 d_sx/d_sy，pscale 仍是默认 100、
-                        //   phas_scale 仍是 0 ⇒ has_scale=0，5 倍放大整条丢掉（真值 tiles.csv 里
-                        //   1483 号砖 t=200 时 scalex=3.642，正是这条 InCubic 的 500% 途中值）。
-                        //   原版口径 SRC: ffxMoveFloorPlus.cs:204 `targetScaleV2 = (Vector2)evnt["scale"]/100f`。
-                        double mv_scale = pscale;
-                        uint8_t mv_has_scale = phas_scale;
-                        if (!mv_has_scale && (d_has_sx || d_has_sy)) {
-                            mv_scale = d_has_sx ? d_sx : d_sy;
-                            mv_has_scale = 1;
-                        }
-                        raw_moves.push_back({floor, dur_val, ao_val, st_off, en_off, st_rel, en_rel, px, py, prot, mv_scale, popac, phas_x, phas_y, phas_rot, mv_has_scale, phas_opac, mgap_len, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                        ho::events::store_move_track(T);
                     } else if (et == "RecolorTrack") {
-                        raw_recolors.push_back({floor, dur_val, ao_val, st_off, en_off, st_rel, en_rel, c_col, static_cast<uint8_t>(c_style), c_has_col, c_has_style, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag,
-                                                cs_c2, cs_has_c2, cs_type, cs_has_type, cs_pulse, cs_has_pulse,
-                                                static_cast<float>(cs_dur), static_cast<float>(cs_plen), cs_has_dur, cs_has_plen,
-                                                static_cast<float>(cs_glow), cs_has_glow, mgap_len});
+                        ho::events::store_recolor_track(T);
                     } else if (et == "SetFilter" || et == "SetFilterAdvanced") {
-                        // Grain 的 intensity 在谱面里常常整个省略（例如 floor 4115 的
-                        // `{"filter":"Grain","enabled":true}`）。原版 event.intensity 默认 0、
-                        // Filter.Grain 是 `Value = 32*fIntensity` ⇒ 实际无颗粒。
-                        // 我们旧的 ev_int 默认 100 会让 84 s 整帧叠一层 ±0.16 的噪声，
-                        // 实测把亮部靶从 0.0435 压到 0.0184（less 2.4 倍）。
-                        // Grain 的强度口径（ffxSetFilterPlus.cs:137-139 `Value = 32*fIntensity`）：
-                        //   · SetFilterAdvanced 的 CameraFilterPack_Color_Noise 唯一字段是 filter_Noise（-5 ⇒ -0.05）
-                        //   · legacy SetFilter 没写 intensity ⇒ 原版 event.intensity = 0
-                        // 我们旧代码统一给 ev_int=100（grain=1.0），84 s 的亮部靶因此从 0.0435 掉到 0.0184。
-                        if (f_type == FilterType::Grain) {
-                            if (cp_noise > -9998.0) ev_int = std::fabs(cp_noise);
-                            else if (!has_ev_int) ev_int = 0.0;
-                        }
-                        // 6.402：Color_Noise 唯一参数 filter_Noise（%，可为负 —— SUPERMIX 有 -10 / -15），
-                        //   保留符号（负值 = lerp 反向），用 ev_int 承载，不进 Grain 的 fabs 口径。
-                        if (f_type == FilterType::ColorNoise) {
-                            ev_int = (cp_noise > -9998.0) ? cp_noise : 0.0;
-                        }
-                        // Glow 家族的强度全在 filterProperties 里（事件本身没有 intensity）
-                        if (f_type == FilterType::Glow || f_type == FilterType::GlowColor) {
-                            ev_int = (gp_int > -9998.0) ? gp_int : 0.0;
-                        }
-                        // 模糊类滤镜（Blur_Movie / Blur_Radial / GaussianBlur …）的强度从 filterProperties 取
-                        if (f_type == FilterType::RadialBlur || f_type == FilterType::RadialBlur16) {
-                            // 2026-12-17 实测：两份单滤镜谱（Blur_Radial / Blur_Radial_Fast）无 filterProperties 时
-                            //   原版帧与无滤镜基线**逐像素完全相同**（MAE 0.000）⇒ 组件缺省强度=0。
-                            //   旧的 12.5 兜底会让整屏轻微径向模糊（MAE 24.7）。真实谱 100% 带 filter_Intensity。
-                            ev_int = (fp_intensity > -1e7) ? fp_intensity : 0.0;
-                        }
-                        if (f_type == FilterType::Waves && et == "SetFilterAdvanced" && fp_wave_int > -9998.0) {
-                            ev_int = fp_wave_int * 0.1;
-                        }
-                        if (f_type == FilterType::Pixelate && et == "SetFilterAdvanced" && fp_pix > -9998.0) {
-                            ev_int = fp_pix * 0.25;
-                        }
-                        if (f_type == FilterType::Glitch && et == "SetFilterAdvanced" && fp_glitch_adv > -9998.0) {
-                            ev_int = fp_glitch_adv;
-                        }
-                        if (f_type == FilterType::VHS && f_vintage) {
-                            cp_vintage = 1;   // 6.533：原 cp_zoomfade = −100 哨兵，改为显式标志
-                        }
-                        if (f_type == FilterType::BlurHole && f_tilt_shift_hole && fp_radius < 0.0) {
-                            fp_radius = 300.0 * 8.0; fp_factor = 20.0; cp_aber = 50.0;
-                            cp_movx = 0.5; cp_movy = 0.5; cp_fade = 100.0; cp_hole = 1;
-                        }
-                        if (f_type == FilterType::Blur) {
-                            if (f_movie) {
-                                // Blur_Movie 用真实字段（Radius/Factor/FastFilter）走精确 shader 复刻，
-                                // filter_val 只当开关用
-                                ev_int = 100.0;
-                            } else if (fp_radius >= 0.0) {
-                                ev_int = std::min(120.0, std::sqrt(fp_radius) * 2.4);
-                            } else if (fp_intensity >= 0.0) {
-                                ev_int = std::min(120.0, fp_intensity * 40.0);
-                            }
-                        }
-                        raw_filters.push_back({floor, dur_val, ao_val, ev_int, f_type, bl_en, f_dis_others,
-                                               cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease,
-                                               fp_radius, fp_factor, fp_fast, f_movie,
-                                               std::max(0.0, cp_aber),
-                                               // 2026-12-17：cameraFilterPack 的 cp_fade 用 -9999 表示「props 里没有 filter_Fade」，
-                                               //   不能被下面的 max(0, ·) 钳成 0 —— 否则 PlanetMars 会拿到 Fade=0（原版是全强度）。
-                                               (cp_fade < -9000.0 ? -9999.0 : std::max(0.0, cp_fade)),
-                                               // 6.533：「是否提供」不再靠参数位里的负哨兵。
-                                               //   以前这里有一层 BlurHole 白名单把 cp_zoomfade = −100 放过去；
-                                               //   现在哨兵改成了显式标志（cp_hole / cp_vintage + pf_mask），
-                                               //   参数位恢复成纯数值、照旧钳到 ≥0 ⇒ 白名单已删除。
-                                               std::max(0.0, cp_zoomfade),
-                                               std::max(0.0, cp_zoomspeed),
-                                               static_cast<uint8_t>(f_type == FilterType::Aberration && cp_aber >= 0.0 ? 1 : 0),
-                                               // Noise_TV 的 Fade 允许负值：floor 6718 用的是 -100
-                                               // （-1 = 满雪花，0 = 无效果，+100 = 反向）。不能 clamp 到 0。
-                                               (f_type == FilterType::TVArtefact ? av_c : tv_fade),
-                                               (f_type == FilterType::TVArtefact ? av_p : tv_add),
-                                               (f_type == FilterType::TVArtefact ? av_n : tv_dist),
-                                               f_tvnoise,
-                                               static_cast<float>(gp_amount < -9998.0 ? 0.0 : gp_amount),
-                                               static_cast<float>(gp_thr < -9998.0 ? 0.0 : gp_thr),
-                                               static_cast<float>(gp_prec < -9998.0 ? 0.0 : gp_prec),
-                                               static_cast<float>(gp_int < -9998.0 ? 0.0 : gp_int),
-                                               gp_rgb,
-                                               static_cast<uint8_t>((f_type == FilterType::Glow || f_type == FilterType::GlowColor) ? 1 : 0),
-                                               fp_smooth,
-                                               cp_bright,
-                                               cp_bleach,
-                                               cp_edge_gain,
-                                               cp_tvrgb_dist,
-                                               cp_gb_bright,
-                                               cp_toon_thr, cp_toon_dot,
-                                               cp_comics_dot,
-                                               cp_lines_s, cp_lines_p,
-                                               cp_fxgrid_s,
-                                               cp_scan_size, cp_scan_speed,
-                                               cp_cthr,
-                                               cp_np_gamma, cp_np_colors, cp_np_green,
-                                               static_cast<uint8_t>(et == "SetFilterAdvanced" ? 1 : 0),
-                                               ev_tag, cp_movx, cp_movy, static_cast<uint8_t>(fl_plane),
-                                               // 6.376：Color_Switching 的模式（缺省 = 组件 .ctor 的 Color=1，即 (R,B,G)）
-                                               static_cast<float>(fp_color > -1e8 ? fp_color : 1.0),
-                                               // 6.378：RgbClamp 的 Start 缺省 0、End 缺省 100（= .ctor 的 0.0/1.0）
-                                               static_cast<float>(fp_r0 > -1e8 ? fp_r0 : 0.0),
-                                               static_cast<float>(fp_r1 > -1e8 ? fp_r1 : 100.0),
-                                               static_cast<float>(fp_g0 > -1e8 ? fp_g0 : 0.0),
-                                               static_cast<float>(fp_g1 > -1e8 ? fp_g1 : 100.0),
-                                               static_cast<float>(fp_b0 > -1e8 ? fp_b0 : 0.0),
-                                               static_cast<float>(fp_b1 > -1e8 ? fp_b1 : 100.0),
-                                               static_cast<float>(fp_s0 > -1e8 ? fp_s0 : 0.0),
-                                               static_cast<float>(fp_s1 > -1e8 ? fp_s1 : 100.0),
-                                                // 6.379：EXTRA_Rotation —— Rotation 缺省 0（.ctor 未赋），
-                                                //   PositionX/PositionY 缺省 50 = .ctor 的 0.5
-                                                static_cast<float>(fp_rot > -1e8 ? fp_rot : 0.0),
-                                                static_cast<float>(fp_posx > -1e8 ? fp_posx : 50.0),
-                                                static_cast<float>(fp_posy > -1e8 ? fp_posy : 50.0),
-                                                static_cast<float>(fp_amp_r > -1e8 ? fp_amp_r : 0.0),
-                                                static_cast<float>(fp_amp_g > -1e8 ? fp_amp_g : 0.0),
-                                                static_cast<float>(fp_amp_b > -1e8 ? fp_amp_b : 0.0),
-                                                static_cast<float>(fp_sc_alpha > -1e8 ? fp_sc_alpha : 0.0),
-                                                static_cast<float>(fp_eq_speed > -1e8 ? fp_eq_speed : 0.0),
-                                                static_cast<float>(fp_eq_x > -1e8 ? fp_eq_x : 0.0),
-                                                static_cast<float>(fp_eq_y > -1e8 ? fp_eq_y : 0.0),
-                                                // 6.380：Dissipation 缺省 1.0（.ctor）
-                                                static_cast<float>(fp_diss > -1e8 ? fp_diss : 1.0),
-                                                // 6.431：ColorRGB 四参（原始百分比，-1e9 = 未出现）
-                                                static_cast<float>(fp_car_r), static_cast<float>(fp_car_g),
-                                                static_cast<float>(fp_car_b), static_cast<float>(fp_car_br),
-                                                // 6.381/6.430：FullColors 组件字段是**百分数**（.ctor 100 = 恒等，OnRenderImage 里 x/100 再进材质）；
-                                                //   而谱面 filterProperties 是「百分比」，ADOFAI 写字段时又 /100（谱 80 ⇒ 字段 0.8 ⇒ 材质 0.008，
-                                                //   实测原版这帧几乎全黑＝真值）。所以这里：有属性 ⇒ /100，无属性 ⇒ 100（.ctor）
-                                                static_cast<float>(fp_rr > -1e8 ? fp_rr / 100.0 : 100.0),
-                                                static_cast<float>(fp_rg > -1e8 ? fp_rg / 100.0 : 0.0),
-                                                static_cast<float>(fp_rb > -1e8 ? fp_rb / 100.0 : 0.0),
-                                                static_cast<float>(fp_gr > -1e8 ? fp_gr / 100.0 : 0.0),
-                                                static_cast<float>(fp_gg > -1e8 ? fp_gg / 100.0 : 100.0),
-                                                static_cast<float>(fp_gb > -1e8 ? fp_gb / 100.0 : 0.0),
-                                                static_cast<float>(fp_br > -1e8 ? fp_br / 100.0 : 0.0),
-                                                static_cast<float>(fp_bg > -1e8 ? fp_bg / 100.0 : 0.0),
-                                                static_cast<float>(fp_bb > -1e8 ? fp_bb / 100.0 : 100.0),
-                                                static_cast<float>(fp_cr > -1e8 ? fp_cr / 100.0 : 0.0),
-                                                static_cast<float>(fp_cg > -1e8 ? fp_cg / 100.0 : 0.0),
-                                                static_cast<float>(fp_cb > -1e8 ? fp_cb / 100.0 : 0.0),
-                                                // 6.382：ElectricGradient 缺省 Switch=1 / Fade=1（.ctor）
-                                                static_cast<float>(fp_sw > -1e8 ? fp_sw : 1.0),
-                                                static_cast<float>(fp_fd > -1e8 ? fp_fd : 1.0),
-                                                fp_rgbcol,
-                                                fp_dc_col,
-                                                fp_yuv_y, fp_yuv_u, fp_yuv_v,
-                                                fp_hsv_h, fp_hsv_s, fp_hsv_v,
-                                                fp_heat_dis, fp_bf_size, fp_bf_dis, fp_cp_gamma,
-                                                fp_lens_cx, fp_lens_cy, fp_lens_dis, fp_spot_r, fp_flush_value, fp_dotc_n, fp_fly_dist, fp_fly_fade, fp_zebra_value, fp_vig_size,
-                                                fp_tun_val, fp_tun_val2, fp_tun_int,
-                                                f_target_type, f_deco_tag});
-                        {
-                            // 6.533：mask + 显式标志。聚合初始化到这里只覆盖到 deco_tag，
-                            //   后面的 gp/gcol/gp_mask/gcol_mask 由默认成员初始化器兜底，
-                            //   所以新字段在 push 之后再补（不要往聚合表里继续加，位置会对到 gp[8]）。
-                            RawFilterEv& rfe = raw_filters.back();
-                            rfe.pf_mask = static_cast<uint8_t>((cp_fade >= -0.5 ? 1u : 0u)
-                                                               | (cp_zoomfade >= -0.5 ? 2u : 0u)
-                                                               | (cp_zoomspeed >= -0.5 ? 4u : 0u)
-                                                               | (cp_aber >= -0.5 ? 8u : 0u));
-                            rfe.cp_hole = cp_hole;
-                            rfe.cp_vintage = cp_vintage;
-                        }
-                        if (f_type >= FilterType::GenFirst) {
-                            parse_gen_filter_props(f_type, fp_raw, raw_filters.back());
-                        }
+                        ho::events::store_set_filter(T);
                     } else if (et == "ScreenTile") {
-                        raw_screen_tiles.push_back({floor, dur_val, ao_val, st_x, st_y, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                        ho::events::store_screen_tile(T);
                     } else if (et == "HallOfMirrors") {
-                        raw_halls.push_back({floor, ao_val, bl_en, ev_tag});
+                        ho::events::store_hall_of_mirrors(T);
                     } else if (et == "MoveDecorations") {
-                        int32_t img_id = intern_image(out.image_names, img_map, deco_img);
-                        raw_move_decos.push_back({floor, dur_val, ao_val, deco_tag, ev_tag, img_id, px, py, prot, d_sx, d_sy, popac, par_x, par_y, par_ox, par_oy, ev_col, d_depth, d_vis, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, md_mask, mpiv_x, mpiv_y, mrel, md_mask_type, md_use_mdepth, md_mfront, md_mback, md_mask_target});
+                        ho::events::store_move_decorations(T);
                     } else if (et == "RepeatEvents") {
-                        raw_repeats.push_back({floor, rep_is_floor, rep_cnt, rep_fcount, rep_interval, rep_exec, deco_tag, mgap_len});
+                        ho::events::store_repeat_events(T);
                     } else if (et == "AnimateTrack") {
-                        raw_anims.push_back({floor,
-                                             dis_ap ? static_cast<uint8_t>(0) : an_has_ap,
-                                             dis_ap ? static_cast<uint8_t>(0) : an_ap,
-                                             dis_dp ? static_cast<uint8_t>(0) : an_has_dp,
-                                             dis_dp ? static_cast<uint8_t>(0) : an_dp,
-                                             static_cast<float>(an_ba), static_cast<float>(an_bb)});
+                        ho::events::store_animate_track(T);
                     } else if (et == "ChangeTrack") {
-                        RawColorEv ce;
-                        ce.floor = floor;
-                        ce.color1 = c_col;         ce.has_color1 = c_has_col;
-                        ce.color2 = cs_c2;         ce.has_color2 = cs_has_c2;
-                        ce.type = cs_type;         ce.has_type = cs_has_type;
-                        ce.pulse = cs_pulse;       ce.has_pulse = cs_has_pulse;
-                        ce.style = static_cast<uint8_t>(c_style); ce.has_style = c_has_style;
-                        ce.anim_dur = static_cast<float>(cs_dur);   ce.has_anim_dur = cs_has_dur;
-                        ce.pulse_len = static_cast<float>(cs_plen); ce.has_pulse_len = cs_has_plen;
-                        ce.tex = cs_tex;                            ce.has_tex = dis_tex ? 0 : cs_has_tex;
-                        ce.tex_scale = static_cast<float>(cs_txs);  ce.has_tex_scale = dis_txs ? 0 : cs_has_txs;
-                        ce.glow = static_cast<float>(cs_glow);       ce.has_glow = cs_has_glow;
-                        raw_colors.push_back(ce);
-                        // 原版 ChangeTrack 也顺手改 trackAnimation / beatsAhead（L617-622）
-                        if (an_has_ap || an_has_dp) {
-                            raw_anims.push_back({floor,
-                                                 dis_ap ? static_cast<uint8_t>(0) : an_has_ap,
-                                                 dis_ap ? static_cast<uint8_t>(0) : an_ap,
-                                                 dis_dp ? static_cast<uint8_t>(0) : an_has_dp,
-                                                 dis_dp ? static_cast<uint8_t>(0) : an_dp,
-                                                 static_cast<float>(an_ba), static_cast<float>(an_bb)});
-                        }
+                        ho::events::store_change_track(T);
                     } else if (et == "ScreenScroll") {
-                        raw_scrolls.push_back({floor, ao_val, sc_has_x ? sc_x : 0.0, sc_has_y ? sc_y : 0.0, ev_tag});
+                        ho::events::store_screen_scroll(T);
                     } else if (et == "SetPlanetRotation") {
-                        // HORB0077：ease / easeParts / easePartBehavior 三元组，逐砖状态（原版 scnGame.cs:385-387）
-                        raw_planet_eases.push_back({floor,
-                                                    cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease,
-                                                    std::clamp(static_cast<int32_t>(std::llround(pr_parts)), 1, 128),
-                                                    pr_behavior});
+                        ho::events::store_set_planet_rotation(T);
                     } else if (et == "ScaleMargin") {
-                        // HORB0077：原版 scnGame.cs:595 `num8 = scale/100f`（默认 100%）
-                        raw_scale_margins.push_back({floor, static_cast<float>(pscale)});
+                        ho::events::store_scale_margin(T);
                     } else if (et == "SetConditionalEvents") {
-                        raw_conds.push_back({floor, ao_val, cond_p, cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl, cond_miss, cond_loss, cond_oncp, cond_hit, cond_barely});
+                        ho::events::store_set_conditional_events(T);
                     } else if (et == "SetInputEvent") {
-                        raw_inputs.push_back({floor, ao_val, in_target, in_state, in_tag});
+                        ho::events::store_set_input_event(T);
                     } else if (et == "SetHitsound") {
-                        raw_sounds.push_back({floor, ao_val, 0.0, snd_hitsound, -1,
-                                              static_cast<float>(snd_vol / 100.0), 1.0f, 0.0, 0.0, 0, 0, ev_tag});
+                        ho::events::store_set_hitsound(T);
                     } else if (et == "SetHoldSound" || et == "SetHoldsound") {
-                        RawHoldSoundEv rhs{};
-                        rhs.floor = floor;
-                        rhs.angle_offset = ao_val;
-                        rhs.start_sound = (hold_start == "None") ? 1 : 0;
-                        rhs.loop_sound  = (hold_loop  == "None") ? 1 : 0;
-                        rhs.end_sound   = (hold_end   == "None") ? 1 : 0;
-                        rhs.mid_sound   = (hold_mid   == "Fuse") ? 0 : (hold_mid == "SingSing" ? 1 : 2);
-                        rhs.mid_type    = (hold_mid_type == "Repeat") ? 1 : 0;
-                        rhs.mid_rel     = (hold_mid_rel  == "Start")  ? 0 : 1;
-                        rhs.mid_delay_beats = static_cast<float>(hold_mid_delay);
-                        rhs.volume      = static_cast<float>(hold_vol / 100.0);
-                        raw_holdsounds.push_back(rhs);
+                        ho::events::store_set_hold_sound(T);
                     } else if (et == "PlaySound") {
-                        raw_sounds.push_back({floor, ao_val, 0.0, snd_hitsound, -1,
-                                              static_cast<float>(snd_vol / 100.0), static_cast<float>(snd_pitch / 100.0),
-                                              snd_off, snd_dur, 0, 1, ev_tag});
+                        ho::events::store_play_sound(T);
                     } else if (et == "SetFloorIcon") {
-                        raw_icons.push_back({floor, fi_icon, fi_flip, fi_gray, static_cast<float>(fi_angle)});
+                        ho::events::store_set_floor_icon(T);
                     } else if (et == "Checkpoint") {
-                        raw_icons.push_back({floor, FI_CHECKPOINT, 0, 0, 0.0f});
-                        raw_checks.push_back({floor, ao_val, chk_off});
+                        ho::events::store_checkpoint(T);
                     } else if (et == "Multitap") {
-                        raw_taps.push_back({floor, tap_cnt});
+                        ho::events::store_multitap(T);
                     } else if (et == "TileDimensions") {
-                        raw_dims.push_back({floor, dim_has_len > 0.0 ? dim_len : 100.0,
-                                            dim_has_wid > 0.0 ? dim_wid : 100.0});
+                        ho::events::store_tile_dimensions(T);
                     } else if (et == "SetDefaultText") {
-                        raw_hudtexts.push_back({floor, dur_val, ao_val, hud_title, hud_col,
-                                                hud_has_title, hud_has_col, hud_has_pos, hud_px, hud_py,
-                                                cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease,
-                                                hud_shadow, hud_has_shadow, hud_congrats, hud_perfect});
+                        ho::events::store_set_default_text(T);
                     } else if (et == "SetText") {
-                        raw_set_texts.push_back({floor, ao_val, deco_tag, strip_rich_tags(dec_text_val)});
+                        ho::events::store_set_text(T);
                     } else if (et == "SetObject") {
-                        // SRC: ffxSetObjectPlus.cs:238-283 —— Decode 全部字段；时序在收尾换算成 t_ns。
-                        SetObjectEv so{};
-                        so.ease = (cam_ease == EaseType::Unset) ? EaseType::Linear : cam_ease;
-                        so.tag = deco_tag;
-                        so.planet_color = so_pcol;         so.has_planet_color = so_has_pcol;
-                        so.planet_tail_color = so_pcol2;   so.has_planet_tail_color = so_has_pcol2;
-                        so.track_angle = static_cast<float>(so_angle); so.has_track_angle = so_has_angle;
-                        // FloorDecorationColorType / TrackStyle：与 AddObject 参数（:3186-3194）同一套编号
-                        if (so_has_coltype_str) {
-                            so.track_color_type = static_cast<uint8_t>(
-                                so_coltype_str == "Single" ? 0 : so_coltype_str == "Glow" ? 1 : so_coltype_str == "Blink" ? 2 :
-                                so_coltype_str == "Switch" ? 3 : so_coltype_str == "Rainbow" ? 4 : so_coltype_str == "Volume" ? 5 : 0);
-                            so.has_track_color_type = 1;
-                        }
-                        if (so_has_style_str) {
-                            so.track_style = static_cast<uint8_t>(
-                                so_style_str == "Standard" ? 0 : so_style_str == "Neon" ? 1 : so_style_str == "NeonLight" ? 2 :
-                                so_style_str == "Basic" ? 3 : so_style_str == "Gems" ? 4 : so_style_str == "Minimal" ? 5 : 0);
-                            so.has_track_style = 1;
-                        }
-                        so.track_color = so_col;           so.has_track_color = so_has_col;
-                        so.sec_track_color = so_col2;      so.has_sec_track_color = so_has_col2;
-                        so.track_color_anim = static_cast<float>(so_anim); so.has_track_color_anim = so_has_anim;
-                        so.track_opacity = static_cast<float>(so_opac);    so.has_track_opacity = so_has_opac;
-                        so.track_icon = so_icon;           so.has_track_icon = so_has_icon;
-                        so.track_icon_angle = static_cast<float>(so_icon_angle); so.has_track_icon_angle = so_has_icon_angle;
-                        so.track_icon_flipped = so_icon_flip; so.has_track_icon_flipped = so_has_icon_flip;
-                        so.track_red_swirl = so_red_swirl; so.has_track_red_swirl = so_has_red_swirl;
-                        so.track_gray_ss = so_gray_ss;     so.has_track_gray_ss = so_has_gray_ss;
-                        so.track_glow_enabled = so_glow_en; so.has_track_glow_enabled = so_has_glow_en;
-                        so.track_glow_color = so_glow_col; so.has_track_glow_color = so_has_glow_col;
-                        so.track_icon_outlines = so_outline; so.has_track_icon_outlines = so_has_outline;
-                        so.sync_floor_depth = so_sync_depth; so.has_sync_floor_depth = so_has_sync_depth;
-                        raw_set_objects.push_back({floor, ao_val, so, dur_val});
+                        ho::events::store_set_object(T);
+                    } else if (et == "FreeRoam") {
+                        ho::events::store_freeroam(T);
+                    } else if (et == "FreeRoamTwirl") {
+                        ho::events::store_freeroam_twirl(T);
+                    } else if (et == "FreeRoamRemove") {
+                        ho::events::store_freeroam_remove(T);
+                    } else if (et == "Bookmark") {
+                        ho::events::store_bookmark(T);
+                    } else if (et == "EditorComment") {
+                        ho::events::store_editor_comment(T);
+                    } else if (et == "AutoPlayTiles") {
+                        ho::events::store_autoplay_tiles(T);
+                    } else if (et == "SetFilterAdvanced") {
+                        ho::events::store_set_filter_advanced(T);
                     }
                 }
             }
@@ -3868,6 +2857,10 @@ std::vector<HoldEv> holds;
                         }
                         if (adst.size() > 1) std::stable_sort(adst.begin(), adst.end(), [](const ParticleAlphaKey& a, const ParticleAlphaKey& b) { return a.t < b.t; });
                         if (cdst.size() > 1) std::stable_sort(cdst.begin(), cdst.end(), [](const ParticleColorKey& a, const ParticleColorKey& b) { return a.t < b.t; });
+                    };
+                    ho::events::DecoTemps D{
+                    out, img_map, d, img_fn, is_mask_deco, sol0,
+                    sol1, par_alpha
                     };
                     while (true) {
                         sc.skip_ws();
@@ -4176,64 +3169,13 @@ std::vector<HoldEv> holds;
                         else sc.skip_value();
                     }
                     if (et.empty() || et == "AddDecoration") {
-                        (void)is_mask_deco;
-                        d.image_id = intern_image(out.image_names, img_map, img_fn);
-                        out.decorations.push_back(std::move(d));
+                        ho::events::store_add_decoration(D);
                     } else if (et == "AddText") {
-                        // 原版 scrTextDecoration：Canvas 文字，位置/旋转/缩放/颜色都走通用装饰字段
-                        d.kind = 1;
-                        d.image_id = -1;
-                        // 字号固定走 prefab startingSize(=40)×fontScale，事件里没有字号键（scrTextDecoration.cs:50-56）
-                        d.font_size = 40.0f;
-                        // 显示文本 = GetStringLocalized("decText")；RichTag 由 Unity Text 自己解析，本渲染器不支持，
-                        // 这里先剥成纯文本（<b>/<color=..>/<size=..> 等），避免把标签当字画出来
-                        d.text = strip_rich_tags(d.text);
-                        out.decorations.push_back(std::move(d));
+                        ho::events::store_add_text(D);
                     } else if (et == "AddParticle") {
-                        // 简化粒子发射器：按 rate 持续发射，寿命/初速/大小走 d.p_*
-                        d.kind = 2;
-                        d.image_id = intern_image(out.image_names, img_map, img_fn);
-                        // sizeOverLifetime 是百分比曲线（ToLinearCurve(0.01f)）：直接乘 startSize
-                        d.p_sol0 = static_cast<float>(sol0 / 100.0);
-                        d.p_sol1 = static_cast<float>(sol1 / 100.0);
-                        if (d.p_sol0 < 0.0f) d.p_sol0 = 0.0f;
-                        if (d.p_sol1 < 0.0f) d.p_sol1 = 0.0f;
-                        d.p_size = d.p_size * 0.01f;                           // Unity startSize 世界单位直径（不含 sol0，sol 在 vfx 采样时乘）
-                        d.p_size_lo = d.p_size_lo * 0.01f;
-                        d.p_size_hi = d.p_size_hi * 0.01f;
-                        d.p_size_end = d.p_size * d.p_sol1;
-                        if (d.p_size_end < 0.001f) d.p_size_end = 0.001f;
-                        // color 渐变里的平均 alpha 写进颜色 A 通道（原来默认 255 会让粒子整块纯白）
-                        if (par_alpha >= 0.0f) {
-                            uint32_t aa = static_cast<uint32_t>(std::min(255.0f, std::max(0.0f, par_alpha * 255.0f)) + 0.5f);
-                            d.color = (d.color & 0x00FFFFFFu) | (aa << 24);
-                        }
-                        out.decorations.push_back(std::move(d));
+                        ho::events::store_add_particle(D);
                     } else if (et == "AddObject") {
-                        // SRC: scrDecoration.cs:619-645 —— Planet / Floor / PlayerBubble 三类对象，
-                        // 参数全部落进 d.obj；渲染端按 kind==3 + obj.type 应用（当前先入库，应用逐步接）
-                        d.kind = 3;
-                        d.image_id = -1;
-                        // SRC: scrDecoration.cs:681-689 —— DecorationType.Object 的透明度取 `trackOpacity/100`
-                        // （不是通用 `opacity` 键）；ApplyColor 再把它落到 floor.opacity（scrObjectDecoration.cs:172-179）
-                        d.opacity = d.obj.track_opacity;
-                        if (EngineConfig::get().decodbg) {
-                            std::fprintf(stderr,
-                                "[Obj] floor=%d type=%u planetType=%u planetCol=%08x tail=%08x trackType=%u angle=%.2f col=%08x col2=%08x colType=%u anim=%.2f op=%.1f style=%u glow=%u/%08x icon=%u ia=%.2f flip=%u swirl=%u gray=%u bpm=%.1f outline=%u bub=%d,%d,%d,%d\n",
-                                d.floor, d.obj.type, d.obj.planet_color_type, d.obj.planet_color, d.obj.planet_tail_color,
-                                d.obj.track_type, d.obj.track_angle, d.obj.track_color, d.obj.track2_color,
-                                d.obj.track_color_type, d.obj.track_color_anim, d.obj.track_opacity, d.obj.track_style,
-                                d.obj.track_glow_en, d.obj.track_glow_color, d.obj.track_icon, d.obj.track_icon_angle,
-                                d.obj.track_icon_flipped, d.obj.track_red_swirl, d.obj.track_gray_set_speed,
-                                d.obj.track_ss_bpm, d.obj.track_icon_outline,
-                                d.obj.bubble_appear_start, d.obj.bubble_appear_end, d.obj.bubble_disappear, d.obj.bubble_spawn);
-                        }
-                        out.decorations.push_back(std::move(d));
-                        // 注意（6.488）：**不许**把 Floor 对象的 trackColor 直接写进真实砖。
-                        // 实测原版 obj_parse 谱（floor 3/6 上挂 Floor 对象、trackColor=ff0000）在同刻帧里
-                        // 砖面颜色毫无变化（temp\orb\obj_floor_cmp.png、obj_floor_cmp2.png 左图）；
-                        // scrObjectDecoration.cs:11-17 里 Floor 对象是 floorObject/floor 的**独立副本装饰**，
-                        // 不是改写 listFloors 里的那块砖。渲染端要按"另画一块砖"实现，不能污染 Tile。
+                        ho::events::store_add_object(D);
                     }
                 }
             }

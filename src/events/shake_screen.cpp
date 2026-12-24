@@ -3,6 +3,7 @@
 //   ev_shake_screen   时间轴版本：正弦/余弦双轴、频率由 intensity 推、强度按 strength/100*0.45；
 //   os_shake          SetConditionalEvents 的 TFX_SHAKE 一次性版本。
 #include "events.h"
+#include "parse_temps.h"
 
 #include "ev_common.h"
 
@@ -48,6 +49,20 @@ void os_shake(const VfxState::OneShot& o, float prog, int64_t t_ns, VfxState& ou
         out.shake_dx += std::sin(sec * freq * 6.2831853 + 0.7) * amp;
         out.shake_dy += std::cos(sec * freq * 5.7182818 + 1.9) * amp;
     }
+}
+
+void store_shake_screen(ParseTemps& T) {
+    auto& raw_shakes = T.raw_shakes;
+    auto& floor = T.floor;
+    auto& dur_val = T.dur_val;
+    auto& ao_val = T.ao_val;
+    auto& cam_ease = T.cam_ease;
+    auto& sh_fade = T.sh_fade;
+    auto& sh_str = T.sh_str;
+    auto& ev_int = T.ev_int;
+    auto& ev_tag = T.ev_tag;
+                        raw_shakes.push_back({floor, dur_val, ao_val, sh_str, ev_int, sh_fade, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                    
 }
 
 }  // namespace ho::events

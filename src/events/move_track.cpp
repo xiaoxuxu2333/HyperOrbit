@@ -1,3 +1,4 @@
+#include "parse_temps.h"
 // MoveTrack（SRC: ffxMoveFloorPlus.cs:98-148）
 //
 // 语义要点（台账 6.547 / 6.554）：
@@ -117,6 +118,47 @@ void os_move_track(const VfxState::OneShot& o, float prog, int32_t vis_start, in
         out.active_moves.push_back({o.a, o.b, o.f[0], o.f[1], o.f[2], o.f[3], o.f[4],
                                     o.i[0], o.i[1], o.i[2], o.i[3], o.i[4], prog, o.gap_length});
     }
+}
+
+void store_move_track(ParseTemps& T) {
+    auto& raw_moves = T.raw_moves;
+    auto& floor = T.floor;
+    auto& dur_val = T.dur_val;
+    auto& ao_val = T.ao_val;
+    auto& px = T.px;
+    auto& py = T.py;
+    auto& prot = T.prot;
+    auto& pscale = T.pscale;
+    auto& popac = T.popac;
+    auto& phas_x = T.phas_x;
+    auto& phas_y = T.phas_y;
+    auto& phas_scale = T.phas_scale;
+    auto& phas_opac = T.phas_opac;
+    auto& phas_rot = T.phas_rot;
+    auto& mgap_len = T.mgap_len;
+    auto& cam_ease = T.cam_ease;
+    auto& st_off = T.st_off;
+    auto& en_off = T.en_off;
+    auto& st_rel = T.st_rel;
+    auto& en_rel = T.en_rel;
+    auto& ev_tag = T.ev_tag;
+    auto& d_sx = T.d_sx;
+    auto& d_sy = T.d_sy;
+    auto& d_has_sx = T.d_has_sx;
+    auto& d_has_sy = T.d_has_sy;
+                        // 6.547：MoveTrack 的 "scale" 在谱面里几乎都写成数组（`"scale": [500, 500]`），
+                        //   上面 "scale" 键走的是数组分支，只填装饰用的 d_sx/d_sy，pscale 仍是默认 100、
+                        //   phas_scale 仍是 0 ⇒ has_scale=0，5 倍放大整条丢掉（真值 tiles.csv 里
+                        //   1483 号砖 t=200 时 scalex=3.642，正是这条 InCubic 的 500% 途中值）。
+                        //   原版口径 SRC: ffxMoveFloorPlus.cs:204 `targetScaleV2 = (Vector2)evnt["scale"]/100f`。
+                        double mv_scale = pscale;
+                        uint8_t mv_has_scale = phas_scale;
+                        if (!mv_has_scale && (d_has_sx || d_has_sy)) {
+                            mv_scale = d_has_sx ? d_sx : d_sy;
+                            mv_has_scale = 1;
+                        }
+                        raw_moves.push_back({floor, dur_val, ao_val, st_off, en_off, st_rel, en_rel, px, py, prot, mv_scale, popac, phas_x, phas_y, phas_rot, mv_has_scale, phas_opac, mgap_len, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                    
 }
 
 }  // namespace ho::events
