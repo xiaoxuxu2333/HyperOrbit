@@ -494,6 +494,15 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         if (mv.t_ns > t_ns) break;
         if (mv.end_floor < vs || mv.start_floor >= ve) continue;
         float u = eval_progress(t_ns, mv.t_ns, mv.duration_ns, mv.ease);
+        // HYPERORBIT_MTDBG：逐条打印本帧参与求值的 MoveTrack（起算时刻/时长/影响砖/位移/缓动/进度）。
+        // 排查"砖位对不上"时用来确认某块砖到底是哪条事件在动它、起算时刻取的是哪块砖。
+        if (const char* mtdbg = std::getenv("HYPERORBIT_MTDBG")) {
+            std::fprintf(stderr, "[MTdbg] t=%.3f ev=%zu t_ns=%.3f dur=%.3f fl=[%d,%d] d=(%.3f,%.3f) ease=%d u=%.4f\n",
+                t_ns / 1e9, mi, mv.t_ns / 1e9, mv.duration_ns / 1e9,
+                mv.start_floor, mv.end_floor, static_cast<double>(mv.dx), static_cast<double>(mv.dy),
+                static_cast<int>(mv.ease), static_cast<double>(u));
+            (void)mtdbg;
+        }
         out.active_moves.push_back({
             mv.start_floor, mv.end_floor, mv.dx, mv.dy, mv.rot_deg, mv.scale, mv.opacity,
             mv.has_dx, mv.has_dy, mv.has_rot, mv.has_scale, mv.has_opacity, u, mv.gap_length

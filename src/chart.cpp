@@ -5138,6 +5138,18 @@ std::vector<HoldEv> holds;
         int32_t s_fl = resolve_tile_ref(fl, rm.start_off, rm.start_rel);
         int32_t e_fl = resolve_tile_ref(fl, rm.end_off, rm.end_rel);
         if (s_fl > e_fl) std::swap(s_fl, e_fl);
+        // 原版把"只影响紧邻前一块砖"的 MoveTrack 起算时刻绑在**被移动的那块砖**上，而不是事件所在砖。
+        // 真值：tools/orbitprobe 的 tilewin.csv，t=13.022/13.522/14.023/14.440 四帧、31-36 号砖，
+        //   duration=1.895 s(=6 拍@190bpm，两边一致)，每砖起跑依次早 0.158 s(=1 格)，
+        //   拟合起跑 ≈ entry(该砖)(残差 <0.05 s)；用 entry(事件砖)=entry(砖+1) 会晚 0.158 s，
+        //   放大成 34-43 号砖沿轨道 0.02-1.02 格的位置偏差（InQuart 末段最陡）。
+        // 边界：全谱 348 条 MoveTrack 中 272 条是 (-1,'ThisTile') 这一形状；Start 引用与前向跨砖的
+        //   事件起算时刻仍取事件砖，不受影响。
+        if (fl > 0 && s_fl == fl - 1 && e_fl == fl - 1) {
+            int64_t t2 = 0, d2 = 0; int32_t f2 = 0;
+            floor_time_info(fl - 1, rm.angle_offset, rm.duration_beats, t2, d2, f2);
+            t_ns = t2;
+        }
         out.move_track_events.push_back({t_ns, dur_ns, s_fl, e_fl,
             static_cast<float>(rm.dx), static_cast<float>(rm.dy), static_cast<float>(rm.rot_deg),
             static_cast<float>(rm.scale / 100.0), static_cast<float>(rm.opacity / 100.0),
