@@ -96,6 +96,13 @@ if (Test-Path -LiteralPath $eventDir) {
         $tuRel[$f.BaseName] = "src\events\$($f.Name)"
     }
 }
+# 滤镜 TU：src\filters\*.cpp，一个滤镜一个文件，文件名即 FilterType 名（6.559）。
+$filterDir = Join-Path $root 'src\filters'
+if (Test-Path -LiteralPath $filterDir) {
+    foreach ($f in (Get-ChildItem -LiteralPath $filterDir -Filter '*.cpp' | Sort-Object Name)) {
+        $tuRel[$f.BaseName] = "src\filters\$($f.Name)"
+    }
+}
 
 Write-Host "HyperOrbit build | preset=$preset | jobs=$jobs | compiler=$clang"
 if ($ccachePath) { Write-Host "ccache: $ccachePath  (dir=$cacheDir, max=5G, depend=1)" } else { Write-Host "ccache: OFF" }
