@@ -3,12 +3,16 @@
 
 ## 当前状态
 
-- **基线版本**：6.542（分支 `fix/camera-default-zoom`，`cab3249`，未推远端）；6.542 = 无 MoveCamera 的谱默认 zoom 不再随 BPM 变（真值 ortho 恒 7.5）；6.541 = 逐砖 MoveTrack 起算时刻晚一块砖（`(-1,'ThisTile')` 绑被移动砖）
+- **基线版本**：6.550（分支 `fix/camera-default-zoom`，未推远端）；6.550 = MoveTrack **逐帧 60 fps** 对拍（144/144 帧 max|dp| 0.017 砖）；6.549 = `temp\Nintro_lv\N_intro_1loop.adofai`（7 砖闭环）几何全等；6.548 = Floor 型 RepeatEvents 步长 `1+gapLength` → `max(1,gapLength)`（原版 `num*gapLength`，`scnGame.cs:1047-1052`）；6.547 = MoveTrack 四条语义一致化（起算砖 / 覆盖式合成 / 500% 缩放 / +25 ms 起跑延迟）；6.542 = 无 MoveCamera 的谱默认 zoom 不随 BPM 变；6.541 = 逐砖 MoveTrack 起算时刻晚一块砖（**已被 6.546/6.547 推翻**）
+- **6.550 逐帧对拍**：探针 `rfps=60 nodisk=1` 拿真 60 Hz 真值（`capFps=60`），t=1.000–3.400 共 144 帧（127/143 帧砖在飞、峰值 2.79 砖/s）同刻配对：max|dp| 0.017 砖、mean 0.0065、无帧 >0.02、scale 0.000、等效时间残差中位 4.77 ms 且正负混号（+25 ms 与原版同相位）。**纠正 6.549**：41 fps 真值上 t=3.0–3.35 的 0.03–0.07 是真值标签早一帧（≈24 ms）的伪影。盲区：t<0.97 无 60 fps 真值（帧驱动 catch_t≈0.973）、本谱 `angleOffset:1260` 在 rotz 上恒 0 故未验 tile 旋转/缩放。
+- **6.548 RepeatEvents 步长（已落地，详见台账）**：`gapLength:1` 的谱此前隔一块砖铺副本 ⇒ **奇数号砖整段丢位移**（`charts\N_intro.adofai` t=6.0 砖 1/3/5 差 −2.00、偶数砖全对）。改后同谱 9 个时间点 × 25 砖 max|d| ≤ 0.018；`level - core.adofai`（85 条 RepeatEvents 均无 `gapLength` 键）t=6.0 全 12 砖 0.010、t=202/203.5 仍 0.148/0.001 无回归。全库扫描 1107 条带 `gapLength` 的 RepeatEvents 取值全为 1。未闭合：`executeOnCurrentFloor=false` 的 Floor 型 offset 项、`gapLength>1`（源码支撑无样本）。
+- **6.547 MoveTrack 一致化（已落地，详见台账）**：①起算取**事件砖** entryTime（撤 6.541 的 8 行，2758 条偏早一块砖已消）；②同砖多事件**覆盖式合成**（绝对目标 + 后建 Kill 前一条，不累加）；③`scale` 数组 `[500,500]` 之前整条丢失（共享键解析只填装饰字段），已按 `evnt["scale"]/100` 生效；④补 **+25 ms（1.5 帧）起跑延迟**（原版 startTime 后第一帧 ApplyEvent、DOTween 再下一帧才 tick，五砖 scale 曲线反解 mean 0.027 s）。
 - **验收口径**：**刺激图目检**（`docs\工程记忆.md` §59，2026-12-24 已在该文件恢复活条目）。`tools\check.ps1`、`tools\verify4.ps1` 均已停用，下文出现的「6 点零差异对拍 / `cmp2.py` / `temp\baselines*`」一律按历史记录读，**不是准入判据**。
 - **门禁（2026-12-24 收紧）**：`dev_check.ps1` 现含 **6 道**闸门——滤镜登记（扫描扩到 cpp/h/inl/hlsl）、PostCB 对齐、`gen\` 与 `.hlsl` 同步、已存在 `.adofai` 不许改、注释指针可落地（`comment_links_check.py`）、`--snap` 烟测。
 - **本轮任务**：新谱子 `charts\N by 土豆(original ver.)\…\level.adofai`（1916 砖 / 250 装饰 / 1801 事件 / 11 条 Bloom）对标竞品 ~1000fps；**尚未达标**。
 - **离线取证管线（2026-12-24 新建）**：`tools\orbitprobe` 的 `framedump=1` 逐帧落 `frames/tiles/decos/filters.csv`（`nodisk=1` 不抓像素，全程 14740 帧 5.5 min）；`tools\orbitprobe\offline_dump.ps1 -Mode data|img`；消融谱 `tools\make_ablation_charts.py`。用户消融谱 `level_filtered_filtered.adofai`（无装饰/无 MoveCamera）是相机与几何的干净真值底。
-- **下一步（未闭合，6.544）**：RepeatEvents 展开口径已核与原版同源（`scnGame.cs:1045-1057` + `ffxPlusBase.cs:116`），t=200 的 48 条不是幻影事件；真值 t=200 时 1487–1501 砖 **Δx 恒 0.000、贴路径**，只有 1482–1486 走 `[None,-16]` 的 InCubic 尾 ⇒ 原版 `positionOffset[-4,-4]` 的 X 从未落地，我方全量位移才放射散开。下步：mod 侧 dump `floors[i].plusEffects` 的 `start/end/positionUsed/startTime`。探针 `HYPERORBIT_MTLIST=lo,hi`（`chart.cpp`）可列解析后事件与 REP 锚点。
+- **6.551 帧 PNG 目检（已定位，未修）**：`temp\Nintro1_60px` 145 帧双边 PNG + `sbs\` 并排 + `sbs.mp4` 一看就露——我方 7 砖全程带 ±4 世界单位 + 75° 散开，原版紧凑。根因：`render_tiles.inl:365` 的 `startD = nextEntry + beats_behind(=-100)*beat` ⇒ u≡1，且这是**叠加层**，MoveTrack（绝对目标）覆盖不掉；原版那个 tween 落在同一 transform 上、被后续 Position tween Kill。`HYPERORBIT_NOANIM=1` 关掉动画层后 bbox 524×672 → 288×250（真值 214×168，仍差 1.35–1.5× ≈ tileSize 1.5，另立）。
+- **6.547⑤ 残差归因（已证实，非 MoveTrack）**：t=198–201.5 的 mid-flight 差 1.6–2.8 格来自 `ffxFloorDisappearPlus` 的 Scatter——真值那批砖在 MoveTrack 起算前已被 `Random.Range(-4,4)` + `Random.Range(-75,75)` 打散并停住（t=199.9 的 1512 号：真值 = 原位 +(2.05,-0.54)、rot −57.3°，我方仍在原位 rot 0）；Scatter 是独立 DOTween、不进 `moveTweens`，MoveTrack 从被打散的位置起跑、终点才是绝对量 ⇒ 收尾 0.000、mid-flight 随随机值差。我方 `render_tiles.inl:271` 用下标哈希代替 `UnityEngine.Random`（为可对拍）⇒ 这一段 mid-flight 天生不可对拍，要更像只能调散射统计/时机。
 - **实测基线**（RTX 3060 1600×900 Fast，`--smoke --start <t> HYPERORBIT_PROF=1`，去前 60 帧）：
   - `t=120`（Bloom+Grain+Contrast 段）：`wait 3.856ms | p50 5.224ms (191.4 FPS) | p90 6.152ms`
   - `t=139`（MotionBlur200+Fisheye47）：`wait 1.360ms | p50 1.798ms (556.2 FPS)`
@@ -20,7 +24,7 @@
 
 1. **Bloom 乒乓链 P/Q 靶降半分辨率**（`renderer.h`、`core.inl:683-684`、`render_post.inl:430-447`）：`bloom_pw_/bloom_ph_ = width/2×height/2`，乒乓趟 viewport/texel 同步半分辨率；B/D（med/lrg 293×165）与 AddBloom 双线性采样不变。
 2. **装饰初值可见性粗筛**（`vfx.h`、`vfx.cpp:1074-1083`）：缓存期构建 `tag_vis_groups` 与 `deco_init_hidden`；eval fast-path 跳过 `deco_init_hidden`。本谱 250 装饰 / 225 relTo=Tile、24 relTo=Camera，CPU 侧收益有限（vfx max 0.116ms）。
-3. **逐砖 MoveTrack 起算时刻**（`chart.cpp` 的 `move_track_events`）：`(-1,'ThisTile')` 形状（272/348 条）起跑改用被移动砖的 `entry`。真值来自 `tools\orbitprobe` 的 `tilewin.csv` 四帧；对齐到原版 `song_t` 后 35–55 号砖差 0.000–0.048 格，**48–52 号 0.000**。另新增 `HYPERORBIT_MTDBG=1` 打印每帧参与求值的 MoveTrack。
+3. **逐砖 MoveTrack**（`chart.cpp` + `vfx.cpp`）：起算砖、覆盖式合成、`scale` 数组、+25 ms 起跑延迟四条见上「6.547」；探针 `HYPERORBIT_MTDBG=1`（逐帧参与求值的事件）、`HYPERORBIT_MTLIST=lo,hi`（解析后的全量事件表）、`HYPERORBIT_TILEPOS=lo,hi`（逐砖 x/y/rot/scale/opacity，可与 `tiles.csv` ÷1.5 直比）。
 4. **对拍边界**：原版播放头前方 ≥10 块（本谱 #58 起）每次启动位置随机 1.5–5.8 格（Scatter 的 `Random.Range`），**不可对拍**；只比已安定砖与播放头 ±10 块内的飞行砖。
 
 **6 点快照验收结论（2026-12-21，历史口径，判据已换），基准 `temp\baselines_cur\`，对比脚本 `temp\audit\cmp2.py`）**：当前重建源码对旧基线 5/6 逐像素一致（midspin_0 / arche_15 / arche_182 / mm2_20 / mm2_362 均 0/0）；F1/F2 在这 6 点无可测画面改动。旧记录中 arche/mm2 四点低幅差异来自过期 9:08 二进制，重建后已消解。唯一未解释差异：`coal_10` MAE 8.6171/max255，F1/F2 已排除，根因 unknown，待原版 `.raw` 探针分层取证；定位前不动默认背景/轨道砖渲染。完整归因/剖面/优化评估见 `temp\audit\worker_reports\FINAL_integrated.md`。

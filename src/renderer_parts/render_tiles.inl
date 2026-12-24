@@ -627,7 +627,7 @@ c.n_tiles = chart.tiles.size();
                     tile_col_u32 = (q8(sc0[0]) << 24) | (q8(sc0[1]) << 16) | (q8(sc0[2]) << 8) | q8(sc0[3]);
                 }
                 const uint16_t prev_seg = tile_seg;
-                apply_tile_vfx(vfx_, static_cast<int32_t>(idx), tx, ty, sc, a, tile_col_u32, tile_style, &tile_glow_gain, &vfx_recolored, &move_drot, &tile_seg);
+                apply_tile_vfx(vfx_, static_cast<int32_t>(idx), tx, ty, sc, a, tile_col_u32, tile_style, &tile_glow_gain, &vfx_recolored, &move_drot, &tile_seg, anim_now_ns);
                 if (tile_seg != prev_seg) {
                     cseg = (tile_seg > 0 && static_cast<size_t>(tile_seg) <= chart.color_segs.size())
                         ? &chart.color_segs[static_cast<size_t>(tile_seg - 1)] : nullptr;

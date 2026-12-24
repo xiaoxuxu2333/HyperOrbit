@@ -3369,7 +3369,18 @@ std::vector<HoldEv> holds;
                         // SRC: ffxEmitParticlePlus.cs:15-21+26 —— 立刻对命中 tag 的发射器 Emit(count)
                         if (ev_active) raw_emitparticles.push_back({floor, deco_tag, emit_count_v, ao_val});
                     } else if (et == "MoveTrack") {
-                        raw_moves.push_back({floor, dur_val, ao_val, st_off, en_off, st_rel, en_rel, px, py, prot, pscale, popac, phas_x, phas_y, phas_rot, phas_scale, phas_opac, mgap_len, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                        // 6.547：MoveTrack 的 "scale" 在谱面里几乎都写成数组（`"scale": [500, 500]`），
+                        //   上面 "scale" 键走的是数组分支，只填装饰用的 d_sx/d_sy，pscale 仍是默认 100、
+                        //   phas_scale 仍是 0 ⇒ has_scale=0，5 倍放大整条丢掉（真值 tiles.csv 里
+                        //   1483 号砖 t=200 时 scalex=3.642，正是这条 InCubic 的 500% 途中值）。
+                        //   原版口径 SRC: ffxMoveFloorPlus.cs:204 `targetScaleV2 = (Vector2)evnt["scale"]/100f`。
+                        double mv_scale = pscale;
+                        uint8_t mv_has_scale = phas_scale;
+                        if (!mv_has_scale && (d_has_sx || d_has_sy)) {
+                            mv_scale = d_has_sx ? d_sx : d_sy;
+                            mv_has_scale = 1;
+                        }
+                        raw_moves.push_back({floor, dur_val, ao_val, st_off, en_off, st_rel, en_rel, px, py, prot, mv_scale, popac, phas_x, phas_y, phas_rot, mv_has_scale, phas_opac, mgap_len, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
                     } else if (et == "RecolorTrack") {
                         raw_recolors.push_back({floor, dur_val, ao_val, st_off, en_off, st_rel, en_rel, c_col, static_cast<uint8_t>(c_style), c_has_col, c_has_style, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag,
                                                 cs_c2, cs_has_c2, cs_type, cs_has_type, cs_pulse, cs_has_pulse,
@@ -4730,7 +4741,12 @@ std::vector<HoldEv> holds;
                     if (ev.floor != rep.floor || !has_tag_token(ev.event_tag, rep.tag)) continue;
                     if (rep.is_floor) {
                         const int32_t cnt = std::clamp(rep.floor_count, 0, static_cast<int32_t>(N));
-                        const int32_t step = 1 + std::max(0, rep.gap_length);
+                        // 6.548：Floor 型步长 = gapLength 本身，不是 gapLength+1。
+                        // SRC: scnGame.cs:1047-1052 `num35 = scrFloor3.seqID + num * num34`（num34=gapLength、num=0..floorCount）。
+                        //   实测：N_intro.adofai 的 {floorCount:18,gapLength:1} 副本铺在 floor 1..19 每一块砖上，
+                        //   旧式 1+gap 让副本落到 1,3,5…，奇数号砖整段丢位移（t=6.0 砖1/3/5 差 −2.00）。
+                        //   gapLength 缺省(=0) 按 1 处理：原版会把 copies 全压在同一个砖上，与本实现取 1 的可见结果一致。
+                        const int32_t step = std::max(1, rep.gap_length);
                         for (int32_t r = 1; r <= cnt; ++r) {
                             const int32_t dst_fl = rep.floor + r * step;
                             if (dst_fl > static_cast<int32_t>(N)) break;
@@ -5138,18 +5154,10 @@ std::vector<HoldEv> holds;
         int32_t s_fl = resolve_tile_ref(fl, rm.start_off, rm.start_rel);
         int32_t e_fl = resolve_tile_ref(fl, rm.end_off, rm.end_rel);
         if (s_fl > e_fl) std::swap(s_fl, e_fl);
-        // 原版把"只影响紧邻前一块砖"的 MoveTrack 起算时刻绑在**被移动的那块砖**上，而不是事件所在砖。
-        // 真值：tools/orbitprobe 的 tilewin.csv，t=13.022/13.522/14.023/14.440 四帧、31-36 号砖，
-        //   duration=1.895 s(=6 拍@190bpm，两边一致)，每砖起跑依次早 0.158 s(=1 格)，
-        //   拟合起跑 ≈ entry(该砖)(残差 <0.05 s)；用 entry(事件砖)=entry(砖+1) 会晚 0.158 s，
-        //   放大成 34-43 号砖沿轨道 0.02-1.02 格的位置偏差（InQuart 末段最陡）。
-        // 边界：全谱 348 条 MoveTrack 中 272 条是 (-1,'ThisTile') 这一形状；Start 引用与前向跨砖的
-        //   事件起算时刻仍取事件砖，不受影响。
-        if (fl > 0 && s_fl == fl - 1 && e_fl == fl - 1) {
-            int64_t t2 = 0, d2 = 0; int32_t f2 = 0;
-            floor_time_info(fl - 1, rm.angle_offset, rm.duration_beats, t2, d2, f2);
-            t_ns = t2;
-        }
+        // 起算时刻 = **事件砖**（组件挂的那块砖）的 entryTime。
+        // 真值：ffxPlusBase.cs:116-121 `startTime = component.entryTime + degreeOffset/180*crotchet`，
+        //   component 是组件所挂的 floor；plusfx.csv 全量 dump 印证 att=35 → [34,34] st=12.9474（= entry(35)）。
+        // 6.541 曾对 `(-1,'ThisTile')` 形状改成 entry(被移动砖)，方向反了（2758 条实例偏早一块砖），6.547 撤回。
         out.move_track_events.push_back({t_ns, dur_ns, s_fl, e_fl,
             static_cast<float>(rm.dx), static_cast<float>(rm.dy), static_cast<float>(rm.rot_deg),
             static_cast<float>(rm.scale / 100.0), static_cast<float>(rm.opacity / 100.0),

@@ -768,4 +768,5 @@ TileMoveEval eval_tile_move_vfx(const VfxState& vfx, int32_t floor,
 void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     float& scale, float& opacity, uint32_t& color, uint8_t& style,
                     float* glow_gain_io = nullptr, bool* recolored_out = nullptr,
-                    float* rot_deg_io = nullptr, uint16_t* color_seg_io = nullptr);
+                    float* rot_deg_io = nullptr, uint16_t* color_seg_io = nullptr,
+                    int64_t dbg_now_ns = 0);   // 仅 HYPERORBIT_TILEPOS 打印用：本帧时刻

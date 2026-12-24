@@ -2622,6 +2622,25 @@ public class Probe : MonoBehaviour
         sb.Append("# components=").Append(cnt).Append('\n');
         File.WriteAllText(Path.Combine(outdir, "plusfx.csv"), sb.ToString());
         Log("dumpfx written comps=" + cnt + " floors=" + n);
+
+        // 6.546：同时落每砖的 startPos 与当前 transform.position，用来确认
+        // ffxMoveFloorPlus 的 target = startPos + targetPos 里 startPos 到底是什么量。
+        StringBuilder sp = new StringBuilder();
+        sp.Append("# floors=").Append(n).Append('\n');
+        sp.Append("# floor,startPos,curX,curY,curZ\n");
+        for (int i = 0; i < n; i++)
+        {
+            scrFloor f = fl[i];
+            if (f == null) { sp.Append(i.ToString(ci)).Append(",,,,\n"); continue; }
+            object sv = FxField(f, "startPos");
+            string sptxt = (sv == null) ? "" : sv.ToString();
+            Vector3 cp = f.transform.position;
+            sp.Append(i.ToString(ci)).Append(",\"").Append(sptxt).Append("\",")
+              .Append(cp.x.ToString("F3", ci)).Append(',').Append(cp.y.ToString("F3", ci)).Append(',')
+              .Append(cp.z.ToString("F3", ci)).Append('\n');
+        }
+        File.WriteAllText(Path.Combine(outdir, "startpos.csv"), sp.ToString());
+        Log("dumpfx startpos written");
     }
 
     static object FxField(object o, string name)
