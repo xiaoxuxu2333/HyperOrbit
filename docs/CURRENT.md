@@ -20,10 +20,10 @@
 - **滤镜源码自动导出（6.563/6.564）**：`tools\dxbc2asm.py`（`D3DDisassemble`）把 `.dxbc` 反汇编成 asm，
   `tools\asm2hlsl.py` 再转成 `src\shaders\gen_filters\` 的 **799 个可读 HLSL**（481 PS + 318 VS，42396 行），
   `fxc ps_4_0/vs_4_0` **799/799** 编译过；cb 还原成 `cbuffer`，`icb[]`/`indexableTemp` 还原成数组。
-- **6.565-6.569 验穿通路**：`tools\filter_asset_map.py` 把枚举配到素材（76 条缩写别名），177 支里 **171 支有真值**
-  （96.6%），只 Sepia/BlurHole/MotionBlur/Funk/EightiesTV 无。`gen_vs_post_audit.py` 改用正向映射后：71 个 gk case
-  **差分全为 0**（34 处 `floor`→`round` + 6.568 整段重写的 Snow8bits），并反查出 `asm2hlsl.py` 的 `movc` 分支对调（已修）。
-  欠账：106 支命名-uniform 手写段仍无自动对拍；DigitalMatrix 字符位图仍是近似。
+- **6.565-6.570 验穿通路**：`tools\filter_asset_map.py` 把枚举配到素材（76 条缩写别名），177 支里 **171 支有真值**（96.6%），
+  只 Sepia/BlurHole/MotionBlur/Funk/EightiesTV 无；`gen_vs_post_audit.py` 改正向映射后 71 个 gk case **差分全 0**（并反查出 `asm2hlsl` 的 `movc` 对调）。
+- **6.570 频次榜前 17 支逐个查证据，全部已有真值**（`grep EXACT` 只 47 行是记号口径：另有「逐指令」「全 N 条」「三档帧量化」）；
+  自动化常数对拍**假阳性 100%**（`post.hlsl` 无段边界）已删。下一步判据 = **177 支生效性矩阵**；DigitalMatrix 字符位图仍近似。
 - **验收口径与门禁**：刺激图目检 + 参数真值（`docs\工程记忆.md` §59）；`check.ps1`/`verify4.ps1` 已停用，`temp\baselines*` 只作历史。门禁真源是 `tools\dev_check.ps1`，6.565 起**全绿**（`backup.adofai` 已移出 `check_charts` 守卫）。
 - **本轮任务**：`charts\N by 土豆(original ver.)\…\level.adofai`（1916 砖 / 1801 事件）对标竞品 ~1000 fps，**未达标**。
 - **探针与取证**：`HYPERORBIT_TILEPOS=lo,hi`、`MTLIST`、`MTDBG`、`NOANIM`、`NOVISWIN`；`tools\orbitprobe`（`framedump=1` 落
