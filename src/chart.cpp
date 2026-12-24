@@ -5156,6 +5156,26 @@ std::vector<HoldEv> holds;
             rm.has_dx, rm.has_dy, rm.has_rot, rm.has_scale, rm.has_opacity, rm.ease, {0, 0}, rm.gap_length});
     }
     if (!std::is_sorted(out.move_track_events.begin(), out.move_track_events.end(), cmp_t)) std::stable_sort(out.move_track_events.begin(), out.move_track_events.end(), cmp_t);
+    // HYPERORBIT_MTLIST=lo,hi：把解析后的 MoveTrack 逐条打出来（砖号区间过滤），
+    //   用来查"某块砖到底被哪些事件动、这些事件是不是谱面里真有的"。
+    if (const char* ml = std::getenv("HYPERORBIT_MTLIST")) {
+        int lo = 0, hi = -1;
+        std::sscanf(ml, "%d,%d", &lo, &hi);
+        for (const auto& rep : raw_repeats) {
+            std::fprintf(stderr, "[MTlist] REP floor=%d isFloor=%d cnt=%d fcount=%d interval=%.3f exec=%d tag=%s\n",
+                         rep.floor, static_cast<int>(rep.is_floor), rep.repetitions, rep.floor_count,
+                         rep.interval, static_cast<int>(rep.exec_cur), rep.tag.c_str());
+        }
+        for (const auto& mv : out.move_track_events) {
+            if (mv.end_floor < lo || (hi >= 0 && mv.start_floor > hi)) continue;
+            std::fprintf(stderr, "[MTlist] fl=[%d,%d] t=%.3f dur=%.3f d=(%.3f,%.3f) rot=%.2f sc=%.3f a=%.3f ease=%d gap=%d\n",
+                         mv.start_floor, mv.end_floor, static_cast<double>(mv.t_ns) / 1e9,
+                         static_cast<double>(mv.duration_ns) / 1e9,
+                         static_cast<double>(mv.dx), static_cast<double>(mv.dy),
+                         static_cast<double>(mv.rot_deg), static_cast<double>(mv.scale),
+                         static_cast<double>(mv.opacity), static_cast<int>(mv.ease), mv.gap_length);
+        }
+    }
 
     out.recolor_track_events.reserve(raw_recolors.size());
     for (size_t rc_idx = 0; rc_idx < raw_recolors.size(); ++rc_idx) {

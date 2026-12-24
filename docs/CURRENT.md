@@ -8,7 +8,7 @@
 - **门禁（2026-12-24 收紧）**：`dev_check.ps1` 现含 **6 道**闸门——滤镜登记（扫描扩到 cpp/h/inl/hlsl）、PostCB 对齐、`gen\` 与 `.hlsl` 同步、已存在 `.adofai` 不许改、注释指针可落地（`comment_links_check.py`）、`--snap` 烟测。
 - **本轮任务**：新谱子 `charts\N by 土豆(original ver.)\…\level.adofai`（1916 砖 / 250 装饰 / 1801 事件 / 11 条 Bloom）对标竞品 ~1000fps；**尚未达标**。
 - **离线取证管线（2026-12-24 新建）**：`tools\orbitprobe` 的 `framedump=1` 逐帧落 `frames/tiles/decos/filters.csv`（`nodisk=1` 不抓像素，全程 14740 帧 5.5 min）；`tools\orbitprobe\offline_dump.ps1 -Mode data|img`；消融谱 `tools\make_ablation_charts.py`。用户消融谱 `level_filtered_filtered.adofai`（无装饰/无 MoveCamera）是相机与几何的干净真值底。
-- **下一步（未闭合）**：t=200 散开已定位到 **MoveTrack 层**（本谱 trackAnimation=None，`anim_segs` 空，6.541⑤ 的 Scatter 归因被推翻，见台账 6.543）；关掉动画时砖位与真值吻合 0.001–0.05 格。要判点是「`angleOffset=-3240` 起算过早」还是「u/时长口径」。
+- **下一步（未闭合，6.544）**：RepeatEvents 展开口径已核与原版同源（`scnGame.cs:1045-1057` + `ffxPlusBase.cs:116`），t=200 的 48 条不是幻影事件；真值 t=200 时 1487–1501 砖 **Δx 恒 0.000、贴路径**，只有 1482–1486 走 `[None,-16]` 的 InCubic 尾 ⇒ 原版 `positionOffset[-4,-4]` 的 X 从未落地，我方全量位移才放射散开。下步：mod 侧 dump `floors[i].plusEffects` 的 `start/end/positionUsed/startTime`。探针 `HYPERORBIT_MTLIST=lo,hi`（`chart.cpp`）可列解析后事件与 REP 锚点。
 - **实测基线**（RTX 3060 1600×900 Fast，`--smoke --start <t> HYPERORBIT_PROF=1`，去前 60 帧）：
   - `t=120`（Bloom+Grain+Contrast 段）：`wait 3.856ms | p50 5.224ms (191.4 FPS) | p90 6.152ms`
   - `t=139`（MotionBlur200+Fisheye47）：`wait 1.360ms | p50 1.798ms (556.2 FPS)`
@@ -44,3 +44,4 @@
 - **GPU wait 主导**：链上每趟都跑巨型 `PostPS`（`fxc /Od`），9 趟时 p50 被压到 ~5ms。`NOFILTER` 即 1249fps ⇒ 瓶颈在滤镜趟（含 MotionBlur 11 次 `SceneColAt` 采样 + Fisheye/Aberration/Contrast），不在场景绘制、装饰或 CPU。
 - 可继续方向：① 把 MotionBlur 速度场预计算到独立 RT（240×135 低分辨率），主趟只做 11-tap 采样；② 纯变换型滤镜（Fisheye/Aberration/Contrast/Grayscale/Sepia/Invert）在 6 点零差异前提下走 O3 迷你入口；③ Bloom 链趟数/分辨率复核（`run_level` iters 由 `scale_for(radius)` 决定）。
 - **未完成**：Release 全量 `.\build.ps1`、刺激图目检通过、本谱半分辨率/粗筛的画面验收。
+
