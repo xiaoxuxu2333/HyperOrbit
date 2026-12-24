@@ -244,7 +244,8 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     if (has("TV_50")) return FilterType::TV50;
     if (has("TV_Tiles")) return FilterType::TVTiles;
     if (has("TV_Vcr")) return FilterType::TVVcr;
-    if (has("TV_Video3D")) return FilterType::TVVideo3D;
+    // 6.583：谱面 filter 字段写枚举名 "Weird3D"（Filter.Weird3D → TV_Video3D 组件）。
+    if (has("TV_Video3D") || has("Weird3D")) return FilterType::TVVideo3D;
     if (has("FX_Ascii")) return FilterType::FXAscii;
     if (has("FX_DarkMatter")) return FilterType::FXDarkMatter;
     if (has("FX_DigitalMatrixDistortion")) return FilterType::FXDigitalMatrixDistortion;
@@ -322,7 +323,8 @@ if (has("Blur")) return FilterType::Blur;
     // 6.417：Drawing_Laplacian（dlap_01.asm）
     if (has("Drawing_Laplacian")) return FilterType::DrawingLaplacian;
     // 6.420：FX_8bits_gb（f8gb_01.asm）
-    if (has("FX_8bits_gb")) return FilterType::FX8bitsGb;
+    // 6.583：谱面 filter 字段写枚举名 "Handheld"（Filter.Handheld → 就是这支组件），补枚举名分支。
+    if (has("FX_8bits_gb") || has("Handheld")) return FilterType::FX8bitsGb;
     // 6.421：Drawing_Toon（dtoon_01.asm）
     if (has("Drawing_Toon")) return FilterType::DrawingToon;
     // 6.422：Drawing_Comics（dc_01.asm）

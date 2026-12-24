@@ -370,6 +370,8 @@ float oil_value;          // _Value = intensity/100（0..1），shader 里当像
 // 6.582：SuperDot —— 只有开关。PS 只读 _ScreenResolution.xy（由 inv_w / inv_h 现推），
 //   _TimeX 与 _Distortion 在编译期被优化掉，所以这里不传时间、不传强度。
 float sdot_on;
+// 6.583：Weird3D（TV_Video3D）—— PS 通篇没有 cb0[*]，同样只有一个开关。
+float w3d_on;
 };
 
 Texture2D gScene : register(t0);
@@ -2457,6 +2459,43 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float2 sdV = sdA * 0.03125 + sdU;                                           // 15
         float2 sdW = sdV * 32.0 + 0.5;                                              // 16：w = 0.5 + d²/8 − d³/32 + d⁴/512
         col = sdC * sdW.x * sdW.y;                                                  // 17-18
+    }
+
+    // 6.583：CameraFilterPackLegacy_TV_Video3D（legacy SetFilter "Weird3D"）
+    //   EXACT 转写 temp\evidence\ex_3left\camerafilterpacklegacy_tv_video3d_1.asm（ps_4_0，1980 B）。
+    //   该 asm **没有任何 cb0[*] 引用**，常量全是立即数 ⇒ 不吃 _TimeX / 不吃强度 / 不吃分辨率。
+    //   asm 行序：1-3 量化 / 5-16 列扫描 / 17-18 主色 / 19-30 四邻梯度 / 31-38 法线·点积 /
+    //   39-43 k⁶ 增益 / 44-48 水平位置衰减 / 49 合成。
+    //   ⚠ 坐标系：asm 的 v0.xy 是 Unity uv（v 向上），SceneColAt 吃 D3D uv（v 向下）⇒ 每处采样 1-v。
+    //   ⚠ [loop] 必须写：80 步体内有函数调用，不强制循环 fxc 会展开 80 份，编译时间爆掉。
+    if (w3d_on > 0.5) {
+        float2 w3U = float2(uv.x, 1.0 - uv.y);                    // Unity uv
+        float2 w3Q = round(w3U * 500.0) * 0.002;                  // 1-3：量化到 1/500 网格
+        float3 w3A = float3(0.0, 0.0, 0.0);                       // r2 初值 0
+        [loop] for (int w3I = 0; w3I < 80; ++w3I) {               // 5-16：无 break，后满足者覆盖前者
+            float  w3Y  = w3Q.y - (float)w3I * 0.002;             // 8
+            float2 w3SP = float2(w3Q.x + 0.75, 2.0 * w3Y + 0.375) * 0.4;                 // 10-12
+            float  w3S  = SceneColAt(clamp(float2(w3SP.x, 1.0 - w3SP.y), 0.0, 1.0)).r;   // 13
+            if (w3Q.y < w3S * 0.2 + w3Y) w3A = float3(w3SP, w3S * 0.2);                  // 14-16 movc
+        }
+        float2 w3C   = w3A.xy;                                    // r2.xy
+        float  w3CY  = w3C.y * 0.4;
+        float3 w3Col = SceneColAt(clamp(float2(w3C.x * 0.4, 1.0 - w3CY), 0.0, 1.0)).rgb; // 17-18 主色
+        float  w3Up  = SceneColAt(clamp(float2(w3C.x * 0.4, 1.0 - (w3C.y + 0.004) * 0.4), 0.0, 1.0)).r;  // 19-22
+        float  w3Dn  = SceneColAt(clamp(float2(w3C.x * 0.4, 1.0 - (w3C.y - 0.004) * 0.4), 0.0, 1.0)).r;  // 21-22
+        float  w3Gy  = max(w3Up * 0.2 - w3Dn * 0.2, 0.003);       // 23-24
+        float  w3Rt  = SceneColAt(clamp(float2((w3C.x + 0.004) * 0.4, 1.0 - w3CY), 0.0, 1.0)).r;         // 25-28
+        float  w3Lf  = SceneColAt(clamp(float2((w3C.x - 0.004) * 0.4, 1.0 - w3CY), 0.0, 1.0)).r;         // 27-28
+        float  w3Gx  = max(w3Lf * 0.2 - w3Rt * 0.2, 0.003);       // 29-30
+        float3 w3N   = normalize(float3(w3Gx * 0.008, w3Gy * 0.008, -0.000064));         // 31-36
+        float  w3K   = w3N.x * 0.707107 - w3N.z * 0.707107;       // 37
+        w3Col *= max(w3K, 0.2);                                   // 38-39
+        float  w3K2  = w3K * w3K;                                 // 40
+        w3Col *= (w3K2 * (w3K2 * w3K2) + 1.0);                    // 41-43：k⁶+1
+        float2 w3Dec = float2(round(w3U.x * 500.0) * 0.0016 - 0.4,   // 44-45：r0.z = round(v0.x·500)
+                              round(w3U.y * 500.0) * 0.002);         // 46：   r0.y = round(v0.y·500)
+        float  w3DD  = dot(w3Dec, w3Dec) + w3A.z * w3A.z;         // 47
+        col = w3Col * (1.0 - w3DD) + w3DD * 0.8;                  // 48-49
     }
 
     // 6.362：CameraFilterPackLegacy_Blizzard —— EXACT 结构，逐行翻译 temp\evidence\shaders\blizzard_1.asm

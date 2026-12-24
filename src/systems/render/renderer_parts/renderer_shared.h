@@ -589,6 +589,9 @@ float lap_fade;
     //   IL temp\evidence\il_3left.txt：字段只有 TimeX(.ctor 1)；PS 只读 _ScreenResolution.xy
     //   （_TimeX / _Distortion 全被优化掉）⇒ 只有开关，没有强度、没有时间。
     float sdot_on;
+    // 6.583：Weird3D（legacy SetFilter "Weird3D" → CameraFilterPackLegacy_TV_Video3D）
+    //   PS 通篇无 cb0[*] 引用（全立即数）⇒ 只有开关，时间/强度/分辨率都不参与。
+    float w3d_on;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).

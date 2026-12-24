@@ -168,5 +168,6 @@ void apply_FiftiesTV(FilterTemps&);
 void apply_HexagonBlack(FilterTemps&);
 void apply_OilPaint(FilterTemps&);
 void apply_FXSuperDot(FilterTemps&);   // 6.582：纯空间量化，无累积量、无参数
+void apply_FXTVVideo3D(FilterTemps&);  // 6.583：纯静态（asm 无 cb 引用），无累积量、无参数
 
 }  // namespace ho::filters

@@ -351,6 +351,9 @@ struct VfxPostScalars {
     //   字段只有 TimeX(.ctor 1)；PS 只读 _ScreenResolution.xy（_TimeX / _Distortion 都被优化掉）
     //   ⇒ 纯空间量化，没有强度参数，也没有时间项。
     bool sdot_on = false;
+    // 6.583：legacy "Weird3D" → CameraFilterPackLegacy_TV_Video3D（IL 同 il_3left.txt）
+    //   PS 通篇没有 cb0[*]，全是立即数 ⇒ 纯静态：不吃时间、不吃强度、不吃分辨率。
+    bool w3d_on = false;
     bool mars_on = false;
     float mars_fade = 0.0f;
     float mars_dist = 1.0f;
