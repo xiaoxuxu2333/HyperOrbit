@@ -166,5 +166,6 @@ void apply_Funk(FilterTemps&);
 void apply_EightiesTV(FilterTemps&);
 void apply_FiftiesTV(FilterTemps&);
 void apply_HexagonBlack(FilterTemps&);
+void apply_OilPaint(FilterTemps&);
 
 }  // namespace ho::filters

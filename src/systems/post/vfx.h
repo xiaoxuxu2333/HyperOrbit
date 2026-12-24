@@ -192,6 +192,10 @@ struct VfxPostScalars {
     float arcade_d = 0.0f;
     float arcade_time = 0.0f;   // 6.578：_TimeX = 1 + Σ启用时长（关闭冻结、重开续涨，>100 归零）
     int64_t arcade_t0_ns = 0;   // 仅调试打印用（最近一次开启时刻）
+    // 6.579：OilPaint（legacy SetFilter "OilPaint" → CameraFilterPackLegacy_Pixelisation_OilPaint）
+    //   `_Value` = 谱面 intensity 原值（0..100），shader 里当**像素步长**用（step = Value/(W,H)）。
+    bool oil_on = false;
+    float oil_value = 0.0f;
     // TV_WideScreen 的 Size（事件的 filter_Size，未换算；<0 = 没给）
     float ws_h_size = -1.0f;
     float ws_v_size = -1.0f;

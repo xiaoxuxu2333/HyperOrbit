@@ -231,6 +231,11 @@ enum class FilterType : uint8_t {
     //   强度不走 intensity 原值而是 `max(0.2, I)`（ffxSetFilterPlus.cs:161），所以必须单开字段，
     //   不能塞进通用通道的单一 target。同样必须在 GenFirst 之前。
     HexagonBlack,
+    // 6.579：legacy SetFilter "OilPaint" → CameraFilterPackLegacy_Pixelisation_OilPaint
+    //   （PS 100 行，pixelisation_oilpaint_1.asm）。`_Value` 是**像素步长**（asm L28 `cb0[4].x / cb0[3].xy`），
+    //   而 ffxSetFilterPlus.cs:178 直传谱面 intensity（0..100）⇒ 满强度步长 100 px，方块极明显。
+    //   不接受 TimeX（asm 只读 cb0[3]/cb0[4]），但组件 Update 里 _Value 会跟 ChangeValue 联动，见 TU 注释。
+    OilPaint,
     // ---- 批量通用通道（GenFirst..Count-1 统一走 VfxState::gen[] + PostConstants::gp[]）----
     GenFirst,
     DistortionAspiration,

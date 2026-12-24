@@ -851,6 +851,10 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             ho::filters::apply_HexagonBlack(F);
             continue;
         }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::OilPaint)) {
+            ho::filters::apply_OilPaint(F);
+            continue;
+        }
         if (fe.filter_id > 0 && fe.filter_id < static_cast<uint8_t>(FilterType::Count)) {
             // 6.276：默认目标值是"关闭值"，Fisheye 关闭值是中性 0.5（不是 0），见上面 init 注释。
             float target = (fe.filter_id == static_cast<uint8_t>(FilterType::Fisheye)) ? 0.5f : 0.0f;

@@ -579,6 +579,12 @@ float lap_fade;
     //   _ScreenResolution.xy；强度 = Mathf.Max(0.2, I)。
     float hb_on;
     float hb_value;           // _Value（max(0.2, intensity/100)）
+    // 6.579：OilPaint（legacy SetFilter "OilPaint" → CameraFilterPackLegacy_Pixelisation_OilPaint）
+    //   IL temp\evidence\il_oil.txt：字段 TimeX(.ctor 1) / Value(.ctor 1)，OnRenderImage 写
+    //   _TimeX / _ScreenResolution / _Value；但 PS 只读 cb0[3].xy 与 cb0[4].x，**不读 _TimeX**。
+    //   ffxSetFilterPlus.cs:178 `Value = fIntensity`（直传谱面 intensity 0..100，不 /100）。
+    float oil_on;
+    float oil_value;          // _Value（= intensity/100，0..1；shader 里当像素步长）
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).

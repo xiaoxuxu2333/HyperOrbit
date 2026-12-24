@@ -366,6 +366,10 @@ float f50_fade;
 //   顺序必须与 C++ PostConstants 尾部一致：hb_on / hb_value
 float hb_on;
 float hb_value;
+// 6.579：OilPaint（legacy SetFilter "OilPaint" → CameraFilterPackLegacy_Pixelisation_OilPaint）
+//   顺序必须与 C++ PostConstants 尾部一致：oil_on / oil_value
+float oil_on;
+float oil_value;          // _Value = intensity/100（0..1），shader 里当像素步长
 };
 
 Texture2D gScene : register(t0);
@@ -2311,6 +2315,124 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         r0.x  = r0.x * r0.x;
         r0.x  = (-r0.y) * r0.x + 1.0;
         col = r0.x * r2.xyz;
+    }
+
+    // 6.579：CameraFilterPackLegacy_Pixelisation_OilPaint（legacy SetFilter "OilPaint"）
+    //   EXACT 转写 temp\evidence\shaders\pixelisation_oilpaint_1.asm（ps_4_0，100 行指令，L27-103）。
+    //   常量归属由 asm 用法反推：cb0[3].xy = _ScreenResolution.xy、cb0[4].x = _Value。
+    //   PS **不读 _TimeX**（IL 里有 SetFloat("_TimeX")，但编译后该 uniform 被优化掉）⇒ 画面静止。
+    //   `_Value` = 谱面 intensity 原值（0..100，ffxSetFilterPlus.cs:178 直传、不 /100），
+    //   在 asm L28 里当**像素步长**：step = _Value / _ScreenResolution.xy。
+    //   算法：两个「局部分布」的方差比较，取方差小的那个的均值（oil-paint 的取块取均值思想）：
+    //     · 窗口 A：中心 + (0..2)² 的 8 个邻点 + (-2,-2)/(-4,-3)/(-2,-3)/(-4,-2) 四个远点 = 13 次采样；
+    //     · 窗口 B：(-4..-2)² 的七点，其中 (-3,-3)、(-2,-3) 各重复累加一次 = 9 项。
+    //     方差 = Σx²/9 − mean²，再取 |R|+|G|+|B| 当标量（asm L71-72 / L95-96）。
+    //   ⚠ 两个窗口都**不是**规整 3×3，B 里那两个重复项是编译器留下的（L87/L91 对 r5 重复累加）。
+    //     照 asm 写，不"修正" —— 修正会改变均值权重，与原版不一致。
+    if (oil_on > 0.5) {
+        float2 oilP = float2(uv.x, 1.0 - uv.y);                 // v0.xy（Unity 语义）
+        float2 oilS = oil_value * float2(inv_w, inv_h);         // 28：div r1.xy, cb0[4].x, cb0[3].xy
+        float4 r0 = float4(0, 0, 0, 0);
+        float4 r1 = float4(oilS, 0, 0);
+        float4 r2 = float4(0, 0, 0, 0);
+        float4 r3 = float4(0, 0, 0, 0);
+        float4 r4 = float4(0, 0, 0, 0);
+        float4 r5 = float4(0, 0, 0, 0);
+        float4 r6 = float4(0, 0, 0, 0);
+        float4 r7 = float4(0, 0, 0, 0);
+        float4 r8 = float4(0, 0, 0, 0);
+        // 27
+        r0 = float4(SceneColAt(clamp(float2(float2(oilP).x, 1.0 - float2(oilP).y), 0.0, 1.0)), 1.0);
+        // 29-31
+        r2 = float4(r1.xy, r1.xy) * float4(1.0, 0.0, -2.0, -2.0) + float4(oilP, oilP);
+        r3 = float4(SceneColAt(clamp(float2(float2(r2.xy).x, 1.0 - float2(r2.xy).y), 0.0, 1.0)), 1.0);
+        r2 = float4(SceneColAt(clamp(float2(float2(r2.zw).x, 1.0 - float2(r2.zw).y), 0.0, 1.0)), 1.0);
+        // 32-34
+        r4 = r3 * r3;
+        r3 = r0 + r3;
+        r0 = r0 * r0 + r4;
+        // 35-39
+        r4 = float4(r1.xy, r1.xy) * float4(2.0, 0.0, -4.0, -3.0) + float4(oilP, oilP);
+        r5 = float4(SceneColAt(clamp(float2(float2(r4.xy).x, 1.0 - float2(r4.xy).y), 0.0, 1.0)), 1.0);
+        r4 = float4(SceneColAt(clamp(float2(float2(r4.zw).x, 1.0 - float2(r4.zw).y), 0.0, 1.0)), 1.0);
+        r0 = r5 * r5 + r0;
+        r3 = r3 + r5;
+        // 40-44
+        r5 = float4(r1.xy, r1.xy) * float4(0.0, 1.0, -2.0, -3.0) + float4(oilP, oilP);
+        r6 = float4(SceneColAt(clamp(float2(float2(r5.xy).x, 1.0 - float2(r5.xy).y), 0.0, 1.0)), 1.0);
+        r5 = float4(SceneColAt(clamp(float2(float2(r5.zw).x, 1.0 - float2(r5.zw).y), 0.0, 1.0)), 1.0);
+        r0 = r6 * r6 + r0;
+        r3 = r3 + r6;
+        // 45-48
+        r1.zw = r1.xy + oilP;
+        r6 = float4(SceneColAt(clamp(float2(float2(r1.zw).x, 1.0 - float2(r1.zw).y), 0.0, 1.0)), 1.0);
+        r0 = r6 * r6 + r0;
+        r3 = r3 + r6;
+        // 49-53
+        r6 = float4(r1.xy, r1.xy) * float4(2.0, 1.0, -4.0, -2.0) + float4(oilP, oilP);
+        r7 = float4(SceneColAt(clamp(float2(float2(r6.xy).x, 1.0 - float2(r6.xy).y), 0.0, 1.0)), 1.0);
+        r6 = float4(SceneColAt(clamp(float2(float2(r6.zw).x, 1.0 - float2(r6.zw).y), 0.0, 1.0)), 1.0);
+        r0 = r7 * r7 + r0;
+        r3 = r3 + r7;
+        // 54-58
+        r7 = float4(r1.xy, r1.xy) * float4(0.0, 2.0, -3.0, -2.0) + float4(oilP, oilP);
+        r8 = float4(SceneColAt(clamp(float2(float2(r7.xy).x, 1.0 - float2(r7.xy).y), 0.0, 1.0)), 1.0);
+        r7 = float4(SceneColAt(clamp(float2(float2(r7.zw).x, 1.0 - float2(r7.zw).y), 0.0, 1.0)), 1.0);
+        r0 = r8 * r8 + r0;
+        r3 = r3 + r8;
+        // 59-62
+        r1.zw = r1.xy * float2(1.0, 2.0) + oilP;
+        r8 = float4(SceneColAt(clamp(float2(float2(r1.zw).x, 1.0 - float2(r1.zw).y), 0.0, 1.0)), 1.0);
+        r0 = r8 * r8 + r0;
+        r3 = r3 + r8;
+        // 63-67
+        r1.zw = r1.xy * float2(2.0, 2.0) + oilP;
+        r8 = float4(r1.xy, r1.xy) * float4(-4.0, -4.0, -3.0, -3.0) + float4(oilP, oilP);
+        r1 = float4(SceneColAt(clamp(float2(float2(r1.zw).x, 1.0 - float2(r1.zw).y), 0.0, 1.0)), 1.0);
+        r0 = r1 * r1 + r0;
+        r1 = r1 + r3;
+        // 68-72：窗口 A 的 mean / var / |三通道| 和
+        r1 = r1 * 0.11111111;
+        r3 = r1 * r1;
+        r0 = r0 * 0.11111111 - r3;
+        r0.x = abs(r0.y) + abs(r0.x);
+        r0.x = abs(r0.z) + r0.x;
+        // 73-77：窗口 B 起手（r8 已是 (-4,-4)/(-3,-3) 的地址）
+        r3 = float4(SceneColAt(clamp(float2(float2(r8.xy).x, 1.0 - float2(r8.xy).y), 0.0, 1.0)), 1.0);
+        r8 = float4(SceneColAt(clamp(float2(float2(r8.zw).x, 1.0 - float2(r8.zw).y), 0.0, 1.0)), 1.0);
+        r0.yzw = r8.xyz * r8.xyz;
+        r0.yzw = r3.xyz * r3.xyz + r0.yzw;
+        r3.xyz = r3.xyz + r8.xyz;
+        // 78-82
+        r3.xyz = r2.xyz + r3.xyz;
+        r0.yzw = r2.xyz * r2.xyz + r0.yzw;
+        r0.yzw = r4.xyz * r4.xyz + r0.yzw;
+        r2.xyz = r4.xyz + r3.xyz;
+        r2.xyz = r8.xyz + r2.xyz;
+        // 83-91：注意 L87 与 L84 都是 r5（重复）、L91 与 L88 都是 r5（重复）—— 照抄
+        r0.yzw = r8.xyz * r8.xyz + r0.yzw;
+        r0.yzw = r5.xyz * r5.xyz + r0.yzw;
+        r0.yzw = r6.xyz * r6.xyz + r0.yzw;
+        r0.yzw = r7.xyz * r7.xyz + r0.yzw;
+        r0.yzw = r5.xyz * r5.xyz + r0.yzw;
+        r2.xyz = r5.xyz + r2.xyz;
+        r2.xyz = r6.xyz + r2.xyz;
+        r2.xyz = r7.xyz + r2.xyz;
+        r2.xyz = r5.xyz + r2.xyz;
+        // 92-96
+        r2.xyz = r2.xyz * 0.11111111;
+        r3.xyz = r2.xyz * r2.xyz;
+        r0.yzw = r0.yzw * 0.11111111 - r3.xyz;
+        r0.y = abs(r0.z) + abs(r0.y);
+        r0.y = abs(r0.w) + r0.y;
+        // 97-103：varA < min(varB,100) ? meanA : (varB<100 ? meanB : 0)
+        r0.z = min(r0.y, 100.0);
+        r0.y = (r0.y < 100.0) ? 1.0 : 0.0;
+        r0.x = (r0.x < r0.z) ? 1.0 : 0.0;
+        r2.w = 1.0;
+        r2 = (r0.y != 0.0) ? r2 : float4(0, 0, 0, 0);
+        r1.w = 1.0;
+        col = (r0.x != 0.0) ? r1.xyz : r2.xyz;
     }
 
     // 6.362：CameraFilterPackLegacy_Blizzard —— EXACT 结构，逐行翻译 temp\evidence\shaders\blizzard_1.asm

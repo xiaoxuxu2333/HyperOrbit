@@ -463,6 +463,10 @@ if (has("Grain") || has("Noise") || has("Static")) return FilterType::Grain;
     if (has("FiftiesTV")) return FilterType::FiftiesTV;
     // 6.577：legacy "HexagonBlack" → CameraFilterPackLegacy_FX_Hexagon_Black。
     if (has("HexagonBlack")) return FilterType::HexagonBlack;
+    // 6.579：legacy "OilPaint" → CameraFilterPackLegacy_Pixelisation_OilPaint。
+    //   子串匹配，`Pixelisation_OilPaint` 也命中；`Deep_OilPaintHQ` 是另一支组件
+    //   （CameraFilterPack_Pixelisation_DeepOilPaintHQ），不在此分支，故不冲突。
+    if (has("OilPaint")) return FilterType::OilPaint;
     // 6.374：CameraFilterPack/FX_EarthQuake（eq_p1.asm）。名字独有，不与其它子串冲突。
     //   ⚠ 原版这条是 SetFilterAdvanced（ffxSetFilterAdvancedPlus）：filter 字段被
     //   Type.GetType(filterName + ", Assembly-CSharp-firstpass") 反射取类型，强度只走
