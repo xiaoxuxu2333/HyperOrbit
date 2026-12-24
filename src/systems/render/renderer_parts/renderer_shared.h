@@ -585,6 +585,10 @@ float lap_fade;
     //   ffxSetFilterPlus.cs:178 `Value = fIntensity`（直传谱面 intensity 0..100，不 /100）。
     float oil_on;
     float oil_value;          // _Value（= intensity/100，0..1；shader 里当像素步长）
+    // 6.582：SuperDot（legacy SetFilter "SuperDot" → CameraFilterPackLegacy_FX_superDot）
+    //   IL temp\evidence\il_3left.txt：字段只有 TimeX(.ctor 1)；PS 只读 _ScreenResolution.xy
+    //   （_TimeX / _Distortion 全被优化掉）⇒ 只有开关，没有强度、没有时间。
+    float sdot_on;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).

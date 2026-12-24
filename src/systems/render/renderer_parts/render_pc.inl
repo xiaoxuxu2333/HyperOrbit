@@ -67,6 +67,8 @@ static PostConstants build_pc_impl(
     // 6.579：OilPaint（Pixelisation_OilPaint）
     pc.oil_on      = v.oil_on ? 1.0f : 0.0f;
     pc.oil_value   = v.oil_value;
+    // 6.582：SuperDot（FX_superDot）—— 只有开关
+    pc.sdot_on     = v.sdot_on ? 1.0f : 0.0f;
     // 6.398：Colors_Brightness（单参数 B）
     pc.cbright_on  = v.cbright_on ? 1.0f : 0.0f;
     pc.cbright_val = v.cbright_val;

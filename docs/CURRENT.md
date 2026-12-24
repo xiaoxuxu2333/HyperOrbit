@@ -2,15 +2,11 @@
 > 开工读完本文件即开干；收工只更新本文件，细历史在 `docs\原版对齐台账.md`。
 
 ## 当前状态
-
-- **基线 6.567**：MoveTrack 四条语义一致化（6.547）+ RepeatEvents 步长修正（6.548）+ 7 砖闭环几何全等（6.549）+
-  **逐帧 60 fps 对拍 143/143 帧、max|dp| 0.0184 砖**（6.550/6.552；帧数每轮抖 2 帧，别写死）。复跑 `tools\repro_60fps.ps1`。
-- **动画层与 MoveTrack 一致（6.554/6.555，已修，画面级）**：散开位移曾是**叠加层**、`beatsBehind:-100` 把 `startD` 推到极过去 ⇒
-  整层永存。现在：① 砖被 MoveTrack 起跑后按 `own_w=1-u` 递减吃掉散开、结算后归零（`render_tiles.inl` `type_disp`）；
-  ② `type_disp` 窗口开播前就整段结束（`startD+dur<=0`）一律不施加 —— 真值 675 帧里 tile0..6 `rot≡0`、位置全在基准格。
-  逐帧串图 `temp\Nintro1_60p\sheet.png`；数值闸门看不见这层。**遗留画面差（另立）**：行星 + 蓝/红环比真值大一个 `tileSize`。
-- **`[TilePos]` 是半盲探针**：打在动画层之前，只覆盖 MoveTrack 位置；动画/散开必须看像素（6.551 教训）。原版散开用 `Random.Range`、
-  我方用 `anim_hash1` 复现 ⇒ 该层 mid-flight 天生不可逐值对拍。
+- **基线 6.567**：MoveTrack 四条语义一致化（6.547）+ RepeatEvents 步长修正（6.548）+ 7 砖闭环几何全等（6.549）+ **逐帧 60 fps 对拍 143/143 帧、max|dp| 0.0184 砖**（6.550/6.552；帧数每轮抖 2 帧，别写死）。复跑 `tools\repro_60fps.ps1`。
+- **动画层与 MoveTrack 一致（6.554/6.555，画面级）**：散开曾是**叠加层**、`beatsBehind:-100` 把 `startD` 推到极过去 ⇒ 整层永存；
+  现在砖被 MoveTrack 起跑后按 `own_w=1-u` 递减吃掉、结算归零，`startD+dur<=0` 的窗口整段不施加（`render_tiles.inl` `type_disp`）。
+  遗留画面差（另立）：行星 + 蓝/红环比真值大一个 `tileSize`。
+- **`[TilePos]` 是半盲探针**：只覆盖 MoveTrack 位置，动画/散开必须看像素（6.551）；散开用 `anim_hash1` 仿 `Random.Range` ⇒ mid-flight 不可逐值对拍。
 - **事件代码在 `src\events\<事件>.cpp`，一事件一 TU（6.558 起 53 个）**：`events.h` 只放 `EvCtx` + 运行侧入口，
   读谱落库在 `parse_temps.h` 的 `store_<事件>()` + `deco_temps.h` 的 `store_add_*()`；读谱产物在 `raw_events.h`，共用小工具在
   `parse_helpers.h`。目录 54 个 cpp = 53 事件 + `one_shots.cpp`（调度器）；`chart.cpp` 两落库链每分支只剩一行调用（4630 行）。
@@ -25,6 +21,10 @@
 - **6.570-6.577 生效性矩阵（口径两次推翻，raw 已跑完 136/136）**：126 支里 **99 支有画面效果（78.6%）/ 27 支空跑**。`SetFilter` 只认 `filterToComp` 41 条 —— **键是 `Filter` 枚举名**（6.574 拿组件类型名去比是错的，`Filter.Arcade→CameraFilterPackLegacy_TV_ARCADE`），按正确判据 12 支 SetFilter 空跑全在表内 ⇒ 真缺陷（10 支仍无 TU）；`SetFilterAdvanced` 走反射、强度走组件字段 ⇒ 旧 `int_6572.py` 的 intensity 改写埋掉 28 支（`gradients_tech` 152.21）。**空地补实装 2 支**：FiftiesTV(6.576)、HexagonBlack(6.577)，判据是 GPU↔CPU 逐行复算 `max|Δ|=1/255`（`temp\hb\sim_hx.py`，比 OrbitProbe 快两个量级）。OilPaint 在 6.577 定性为「`Value≤1` ⇒ 步长上限 1 像素、原版满强度也几乎看不见」，不是缺陷。
   **6.578/6.579 空地补实装 +2**：Arcade 的 `_Distortion` 恒 0.3（legacy 无字段、advanced 的 `SetFloat("Fade")` 打在空 uniform）+ `_TimeX` 改「1+Σ启用时长」；OilPaint 枚举/parse/TU/shader 全缺 ⇒ 五处补齐，`_Value` 定案 0..1（步长上限 1 px，满强度 meanΔ 1.58/255）。
   **6.580 WaterDrop 判「原版退化」**：`_ScreenResolution` 默认 (0,0,0,0) 且 12 支里只有它不 `SetVector` ⇒ 水波采样坐标塌成常量，输出退化为「整屏常量平移 ≤ 0.5 px」= 屏幕无差，不实装。27 支空跑已出清 3 支（Arcade 修/OilPaint 弱/WaterDrop 退化 ⇒ 剩 24），12 支 SetFilter **5/12** 有结论、剩 7 支。**6.581 Drawing 勘查**：Properties 只 4 项但组件设 13 个（`_PColor`/`_Value1..7` **非**死字段）；cb0 布局按「死代码不该存在」定为 `(PColor, PColor2, TimeX+V1..V3, V4..V7)`；阻塞 = 需第五张 SRV（`Paper1` 1024²），工作量大于 OilPaint。
+  **6.582 SuperDot 实装 + 揪出共性坑**：本支只有 `_TimeX`、无强度参数（I=0/50/100 三帧 **MD5 逐位相同**、与关闭帧 meanΔ 49.47、>8 占 79.32%）。
+  坑：谱面 `filter` 字段写的是 **`Filter` 枚举名**（`"SuperDot"`），`parse_filter_type` 只认 shader 名（`"FX_superDot"`）⇒ 事件被解析成 `None` 整条丢掉；
+  同批 6 支中招（`Drawing`/`Handheld`/`NightVision`/`Weird3D`/`WaterDrop`/`SuperDot`，`LightWater` 因 `has("LightWater")` 侥幸命中、矩阵里有值可作对照）。
+  ⇒ **raw 矩阵对这批支的「空跑」判定无效**，6.580 WaterDrop「原版退化」的实测支撑作废（`_ScreenResolution` 推理仍成立，只是没测过）。12 支 SetFilter **7/12** 有结论，剩 `Handheld`（改一行解析即可）、`Weird3D`、`NightVision`、`Drawing`、`Petals`×2。
 - **验收口径与门禁**：刺激图目检 + 参数真值（`docs\工程记忆.md` §59）；`check.ps1`/`verify4.ps1` 已停用，`temp\baselines*` 只作历史。门禁真源 `tools\dev_check.ps1`，6.565 起**全绿**（`backup.adofai` 已移出 `check_charts` 守卫）。本轮任务谱 `charts\N by 土豆(original ver.)\…\level.adofai`（1916 砖 / 1801 事件）对标 ~1000 fps，**未达标**。
 - **探针与取证**：`HYPERORBIT_TILEPOS=lo,hi`、`MTLIST`、`MTDBG`、`NOANIM`、`NOVISWIN`；`tools\orbitprobe`（`framedump=1` 落
   frames/tiles/decos/filters.csv，`nodisk=1` 只推时钟）→ `raw2png.py` 转帧 → `frame_export.py` 出 PNG/联络表/mp4；比对 `cmp_tiles.py`。

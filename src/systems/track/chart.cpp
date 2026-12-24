@@ -257,7 +257,9 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     if (has("FX_InverChromiLum")) return FilterType::FXInverChromiLum;
     if (has("FX_Plasma")) return FilterType::FXPlasma;
     if (has("FX_Screens")) return FilterType::FXScreens;
-    if (has("FX_superDot")) return FilterType::FXSuperDot;
+    // 6.582：谱面 `filter` 字段是真的 `Filter` 枚举名（ADofai 存档写的是 "SuperDot"，
+//   不是 shader 名 "FX_superDot"）⇒ 必须同时认枚举名，否则整条事件解析成 None 被丢掉。
+if (has("FX_superDot") || has("SuperDot")) return FilterType::FXSuperDot;
     if (has("FX_8bits") && !has("FX_8bits_gb")) return FilterType::FX8bits;
     if (has("Drawing_NewCellShading")) return FilterType::DrawingNewCellShading;
     if (has("Drawing_CellShading2")) return FilterType::DrawingCellShading2;

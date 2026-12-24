@@ -347,6 +347,10 @@ struct VfxPostScalars {
     //   强度 = `Mathf.Max(0.2, I)`（ffxSetFilterPlus.cs:161）⇒ 恒非零，只能靠 enabled 关。
     bool  hb_on = false;
     float hb_value = 1.0f;
+    // 6.582：legacy "SuperDot" → CameraFilterPackLegacy_FX_superDot（IL temp\evidence\il_3left.txt）
+    //   字段只有 TimeX(.ctor 1)；PS 只读 _ScreenResolution.xy（_TimeX / _Distortion 都被优化掉）
+    //   ⇒ 纯空间量化，没有强度参数，也没有时间项。
+    bool sdot_on = false;
     bool mars_on = false;
     float mars_fade = 0.0f;
     float mars_dist = 1.0f;

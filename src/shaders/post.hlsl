@@ -367,6 +367,9 @@ float hb_value;
 //   顺序必须与 C++ PostConstants 尾部一致：oil_on / oil_value
 float oil_on;
 float oil_value;          // _Value = intensity/100（0..1），shader 里当像素步长
+// 6.582：SuperDot —— 只有开关。PS 只读 _ScreenResolution.xy（由 inv_w / inv_h 现推），
+//   _TimeX 与 _Distortion 在编译期被优化掉，所以这里不传时间、不传强度。
+float sdot_on;
 };
 
 Texture2D gScene : register(t0);
@@ -2430,6 +2433,30 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         r2 = (r0.y != 0.0) ? r2 : float4(0, 0, 0, 0);
         r1.w = 1.0;
         col = (r0.x != 0.0) ? r1.xyz : r2.xyz;
+    }
+
+    // 6.582：CameraFilterPackLegacy_FX_superDot（legacy SetFilter "SuperDot"）
+    //   EXACT 转写 temp\evidence\ex_3left\camerafilterpacklegacy_fx_superdot_1.asm（ps_4_0，22 条指令）。
+    //   常量归属由 asm 用法反推：cb0[3].xy = _ScreenResolution.xy —— 组件 SetVector 写的是
+    //   `src.width, src.height, 0, 0`（il_3left.txt 26A1-26BE），不是 1/w；`_TimeX` 与
+    //   `_Distortion`（Properties 默认 0.3）在编译期都被优化掉 ⇒ 纯空间量化，无时间、无强度。
+    //   骨架：像素坐标 → 8×8 格（round_ne(p/8)·8）→ 取格中心色 → 乘格内偏移 d 的多项式权重。
+    if (sdot_on > 0.5) {
+        float2 sdP = float2(uv.x, 1.0 - uv.y) * float2(1.0 / inv_w, 1.0 / inv_h);   // 1：v0·SR（像素）
+        float2 sdG = round(sdP * 0.125) * 8.0;                                      // 2-4：最近格点（像素）
+        float2 sdD = sdP - sdG;                                                     // 5：格内偏移 d ∈ [-4,4]
+        float2 sdS = sdG * float2(inv_w, inv_h);                                    // 6：格点 uv
+        float3 sdC = SceneColAt(clamp(float2(sdS.x, 1.0 - sdS.y), 0.0, 1.0));       // 7：格中心色
+        float2 sdT = sdD * 0.125;                                                   // 8：  t = d/8
+        float2 sdA = sdD * sdT;                                                     // 9：  d·t
+        float2 sdB = sdT * sdA;                                                     // 10： t·(d·t)
+        float2 sdE = sdT * sdT;                                                     // 11： t²
+        float2 sdQ = sdB * 0.0625;                                                  // 12
+        float2 sdR = sdA * 0.03125;                                                 // 13
+        float2 sdU = sdE * sdR - sdQ;                                               // 14
+        float2 sdV = sdA * 0.03125 + sdU;                                           // 15
+        float2 sdW = sdV * 32.0 + 0.5;                                              // 16：w = 0.5 + d²/8 − d³/32 + d⁴/512
+        col = sdC * sdW.x * sdW.y;                                                  // 17-18
     }
 
     // 6.362：CameraFilterPackLegacy_Blizzard —— EXACT 结构，逐行翻译 temp\evidence\shaders\blizzard_1.asm
