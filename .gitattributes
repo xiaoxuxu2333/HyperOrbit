@@ -1,0 +1,2 @@
+src/shaders/gen/** linguist-generated=true -diff
+docs/archive/** -diff

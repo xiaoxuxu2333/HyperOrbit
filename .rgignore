@@ -1,0 +1,6 @@
+src/shaders/gen/
+temp/
+build/
+charts/
+assets/
+docs/archive/
