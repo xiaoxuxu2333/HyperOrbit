@@ -1311,7 +1311,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     //   原版是三次独立 Blit，单趟 PS 里取不到"第二趟的结果"，故落到全分辨率乒乓靶上，
     //   主趟再按 btsh_2 的 o = lerp(t1, t0, m) 取 t1（模糊后的整幅）。
     //   组件 IL 真值（il_all.txt:3258/3264/3278/3284）：pass2 → pass0，再 `_Amount×2` → pass2 → pass0。
-    //   只在 bh 的 hole 变体（bh_alpha_in < −0.5 = 谱面 ZoomFade < −50 的哨兵，见 vfx.cpp:2397）启用。
+    //   只在 bh 的 hole 变体（bh_alpha_in < −0.5 = cp_hole 的 −1 哨兵，见 filters\BlurHole.cpp:39）启用。
     run_bh_blur(pc);
     cmd_->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     cmd_->RSSetViewports(1, &vp);

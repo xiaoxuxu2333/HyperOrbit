@@ -18,6 +18,9 @@
   共用小工具在 `parse_helpers.h`。目录里 54 个 cpp = **53 个事件 + `one_shots.cpp`（调度器）**；`chart.cpp` 两个落库链
   每分支只剩一行调用（4615 行）。缺口：FreeRoam 三件未实装，Bookmark/EditorComment/AutoPlayTiles 原版无播放侧效果。
   全量地图与切法见台账 6.557 / 6.558。
+- **滤镜求值在 `src\filters\`，一个滤镜一个 TU（6.559 起 79 个）**：文件名 = `FilterType` 枚举名；
+  骨架（初始化 / 事件循环 / 收尾）在 `eval.cpp`，接线表 `filter_temps.h`（`FilterTemps` 39 个引用成员），
+  生成类滤镜的元数据在 `gen_meta.h`。`vfx.cpp` 只剩一行转发。切法与没搬的三处理由见台账 6.559。
 - **验收口径**：刺激图目检 + 参数真值（细则 `docs\工程记忆.md` §59）。`tools\check.ps1`、`verify4.ps1` 已停用，
   `temp\baselines*` 只作历史记录，不是准入闸门。
 - **门禁**：`tools\dev_check.ps1`（真源就是脚本，本文不复述）。当前唯一恒失败是 `check_charts.ps1`：两张 `backup.adofai`
