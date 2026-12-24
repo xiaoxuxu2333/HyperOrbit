@@ -140,28 +140,24 @@ def main():
     cases = parse_cases(POST)
     print("enum FilterType: %d 项；GenFirst=%d；post.hlsl: %d 个 case 段" % (len(names), gen_base, len(cases)))
 
-    files = sorted(f for f in os.listdir(GEN)
-                   if f.startswith("FX_CameraFilterPack") and f.endswith(".hlsl"))
-    print("带真名生成物: %d 个" % len(files))
+    # 6.569：素材名是一套缩写（gray / dith / tvart / esob / gansi …），靠生成物文件名反推枚举必漏，
+    # 6.568 之前这套反推只对上 70 支。改成用 tools\filter_asset_map.py 的正向映射。
+    import filter_asset_map as FAM
+    famap = FAM.build()
+    pairs = []
+    for nm in names[1:]:
+        for p in famap.get(nm, []):
+            base = os.path.splitext(os.path.basename(p))[0]
+            f = "FX_%s.hlsl" % base
+            if os.path.exists(os.path.join(GEN, f)):
+                pairs.append((f, nm))
+                break          # 每支取第一个可用趟；多趟（_p0/_p1）留给人工挑
+    print("映射到生成物: %d 处（覆盖 %d 支枚举）" % (len(pairs), len(set(n for _, n in pairs))))
 
     rows = []
     unmapped = []
-    for f in files:
+    for f, enum_name in pairs:
         txt = io.open(os.path.join(GEN, f), encoding="utf-8", errors="replace").read()
-        head = txt.split("\n")[0]
-        m = re.search(r"//\s*(CameraFilterPack\w*?)_(\d+)\s+——", head)
-        if not m:
-            m2 = re.search(r"//\s*(\S+?)\s+——", head)
-            base = m2.group(1) if m2 else f
-            pass
-        base = None
-        mm = re.match(r"FX_(.+)_(\d+)\.hlsl$", f)
-        if mm:
-            base = mm.group(1)
-        enum_name = base.replace("CameraFilterPackLegacy_", "").replace("CameraFilterPack_", "").replace("_", "") if base else f
-        if enum_name not in idx:
-            unmapped.append((f, enum_name + "（不在 FilterType 枚举里）"))
-            continue
         cid = idx[enum_name] - gen_base
         if cid < 1:
             unmapped.append((f, "%s（枚举 %d，属 GenFirst 之前的老手写段，不走 gk 通道）"
