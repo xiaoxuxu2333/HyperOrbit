@@ -3,7 +3,7 @@
 
 ## 当前状态
 
-- **基线版本**：6.538（Fast 已通过 `dev_check.ps1`：滤镜登记 OK / PostConstants CB 对齐 OK / `--snap` 烟测 PASS）
+- **基线版本**：6.539（Fast 已通过 `dev_check.ps1`：滤镜登记 OK / PostConstants CB 对齐 OK / `--snap` 烟测 PASS）；6.539 = 消失/出现动画位移量纲修正（世界单位 → HO 需 ÷1.5）
 - **验收口径**：**刺激图目检**（`docs\工程记忆.md` §59）。`tools\check.ps1`、`tools\verify4.ps1` 均已停用，下文出现的「6 点零差异对拍 / `cmp2.py` / `temp\baselines*`」一律按历史记录读，**不是准入判据**。
 - **门禁（2026-12-24 收紧）**：`dev_check.ps1` 现含 4 道闸门——滤镜登记（扫描扩到 cpp/h/inl/hlsl）、PostCB 对齐、`gen\` 与 `.hlsl` 同步、已存在 `.adofai` 不许改。
 - **本轮任务**：新谱子 `charts\N by 土豆(original ver.)\…\level.adofai`（1916 砖 / 250 装饰 / 1801 事件 / 11 条 Bloom）对标竞品 ~1000fps；**尚未达标**。

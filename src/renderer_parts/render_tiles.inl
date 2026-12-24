@@ -301,6 +301,13 @@ c.n_tiles = chart.tiles.size();
             const double beat_ev = ca_beat_ev;
             const double dur_norm = ca_dur_norm;
             const double now = static_cast<double>(anim_now_ns);
+            // 6.539 动画位移的量纲：原版 Assemble ±4/±8、Assemble_Far ±8、Drop/Rise ±8、Scatter ±4/±8
+            //   全是直接加在 floor.transform.position 上的 **Unity 世界单位**
+            //   （ffxFloorAppearPlus.cs:144-170、ffxFloorDisappearPlus.cs:57-68）。
+            //   而这里的 x/y 是 HO 砖距单位：1 HO = tileSize = LongDimensions.x*2 = 0.75*2 = 1.5 世界
+            //   （scrFloor.cs:19 + scrController.cs:379，对映 render_world.inl:281 kUnitScale）。
+            //   ⇒ 世界单位的位移必须 ÷1.5 才能当 HO 用，否则散开/落下距离放大 1.5 倍（实测 t=15 已放大）。
+            constexpr double kWorldToHO = 1.0 / 1.5;
 
             if (s->type_appear != 0) {
                 const bool heavy = (s->type_appear == 7 || s->type_appear == 8); // Drop / Rise
@@ -334,16 +341,16 @@ c.n_tiles = chart.tiles.size();
                     case 1:   // Assemble
                     case 2: { // Assemble_Far
                         const double e = ease_out_sine(u);
-                        const double r = (s->type_appear == 1) ? 4.0 : 8.0;
+                        const double r = ((s->type_appear == 1) ? 4.0 : 8.0) * kWorldToHO;
                         const uint32_t k = static_cast<uint32_t>(idx);
                         x += (anim_hash01(k, 11u) * 2.0 - 1.0) * r * (1.0 - e);
                         y += (anim_hash01(k, 23u) * 2.0 - 1.0) * r * (1.0 - e);
                         drot += (anim_hash01(k, 37u) * 2.0 - 1.0) * 75.0 * (1.0 - e);
                         break;
                     }
-                    case 7:   // Drop：从上方 8 格落下
-                    case 8: { // Rise：从下方 8 格升起
-                        const double dir = (s->type_appear == 7) ? 8.0 : -8.0;
+                    case 7:   // Drop：从上方 8 世界单位（=5.33 格）落下
+                    case 8: { // Rise：从下方 8 世界单位升起
+                        const double dir = ((s->type_appear == 7) ? 8.0 : -8.0) * kWorldToHO;
                         sc *= static_cast<float>(ease_out_quad(std::min(u * 8.0, 1.0))); // duration/8
                         y += dir * (1.0 - u);                                            // DOMove Linear
                         break;
@@ -382,7 +389,7 @@ c.n_tiles = chart.tiles.size();
                         case 1:   // Scatter
                         case 2: { // Scatter_Far
                             const double e = ease_out_sine(u);
-                            const double r = (s->type_disp == 1) ? 4.0 : 8.0;
+                            const double r = ((s->type_disp == 1) ? 4.0 : 8.0) * kWorldToHO;
                             const uint32_t k = static_cast<uint32_t>(idx);
                             x += (anim_hash01(k, 41u) * 2.0 - 1.0) * r * e;
                             y += (anim_hash01(k, 53u) * 2.0 - 1.0) * r * e;
