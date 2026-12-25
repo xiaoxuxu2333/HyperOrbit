@@ -32,6 +32,7 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
     auto& tile_tex_h = c.tile_tex_h;
     auto& tilenone_h = c.tilenone_h;
     auto& gem_h = c.gem_h;
+    auto& hud_font_h = c.hud_font_h;
 
     // ---- 以下 lambda 与本文件 build_frame 中的定义逐字相同（跨函数调用，复制以保持零行为差异）----
     auto set_topo = [&](D3D12_PRIMITIVE_TOPOLOGY t) { if (t != cur_topo) { cmd_->IASetPrimitiveTopology(t); cur_topo = t; } };
@@ -76,6 +77,7 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
         cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_h);
         cmd_->SetGraphicsRootDescriptorTable(6, tilenone_h);
         cmd_->SetGraphicsRootDescriptorTable(7, gem_h);
+        cmd_->SetGraphicsRootDescriptorTable(8, hud_font_h);
         bind_color_lut(false, 0);
         set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         cmd_->DrawInstanced(4, static_cast<UINT>(count), 0, 0);
@@ -90,6 +92,9 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
         cmd_->SetGraphicsRootShaderResourceView(1, inst_upload_->GetGPUVirtualAddress() + offset_bytes + slot * sizeof(InstanceData));
         cmd_->SetGraphicsRootShaderResourceView(3, ident_slots_->GetGPUVirtualAddress());
         cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_handle(tid));
+        cmd_->SetGraphicsRootDescriptorTable(6, tilenone_h);
+        cmd_->SetGraphicsRootDescriptorTable(7, gem_h);
+        cmd_->SetGraphicsRootDescriptorTable(8, hud_font_h);
         // 原版 scrFloor.SetTrackStyle：自定义贴图时 _TileScale = customTextureScale
         // （默认贴图才是 10），_TextureRatio = w / h 用来修正非正方形贴图的横向重复。
         const GpuTexture& gt = track_textures_[static_cast<size_t>(tid) - 1];
@@ -160,6 +165,7 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
         cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_h);
         cmd_->SetGraphicsRootDescriptorTable(6, tilenone_h);
         cmd_->SetGraphicsRootDescriptorTable(7, gem_h);
+        cmd_->SetGraphicsRootDescriptorTable(8, hud_font_h);
         bind_color_lut(false);
         set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         cmd_->DrawInstanced(4, static_cast<UINT>(popup_instances_.size()), 0, 0);

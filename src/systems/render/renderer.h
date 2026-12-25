@@ -261,6 +261,8 @@ private:
     static constexpr UINT BLOOM_PING_SRV_SLOT = BLOOM_LRG_SRV_SLOT + 1;            // t29 = P/Q 乒乓 A
     static constexpr UINT BLOOM_PONG_SRV_SLOT = BLOOM_PING_SRV_SLOT + 1;           // t30 = P/Q 乒乓 B
     static constexpr UINT BLOOM_CHAIN_SRV_EXTRA = 4;
+    static constexpr UINT HUD_FONT_SRV_SLOT = BLOOM_PONG_SRV_SLOT + 1;             // t7 (via floor root_sig_ param 8) = HUD Lucida Console 图集
+    static constexpr UINT SRV_HEAP_SIZE = HUD_FONT_SRV_SLOT + 1;
     // 判定弹字独立实例缓冲（不跟砖块抢）：起步 262144 个实例，弹字更多时按需扩容
     static constexpr size_t POPUP_MAX = 262144;
     static constexpr size_t POPUP_MAX_HARD = 4194304;   // 最后一道显存保险（4M 实例 = 128MB/帧）
@@ -648,6 +650,13 @@ private:
     void* text_dib_bits_ = nullptr;
     int text_dib_w_ = 0;
     int text_dib_h_ = 0;
+    void ensure_hud_font(UINT frame_idx);
+    GpuTexture hud_font_tex_{};
+    bool hud_font_loaded_ = false;
+    bool hud_font_ready_ = false;
+    float hud_font_cell_w_ = 10.0f;
+    float hud_font_cell_h_ = 17.0f;
+    float hud_font_uv_[95][4]{};
     static constexpr UINT64 TEX_UP_RING_SIZE = 64ull * 1024ull * 1024ull;
     ID3D12Resource* tex_up_ring_ = nullptr;
     uint8_t* tex_up_mapped_ = nullptr;

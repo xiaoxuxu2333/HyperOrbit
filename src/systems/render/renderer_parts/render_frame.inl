@@ -376,6 +376,7 @@ c.cam_x = cam.world_x + vfx_.shake_dx;
 c.cam_y = cam.world_y + vfx_.shake_dy;
     t_prevfx = prof ? prof_now_ms() : 0.0;
     if (!builtin_sprites_loaded_) ensure_builtin_sprites(frame_idx);
+    if (!hud_font_loaded_) ensure_hud_font(frame_idx);
     // 按块铺的时候视口里可能是谱面任意一段，VFX 事件就不能只收“进度窗口”里的，否则那些圈不会跟着动
     dispatch_cond_events(chart, static_cast<int64_t>(hud.time_sec * 1e9), vfx_);
     // SetInputEvent：按原版语义派发——inputEventFfx[state][target] 存"当前生效"的那条，
@@ -433,7 +434,8 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
     const double by_p = py_arr[1];
     eval_vfx(chart, static_cast<int64_t>(hud.time_sec * 1e9),
              blocks_ok ? size_t(0) : start, blocks_ok ? N : end, cam_x, cam_y,
-             units_half_w, units_half_h, vfx_, rx_p, ry_p, bx_p, by_p, &deco_img_dims_);
+             units_half_w, units_half_h, vfx_, rx_p, ry_p, bx_p, by_p, &deco_img_dims_,
+             cam.rot_deg);
     c.post_cb_slot = 0;
     if (chart.has_bg_filters) {
         eval_bg_filters(chart, static_cast<int64_t>(hud.time_sec * 1e9), bg_vfx_);

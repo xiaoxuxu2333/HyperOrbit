@@ -770,7 +770,8 @@ struct VfxState : VfxPostScalars {
 void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end,
               double cam_x, double cam_y, double half_w, double half_h, VfxState& out,
               double red_x = 0.0, double red_y = 0.0, double blue_x = 0.0, double blue_y = 0.0,
-              const std::vector<std::pair<uint32_t, uint32_t>>* img_dims = nullptr);
+              const std::vector<std::pair<uint32_t, uint32_t>>* img_dims = nullptr,
+              double cam_rot_deg = 0.0);
 void eval_bg_filters(const Chart& chart, int64_t t_ns, VfxState& out);
 bool has_active_filters(const VfxState& v);
 void eval_deco_filters(const Chart& chart, int64_t t_ns, VfxState& vfx,

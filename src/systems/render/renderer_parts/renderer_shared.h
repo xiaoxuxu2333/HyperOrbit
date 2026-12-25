@@ -735,6 +735,7 @@ struct D3D12Renderer::FrameCtx {
     D3D12_GPU_DESCRIPTOR_HANDLE tile_tex_h;   // 旧 render.inl:4265
     D3D12_GPU_DESCRIPTOR_HANDLE tilenone_h;   // 旧 render.inl:4268
     D3D12_GPU_DESCRIPTOR_HANDLE gem_h;        // 6.506: t6 = Gems 整砖 sprite（gem_floorMesh.png）
+    D3D12_GPU_DESCRIPTOR_HANDLE hud_font_h;   // t7 = HUD 预烘焙字体图集（Lucida Console 13pt）
     ID3D12DescriptorHeap* heaps[1];   // 旧 render.inl:4279
     // ---- 原 render() 内的函数级 static（每帧 clear() 一次，放进 FrameCtx 等价）----
     // 点亮光晕（topGlow）：带所属砖下标，绘制时按 sortingOrder = 砖 + 10 插进砖流

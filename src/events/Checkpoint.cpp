@@ -17,9 +17,10 @@ void ev_checkpoint(EvCtx& c) {
         if (cp.t_ns > c.t_ns) break;
         double dt = static_cast<double>(c.t_ns - cp.t_ns) / 1e9;
         if (dt < 0.4) {
-            float a = static_cast<float>(0.3 * (1.0 - dt / 0.4));
-            out.extra_flash[0] = 1.0f; out.extra_flash[1] = 1.0f;
-            out.extra_flash[2] = 1.0f; out.extra_flash[3] = a;
+            const float inv = static_cast<float>(1.0 - dt / 0.4);
+            const float a = 0.3f * inv;
+            out.extra_flash[0] = inv; out.extra_flash[1] = inv;
+            out.extra_flash[2] = inv; out.extra_flash[3] = a;
         }
     }
 }

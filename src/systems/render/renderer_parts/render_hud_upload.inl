@@ -37,7 +37,6 @@ c.world_end = instances_.size();
         }
     }
     emit_fullscreen_flash(vfx_.fg_flash);
-    if (vfx_.extra_flash[3] > 0.002f) emit_fullscreen_flash(vfx_.extra_flash);
 c.fg_flash_end = instances_.size();
 
     // Screen-space Showcase HUD & 12-Key KeyViewer
@@ -80,47 +79,69 @@ c.hud_inst_begin = instances_.size();
                              float r, float g, float b, float a, bool centered = false) {
             if (!s || !*s) return;
             size_t len = std::strlen(s);
-            // 小字号（HUD 数字这一档）全部落到整数像素：
-            //   * 字宽、字距、起点都取整 → 每个字的左右边界都在像素线上，不会被插值糊掉；
-            //   * 字距也取整 → 一串数字里每个间隙都恰好一样宽。
-            // 以前 cw=6 / sx=6.7 这种小数步进，累积到中间那一对字时会四舍五入到同一列，
-            // 于是"偶数位数时中间两位粘在一起"。
-            const bool snap_px = (cw < 12.0f);
-            float qcw = snap_px ? std::max(2.0f, std::floor(cw + 0.5f)) : cw;
-            float pitch = snap_px ? std::max(qcw + 1.0f, std::floor(sx + 0.5f)) : sx;
+            const bool native_13pt = hud_font_ready_ && (std::abs(ch - hud_font_cell_h_) < 0.5f);
+            const bool snap_px = native_13pt || (cw < 12.0f);
+            float qcw = native_13pt ? cw : (snap_px ? std::max(2.0f, std::floor(cw + 0.5f)) : cw);
+            float pitch = native_13pt ? sx : (snap_px ? std::max(qcw + 1.0f, std::floor(sx + 0.5f)) : sx);
             float total_w = (len > 0) ? ((len - 1) * pitch + qcw) : 0.0f;
             float start_x = centered ? std::floor(x - total_w * 0.5f + 0.5f)
                                      : (snap_px ? std::floor(x + 0.5f) : x);
-            float cy = y + ch * 0.5f;
-            float sh_off = std::clamp(qcw * 0.2f, 0.5f, 1.6f);
-            if (snap_px) sh_off = std::floor(sh_off + 0.5f);
+            float snap_y = snap_px ? std::floor(y + 0.5f) : y;
+            float cy = snap_y + ch * 0.5f;
+            float sh_off = native_13pt ? 1.0f : std::clamp(qcw * 0.2f, 0.5f, 1.6f);
+            if (!native_13pt && snap_px) sh_off = std::floor(sh_off + 0.5f);
             for (size_t ci = 0; ci < len && instances_.size() + tile_span + 2 < inst_cap_; ++ci) {
                 if (s[ci] == ' ') continue;
-                uint32_t b0 = 0, b1 = 0;
-                hud_font::pack_glyph(s[ci], b0, b1);
                 float gx = start_x + static_cast<float>(ci) * pitch + qcw * 0.5f;
+                if (hud_font_ready_) {
+                    const uint8_t idx = (s[ci] >= 0x20 && s[ci] <= 0x7E) ? static_cast<uint8_t>(s[ci] - 0x20) : 0;
+                    const float* uv = hud_font_uv_[idx];
 
-                InstanceData sh{};
-                sh.x = gx + sh_off;
-                sh.y = cy + sh_off;
-                sh.half_w = qcw * 0.5f;
-                sh.half_h = ch * 0.5f;
-                sh.shape_type = 5.0f;
-                sh.r = 0.0f; sh.g = 0.0f; sh.b = 0.0f; sh.a = 0.85f * a;
-                std::memcpy(&sh.br, &b0, sizeof(uint32_t));
-                std::memcpy(&sh.bg, &b1, sizeof(uint32_t));
-                instances_.push_back(sh);
+                    InstanceData sh{};
+                    sh.x = gx + sh_off;
+                    sh.y = cy + sh_off;
+                    sh.half_w = qcw * 0.5f;
+                    sh.half_h = ch * 0.5f;
+                    sh.shape_type = 7.0f;
+                    sh.r = 0.0f; sh.g = 0.0f; sh.b = 0.0f; sh.a = 0.85f * a;
+                    sh.br = uv[0]; sh.bg = uv[1]; sh.bb = uv[2]; sh.ba = uv[3];
+                    instances_.push_back(sh);
 
-                InstanceData g_inst{};
-                g_inst.x = gx;
-                g_inst.y = cy;
-                g_inst.half_w = qcw * 0.5f;
-                g_inst.half_h = ch * 0.5f;
-                g_inst.shape_type = 5.0f;
-                g_inst.r = r; g_inst.g = g; g_inst.b = b; g_inst.a = a;
-                std::memcpy(&g_inst.br, &b0, sizeof(uint32_t));
-                std::memcpy(&g_inst.bg, &b1, sizeof(uint32_t));
-                instances_.push_back(g_inst);
+                    InstanceData g_inst{};
+                    g_inst.x = gx;
+                    g_inst.y = cy;
+                    g_inst.half_w = qcw * 0.5f;
+                    g_inst.half_h = ch * 0.5f;
+                    g_inst.shape_type = 7.0f;
+                    g_inst.r = r; g_inst.g = g; g_inst.b = b; g_inst.a = a;
+                    g_inst.br = uv[0]; g_inst.bg = uv[1]; g_inst.bb = uv[2]; g_inst.ba = uv[3];
+                    instances_.push_back(g_inst);
+                } else {
+                    uint32_t b0 = 0, b1 = 0;
+                    hud_font::pack_glyph(s[ci], b0, b1);
+
+                    InstanceData sh{};
+                    sh.x = gx + sh_off;
+                    sh.y = cy + sh_off;
+                    sh.half_w = qcw * 0.5f;
+                    sh.half_h = ch * 0.5f;
+                    sh.shape_type = 5.0f;
+                    sh.r = 0.0f; sh.g = 0.0f; sh.b = 0.0f; sh.a = 0.85f * a;
+                    std::memcpy(&sh.br, &b0, sizeof(uint32_t));
+                    std::memcpy(&sh.bg, &b1, sizeof(uint32_t));
+                    instances_.push_back(sh);
+
+                    InstanceData g_inst{};
+                    g_inst.x = gx;
+                    g_inst.y = cy;
+                    g_inst.half_w = qcw * 0.5f;
+                    g_inst.half_h = ch * 0.5f;
+                    g_inst.shape_type = 5.0f;
+                    g_inst.r = r; g_inst.g = g; g_inst.b = b; g_inst.a = a;
+                    std::memcpy(&g_inst.br, &b0, sizeof(uint32_t));
+                    std::memcpy(&g_inst.bg, &b1, sizeof(uint32_t));
+                    instances_.push_back(g_inst);
+                }
             }
         };
 
@@ -131,6 +152,9 @@ c.hud_inst_begin = instances_.size();
 
         const float W = static_cast<float>(width_);
         const float H = static_cast<float>(height_);
+        const float hud_h = hud_font_ready_ ? hud_font_cell_h_ : 14.0f;
+        const float hud_w = hud_font_ready_ ? hud_font_cell_w_ : 10.0f;
+        const float line_step = std::ceil(hud_h) + 3.0f;
 
         // 1) Top-Left Telemetry (no background)
         {
@@ -201,46 +225,73 @@ c.hud_inst_begin = instances_.size();
                           static_cast<unsigned long long>(judge_count_[4]));
             std::snprintf(l4, sizeof(l4), "Time | %s~%s", t_cur, t_tot);
 
-            auto pack_cached_text = [](std::vector<InstanceData>& dst, float x, float y, const char* s,
-                                       float cw, float ch, float sx, float r, float g, float b, float a) {
+            auto pack_cached_text = [&](std::vector<InstanceData>& dst, float x, float y, const char* s,
+                                        float cw, float ch, float sx, float r, float g, float b, float a) {
                 dst.clear();
                 if (!s || !*s) return;
                 const size_t len = std::strlen(s);
-                const bool snap_px = (cw < 12.0f);
-                const float qcw = snap_px ? std::max(2.0f, std::floor(cw + 0.5f)) : cw;
-                const float pitch = snap_px ? std::max(qcw + 1.0f, std::floor(sx + 0.5f)) : sx;
+                const bool native_13pt = hud_font_ready_ && (std::abs(ch - hud_font_cell_h_) < 0.5f);
+                const bool snap_px = native_13pt || (cw < 12.0f);
+                const float qcw = native_13pt ? cw : (snap_px ? std::max(2.0f, std::floor(cw + 0.5f)) : cw);
+                const float pitch = native_13pt ? sx : (snap_px ? std::max(qcw + 1.0f, std::floor(sx + 0.5f)) : sx);
                 const float start_x = snap_px ? std::floor(x + 0.5f) : x;
-                const float cy = y + ch * 0.5f;
-                float sh_off = std::clamp(qcw * 0.2f, 0.5f, 1.6f);
-                if (snap_px) sh_off = std::floor(sh_off + 0.5f);
+                const float snap_y = snap_px ? std::floor(y + 0.5f) : y;
+                const float cy = snap_y + ch * 0.5f;
+                float sh_off = native_13pt ? 1.0f : std::clamp(qcw * 0.2f, 0.5f, 1.6f);
+                if (!native_13pt && snap_px) sh_off = std::floor(sh_off + 0.5f);
                 dst.reserve(len * 2);
                 for (size_t ci = 0; ci < len; ++ci) {
                     if (s[ci] == ' ') continue;
-                    uint32_t b0 = 0, b1 = 0;
-                    hud_font::pack_glyph(s[ci], b0, b1);
                     const float gx = start_x + static_cast<float>(ci) * pitch + qcw * 0.5f;
+                    if (hud_font_ready_) {
+                        const uint8_t idx = (s[ci] >= 0x20 && s[ci] <= 0x7E) ? static_cast<uint8_t>(s[ci] - 0x20) : 0;
+                        const float* uv = hud_font_uv_[idx];
 
-                    InstanceData sh{};
-                    sh.x = gx + sh_off;
-                    sh.y = cy + sh_off;
-                    sh.half_w = qcw * 0.5f;
-                    sh.half_h = ch * 0.5f;
-                    sh.shape_type = 5.0f;
-                    sh.r = 0.0f; sh.g = 0.0f; sh.b = 0.0f; sh.a = 0.85f * a;
-                    std::memcpy(&sh.br, &b0, sizeof(uint32_t));
-                    std::memcpy(&sh.bg, &b1, sizeof(uint32_t));
-                    dst.push_back(sh);
+                        InstanceData sh{};
+                        sh.x = gx + sh_off;
+                        sh.y = cy + sh_off;
+                        sh.half_w = qcw * 0.5f;
+                        sh.half_h = ch * 0.5f;
+                        sh.shape_type = 7.0f;
+                        sh.r = 0.0f; sh.g = 0.0f; sh.b = 0.0f; sh.a = 0.85f * a;
+                        sh.br = uv[0]; sh.bg = uv[1]; sh.bb = uv[2]; sh.ba = uv[3];
+                        dst.push_back(sh);
 
-                    InstanceData g_inst{};
-                    g_inst.x = gx;
-                    g_inst.y = cy;
-                    g_inst.half_w = qcw * 0.5f;
-                    g_inst.half_h = ch * 0.5f;
-                    g_inst.shape_type = 5.0f;
-                    g_inst.r = r; g_inst.g = g; g_inst.b = b; g_inst.a = a;
-                    std::memcpy(&g_inst.br, &b0, sizeof(uint32_t));
-                    std::memcpy(&g_inst.bg, &b1, sizeof(uint32_t));
-                    dst.push_back(g_inst);
+                        InstanceData g_inst{};
+                        g_inst.x = gx;
+                        g_inst.y = cy;
+                        g_inst.half_w = qcw * 0.5f;
+                        g_inst.half_h = ch * 0.5f;
+                        g_inst.shape_type = 7.0f;
+                        g_inst.r = r; g_inst.g = g; g_inst.b = b; g_inst.a = a;
+                        g_inst.br = uv[0]; g_inst.bg = uv[1]; g_inst.bb = uv[2]; g_inst.ba = uv[3];
+                        dst.push_back(g_inst);
+                    } else {
+                        uint32_t b0 = 0, b1 = 0;
+                        hud_font::pack_glyph(s[ci], b0, b1);
+
+                        InstanceData sh{};
+                        sh.x = gx + sh_off;
+                        sh.y = cy + sh_off;
+                        sh.half_w = qcw * 0.5f;
+                        sh.half_h = ch * 0.5f;
+                        sh.shape_type = 5.0f;
+                        sh.r = 0.0f; sh.g = 0.0f; sh.b = 0.0f; sh.a = 0.85f * a;
+                        std::memcpy(&sh.br, &b0, sizeof(uint32_t));
+                        std::memcpy(&sh.bg, &b1, sizeof(uint32_t));
+                        dst.push_back(sh);
+
+                        InstanceData g_inst{};
+                        g_inst.x = gx;
+                        g_inst.y = cy;
+                        g_inst.half_w = qcw * 0.5f;
+                        g_inst.half_h = ch * 0.5f;
+                        g_inst.shape_type = 5.0f;
+                        g_inst.r = r; g_inst.g = g; g_inst.b = b; g_inst.a = a;
+                        std::memcpy(&g_inst.br, &b0, sizeof(uint32_t));
+                        std::memcpy(&g_inst.bg, &b1, sizeof(uint32_t));
+                        dst.push_back(g_inst);
+                    }
                 }
             };
 
@@ -256,7 +307,7 @@ c.hud_inst_begin = instances_.size();
                 static_cast<int>(std::lround(low_val)),
                 static_cast<int>(std::lround(ms_val * 100.0)),
                 static_cast<int>(std::lround(cap_val)),
-                static_cast<int>(width_)
+                width_ * 2 + (hud_font_ready_ ? 1 : 0)
             };
             bool fps_dirty = false;
             for (int ki = 0; ki < 6; ++ki) {
@@ -283,10 +334,7 @@ c.hud_inst_begin = instances_.size();
                                       fps_key[0], fps_key[3] * 0.01);
                     }
                 }
-                const float fcw = (W >= 1280.0f) ? 9.0f : 8.0f;
-                const float fch = (W >= 1280.0f) ? 13.0f : 11.0f;
-                const float fsx = (W >= 1280.0f) ? 11.0f : 9.5f;
-                pack_cached_text(hud_fps_insts_, 18.0f, 118.0f, l5, fcw, fch, fsx, 0.45f, 1.00f, 0.58f, 0.95f);
+                pack_cached_text(hud_fps_insts_, 18.0f, 14.0f + 5.0f * line_step, l5, hud_w, hud_h, hud_w, 0.45f, 1.00f, 0.58f, 0.95f);
             }
 
             const double cpu_val = (std::isfinite(hud.cpu_pct) && hud.cpu_pct >= 0.0) ? std::clamp(hud.cpu_pct, 0.0, 100.0) : -1.0;
@@ -299,7 +347,7 @@ c.hud_inst_begin = instances_.size();
                 (gpu_val >= 0.0) ? static_cast<int>(std::lround(gpu_val)) : -1,
                 (ram_mb_val >= 0.0) ? static_cast<int>(std::lround(ram_mb_val)) : -1,
                 (ram_pct_val >= 0.0) ? static_cast<int>(std::lround(ram_pct_val)) : -1,
-                static_cast<int>(width_)
+                width_ * 2 + (hud_font_ready_ ? 1 : 0)
             };
             bool sys_dirty = false;
             for (int ki = 0; ki < 5; ++ki) {
@@ -324,10 +372,7 @@ c.hud_inst_begin = instances_.size();
                     std::snprintf(ram_s, sizeof(ram_s), "N/A");
                 }
                 std::snprintf(l5_sys, sizeof(l5_sys), "SYS | CPU %s  GPU %s  RAM %s", cpu_s, gpu_s, ram_s);
-                const float scw = (W >= 1280.0f) ? 8.0f : 7.0f;
-                const float sch = (W >= 1280.0f) ? 11.0f : 10.0f;
-                const float ssx = (W >= 1280.0f) ? 9.5f : 8.5f;
-                pack_cached_text(hud_sys_insts_, 18.0f, 136.0f, l5_sys, scw, sch, ssx, 0.52f, 0.92f, 0.88f, 0.92f);
+                pack_cached_text(hud_sys_insts_, 18.0f, 14.0f + 6.0f * line_step, l5_sys, hud_w, hud_h, hud_w, 0.52f, 0.92f, 0.88f, 0.92f);
             }
 
             char l5b[96];
@@ -348,11 +393,11 @@ c.hud_inst_begin = instances_.size();
                 std::snprintf(l6, sizeof(l6), "Drawn | %zu%s", dbg_tiles_, dbg_ov_ ? " OV" : "");
             }
 
-            draw_text(18.0f, 16.0f, l1, 10.0f, 14.0f, 12.0f, 0.96f, 0.97f, 1.00f, 1.0f);
-            draw_text(18.0f, 38.0f, l2, 10.0f, 14.0f, 12.0f, 0.72f, 0.92f, 1.00f, 1.0f);
-            draw_text(18.0f, 60.0f, l3, 10.0f, 14.0f, 12.0f, 1.00f, 0.84f, 0.30f, 1.0f);
-            draw_text(18.0f, 78.0f, l3b, 8.0f, 11.0f, 9.5f, 0.80f, 0.86f, 0.95f, 0.90f);
-            draw_text(18.0f, 96.0f, l4, 10.0f, 14.0f, 12.0f, 0.94f, 0.96f, 1.00f, 1.0f);
+            draw_text(18.0f, 14.0f + 0.0f * line_step, l1, hud_w, hud_h, hud_w, 0.96f, 0.97f, 1.00f, 1.0f);
+            draw_text(18.0f, 14.0f + 1.0f * line_step, l2, hud_w, hud_h, hud_w, 0.72f, 0.92f, 1.00f, 1.0f);
+            draw_text(18.0f, 14.0f + 2.0f * line_step, l3, hud_w, hud_h, hud_w, 1.00f, 0.84f, 0.30f, 1.0f);
+            draw_text(18.0f, 14.0f + 3.0f * line_step, l3b, hud_w, hud_h, hud_w, 0.80f, 0.86f, 0.95f, 0.90f);
+            draw_text(18.0f, 14.0f + 4.0f * line_step, l4, hud_w, hud_h, hud_w, 0.94f, 0.96f, 1.00f, 1.0f);
             for (const auto& inst : hud_fps_insts_) {
                 if (instances_.size() + tile_span >= inst_cap_) break;
                 instances_.push_back(inst);
@@ -361,9 +406,9 @@ c.hud_inst_begin = instances_.size();
                 if (instances_.size() + tile_span >= inst_cap_) break;
                 instances_.push_back(inst);
             }
-            draw_text(18.0f, 154.0f, l5c, 8.0f, 11.0f, 9.5f, 0.55f, 0.80f, 1.00f, 0.88f);
-            draw_text(18.0f, 172.0f, l5b, 8.0f, 11.0f, 9.5f, 0.65f, 0.70f, 0.78f, 0.85f);
-            draw_text(18.0f, 188.0f, l6, 8.0f, 11.0f, 9.5f, 0.65f, 0.78f, 0.95f, 0.85f);
+            draw_text(18.0f, 14.0f + 7.0f * line_step, l5c, hud_w, hud_h, hud_w, 0.55f, 0.80f, 1.00f, 0.88f);
+            draw_text(18.0f, 14.0f + 8.0f * line_step, l5b, hud_w, hud_h, hud_w, 0.65f, 0.70f, 0.78f, 0.85f);
+            draw_text(18.0f, 14.0f + 9.0f * line_step, l6, hud_w, hud_h, hud_w, 0.65f, 0.78f, 0.95f, 0.85f);
             // 用户缩放读数（滚轮 / ↑↓ / HYPERORBIT_ZOOM 的生效值）。1e-4 ~ 1e4 全段都要读得出，
             // 所以按量级换格式；整谱俯视（Z）开着时标 FIT。
             {
@@ -376,7 +421,7 @@ c.hud_inst_begin = instances_.size();
                 } else {
                     std::snprintf(l_zoom, sizeof(l_zoom), "Zoom | %.5fx%s", user_zoom, fit_tag);
                 }
-                draw_text(18.0f, 224.0f, l_zoom, 8.0f, 11.0f, 9.5f, 0.65f, 0.78f, 0.95f, 0.85f);
+                draw_text(18.0f, 14.0f + 11.0f * line_step, l_zoom, hud_w, hud_h, hud_w, 0.65f, 0.78f, 0.95f, 0.85f);
             }
             // 轨道动画（F7）状态单独占一行：它改变的是画面本身，不该混在上面的灰字里。
             // 关掉时用琥珀色，一眼能看出"现在看到的不是动画本来的样子"。
@@ -384,9 +429,9 @@ c.hud_inst_begin = instances_.size();
                 char l7[40];
                 std::snprintf(l7, sizeof(l7), "Anim | %s  (F7)", track_anim_on_ ? "ON" : "OFF");
                 if (track_anim_on_) {
-                    draw_text(18.0f, 206.0f, l7, 8.0f, 11.0f, 9.5f, 0.65f, 0.70f, 0.78f, 0.85f);
+                    draw_text(18.0f, 14.0f + 10.0f * line_step, l7, hud_w, hud_h, hud_w, 0.65f, 0.70f, 0.78f, 0.85f);
                 } else {
-                    draw_text(18.0f, 206.0f, l7, 8.0f, 11.0f, 9.5f, 1.00f, 0.78f, 0.30f, 0.95f);
+                    draw_text(18.0f, 14.0f + 10.0f * line_step, l7, hud_w, hud_h, hud_w, 1.00f, 0.78f, 0.30f, 0.95f);
                 }
             }
         }
@@ -401,12 +446,12 @@ c.hud_inst_begin = instances_.size();
 
             auto draw_right = [&](float y, const char* s) {
                 size_t len = std::strlen(s);
-                float tw = (len > 0) ? ((len - 1) * 12.0f + 10.0f) : 0.0f;
-                draw_text(W - 18.0f - tw, y, s, 10.0f, 14.0f, 12.0f, 0.96f, 0.97f, 1.00f, 1.0f);
+                float tw = static_cast<float>(len) * hud_w;
+                draw_text(W - 18.0f - tw, y, s, hud_w, hud_h, hud_w, 0.96f, 0.97f, 1.00f, 1.0f);
             };
-            draw_right(16.0f, r1);
-            draw_right(38.0f, r2);
-            draw_right(60.0f, r3);
+            draw_right(14.0f + 0.0f * line_step, r1);
+            draw_right(14.0f + 1.0f * line_step, r2);
+            draw_right(14.0f + 2.0f * line_step, r3);
         }
 
         // 3) Top-Center Progress Bar + "Perfect" + Purple Combo Counter
@@ -432,7 +477,9 @@ c.hud_inst_begin = instances_.size();
                                                      {1.00f, 0.78f, 0.45f},
                                                      {1.00f, 0.48f, 0.48f}};
             const uint8_t lgr = (last_grade_ <= 4) ? last_grade_ : 0;
-            draw_text(W * 0.5f, 34.0f, kTopGradeText[lgr], 14.0f, 20.0f, 17.0f,
+            const float grade_cw = hud_w * 1.15f;
+            const float grade_ch = hud_h * 1.15f;
+            draw_text(W * 0.5f, 32.0f, kTopGradeText[lgr], grade_cw, grade_ch, grade_cw,
                       kTopGradeCol[lgr][0], kTopGradeCol[lgr][1], kTopGradeCol[lgr][2], 0.98f, true);
 
             uint64_t combo = hud.kv ? hud.kv->total_hits() : hud.cur_tile;
@@ -440,7 +487,9 @@ c.hud_inst_begin = instances_.size();
             std::snprintf(combo_str, sizeof(combo_str), "%llu", static_cast<unsigned long long>(combo));
             double since_hit = hud.kv ? std::max(0.0, hud.time_sec - hud.kv->last_hit_sec()) : 1.0;
             float pop = (since_hit < 0.06) ? (1.0f + 0.14f * static_cast<float>(1.0 - since_hit / 0.06)) : 1.0f;
-            draw_text(W * 0.5f, 64.0f, combo_str, 20.0f * pop, 28.0f * pop, 24.0f * pop,
+            const float combo_ch = 28.0f * pop;
+            const float combo_cw = combo_ch * (hud_w / std::max(1.0f, hud_h));
+            draw_text(W * 0.5f, 32.0f + grade_ch + 6.0f, combo_str, combo_cw, combo_ch, combo_cw,
                       0.78f, 0.62f, 1.00f, 1.0f, true);
         }
 
@@ -470,7 +519,7 @@ c.hud_inst_begin = instances_.size();
             } else {
                 std::snprintf(ts_lbl, sizeof(ts_lbl), "Timing Scale - %.0f%%", t_acc);
             }
-            draw_text(cx, arc_cy - arc_r - 22.0f, ts_lbl, 8.0f, 11.0f, 9.5f, 0.88f, 0.92f, 0.95f, 0.94f, true);
+            draw_text(cx, arc_cy - arc_r - hud_h - 8.0f, ts_lbl, hud_w, hud_h, hud_w, 0.88f, 0.92f, 0.95f, 0.94f, true);
 
             // 7 段彩色半圆弧（从左 -PI 到右 0，每段 6 块旋转矩形无缝拼接）
             static const float seg_cols[7][3] = {
@@ -530,7 +579,9 @@ c.hud_inst_begin = instances_.size();
             // 现在 9 个都来自同一个 dt 直方图，按"离中心越远越差"排成一行（左早右晚）。
             // 排版按各自宽度依次摆放，数字变长（3→5 位）不会互相压住。
             {
-                const float cw = 8.0f, pitch = 9.5f, gap = 6.0f;
+                const float m_ch = std::min(14.0f, hud_h);
+                const float m_cw = m_ch * (hud_w / std::max(1.0f, hud_h));
+                const float pitch = m_cw, gap = 8.0f;
                 char sbuf[9][24];
                 float sw[9];
                 float total_w = gap * 8.0f;
@@ -538,7 +589,7 @@ c.hud_inst_begin = instances_.size();
                     std::snprintf(sbuf[i], sizeof(sbuf[i]), "%llu",
                                   static_cast<unsigned long long>(margin_count_[i]));
                     const float len = static_cast<float>(std::strlen(sbuf[i]));
-                    sw[i] = (len > 0.0f) ? ((len - 1.0f) * pitch + cw) : 0.0f;
+                    sw[i] = (len > 0.0f) ? ((len - 1.0f) * pitch + m_cw) : 0.0f;
                     total_w += sw[i];
                 }
                 float x = cx - total_w * 0.5f;
@@ -550,7 +601,7 @@ c.hud_inst_begin = instances_.size();
                         {0.96f, 0.86f, 0.22f},
                         {0.95f, 0.55f, 0.18f},
                         {0.92f, 0.22f, 0.22f}};
-                    draw_text(x + sw[i] * 0.5f, bar_y + 18.0f, sbuf[i], cw, 12.0f, pitch,
+                    draw_text(x + sw[i] * 0.5f, bar_y + 18.0f, sbuf[i], m_cw, m_ch, pitch,
                               zone_col[d][0], zone_col[d][1], zone_col[d][2], 0.95f, true);
                     x += sw[i] + gap;
                 }
@@ -617,10 +668,22 @@ c.hud_inst_begin = instances_.size();
                 float bb = 1.00f;
                 draw_rect(x, y, w, h, (w < 24.0f) ? 2.5f : 4.0f, fr, fg, fb, fa, br, bg, bb, 0.95f);
 
-                float lbl_cw = std::clamp(w * 0.24f, 5.5f, 9.0f);
-                float lbl_ch = std::clamp(h * 0.34f, 8.0f, 13.0f);
-                float lbl_sx = lbl_cw + std::max(1.0f, lbl_cw * 0.22f);
-                draw_text(x + w * 0.5f, y + 4.5f, lbl, lbl_cw, lbl_ch, lbl_sx,
+                const float aspect_w = hud_font_ready_ ? (hud_w / std::max(1.0f, hud_h)) : (5.0f / 7.0f);
+                const float avail = std::max(8.0f, w - 6.0f);
+                const size_t lbl_len = std::strlen(lbl);
+                float lbl_ch = std::min(hud_h, h * 0.40f);
+                float lbl_cw = lbl_ch * aspect_w;
+                float lbl_sx = lbl_cw;
+                if (lbl_len > 0) {
+                    float tw = static_cast<float>(lbl_len) * lbl_cw;
+                    if (tw > avail) {
+                        const float k = avail / tw;
+                        lbl_cw *= k;
+                        lbl_ch *= k;
+                        lbl_sx = lbl_cw;
+                    }
+                }
+                draw_text(x + w * 0.5f, y + 4.0f, lbl, lbl_cw, lbl_ch, lbl_sx,
                           1.0f, 1.0f, 1.0f, 1.0f, true);
 
                 char cbuf[24];
@@ -628,37 +691,21 @@ c.hud_inst_begin = instances_.size();
                     const size_t n = std::strlen(t);
                     return n ? (static_cast<float>(n - 1) * s + c) : 0.0f;
                 };
-                const float avail = std::max(8.0f, w - 6.0f);
-                // 计数用 5x7 点阵，所以按整数倍放大：字格正好是整数像素，
-                // 数字的笔画边缘不会被插值糊成一片（以前 6x9 是 1.2x1.29 的非整数格）。
-                // 先试 2 倍（10x14，宽格用），放不下退 1 倍（5x7），最后才按宽度等比压。
-                float cnt_cw = 5.0f, cnt_ch = 7.0f, cnt_sx = 7.0f;
-                bool picked = false;
-                for (float sc = 2.0f; sc >= 1.0f && !picked; sc -= 1.0f) {
-                    const float c = 5.0f * sc, s2 = c + 2.0f * sc;
-                    // 2 倍只用在高一点的格子（Row2 的 KPS/Total），窄键位仍用 1 倍
-                    if (sc > 1.0f && (h < 32.0f || w < 26.0f)) continue;
-                    fmt_compact_cnt(cnt, w < 28.0f, cbuf, sizeof(cbuf));
-                    if (text_w(cbuf, c, s2) > avail && cnt >= 1000ULL) {
-                        fmt_compact_cnt(cnt, true, cbuf, sizeof(cbuf));
-                    }
-                    if (text_w(cbuf, c, s2) <= avail) {
-                        cnt_cw = c; cnt_sx = s2; cnt_ch = 7.0f * sc; picked = true;
-                    }
-                }
-                if (!picked) {
+                float cnt_ch = std::min(hud_h, h * 0.38f);
+                float cnt_cw = cnt_ch * aspect_w;
+                float cnt_sx = cnt_cw;
+                fmt_compact_cnt(cnt, w < 28.0f, cbuf, sizeof(cbuf));
+                if (text_w(cbuf, cnt_cw, cnt_sx) > avail && cnt >= 1000ULL) {
                     fmt_compact_cnt(cnt, true, cbuf, sizeof(cbuf));
-                    cnt_cw = 5.0f; cnt_sx = 7.0f; cnt_ch = 7.0f;
-                    const float tw = text_w(cbuf, cnt_cw, cnt_sx);
-                    if (tw > avail) {
-                        const float k = avail / tw;
-                        cnt_cw = std::max(2.6f, cnt_cw * k);
-                        cnt_sx = std::max(cnt_cw + 0.8f, cnt_sx * k);
-                    }
                 }
-                // 缩到最小字宽还放不下（68 键这种 17px 窄格）就干脆不画计数：
-                // 画出去只会压到右边的键位，看上去是一长串糊连在一起。
-                if (text_w(cbuf, cnt_cw, cnt_sx) <= avail) {
+                const float tw = text_w(cbuf, cnt_cw, cnt_sx);
+                if (tw > avail && tw > 0.0f) {
+                    const float k = avail / tw;
+                    cnt_cw *= k;
+                    cnt_ch *= k;
+                    cnt_sx = cnt_cw;
+                }
+                if (cnt_ch >= 7.0f && text_w(cbuf, cnt_cw, cnt_sx) <= avail) {
                     draw_text(x + w * 0.5f, y + h - cnt_ch - 3.0f, cbuf, cnt_cw, cnt_ch, cnt_sx,
                               pressed ? 1.0f : 0.82f, pressed ? 1.0f : 0.85f, 0.96f, 0.95f, true);
                 }
@@ -853,6 +900,8 @@ c.tilenone_h = srv_heap_->GetGPUDescriptorHandleForHeapStart();
     // 6.506 Gems 整砖 sprite 贴图（tex_gem → gem_floorMesh.png），独立 t6 槽
 c.gem_h = srv_heap_->GetGPUDescriptorHandleForHeapStart();
     gem_h.ptr += static_cast<SIZE_T>(2u + static_cast<UINT>(BS_GEM_TEX)) * srv_inc_;
+c.hud_font_h = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+    c.hud_font_h.ptr += static_cast<SIZE_T>(hud_font_ready_ ? HUD_FONT_SRV_SLOT : (2u + static_cast<UINT>(BS_TILE_CEMENT))) * srv_inc_;
     // ChangeTrack 的 trackTexture：本帧按需把用到的自定义砖面贴图传上显存（最多 32MB 级别）
     if (tex_mode) {
         int tex_budget = static_cast<int>(chart.track_textures.size());

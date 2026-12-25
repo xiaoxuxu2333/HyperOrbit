@@ -275,7 +275,7 @@ bool D3D12Renderer::init(HWND hwnd, int width, int height) {
     rtv_inc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
     D3D12_DESCRIPTOR_HEAP_DESC srv_hd{};
-    srv_hd.NumDescriptors = GEN_TEX_SRV_BASE + GEN_TEX_COUNT + BLOOM_CHAIN_SRV_EXTRA;   // 6.532: t26..t29
+    srv_hd.NumDescriptors = SRV_HEAP_SIZE;   // 6.532: t26..t29 + HUD font
     srv_hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     srv_hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(device_->CreateDescriptorHeap(&srv_hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&srv_heap_)))) {
@@ -604,7 +604,7 @@ bool D3D12Renderer::create_scene_rt() {
 }
 
 bool D3D12Renderer::create_pipeline() {
-    D3D12_ROOT_PARAMETER params[8]{};
+    D3D12_ROOT_PARAMETER params[9]{};
     // Param 0: 8 x 32-bit Root Constants at b0
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.ShaderRegister = 0;
@@ -678,6 +678,18 @@ bool D3D12Renderer::create_pipeline() {
     params[7].DescriptorTable.pDescriptorRanges = &gem_range;
     params[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
+    // Param 8: t7 —— HUD 预烘焙字体图集（Lucida Console 13pt）
+    D3D12_DESCRIPTOR_RANGE hud_font_range{};
+    hud_font_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    hud_font_range.NumDescriptors = 1;
+    hud_font_range.BaseShaderRegister = 7;
+    hud_font_range.RegisterSpace = 0;
+    hud_font_range.OffsetInDescriptorsFromTableStart = 0;
+    params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[8].DescriptorTable.NumDescriptorRanges = 1;
+    params[8].DescriptorTable.pDescriptorRanges = &hud_font_range;
+    params[8].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
     D3D12_STATIC_SAMPLER_DESC tile_samp{};
     tile_samp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     tile_samp.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -688,16 +700,23 @@ bool D3D12Renderer::create_pipeline() {
     tile_samp.ShaderRegister = 0;
     tile_samp.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
+    // s1 = HUD 字体线性钳位采样器
+    D3D12_STATIC_SAMPLER_DESC hud_font_samp = tile_samp;
+    hud_font_samp.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    hud_font_samp.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    hud_font_samp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    hud_font_samp.ShaderRegister = 1;
+
     // 6.488：s3 = 砖面 point-wrap 采样器（TILESAMP_POINT 开关用，判「我方略糊」来源）
     D3D12_STATIC_SAMPLER_DESC tile_samp_pt = tile_samp;
     tile_samp_pt.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
     tile_samp_pt.ShaderRegister = 3;
-    D3D12_STATIC_SAMPLER_DESC floor_samps[2] = { tile_samp, tile_samp_pt };
+    D3D12_STATIC_SAMPLER_DESC floor_samps[3] = { tile_samp, hud_font_samp, tile_samp_pt };
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
-    rsd.NumParameters = 8;
+    rsd.NumParameters = 9;
     rsd.pParameters = params;
-    rsd.NumStaticSamplers = 2;
+    rsd.NumStaticSamplers = 3;
     rsd.pStaticSamplers = floor_samps;
     rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
 
@@ -1542,7 +1561,7 @@ bool D3D12Renderer::create_sprite_inst_pipeline() {
     vs_blob->Release();
     ps_blob->Release();
     if (SUCCEEDED(hr) && !tex_trim_buf_) {
-        tex_trim_cap_ = GEN_TEX_SRV_BASE + GEN_TEX_COUNT + BLOOM_CHAIN_SRV_EXTRA;
+        tex_trim_cap_ = SRV_HEAP_SIZE;
         D3D12_HEAP_PROPERTIES hp{};
         hp.Type = D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC rd{};

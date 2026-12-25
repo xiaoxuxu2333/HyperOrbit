@@ -155,6 +155,9 @@ void D3D12Renderer::shutdown() {
         if (builtin_sprites_[i].res) { builtin_sprites_[i].res->Release(); builtin_sprites_[i].res = nullptr; }
     }
     builtin_sprites_loaded_ = false;
+    if (hud_font_tex_.res) { hud_font_tex_.res->Release(); hud_font_tex_.res = nullptr; }
+    hud_font_loaded_ = false;
+    hud_font_ready_ = false;
     if (noise_tex_.res) { noise_tex_.res->Release(); noise_tex_.res = nullptr; }
     if (snow_tex_.res) { snow_tex_.res->Release(); snow_tex_.res = nullptr; }
     if (rain_tex_.res) { rain_tex_.res->Release(); rain_tex_.res = nullptr; }

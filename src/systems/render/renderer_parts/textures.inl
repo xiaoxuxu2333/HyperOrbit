@@ -1154,3 +1154,115 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
         }
     }
 }
+
+void D3D12Renderer::ensure_hud_font(UINT frame_idx) {
+    if (hud_font_loaded_) return;
+    hud_font_loaded_ = true;
+
+    HDC screen = GetDC(nullptr);
+    HDC dc = CreateCompatibleDC(screen);
+    ReleaseDC(nullptr, screen);
+    if (!dc) return;
+
+    const int px_height = -MulDiv(13, 96, 72);
+    HFONT font = CreateFontW(px_height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                             OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                             FIXED_PITCH | FF_MODERN, L"Lucida Console");
+    if (!font) {
+        font = CreateFontW(px_height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                           OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                           FIXED_PITCH | FF_MODERN, L"Consolas");
+    }
+    if (!font) {
+        font = CreateFontW(px_height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                           OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                           FIXED_PITCH | FF_MODERN, L"Courier New");
+    }
+    if (!font) {
+        DeleteDC(dc);
+        return;
+    }
+
+    HGDIOBJ old_font = SelectObject(dc, font);
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc, &tm);
+    int cell_h = std::max<int>(1, static_cast<int>(tm.tmHeight));
+    int cell_w = std::max<int>(1, static_cast<int>(tm.tmAveCharWidth));
+    for (int i = 0; i < 95; ++i) {
+        wchar_t ch = static_cast<wchar_t>(0x20 + i);
+        SIZE sz{};
+        if (GetTextExtentPoint32W(dc, &ch, 1, &sz)) {
+            cell_w = std::max(cell_w, static_cast<int>(sz.cx));
+            cell_h = std::max(cell_h, static_cast<int>(sz.cy));
+        }
+    }
+
+    constexpr int kCols = 16;
+    constexpr int kRows = 6;
+    constexpr int kPad = 2;
+    const int slot_w = cell_w + kPad * 2;
+    const int slot_h = cell_h + kPad * 2;
+    const int atlas_w = kCols * slot_w;
+    const int atlas_h = kRows * slot_h;
+
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = atlas_w;
+    bi.bmiHeader.biHeight = -atlas_h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* dib_bits = nullptr;
+    HBITMAP dib = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &dib_bits, nullptr, 0);
+    if (!dib || !dib_bits) {
+        if (dib) DeleteObject(dib);
+        SelectObject(dc, old_font);
+        DeleteObject(font);
+        DeleteDC(dc);
+        return;
+    }
+
+    HGDIOBJ old_bmp = SelectObject(dc, dib);
+    std::memset(dib_bits, 0, static_cast<size_t>(atlas_w) * atlas_h * 4);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(255, 255, 255));
+    SetTextAlign(dc, TA_LEFT | TA_TOP);
+
+    for (int i = 0; i < 95; ++i) {
+        const int col = i % kCols;
+        const int row = i / kCols;
+        const int gx = col * slot_w + kPad;
+        const int gy = row * slot_h + kPad;
+        wchar_t ch = static_cast<wchar_t>(0x20 + i);
+        TextOutW(dc, gx, gy, &ch, 1);
+
+        hud_font_uv_[i][0] = static_cast<float>(gx) / static_cast<float>(atlas_w);
+        hud_font_uv_[i][1] = static_cast<float>(gy) / static_cast<float>(atlas_h);
+        hud_font_uv_[i][2] = static_cast<float>(gx + cell_w) / static_cast<float>(atlas_w);
+        hud_font_uv_[i][3] = static_cast<float>(gy + cell_h) / static_cast<float>(atlas_h);
+    }
+    GdiFlush();
+
+    std::vector<uint8_t> rgba(static_cast<size_t>(atlas_w) * atlas_h * 4);
+    const uint8_t* src = static_cast<const uint8_t*>(dib_bits);
+    for (int p = 0; p < atlas_w * atlas_h; ++p) {
+        const uint8_t a = std::max({src[p * 4 + 0], src[p * 4 + 1], src[p * 4 + 2]});
+        rgba[p * 4 + 0] = 255;
+        rgba[p * 4 + 1] = 255;
+        rgba[p * 4 + 2] = 255;
+        rgba[p * 4 + 3] = a;
+    }
+
+    if (upload_rgba_texture(rgba.data(), static_cast<UINT>(atlas_w), static_cast<UINT>(atlas_h),
+                            HUD_FONT_SRV_SLOT, frame_idx, hud_font_tex_)) {
+        hud_font_cell_w_ = static_cast<float>(cell_w);
+        hud_font_cell_h_ = static_cast<float>(cell_h);
+        hud_font_ready_ = true;
+    }
+
+    SelectObject(dc, old_bmp);
+    DeleteObject(dib);
+    SelectObject(dc, old_font);
+    DeleteObject(font);
+    DeleteDC(dc);
+}

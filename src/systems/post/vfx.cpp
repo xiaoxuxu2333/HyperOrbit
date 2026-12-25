@@ -63,7 +63,8 @@ static void eval_filters_for_plane(const Chart& chart, int64_t t_ns, uint8_t tar
 void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end,
               double cam_x, double cam_y, double half_w, double half_h, VfxState& out,
               double red_x, double red_y, double blue_x, double blue_y,
-              const std::vector<std::pair<uint32_t, uint32_t>>* img_dims) {
+              const std::vector<std::pair<uint32_t, uint32_t>>* img_dims,
+              double cam_rot_deg) {
     unpack_col(chart.settings.bg_color, out.bg_color);
     bool has_bg_img = chart.settings.bg_has_image;
     // 6.315：settings.bgImage 的图像（scnGame.cs:1905-1912 开局 SetCustomBG）
@@ -159,11 +160,12 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     if (!EngineConfig::get().noflash && chart.total_duration_ns > 0 && t_ns >= chart.total_duration_ns) {
         double dt = static_cast<double>(t_ns - chart.total_duration_ns) / 1e9;
         if (dt >= 0.0 && dt < 0.4) {
-            float a = static_cast<float>(0.4 * (1.0 - dt / 0.4));
+            const float inv = static_cast<float>(1.0 - dt / 0.4);
+            const float a = 0.4f * inv;
             if (a > out.extra_flash[3]) {
-                out.extra_flash[0] = 1.0f;
-                out.extra_flash[1] = 1.0f;
-                out.extra_flash[2] = 1.0f;
+                out.extra_flash[0] = inv;
+                out.extra_flash[1] = inv;
+                out.extra_flash[2] = inv;
                 out.extra_flash[3] = a;
             }
         }
@@ -1434,6 +1436,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         const float eff_piv_x = d.pivot_x + d.crop_pivot_x;
         const float eff_piv_y = d.pivot_y + d.crop_pivot_y;
         double rx = 0.0, ry = 0.0;
+        double p_lm = 1.0;
         if (d.rel_to == 1) {
             // relativeTo: Camera —— 屏幕归一化定位（scrDecoration.cs:392-400、scrParallax.cs:84-89）
             const double sx = (d.pos_x + eff_piv_x) / 20.0 + 0.5;
@@ -1443,7 +1446,6 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         } else {
             const double pxf = d.parallax_x / 100.0;
             const double pyf = d.parallax_y / 100.0;
-            double p_lm = 1.0;
             if (d.lock_scale != 0) {
                 const double ortho_orig = half_h * 1.5;
                 const double cz = (chart.settings.cam_zoom > 1.0) ? (chart.settings.cam_zoom / 100.0) : 1.0;
@@ -1544,13 +1546,13 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         //   实测（172 s flare）：默认 0 时质心 y=437，切 2 后 y=338，原版 340（差 2 px）；
         //   0–170 s 在 84/120/150 s 三处逐字节不变，故可安全设为默认。
         if (kPivotMode != 0.0 && d.rel_to == 0 && (eff_piv_x != 0.0f || eff_piv_y != 0.0f)) {
-            const double pr = static_cast<double>(eff_rot_deg) * 0.017453292519943295;
+            const double pr = (static_cast<double>(eff_rot_deg) + (d.lock_rot != 0 ? cam_rot_deg : 0.0)) * 0.017453292519943295;
             const double cs = std::cos(pr), sn = std::sin(pr);
             const bool useScale = (std::abs(kPivotMode) >= 2.0);
             const double sx = useScale ? static_cast<double>(eff_scale_x) / 100.0 : 1.0;
             const double sy = useScale ? static_cast<double>(eff_scale_y) / 100.0 : 1.0;
-            const double ox = static_cast<double>(eff_piv_x) * sx;
-            const double oy = static_cast<double>(eff_piv_y) * sy;
+            const double ox = static_cast<double>(eff_piv_x) * sx * p_lm;
+            const double oy = static_cast<double>(eff_piv_y) * sy * p_lm;
             const double sgn = (kPivotMode < 0.0) ? -1.0 : 1.0;
             item.x += static_cast<float>(sgn * (cs * ox - sn * oy));
             item.y += static_cast<float>(sgn * (sn * ox + cs * oy));

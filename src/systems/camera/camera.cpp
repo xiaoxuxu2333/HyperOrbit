@@ -255,7 +255,8 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
         //     17 ms ≈ 1 帧 @60fps —— 原版 MoveCamera 走 scrFloor onHit 的下一帧 Update 才建 DOTween。
         //   当前砖号不受影响（86.76 我方 tile=4346、原版 86.762 curFloor=4346），所以这不是全局时钟偏差，
         //   只作用在「动作生效」这一侧。
-        const int64_t t0_ns = ev.t_ns + kActionLatencyNs;
+        const int64_t t0_ns = replaying ? (ev.t_ns + kActionLatencyNs) : t_ns;
+        const int64_t end_t_ns = t0_ns + std::max<int64_t>(0, ev.duration_ns);
         const int64_t eval_t_ns = replaying ? t0_ns : t_ns;
 
         auto player_anchor_at_ev = [&]() -> std::pair<double, double> {
@@ -325,7 +326,7 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
                 } else {
                     pos_tween_.active = true;
                     pos_tween_.start_ns = t0_ns;
-                    pos_tween_.end_ns = end_ns + kActionLatencyNs;
+                    pos_tween_.end_ns = end_t_ns;
                     pos_tween_.ease = ease;
                     pos_tween_.rel = rel;
                     pos_tween_.anchor_x = ax;
@@ -342,7 +343,7 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
                 } else {
                     pos_ty_.active = true;
                     pos_ty_.start_ns = t0_ns;
-                    pos_ty_.end_ns = end_ns + kActionLatencyNs;
+                    pos_ty_.end_ns = end_t_ns;
                     pos_ty_.ease = ease;
                     pos_ty_.rel = rel;
                     pos_ty_.anchor_x = ax;
@@ -378,7 +379,7 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
             } else {
                 rot_tween_.active = true;
                 rot_tween_.start_ns = t0_ns;
-                rot_tween_.end_ns = end_ns + kActionLatencyNs;
+                rot_tween_.end_ns = end_t_ns;
                 rot_tween_.ease = ease;
                 rot_tween_.from_a = current_.rot_deg;
                 rot_tween_.to_a = rot_to;
@@ -408,7 +409,7 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
             } else {
                 zoom_tween_.active = true;
                 zoom_tween_.start_ns = t0_ns;
-                zoom_tween_.end_ns = end_ns + kActionLatencyNs;
+                zoom_tween_.end_ns = end_t_ns;
                 zoom_tween_.ease = ease;
                 zoom_tween_.from_a = current_.zoom;
                 zoom_tween_.to_a = z;

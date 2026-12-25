@@ -45,6 +45,8 @@ Texture2D gPerlinTex : register(t2);
 Texture2D gTileNone : register(t5);
 // 6.506 Gems 轨道风格的整砖 sprite 贴图（gc.tex_gem → gem_floorMesh.png 511×512）
 Texture2D gGemTex : register(t6);
+// HUD 预烘焙字体图集（Lucida Console 13pt）
+Texture2D gHudFont : register(t7);
 // 实例间接层：每个实例号 → gInstances 里的槽位。
 // 这样一份常驻显存的砖实例可以被任意顺序的绘制序列复用（远景砖海时每帧
 // 只需重传这张 4 字节/条的表，而不是 64 字节/条的实例本体）。
@@ -61,6 +63,7 @@ cbuffer LutCB : register(b1) {
 // 砖面贴图的世界空间重复尺度（默认 0.1 == 原版 _TileScale = 10；ChangeTrack 的
 // trackTexture 会把它换成 1/trackTextureScale）与宽高比修正，逐 draw 常量下发。
 SamplerState gTileSamp : register(s0);
+SamplerState gHudFontSamp : register(s1);
 SamplerState gTileSampPoint : register(s3);
 
 // 6.479 A/B 开关：砖 SDF 中心的半像素相位（0 = 关闭）。用完必须决定去留。
@@ -810,7 +813,7 @@ float4 PSMain(PSIn i) : SV_TARGET {
         uint bit = (row < 4) ? ((bits0 >> (row * 5 + col)) & 1u) : ((bits1 >> ((row - 4) * 5 + col)) & 1u);
         if (bit == 0u) discard;
         return i.col;
-    } else {
+    } else if (i.shape < 6.5) {
         // 16x8 bitmap half-glyph (2 rows per uint32 in glyph_bits.xyzw)
         float2 uv = i.local * 0.5 + 0.5;
         int col = clamp(int(floor(uv.x * 16.0)), 0, 15);
@@ -820,5 +823,11 @@ float4 PSMain(PSIn i) : SV_TARGET {
         uint bit = (row_bits >> col) & 1u;
         if (bit == 0u) discard;
         return i.col;
+    } else {
+        // HUD font atlas glyph (Lucida Console 13pt)
+        float2 uv = lerp(i.bcol.xy, i.bcol.zw, i.local * 0.5 + 0.5);
+        float a = gHudFont.SampleLevel(gHudFontSamp, uv, 0.0).a;
+        if (a <= 0.004) discard;
+        return float4(i.col.rgb, i.col.a * a);
     }
 }
