@@ -1448,6 +1448,7 @@ std::vector<HoldEv> holds;
                     int32_t d_depth = 0;
                     uint32_t md_mask = 0;
     double mpiv_x = 0.0, mpiv_y = 0.0;
+    double mcrop_x = 0.0, mcrop_y = 0.0;
     uint8_t mrel = 3;
                     uint8_t md_mask_type = 0, md_use_mdepth = 0;
                     int32_t md_mfront = 0, md_mback = 0;
@@ -1685,7 +1686,7 @@ std::vector<HoldEv> holds;
                         f_tvnoise, cp_movx, cp_movy, st_x, st_y, ev_tag,
                         deco_tag, deco_img, ev_target_mode, d_sx, d_sy, d_has_sx,
                         d_has_sy, d_vis, par_x, par_y, par_ox, par_oy,
-                        d_depth, md_mask, mpiv_x, mpiv_y, mrel, md_mask_type,
+                        d_depth, md_mask, mpiv_x, mpiv_y, mcrop_x, mcrop_y, mrel, md_mask_type,
                         md_use_mdepth, md_mfront, md_mback, md_mask_target, rep_is_floor, rep_exec,
                         rep_cnt, rep_fcount, rep_interval, an_has_ap, an_ap, an_has_dp,
                         an_dp, an_ba, an_bb, dis_ap, dis_dp, cs_has_c2,
@@ -1775,6 +1776,12 @@ std::vector<HoldEv> holds;
                             mpiv_x = vx; mpiv_y = vy;
                             if (hx) md_mask |= (1u << 18);
                             if (hy) md_mask |= (1u << 19);
+                        }
+                        else if (key == "cropPivotOffset" && et == "MoveDecorations") {
+                            double vx = 0.0, vy = 0.0; uint8_t hx = 0, hy = 0;
+                            sc.read_nullable_vec2(vx, vy, hx, hy);
+                            if (hx) { mcrop_x = vx; md_mask |= (1u << 22); }
+                            if (hy) { mcrop_y = vy; md_mask |= (1u << 23); }
                         }
                         // 6.516：relativeTo（SUPERMIX 20 处：LastPosition 12 / Camera 3 / RedPlanet 2 / BluePlanet 2 / CameraAspect 1）
                         //   SRC ffxMoveDecorationsPlus.cs:436-441 `movementType = (DecPlacementType)evnt["relativeTo"]`；
@@ -2947,6 +2954,7 @@ std::vector<HoldEv> holds;
                         else if (key == "stickToFloor") d.stick_to_floor = sc.read_bool() ? 1 : 0;
                         else if (key == "position") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.pos_x=static_cast<float>(x); if(hy) d.pos_y=static_cast<float>(y); }
                         else if (key == "pivotOffset") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.pivot_x=static_cast<float>(x); if(hy) d.pivot_y=static_cast<float>(y); }
+                        else if (key == "cropPivotOffset") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.crop_pivot_x=static_cast<float>(x/100.0); if(hy) d.crop_pivot_y=static_cast<float>(y/100.0); }
                         else if (key == "scale") { double x=100,y=100; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.scale_x=static_cast<float>(x); if(hy) d.scale_y=static_cast<float>(y); }
                         else if (key == "tile") { double x=1,y=1; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.tile_x=static_cast<float>(x); if(hy) d.tile_y=static_cast<float>(y); }
                         else if (key == "parallax") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.parallax_x=static_cast<float>(x); if(hy) d.parallax_y=static_cast<float>(y); }
@@ -3049,6 +3057,7 @@ std::vector<HoldEv> holds;
                         else if (key == "gravity") d.p_gravity = static_cast<float>(scalar_or_first());
                         // ---- HORB0078：粒子系统的其余参数（SRC: scrParticleDecoration.cs:141-211）----
                         else if (key == "maxParticles") d.p_max = static_cast<float>(sc.read_int());
+                        else if (key == "randomSeed") d.p_seed = static_cast<uint32_t>(std::max<int64_t>(0, sc.read_int()));
                         else if (key == "simulationSpeed") d.p_sim = static_cast<float>(sc.read_number() / 100.0);
                         else if (key == "arc") d.p_arc = static_cast<float>(sc.read_number());
                         else if (key == "playDuration") d.p_play_dur = static_cast<float>(sc.read_number());
@@ -3993,6 +4002,11 @@ std::vector<HoldEv> holds;
             }
             return false;
         };
+        const float inv_ts = 1.0f / std::max(0.1f, out.settings.tile_size);
+        for (auto& d : out.decorations) {
+            d.crop_pivot_x *= inv_ts;
+            d.crop_pivot_y *= inv_ts;
+        }
         for (auto& d : out.decorations) {
             if (d.kind != 2) continue;
             // ---- 单位换算（vfx.cpp 粒子位置 rx,ry 为砖距单位，1 砖 = 1.0；p_spread/velocity 直接以砖距为单位）----
@@ -4327,7 +4341,10 @@ std::vector<HoldEv> holds;
             static_cast<float>(md.par_x), static_cast<float>(md.par_y),
             static_cast<float>(md.par_ox), static_cast<float>(md.par_oy),
             md.color, md.depth, md.visible, md.ease, md.mask,
-            static_cast<float>(md.piv_x), static_cast<float>(md.piv_y), md.rel_to,
+            static_cast<float>(md.piv_x), static_cast<float>(md.piv_y),
+            static_cast<float>(md.crop_piv_x / (100.0 * std::max(0.1f, out.settings.tile_size))),
+            static_cast<float>(md.crop_piv_y / (100.0 * std::max(0.1f, out.settings.tile_size))),
+            md.rel_to,
             md.masking_type, md.use_mask_depth, md.mask_front_depth, md.mask_back_depth, md.mask_target_tag
         });
     }

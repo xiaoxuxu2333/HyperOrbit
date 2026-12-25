@@ -1001,6 +1001,7 @@ struct Decoration {
     std::string mask_target_tag;
     float pos_x = 0.0f, pos_y = 0.0f;
     float pivot_x = 0.0f, pivot_y = 0.0f;
+    float crop_pivot_x = 0.0f, crop_pivot_y = 0.0f;
     float rot_deg = 0.0f;
     float scale_x = 100.0f, scale_y = 100.0f;
     float tile_x = 1.0f, tile_y = 1.0f;
@@ -1040,6 +1041,7 @@ struct Decoration {
     uint8_t p_auto = 0;        // autoPlay：原版默认 false（本谱 62 个 AddParticle 全是 false）
     uint8_t p_arc_mode = 0;    // 0 Random/Loop/PingPong, 1 BurstSpread (连续 rateOverTime 沿 ang=0 发射)
     uint8_t pad4[1]{};
+    uint32_t p_seed = 0;       // randomSeed（0=按装饰 floor 生成确定性种子，>0=固定种子）
     float p_start = 0.0f;      // 实际开始发射的时刻（秒）：由 SetParticle targetMode=Start 解析出
     float p_stop = 1.0e9f;     // 停止发射的时刻（秒）：由 SetParticle targetMode=Stop/Clear 解析出
     // ---- HORB0078：粒子系统的完整参数（AddParticle 初值 + SetParticle 补间）----
@@ -1080,6 +1082,7 @@ struct MoveDecoEvent {
     EaseType ease = EaseType::Linear;
     uint32_t mask = 0; // bitmask: 0=vis,1=px,2=py,3=rot,4=sx,5=sy,6=col,7=opac,8=depth,9=parx,10=pary,11=parox,12=paroy,13=img,14=maskType,15=useMaskDepth,16=maskFront,17=maskBack,18=pivotX,19=pivotY,20=relTo
     float pivot_x = 0.0f, pivot_y = 0.0f;
+    float crop_pivot_x = 0.0f, crop_pivot_y = 0.0f;
     // relativeTo（DecPlacementType）：0=Tile 1=Camera 2=Global 3=RedPlanet 4=BluePlanet 5=CameraAspect 6=LastPosition
     uint8_t rel_to = 6;
     uint8_t masking_type = 0;

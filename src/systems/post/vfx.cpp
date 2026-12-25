@@ -394,6 +394,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             dst.mask_target_tag = src.mask_target_tag;
             dst.pos_x = src.pos_x; dst.pos_y = src.pos_y;
             dst.pivot_x = src.pivot_x; dst.pivot_y = src.pivot_y;
+            dst.crop_pivot_x = src.crop_pivot_x; dst.crop_pivot_y = src.crop_pivot_y;
             dst.rot_deg = src.rot_deg;
             dst.scale_x = src.scale_x; dst.scale_y = src.scale_y;
             dst.tile_x = src.tile_x; dst.tile_y = src.tile_y;
@@ -496,6 +497,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             if (md.mask & (1u << 18)) { const float q0 = d.pivot_x; d.pivot_x = q0 + (md.pivot_x - q0) * u; }
             if (md.mask & (1u << 19)) { const float q0 = d.pivot_y; d.pivot_y = q0 + (md.pivot_y - q0) * u; }
             if (md.mask & (1u << 21)) d.mask_target_tag = md.mask_target_tag;
+            if (md.mask & (1u << 22)) d.crop_pivot_x = md.crop_pivot_x;
+            if (md.mask & (1u << 23)) d.crop_pivot_y = md.crop_pivot_y;
         }
     };
 
@@ -773,8 +776,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             if (d.rel_to == 1) {
                 // relativeTo: Camera —— 屏幕归一化定位（scrDecoration.cs:392-400、scrParallax.cs:84-89）
                 //   screenRelativePos = (pos + pivotOffset)/20 + 0.5，再 ScreenToWorldPoint
-                const double sx = (d.pos_x + d.pivot_x) / 20.0 + 0.5;
-                const double sy = (d.pos_y + d.pivot_y) / 20.0 + 0.5;
+                const double sx = (d.pos_x + d.pivot_x + d.crop_pivot_x) / 20.0 + 0.5;
+                const double sy = (d.pos_y + d.pivot_y + d.crop_pivot_y) / 20.0 + 0.5;
                 rx = cam_x + (sx - 0.5) * 2.0 * half_w + d.parallax_ox;
                 ry = cam_y + (sy - 0.5) * 2.0 * half_h + d.parallax_oy;
             } else {
@@ -831,8 +834,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             if (d.rel_to == 1) {
                 // relativeTo: Camera —— 屏幕归一化定位（scrDecoration.cs:392-400、scrParallax.cs:84-89）
                 //   screenRelativePos = (pos + pivotOffset)/20 + 0.5，再 ScreenToWorldPoint
-                const double sx = (d.pos_x + d.pivot_x) / 20.0 + 0.5;
-                const double sy = (d.pos_y + d.pivot_y) / 20.0 + 0.5;
+                const double sx = (d.pos_x + d.pivot_x + d.crop_pivot_x) / 20.0 + 0.5;
+                const double sy = (d.pos_y + d.pivot_y + d.crop_pivot_y) / 20.0 + 0.5;
                 rx = cam_x + (sx - 0.5) * 2.0 * half_w + d.parallax_ox;
                 ry = cam_y + (sy - 0.5) * 2.0 * half_h + d.parallax_oy;
             } else {
@@ -923,10 +926,16 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             const bool has_skip_img = (kSkipImg && *kSkipImg && static_cast<size_t>(d.image_id) < chart.image_names.size() &&
                                        chart.image_names[static_cast<size_t>(d.image_id)].find(kSkipImg) != std::string::npos);
 
-            auto eval_birth = [&](double birth) -> BirthEval {
+            auto eval_birth = [&](double birth, double life_rnd = 0.5) -> BirthEval {
                 BirthEval be{};
                 const double sim = std::max(0.0, tw_at(PF_SIM, dc.p_sim, birth)) * static_cast<double>(chart.settings.song_pitch);
-                const double life = tw_at(PF_LIFE, d.p_life, birth);
+                double life = tw_at(PF_LIFE, d.p_life, birth);
+                if (dc.p_life_hi > dc.p_life_lo + 1e-6f) {
+                    const double lo = static_cast<double>(dc.p_life_lo);
+                    const double hi = static_cast<double>(dc.p_life_hi);
+                    const double mean = std::max(1e-6, 0.5 * (lo + hi));
+                    life *= (lo + (hi - lo) * life_rnd) / mean;
+                }
                 if (life <= 1e-6) return be;
                 const double age_real = now_sec - birth;
                 if (age_real < 0.0) return be;
@@ -970,12 +979,14 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                         if (md.mask & (1u << 12)) { const double p0 = bw.parallax_oy; bw.parallax_oy = static_cast<float>(p0 + (md.parallax_oy - p0) * mu); }
                         if (md.mask & (1u << 18)) { const float q0 = bw.pivot_x; bw.pivot_x = q0 + (md.pivot_x - q0) * mu; }
                         if (md.mask & (1u << 19)) { const float q0 = bw.pivot_y; bw.pivot_y = q0 + (md.pivot_y - q0) * mu; }
+                        if (md.mask & (1u << 22)) bw.crop_pivot_x = md.crop_pivot_x;
+                        if (md.mask & (1u << 23)) bw.crop_pivot_y = md.crop_pivot_y;
                     }
                     const double bpxf = bw.parallax_x / 100.0;
                     const double bpyf = bw.parallax_y / 100.0;
                     if (bw.rel_to == 1) {
-                        const double bsx = (bw.pos_x + bw.pivot_x) / 20.0 + 0.5;
-                        const double bsy = (bw.pos_y + bw.pivot_y) / 20.0 + 0.5;
+                        const double bsx = (bw.pos_x + bw.pivot_x + bw.crop_pivot_x) / 20.0 + 0.5;
+                        const double bsy = (bw.pos_y + bw.pivot_y + bw.crop_pivot_y) / 20.0 + 0.5;
                         be.emit_rx = cam_x + (bsx - 0.5) * 2.0 * half_w + bw.parallax_ox;
                         be.emit_ry = cam_y + (bsy - 0.5) * 2.0 * half_h + bw.parallax_oy;
                     } else {
@@ -1071,15 +1082,17 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     }
                     const double rad = std::sqrt(rnd(5)) * be.spread;
                     const double cang = std::cos(ang), sang = std::sin(ang);
-                    sx = cang * rad;
-                    sy = sang * rad;
+                    const double scx = std::fabs(static_cast<double>(d.scale_x)) / 100.0;
+                    const double scy = std::fabs(static_cast<double>(d.scale_y)) / 100.0;
+                    sx = cang * rad * scx;
+                    sy = sang * rad * scy;
                     radial_vx = cang * r_spd;
                     radial_vy = sang * r_spd;
                 }
                 const double vx = be.vxm + (rnd(3) * 2.0 - 1.0) * be.vxh + radial_vx;
                 const double vy = be.vym + (rnd(4) * 2.0 - 1.0) * be.vyh + radial_vy;
-                const double lx = sx + vx * be.eff_t + ((d.rel_to == 0) ? static_cast<double>(d.pivot_x) : 0.0);
-                const double ly = sy + vy * be.eff_t + ((d.rel_to == 0) ? static_cast<double>(d.pivot_y) : 0.0);
+                const double lx = sx + vx * be.eff_t + ((d.rel_to == 0) ? static_cast<double>(d.pivot_x + d.crop_pivot_x) : 0.0);
+                const double ly = sy + vy * be.eff_t + ((d.rel_to == 0) ? static_cast<double>(d.pivot_y + d.crop_pivot_y) : 0.0);
                 const double size0 = be.size_lo + (be.size_hi - be.size_lo) * rnd(7);
                 const double size_world = size0 * be.curve;
                 if (size_world <= 0.0) return;
@@ -1118,10 +1131,16 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 out.particles.push_back(pi);
             };
             // ---- 连续发射（rate），只在「开」的时间窗内出生；Stop 后已出生的粒子继续存活到 life 结束 ----
+            const uint32_t base_seed = (dc.p_seed != 0u) ? dc.p_seed : (static_cast<uint32_t>(d.floor) * 7u + 1u);
+            auto seq_life_rnd = [&](uint32_t seed_base, int s) -> double {
+                uint32_t v = (seed_base * 2654435761u ^ (static_cast<uint32_t>(s) * 2246822519u)) + 12u * 374761393u;
+                v = (v ^ (v >> 13)) * 1274126177u;
+                return static_cast<double>((v ^ (v >> 16)) & 0xFFFF) / 65535.0;
+            };
             const double max_life = std::max(0.01, static_cast<double>(std::max(dc.p_life_lo, dc.p_life_hi)));
             const double const_sim = std::max(0.0, static_cast<double>(dc.p_sim)) * static_cast<double>(chart.settings.song_pitch);
             const double const_max_age_real = (!has_life_or_sim_tw && const_sim > 1e-9)
-                                                  ? (static_cast<double>(d.p_life) / const_sim)
+                                                  ? (max_life / const_sim)
                                                   : 1.0e18;
             if (on || (off_at < 1.0e17 && (now_sec - off_at) <= max_life && clear_at < off_at)) {
                 const double win_a = std::max(since, clear_at);
@@ -1136,8 +1155,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                         const double rate = tw_at(PF_RATE, d.p_rate, birth);
                         if (rate <= 1e-6) break;
                         seq = guard;
-                        const BirthEval be = eval_birth(birth);
-                        if (be.valid) spawn_from(be, static_cast<uint32_t>(d.floor) * 7u + 1u);
+                        const BirthEval be = eval_birth(birth, seq_life_rnd(base_seed, seq));
+                        if (be.valid) spawn_from(be, base_seed);
                         birth -= 1.0 / rate;
                         ++guard;
                     }
@@ -1148,15 +1167,15 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             for (const auto& b : dc.p_bursts) {
                 if (b.t > now_sec) break;
                 if (b.t <= clear_at) { seq += b.count; continue; }
-                const BirthEval be = eval_birth(b.t);
-                if (!be.valid) { seq += b.count; continue; }
                 const size_t before = out.particles.size();
                 for (int32_t k = 0; k < b.count; ++k) {
                     if (emitted_this >= max_p || static_cast<int>(out.particles.size()) > kill_limit) {
                         seq += (b.count - k);
                         break;
                     }
-                    spawn_from(be, 0x9E37u + static_cast<uint32_t>(k));
+                    const uint32_t bseed = (dc.p_seed != 0u) ? (dc.p_seed ^ 0x9E37u) : (0x9E37u + static_cast<uint32_t>(k));
+                    const BirthEval be = eval_birth(b.t, seq_life_rnd(bseed, seq));
+                    if (be.valid) spawn_from(be, bseed);
                     ++seq;
                 }
                 if (kPartDbg) {
@@ -1410,11 +1429,13 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             ax = blue_x;
             ay = blue_y;
         }
+        const float eff_piv_x = d.pivot_x + d.crop_pivot_x;
+        const float eff_piv_y = d.pivot_y + d.crop_pivot_y;
         double rx = 0.0, ry = 0.0;
         if (d.rel_to == 1) {
             // relativeTo: Camera —— 屏幕归一化定位（scrDecoration.cs:392-400、scrParallax.cs:84-89）
-            const double sx = (d.pos_x + d.pivot_x) / 20.0 + 0.5;
-            const double sy = (d.pos_y + d.pivot_y) / 20.0 + 0.5;
+            const double sx = (d.pos_x + eff_piv_x) / 20.0 + 0.5;
+            const double sy = (d.pos_y + eff_piv_y) / 20.0 + 0.5;
             rx = (sx - 0.5) * 2.0 * half_w + d.parallax_ox;
             ry = (sy - 0.5) * 2.0 * half_h + d.parallax_oy;
         } else {
@@ -1449,8 +1470,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 const double sy_abs = std::abs(static_cast<double>(eff_scale_y) * 0.01);
                 const double hw = (static_cast<double>(ow) / static_cast<double>(kDecoPpu)) * 0.5 * sx_abs;
                 const double hh = (static_cast<double>(oh) / static_cast<double>(kDecoPpu)) * 0.5 * sy_abs;
-                const double piv_pad = (d.pivot_x != 0.0f || d.pivot_y != 0.0f)
-                    ? (std::abs(static_cast<double>(d.pivot_x)) * (1.0 + sx_abs) + std::abs(static_cast<double>(d.pivot_y)) * (1.0 + sy_abs))
+                const double piv_pad = (eff_piv_x != 0.0f || eff_piv_y != 0.0f)
+                    ? (std::abs(static_cast<double>(eff_piv_x)) * (1.0 + sx_abs) + std::abs(static_cast<double>(eff_piv_y)) * (1.0 + sy_abs))
                     : 0.0;
                 const double rad = hw + hh + piv_pad + 0.5;
                 if (std::abs(rx - cam_x) > cam_bound + rad || std::abs(ry - cam_y) > cam_bound + rad) continue;
@@ -1512,20 +1533,20 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         //   ⇒ 父级局部系里的世界偏移 = pivotOffset * scale（分量相乘），再随 pivotTrans.rotation 旋转。
         //   实测（172 s flare）：默认 0 时质心 y=437，切 2 后 y=338，原版 340（差 2 px）；
         //   0–170 s 在 84/120/150 s 三处逐字节不变，故可安全设为默认。
-        if (kPivotMode != 0.0 && d.rel_to == 0 && (d.pivot_x != 0.0f || d.pivot_y != 0.0f)) {
+        if (kPivotMode != 0.0 && d.rel_to == 0 && (eff_piv_x != 0.0f || eff_piv_y != 0.0f)) {
             const double pr = static_cast<double>(eff_rot_deg) * 0.017453292519943295;
             const double cs = std::cos(pr), sn = std::sin(pr);
             const bool useScale = (std::abs(kPivotMode) >= 2.0);
             const double sx = useScale ? static_cast<double>(eff_scale_x) / 100.0 : 1.0;
             const double sy = useScale ? static_cast<double>(eff_scale_y) / 100.0 : 1.0;
-            const double ox = static_cast<double>(d.pivot_x) * sx;
-            const double oy = static_cast<double>(d.pivot_y) * sy;
+            const double ox = static_cast<double>(eff_piv_x) * sx;
+            const double oy = static_cast<double>(eff_piv_y) * sy;
             const double sgn = (kPivotMode < 0.0) ? -1.0 : 1.0;
             item.x += static_cast<float>(sgn * (cs * ox - sn * oy));
             item.y += static_cast<float>(sgn * (sn * ox + cs * oy));
         }
-        item.pivot_x = d.pivot_x;
-        item.pivot_y = d.pivot_y;
+        item.pivot_x = eff_piv_x;
+        item.pivot_y = eff_piv_y;
         item.rot_deg = eff_rot_deg;
         item.scale_x = eff_scale_x / 100.0f;
         item.scale_y = eff_scale_y / 100.0f;

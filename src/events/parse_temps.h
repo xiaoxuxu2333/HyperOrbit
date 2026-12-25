@@ -269,6 +269,8 @@ struct ParseTemps {
     uint32_t& md_mask;
     double& mpiv_x;
     double& mpiv_y;
+    double& mcrop_x;
+    double& mcrop_y;
     uint8_t& mrel;
     uint8_t& md_mask_type;
     uint8_t& md_use_mdepth;

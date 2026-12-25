@@ -12,7 +12,7 @@ void store_add_particle(DecoTemps& T) {
     auto& sol0 = T.sol0;
     auto& sol1 = T.sol1;
     auto& par_alpha = T.par_alpha;
-                        // 简化粒子发射器：按 rate 持续发射，寿命/初速/大小走 d.p_*
+                        // 粒子发射器：按 rate / burst 确定性发射，randomSeed / lifetime 区间 / shape / 曲线走 d.p_*
                         d.kind = 2;
                         d.image_id = intern_image(out.image_names, img_map, img_fn);
                         // sizeOverLifetime 是百分比曲线（ToLinearCurve(0.01f)）：直接乘 startSize

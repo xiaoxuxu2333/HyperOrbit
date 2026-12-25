@@ -669,6 +669,7 @@ struct VfxState : VfxPostScalars {
         std::string_view mask_target_tag;
         float pos_x = 0.0f, pos_y = 0.0f;
         float pivot_x = 0.0f, pivot_y = 0.0f;
+        float crop_pivot_x = 0.0f, crop_pivot_y = 0.0f;
         float rot_deg = 0.0f;
         float scale_x = 100.0f, scale_y = 100.0f;
         float tile_x = 1.0f, tile_y = 1.0f;
