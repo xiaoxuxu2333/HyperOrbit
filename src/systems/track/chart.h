@@ -11,6 +11,7 @@ enum class CamRelativeTo : uint8_t {
     Tile = 2,
     Global = 3,
     LastPosition = 4,
+    LastPositionNoRotation = 5,
 };
 
 enum class TrackStyle : uint8_t {

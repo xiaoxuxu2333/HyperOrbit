@@ -24,6 +24,8 @@ void CameraController::reset(const Chart& chart) {
     base_rel_ = (chart.settings.cam_relative_to == CamRelativeTo::Unset)
         ? CamRelativeTo::Player
         : chart.settings.cam_relative_to;
+    last_used_rel_ = base_rel_;
+    last_tile_cam_floor_ = -1;
 
     follow_x_ = chart.tiles.empty() ? 0.0 : chart.tiles[0].x;
     follow_y_ = chart.tiles.empty() ? 0.0 : chart.tiles[0].y;
@@ -226,9 +228,22 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
     constexpr int64_t kActionLatencyNs = 16666667;   // 1 帧 @60fps
     while (next_ev_idx_ < evs.size() && evs[next_ev_idx_].t_ns + kActionLatencyNs <= t_ns) {
         const CameraEvent& ev = evs[next_ev_idx_++];
-        const bool legacy_rel = chart.settings.legacy_cam_relative_to && (ev.relative_to == CamRelativeTo::Unset);
-        CamRelativeTo rel = legacy_rel ? CamRelativeTo::LastPosition
-                          : ((ev.relative_to == CamRelativeTo::Unset) ? base_rel_ : ev.relative_to);
+        auto is_last_pos = [](CamRelativeTo r) {
+            return r == CamRelativeTo::LastPosition || r == CamRelativeTo::LastPositionNoRotation;
+        };
+        bool mov_used = (ev.relative_to != CamRelativeTo::Unset);
+        const bool pos_used = (ev.has_pos != 0);
+        const bool has_x = (ev.has_pos & 1) != 0;
+        const bool has_y = (ev.has_pos & 2) != 0;
+        // SRC: ffxCameraPlus.cs:96-100 —— 同类型同砖且缺轴时取消 movementTypeUsed，避免把缺轴置 0
+        if (mov_used && (ev.relative_to != CamRelativeTo::Tile || ev.floor == last_tile_cam_floor_) &&
+            pos_used && (!has_x || !has_y) && ev.relative_to == last_used_rel_ &&
+            ev.relative_to != CamRelativeTo::Global && !is_last_pos(ev.relative_to)) {
+            mov_used = false;
+        }
+        const bool legacy_rel = chart.settings.legacy_cam_relative_to && !mov_used;
+        const CamRelativeTo rel = legacy_rel ? CamRelativeTo::LastPosition
+                                             : (mov_used ? ev.relative_to : last_used_rel_);
         EaseType ease = (ev.ease == EaseType::Unset) ? EaseType::Linear : ev.ease;
         int64_t end_ns = ev.t_ns + std::max<int64_t>(0, ev.duration_ns);
         // **6.237 实测：原版相机 tween 比谱面时刻晚一整帧（60 fps ⇒ 16.67 ms）才起跑。**
@@ -259,7 +274,7 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
                 const TileMoveEval fm = eval_tile_move_at(chart, static_cast<int32_t>(fl), eval_t_ns);
                 return {chart.tiles[fl].x + fm.dx, chart.tiles[fl].y + fm.dy};
             }
-            if (r == CamRelativeTo::LastPosition) {
+            if (is_last_pos(r)) {
                 return {old_ax + offset_x_, old_ay + offset_y_};
             }
             return {0.0, 0.0};
@@ -276,13 +291,13 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
             base_anchor_y_ = (r == CamRelativeTo::Player) ? 0.0 : new_ay;
         };
 
-        if (ev.has_pos) {
-            // SRC: ffxCameraPlus.cs:105-115 —— 只 Kill「本事件真正给了值」的那条轴 tween（Kill(complete:true)）
-            if ((ev.has_pos & 1) && pos_tween_.active) {
+        if (pos_used || mov_used) {
+            // SRC: ffxCameraPlus.cs:105-115 —— 只 Kill「本事件给了值」或切换了 relativeTo 的轴 tween（Kill(complete:true)）
+            if ((has_x || mov_used) && pos_tween_.active) {
                 offset_x_ = pos_tween_.to_a;
                 pos_tween_.active = false;
             }
-            if ((ev.has_pos & 2) && pos_ty_.active) {
+            if ((has_y || mov_used) && pos_ty_.active) {
                 offset_y_ = pos_ty_.to_a;
                 pos_ty_.active = false;
             }
@@ -292,22 +307,18 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
             //     相机世界位置 = parent + 仍在跟随的 local ⇒ 等价于「Player 跟随 + vector 偏移」，
             //     **不会**把相机钉死在当时的世界坐标。
             //   - freeMode（Tile/Global）时 parent 才是「上一次相机世界坐标」，此时才是绝对叠加。
-            //   BURN f125 `LastPosition [0,0]` 在 Player 跟随下位置不变、只转 -90+10；
-            //   旧实现一律按绝对锚点，导致 t55 之后相机被钉在 (52.68,9.14)，t60–65 不跟行星。
-            const bool last_pos_following =
-                (rel == CamRelativeTo::LastPosition) && base_rel_ == CamRelativeTo::Player;
+            const bool last_pos_following = is_last_pos(rel) && base_rel_ == CamRelativeTo::Player;
             double ax = 0.0, ay = 0.0;
             if (!last_pos_following) {
                 auto a = resolve_anchor(rel);
                 ax = a.first;
                 ay = a.second;
                 rebase_anchor(rel, ax, ay);
+                if (rel == CamRelativeTo::Tile) last_tile_cam_floor_ = ev.floor;
             }
 
-            if (ev.has_pos & 1) {
-                // last_pos_following：parent 是「已有偏移量」，LastPosition 的坐标 = parent + vector
-                //   （`:192-204` vector4 = camParent.position；follow 时 parent 就是偏移，不是世界坐标）
-                double target_x = ev.pos_x + (last_pos_following ? offset_x_ : 0.0);
+            if (has_x || mov_used) {
+                double target_x = (has_x ? ev.pos_x : 0.0) + (last_pos_following ? offset_x_ : 0.0);
                 if (end_ns <= ev.t_ns) {
                     offset_x_ = target_x;
                     pos_tween_.active = false;
@@ -323,8 +334,8 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
                     pos_tween_.to_a = target_x;
                 }
             }
-            if (ev.has_pos & 2) {
-                double target_y = ev.pos_y + (last_pos_following ? offset_y_ : 0.0);
+            if (has_y || mov_used) {
+                double target_y = (has_y ? ev.pos_y : 0.0) + (last_pos_following ? offset_y_ : 0.0);
                 if (end_ns <= ev.t_ns) {
                     offset_y_ = target_y;
                     pos_ty_.active = false;
@@ -340,12 +351,10 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
                     pos_ty_.to_a = target_y;
                 }
             }
-        } else if (ev.relative_to != CamRelativeTo::Unset && rel != CamRelativeTo::LastPosition) {
-            auto [ax, ay] = resolve_anchor(rel);
-            rebase_anchor(rel, ax, ay);
         }
+        if (mov_used) last_used_rel_ = ev.relative_to;
 
-        if (ev.has_rot) {
+        if (ev.has_rot || (mov_used && is_last_pos(ev.relative_to))) {
             // HYPERORBIT_ROTDBG=1：把真正触发的地面/时间/目标角打出来，用来和原版录屏拟合角同轴对比
             static const bool rotdbg = EngineConfig::get().rotdbg;
             static const double rdbg_lo = [] { const char* s = std::getenv("HYPERORBIT_ROTDBG_LO"); return s ? std::atof(s) : 80.0; }();
@@ -355,20 +364,14 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
                              ev.t_ns / 1e9, ev.floor, ev.duration_ns / 1e9, static_cast<int>(ease),
                              current_.rot_deg, ev.rot);
             }
-            // SRC: ffxCameraPlus.cs:116-119 —— 新旋转事件到来时 `rotationTween?.Kill(complete: true)`：
-            //   DOTween 的 complete=true 会先把旧 tween **补到终点值**，再从终点值起新 tween。
-            //   旧实现直接拿「tween 中间值」当新起点，高速段（本谱 2025 BPM，事件间隔 0.1–0.5 s）
-            //   会累积出十几度的相位差 —— 84.0 s 的砖链整整偏了 24° 就是这么来的。
+            // SRC: ffxCameraPlus.cs:116-119 —— 新旋转事件到来时 `rotationTween?.Kill(complete: true)`
             if (rot_tween_.active) {
                 current_.rot_deg = rot_tween_.to_a;
                 rot_tween_.active = false;
             }
-            // SRC: ffxCameraPlus.cs:190-235 —— `LastPosition` 分支先 `num = vfx.camAngle`，
-            //   再 `DOTween.To(..., targetRot + num, ...)`：rotation 是**相对当前角**加，不是绝对角。
-            //   （LastPositionNoRotation 不取 num，仍按绝对角。）BURN f125 `rot=10 + 当前 -90` 应到 -80，
-            //   而不是绝对 +10 —— 这正是 t60 原版 276.5°、我方 -15.3° 的根因。
-            const double rot_to =
-                (ev.relative_to == CamRelativeTo::LastPosition) ? (current_.rot_deg + ev.rot) : ev.rot;
+            // SRC: ffxCameraPlus.cs:190-235 —— `LastPosition` 加当前角；`LastPositionNoRotation` 取绝对角
+            const double base_rot = (!legacy_rel && rel == CamRelativeTo::LastPosition) ? current_.rot_deg : 0.0;
+            const double rot_to = base_rot + (ev.has_rot ? ev.rot : 0.0);
             if (end_ns <= ev.t_ns) {
                 current_.rot_deg = rot_to;
                 rot_tween_.active = false;

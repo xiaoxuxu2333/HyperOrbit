@@ -23,6 +23,7 @@ void store_move_camera(ParseTemps& T) {
     auto& dur_val = T.dur_val;
     auto& ao_val = T.ao_val;
     auto& cam_rel = T.cam_rel;
+    auto& cam_min_vfx = T.cam_min_vfx;
     auto& cam_ease = T.cam_ease;
     auto& has_pos = T.has_pos;
     auto& has_rot = T.has_rot;
@@ -32,6 +33,7 @@ void store_move_camera(ParseTemps& T) {
     auto& cam_rot = T.cam_rot;
     auto& cam_zoom = T.cam_zoom;
     auto& ev_tag = T.ev_tag;
+                        if (cam_min_vfx != 0) return;  // SRC: ffxCameraPlus.cs:71-78,286 Full VFX 下跳过 minVfxOnly
                         raw_cams.push_back({floor, cam_rel, cam_ease, has_pos, has_rot, has_zoom, cam_x, cam_y, cam_rot, cam_zoom, dur_val, ao_val, ev_tag});
                     
 }

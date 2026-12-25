@@ -99,6 +99,7 @@ struct ParseTemps {
     uint8_t& h_icon;
     uint8_t& h_judge;
     CamRelativeTo& cam_rel;
+    uint8_t& cam_min_vfx;
     EaseType& cam_ease;
     uint8_t& has_pos;
     uint8_t& has_rot;

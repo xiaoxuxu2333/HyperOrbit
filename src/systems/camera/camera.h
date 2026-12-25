@@ -108,6 +108,8 @@ private:
     CameraState current_{};
     CameraState prev_state_{};
     CamRelativeTo base_rel_ = CamRelativeTo::Player;
+    CamRelativeTo last_used_rel_ = CamRelativeTo::Player;
+    int32_t last_tile_cam_floor_ = -1;
     double base_anchor_x_ = 0.0;
     double base_anchor_y_ = 0.0;
 

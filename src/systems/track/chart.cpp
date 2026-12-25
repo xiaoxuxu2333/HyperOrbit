@@ -133,6 +133,7 @@ inline CamRelativeTo parse_rel_to(std::string_view s) {
     if (s == "Tile") return CamRelativeTo::Tile;
     if (s == "Global") return CamRelativeTo::Global;
     if (s == "LastPosition") return CamRelativeTo::LastPosition;
+    if (s == "LastPositionNoRotation") return CamRelativeTo::LastPositionNoRotation;
     return CamRelativeTo::Unset;
 }
 
@@ -1324,6 +1325,7 @@ std::vector<HoldEv> holds;
                     TrackStyle c_style = out.settings.track_style;
                     uint8_t h_has_icon = 0, h_icon = 0, h_judge = 0;
                     CamRelativeTo cam_rel = CamRelativeTo::Unset;
+                    uint8_t cam_min_vfx = 0;
                     EaseType cam_ease = EaseType::Unset;
                     uint8_t has_pos = 0, has_rot = 0, has_zoom = 0;
                     double cam_x = 0.0, cam_y = 0.0, cam_rot = 0.0, cam_zoom = 100.0;
@@ -1659,7 +1661,7 @@ std::vector<HoldEv> holds;
                         popac, pjust, pedit, phas_x, phas_y, phas_scale,
                         phas_opac, phas_rot, pstick, phas_stick, mgap_len, c_has_col,
                         c_has_style, c_has_outline, c_outline, c_col, c_style, h_has_icon,
-                        h_icon, h_judge, cam_rel, cam_ease, has_pos, has_rot,
+                        h_icon, h_judge, cam_rel, cam_min_vfx, cam_ease, has_pos, has_rot,
                         has_zoom, cam_x, cam_y, cam_rot, cam_zoom, st_off,
                         en_off, st_rel, en_rel, fl_scol, fl_ecol, ev_col,
                         bg_img_name, bg_img_col, bg_mode, bg_lock, bg_loop, bg_scaling,
@@ -2521,6 +2523,7 @@ std::vector<HoldEv> holds;
                             else { cam_zoom = sc.read_number(); has_zoom = 1; }
                         }
                         else if (key == "ease") { sc.read_string(val_str); cam_ease = parse_ease(val_str); }
+                        else if (key == "minVfxOnly") cam_min_vfx = sc.read_bool() ? 1 : 0;
                         // ---- 2.9 新事件字段 ----
                         else if (key == "scroll") {
                             sc.read_nullable_vec2(sc_x, sc_y, sc_has_x, sc_has_y);
