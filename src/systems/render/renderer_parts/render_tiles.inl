@@ -374,42 +374,42 @@ c.n_tiles = chart.tiles.size();
                     // rota≡0、位置全在基准格；仅 MoveTrack 把它们推走）。若照旧套 u=1 的终态，
                     // 没被 MoveTrack 接管的砖会永久停在 ±4 格的散开位相上（6.554 残留的两块游离砖）。
                     if (startD + dur_norm > 0.0) {
-                    double u = (dur_norm > 0.0) ? (now - startD) / dur_norm : 1.0;
-                    u = std::clamp(u, 0.0, 1.0);
+                    double u_raw = (dur_norm > 0.0) ? (now - startD) / dur_norm : 1.0;
+                    u_raw = std::clamp(u_raw, 0.0, 1.0);
                     const bool owned = (own_w >= 0.0);
-                    if (owned) u = 1.0;                    // Kill(complete:true)：位移先补到终点值
                     const double w = owned ? std::clamp(own_w, 0.0, 1.0) : 1.0;
-                    if (u > 0.0 && w > 0.0) {
-                        switch (s->type_disp) {
-                        case 6:   // Fade
-                            a *= static_cast<float>(1.0 - u);
-                            break;
-                        case 4:   // Shrink
-                            sc *= static_cast<float>(1.0 - ease_out_quad(u));
-                            break;
-                        case 5: { // Shrink_Spin
-                            sc *= static_cast<float>(1.0 - ease_out_quad(u));
-                            drot += -180.0 * ease_out_sine(u);
-                            break;
+                    if (s->type_disp == 6) {
+                        if (u_raw > 0.0) a *= static_cast<float>(1.0 - u_raw);
+                    } else if (s->type_disp == 4) {
+                        if (u_raw > 0.0) sc *= static_cast<float>(1.0 - ease_out_quad(u_raw));
+                    } else if (s->type_disp == 5) {
+                        if (u_raw > 0.0) {
+                            sc *= static_cast<float>(1.0 - ease_out_quad(u_raw));
+                            drot += -180.0 * ease_out_sine(u_raw);
                         }
-                        case 3: { // Retract：收进下一块
-                            const double eu = ease_out_sine(u);
-                            sc *= static_cast<float>(1.0 - eu);
-                            x += (chart.tiles[nb].x - t.x) * eu * w;
-                            y += (chart.tiles[nb].y - t.y) * eu * w;
-                            break;
-                        }
-                        case 1:   // Scatter
-                        case 2: { // Scatter_Far
-                            const double e = ease_out_sine(u) * w;
-                            const double r = ((s->type_disp == 1) ? 4.0 : 8.0) * kWorldToHO;
-                            const uint32_t k = static_cast<uint32_t>(idx);
-                            x += (anim_hash01(k, 41u) * 2.0 - 1.0) * r * e;
-                            y += (anim_hash01(k, 53u) * 2.0 - 1.0) * r * e;
-                            drot += (anim_hash01(k, 67u) * 2.0 - 1.0) * 75.0 * e;
-                            break;
-                        }
-                        default: break;
+                    } else {
+                        const double u = owned ? 1.0 : u_raw; // Kill(complete:true)：位移先补到终点值
+                        if (u > 0.0 && w > 0.0) {
+                            switch (s->type_disp) {
+                            case 3: { // Retract：收进下一块
+                                const double eu = ease_out_sine(u);
+                                sc *= static_cast<float>(1.0 - eu);
+                                x += (chart.tiles[nb].x - t.x) * eu * w;
+                                y += (chart.tiles[nb].y - t.y) * eu * w;
+                                break;
+                            }
+                            case 1:   // Scatter
+                            case 2: { // Scatter_Far
+                                const double e = ease_out_sine(u) * w;
+                                const double r = ((s->type_disp == 1) ? 4.0 : 8.0) * kWorldToHO;
+                                const uint32_t k = static_cast<uint32_t>(idx);
+                                x += (anim_hash01(k, 41u) * 2.0 - 1.0) * r * e;
+                                y += (anim_hash01(k, 53u) * 2.0 - 1.0) * r * e;
+                                drot += (anim_hash01(k, 67u) * 2.0 - 1.0) * 75.0 * e;
+                                break;
+                            }
+                            default: break;
+                            }
                         }
                     }
                     }
