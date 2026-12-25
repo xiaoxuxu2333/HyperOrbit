@@ -253,8 +253,8 @@ float4 PSMain(PSIn i) : SV_TARGET {
         float hh0 = is_shadow ? (abs(i.half_ext.y) / 1.22) : abs(i.half_ext.y);
         float hw0 = is_shadow ? max(0.0, abs(i.half_ext.x) - 0.22 * hh0) : abs(i.half_ext.x);
         float dim_denom = max(0.95 * sc, 1e-5);
-        float dim_len = clamp(hw0 / dim_denom, 0.05, 20.0);
-        float dim_wid = clamp(hh0 / dim_denom, 0.05, 20.0);
+        float dim_len = clamp(hw0 / dim_denom, 0.0, 20.0);
+        float dim_wid = clamp(hh0 / dim_denom, 0.0, 20.0);
         float L = 0.5000 * sc * lenk * dim_len;
         float w = ((style == 4) ? 0.2020 : 0.2750) * sc * widk * dim_wid;
         float2 p = i.local;
@@ -275,12 +275,12 @@ float4 PSMain(PSIn i) : SV_TARGET {
             if (is_shadow) return float4(0.0, 0.0, 0.0, 0.0);
             // 单位：local/uv 是「砖单位」（1 砖 = 1.5 世界 = 本 zoom 下 540 px）。
             // 原版 sprite 四边形顶点 ±0.5（世界单位，FloorMesh.cs:467），1 世界单位 = 2/3 砖 ⇒ 半长 1/3 砖。
-            float2 gq = float2(0.33333, 0.33333) * sc;
+            float2 gq = float2(0.33333, 0.33333) * float2(hw0, hh0) / 0.95;
             float gd = sd_box(p, gq, 0.0);
             if (gd > taa) return float4(0.0, 0.0, 0.0, 0.0);
             float ga = 1.0 - smoothstep(-taa, taa, gd);
             // uv：sprite 的 uv 就是 ±0.5（FloorMesh.cs:467-473），即整张贴图铺满四边形
-            float2 guv = float2(p.x / (2.0 * gq.x) + 0.5, 0.5 - p.y / (2.0 * gq.y));
+            float2 guv = float2(p.x / max(2.0 * gq.x, 1e-5) + 0.5, 0.5 - p.y / max(2.0 * gq.y, 1e-5));
             float4 g = gGemTex.SampleLevel(gTileSamp, guv, 0.0);
             // 原版 PS 的 sprite 路径同样是 `rgb = _TileTex.rgb * _Color(tint)`，alpha 取贴图 alpha × 砖 alpha
             return float4(g.rgb * i.col.rgb, g.a * i.col.a * ga);

@@ -4224,7 +4224,8 @@ std::vector<HoldEv> holds;
         out.move_track_events.push_back({t_ns, dur_ns, s_fl, e_fl,
             static_cast<float>(rm.dx), static_cast<float>(rm.dy), static_cast<float>(rm.rot_deg),
             static_cast<float>(rm.scale / 100.0), static_cast<float>(rm.opacity / 100.0),
-            rm.has_dx, rm.has_dy, rm.has_rot, rm.has_scale, rm.has_opacity, rm.ease, {0, 0}, rm.gap_length});
+            rm.has_dx, rm.has_dy, rm.has_rot, rm.has_scale, rm.has_opacity, rm.ease,
+            rm.has_scale_y, 0, rm.gap_length, static_cast<float>(rm.scale_y / 100.0)});
     }
     if (!std::is_sorted(out.move_track_events.begin(), out.move_track_events.end(), cmp_t)) std::stable_sort(out.move_track_events.begin(), out.move_track_events.end(), cmp_t);
     // HYPERORBIT_MTLIST=lo,hi：把解析后的 MoveTrack 逐条打出来（砖号区间过滤），
@@ -4668,8 +4669,9 @@ std::vector<HoldEv> holds;
         ta.f[0] = static_cast<float>(rm.dx); ta.f[1] = static_cast<float>(rm.dy);
         ta.f[2] = static_cast<float>(rm.rot_deg); ta.f[3] = static_cast<float>(rm.scale / 100.0);
         ta.f[4] = static_cast<float>(rm.opacity / 100.0);
+        ta.f[5] = static_cast<float>(rm.scale_y / 100.0);
         ta.i[0] = rm.has_dx; ta.i[1] = rm.has_dy; ta.i[2] = rm.has_rot;
-        ta.i[3] = rm.has_scale; ta.i[4] = rm.has_opacity;
+        ta.i[3] = rm.has_scale; ta.i[4] = rm.has_opacity; ta.i[5] = rm.has_scale_y;
         ta.gap_length = rm.gap_length;
         out.tagged_actions.push_back(std::move(ta));
     }

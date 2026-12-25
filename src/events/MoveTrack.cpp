@@ -64,6 +64,7 @@ void ev_move_track(EvCtx& c) {
                         if (mv.has_dy) s.dy = static_cast<double>(mv.dy);
                         if (mv.has_rot) s.drot_deg = static_cast<double>(mv.rot_deg);
                         if (mv.has_scale) { s.scale = mv.scale; s.has_scale = 1; }
+                        if (mv.has_scale_y) { s.scale_y = mv.scale_y; s.has_scale_y = 1; }
                         if (mv.has_opacity) { s.opacity = mv.opacity; s.has_opacity = 1; }
                     }
                 } else {
@@ -74,6 +75,7 @@ void ev_move_track(EvCtx& c) {
                         if (mv.has_dy) s.dy = static_cast<double>(mv.dy);
                         if (mv.has_rot) s.drot_deg = static_cast<double>(mv.rot_deg);
                         if (mv.has_scale) { s.scale = mv.scale; s.has_scale = 1; }
+                        if (mv.has_scale_y) { s.scale_y = mv.scale_y; s.has_scale_y = 1; }
                         if (mv.has_opacity) { s.opacity = mv.opacity; s.has_opacity = 1; }
                     }
                 }
@@ -98,7 +100,8 @@ void ev_move_track(EvCtx& c) {
         }
         out.active_moves.push_back({
             mv.start_floor, mv.end_floor, mv.dx, mv.dy, mv.rot_deg, mv.scale, mv.opacity,
-            mv.has_dx, mv.has_dy, mv.has_rot, mv.has_scale, mv.has_opacity, u, mv.gap_length
+            mv.has_dx, mv.has_dy, mv.has_rot, mv.has_scale, mv.has_opacity, u, mv.gap_length,
+            mv.scale_y, mv.has_scale_y
         });
     }
 
@@ -116,7 +119,8 @@ void ev_move_track(EvCtx& c) {
 void os_move_track(const VfxState::OneShot& o, float prog, int32_t vis_start, int32_t vis_end, VfxState& out) {
     if (o.b >= vis_start && o.a < vis_end) {
         out.active_moves.push_back({o.a, o.b, o.f[0], o.f[1], o.f[2], o.f[3], o.f[4],
-                                    o.i[0], o.i[1], o.i[2], o.i[3], o.i[4], prog, o.gap_length});
+                                    o.i[0], o.i[1], o.i[2], o.i[3], o.i[4], prog, o.gap_length,
+                                    o.f[5], o.i[5]});
     }
 }
 
@@ -153,11 +157,13 @@ void store_move_track(ParseTemps& T) {
                         //   原版口径 SRC: ffxMoveFloorPlus.cs:204 `targetScaleV2 = (Vector2)evnt["scale"]/100f`。
                         double mv_scale = pscale;
                         uint8_t mv_has_scale = phas_scale;
+                        double mv_scale_y = pscale;
+                        uint8_t mv_has_scale_y = phas_scale;
                         if (!mv_has_scale && (d_has_sx || d_has_sy)) {
-                            mv_scale = d_has_sx ? d_sx : d_sy;
-                            mv_has_scale = 1;
+                            if (d_has_sx) { mv_scale = d_sx; mv_has_scale = 1; }
+                            if (d_has_sy) { mv_scale_y = d_sy; mv_has_scale_y = 1; }
                         }
-                        raw_moves.push_back({floor, dur_val, ao_val, st_off, en_off, st_rel, en_rel, px, py, prot, mv_scale, popac, phas_x, phas_y, phas_rot, mv_has_scale, phas_opac, mgap_len, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
+                        raw_moves.push_back({floor, dur_val, ao_val, st_off, en_off, st_rel, en_rel, px, py, prot, mv_scale, popac, phas_x, phas_y, phas_rot, mv_has_scale, phas_opac, mgap_len, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag, mv_scale_y, mv_has_scale_y});
                     
 }
 

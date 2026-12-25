@@ -510,8 +510,10 @@ struct MoveTrackEvent {
     uint8_t has_scale;
     uint8_t has_opacity;
     EaseType ease;
-    uint8_t pad[2];
+    uint8_t has_scale_y = 0;
+    uint8_t pad = 0;
     int32_t gap_length = 0;
+    float scale_y = 1.0f;
 };
 
 // 原版 ChangeTrack（scnGame L608-624）：从事件那块砖起，整套"轨道颜色状态"被换掉，

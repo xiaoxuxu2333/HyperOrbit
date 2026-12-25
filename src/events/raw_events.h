@@ -219,6 +219,8 @@ struct RawMoveTrackEv {
     int32_t gap_length = 0;
     EaseType ease = EaseType::Linear;
     std::string event_tag;
+    double scale_y = 100.0;
+    uint8_t has_scale_y = 0;
 };
 
 struct RawRecolorTrackEv {

@@ -1262,8 +1262,8 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             if (d.masking_type == 0 && !kDecoList && !kDecoDbg && !kDecoStat && !kDecoScreen) {
                 const double rad = std::abs(static_cast<double>(hw)) + std::abs(static_cast<double>(hh)) + 0.25;
                 if (d.rel_to == 1) {
-                    if (std::abs(sp_x - static_cast<double>(dfc.cam_x)) > cam_wx + rad ||
-                        std::abs(sp_y - static_cast<double>(dfc.cam_y)) > cam_wy + rad) continue;
+                    if (std::abs(sp_x) > half_w_cam + rad ||
+                        std::abs(sp_y) > half_h_cam + rad) continue;
                 } else {
                     if (std::abs(sp_x - static_cast<double>(dfc.cam_x)) > cam_wx + rad ||
                         std::abs(sp_y - static_cast<double>(dfc.cam_y)) > cam_wy + rad) continue;

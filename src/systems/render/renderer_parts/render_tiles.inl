@@ -620,6 +620,7 @@ c.n_tiles = chart.tiles.size();
             if (emit_probe >= 2) return;   // 探针：只测"取数 + 预剔除"
             double tx = t.x, ty = t.y;
             float sc = t.scale;
+            float sc_y = t.scale;
             float a = t.opacity;
             uint32_t tile_col_u32 = t.track_color;
             uint16_t tile_seg = t.color_seg;
@@ -644,7 +645,7 @@ c.n_tiles = chart.tiles.size();
                     tile_col_u32 = (q8(sc0[0]) << 24) | (q8(sc0[1]) << 16) | (q8(sc0[2]) << 8) | q8(sc0[3]);
                 }
                 const uint16_t prev_seg = tile_seg;
-                apply_tile_vfx(vfx_, static_cast<int32_t>(idx), tx, ty, sc, a, tile_col_u32, tile_style, &tile_glow_gain, &vfx_recolored, &move_drot, &tile_seg, anim_now_ns, &move_own_w);
+                apply_tile_vfx(vfx_, static_cast<int32_t>(idx), tx, ty, sc, a, tile_col_u32, tile_style, &tile_glow_gain, &vfx_recolored, &move_drot, &tile_seg, anim_now_ns, &move_own_w, &sc_y);
                 if (tile_seg != prev_seg) {
                     cseg = (tile_seg > 0 && static_cast<size_t>(tile_seg) <= chart.color_segs.size())
                         ? &chart.color_segs[static_cast<size_t>(tile_seg - 1)] : nullptr;
@@ -660,9 +661,14 @@ c.n_tiles = chart.tiles.size();
                              t.is_midspin ? 1 : 0);
 
             double anim_drot = 0.0;
-            if (anim_on && !force_gen) apply_tile_anim(idx, tx, ty, sc, a, anim_drot, static_cast<double>(move_own_w));
+            if (anim_on && !force_gen) {
+                const float sc_before = sc;
+                apply_tile_anim(idx, tx, ty, sc, a, anim_drot, static_cast<double>(move_own_w));
+                if (std::abs(sc_before) > 1e-6f) sc_y *= (sc / sc_before);
+                else sc_y = sc;
+            }
 
-            if (sc <= 0.001f || a <= 0.001f) return;
+            if (std::abs(sc) <= 0.001f || std::abs(sc_y) <= 0.001f || a <= 0.001f) return;
             // Hold 砖本体常常在视口外（它自己的锚点在起点），但它的长条会伸进画面，
             // 所以带 Hold 的砖不能按本体位置剔除，交给下面的分段剔除。
             const bool tile_culled = !force_gen &&
@@ -766,7 +772,7 @@ c.n_tiles = chart.tiles.size();
             const bool use_lut = lut_color && !vfx_recolored;
             inst.half_w = 0.95f * sc * dim_len;
             // lut_color 时 half_h 取负：给顶点着色器留一个"RGB 从色波表取"的标记位
-            inst.half_h = use_lut ? (-0.95f * sc * dim_wid) : (0.95f * sc * dim_wid);
+            inst.half_h = use_lut ? (-0.95f * sc_y * dim_wid) : (0.95f * sc_y * dim_wid);
             int style_code = static_cast<int>(tile_style);
             // 6.507：Multitap 剩 2 下时 Neon 换边缘贴图（双亮线），占编码位 +64。
             //   SRC scrFloor.cs:1637 / :1932-1938 —— 条件是 `tapsNeeded - tapsSoFar == 2`。
@@ -884,7 +890,9 @@ c.n_tiles = chart.tiles.size();
                 return e ? static_cast<float>(std::atof(e)) : 1.0923f;
             }();
             const bool std_style = (tile_style == 0);
-            const float glow_half = (std_style ? std::min(glow_size_env, glow_std_size) : glow_size_env) * sc;
+            const float glow_base = std_style ? std::min(glow_size_env, glow_std_size) : glow_size_env;
+            const float glow_half_x = glow_base * std::abs(sc);
+            const float glow_half_y = glow_base * std::abs(sc_y);
             const float glow_a = std::min(0.8f * tile_glow_gain * glow_alpha_env, 1.0f) * a;
             if (lit_glow) {
                 // Standard 用小号的 light_white（实测半边 1.0），其它样式沿用方形柔光 + 1.6385（6.261 口径）
@@ -893,7 +901,7 @@ c.n_tiles = chart.tiles.size();
                                       : static_cast<int>(builtin_sprites_[BS_GLOW].srv_slot);
                 BuiltinSpriteDraw bg{gslot,
                                      static_cast<float>(tx), static_cast<float>(ty),
-                                     glow_half, glow_half,
+                                     glow_half_x, glow_half_y,
                                      static_cast<float>((out_deg + total_drot) * (PI / 180.0)),
                                      1.0f, 1.0f, 1.0f, glow_a, 0};
                 // 6.302：不在这里入队（否则发光盘排在砖体之前=被砖盖住），统一延后。

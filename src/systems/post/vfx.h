@@ -19,6 +19,8 @@ struct TileMoveActive {
     uint8_t has_opacity = 0;
     float t = 1.0f;
     int32_t gap_length = 0;
+    float scale_y = 1.0f;
+    uint8_t has_scale_y = 0;
 };
 
 struct TileRecolorActive {
@@ -635,8 +637,8 @@ struct VfxState : VfxPostScalars {
     std::vector<ObjPlanetDraw> obj_planets; // AddObject-Planet 副本（每帧重建）
     struct SettledTileMove {
         double dx = 0.0, dy = 0.0, drot_deg = 0.0;
-        float scale = 1.0f, opacity = 1.0f;
-        uint8_t has_scale = 0, has_opacity = 0;
+        float scale = 1.0f, scale_y = 1.0f, opacity = 1.0f;
+        uint8_t has_scale = 0, has_scale_y = 0, has_opacity = 0;
         uint8_t has_move = 0;   // 至少有一条 MoveTrack 落过这块砖（已结算 ⇒ 位置已到绝对目标）
     };
     std::vector<SettledTileMove> settled_tile_moves;
@@ -786,6 +788,7 @@ struct TileMoveEval {
     double drot_deg = 0.0;
     float scale = 1.0f;
     float opacity = 1.0f;
+    float scale_y = 1.0f;
 };
 TileMoveEval eval_tile_move_at(const Chart& chart, int32_t floor, int64_t t_ns,
                                float init_scale = 1.0f, float init_opacity = 1.0f);
@@ -801,4 +804,5 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     //   的 position/rotation 挂新 tween 并 Kill(complete:true)（ffxMoveFloorPlus.cs:98-148），
                     //   先前那些 AnimateTrack 位移（Scatter/Assemble）就此作废、只作为新 tween 的起点被吃掉。
                     //   输出 w = 1 - (最晚一条已起跑 MoveTrack 的进度)；没有 MoveTrack 落过这块砖则不写。
-                    float* move_own_w_out = nullptr);
+                    float* move_own_w_out = nullptr,
+                    float* scale_y_io = nullptr);

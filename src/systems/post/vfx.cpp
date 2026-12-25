@@ -1754,12 +1754,12 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
 
 TileMoveEval eval_tile_move_at(const Chart& chart, int32_t floor, int64_t t_ns,
                                float init_scale, float init_opacity) {
-    TileMoveEval res{0.0, 0.0, 0.0, init_scale, init_opacity};
+    TileMoveEval res{0.0, 0.0, 0.0, init_scale, init_opacity, init_scale};
     // SRC: ffxMoveFloorPlus.cs:98-129 —— 目标 = `target.startPos + offset`（**绝对量**，基准永远是路径原位），
     //   每 key 一个 DOTween；后开始的事件先 `Kill(complete: true)` 掉前一个 ⇒ 任一时刻只有"最晚开始"那条在动，
     //   而它的起点是上一条的**目标值**（Kill 先把数值补到终点），不是上一条当时的动画值 ⇒ 位移不累积。
     double tgt_dx = 0.0, tgt_dy = 0.0, tgt_rot = 0.0;
-    float tgt_scale = init_scale, tgt_op = init_opacity;
+    float tgt_scale = init_scale, tgt_scale_y = init_scale, tgt_op = init_opacity;
     for (const auto& mv : chart.move_track_events) {
         if (mv.t_ns > t_ns) break;
         if (!move_hits_floor(floor, mv.start_floor, mv.end_floor, mv.gap_length)) continue;
@@ -1768,6 +1768,7 @@ TileMoveEval eval_tile_move_at(const Chart& chart, int32_t floor, int64_t t_ns,
         if (mv.has_dy) { res.dy = tgt_dy + (static_cast<double>(mv.dy) - tgt_dy) * t; tgt_dy = mv.dy; }
         if (mv.has_rot) { res.drot_deg = tgt_rot + (static_cast<double>(mv.rot_deg) - tgt_rot) * t; tgt_rot = mv.rot_deg; }
         if (mv.has_scale) { res.scale = tgt_scale + (mv.scale - tgt_scale) * t; tgt_scale = mv.scale; }
+        if (mv.has_scale_y) { res.scale_y = tgt_scale_y + (mv.scale_y - tgt_scale_y) * t; tgt_scale_y = mv.scale_y; }
         if (mv.has_opacity) { res.opacity = tgt_op + (mv.opacity - tgt_op) * t; tgt_op = mv.opacity; }
     }
     return res;
@@ -1775,25 +1776,27 @@ TileMoveEval eval_tile_move_at(const Chart& chart, int32_t floor, int64_t t_ns,
 
 TileMoveEval eval_tile_move_vfx(const VfxState& vfx, int32_t floor,
                                 float init_scale, float init_opacity) {
-    TileMoveEval res{0.0, 0.0, 0.0, init_scale, init_opacity};
+    TileMoveEval res{0.0, 0.0, 0.0, init_scale, init_opacity, init_scale};
     if (floor < vfx.move_min_floor || floor > vfx.move_max_floor) return res;
     // settled = 已收尾那批事件的**目标值**（等价于 DOTween Kill(complete:true) 后的落点）
     double tgt_dx = 0.0, tgt_dy = 0.0, tgt_rot = 0.0;
-    float tgt_scale = init_scale, tgt_op = init_opacity;
+    float tgt_scale = init_scale, tgt_scale_y = init_scale, tgt_op = init_opacity;
     if (vfx.has_settled_tile_moves && floor >= 0 && static_cast<size_t>(floor) < vfx.settled_tile_moves.size()) {
         const auto& s = vfx.settled_tile_moves[static_cast<size_t>(floor)];
         tgt_dx = s.dx; tgt_dy = s.dy; tgt_rot = s.drot_deg;
         if (s.has_scale) tgt_scale = s.scale;
+        if (s.has_scale_y) tgt_scale_y = s.scale_y;
         if (s.has_opacity) tgt_op = s.opacity;
     }
     res.dx = tgt_dx; res.dy = tgt_dy; res.drot_deg = tgt_rot;
-    res.scale = tgt_scale; res.opacity = tgt_op;
+    res.scale = tgt_scale; res.scale_y = tgt_scale_y; res.opacity = tgt_op;
     for (const auto& mv : vfx.active_moves) {
         if (!move_hits_floor(floor, mv.start_floor, mv.end_floor, mv.gap_length)) continue;
         if (mv.has_dx) { res.dx = tgt_dx + (static_cast<double>(mv.dx) - tgt_dx) * mv.t; tgt_dx = mv.dx; }
         if (mv.has_dy) { res.dy = tgt_dy + (static_cast<double>(mv.dy) - tgt_dy) * mv.t; tgt_dy = mv.dy; }
         if (mv.has_rot) { res.drot_deg = tgt_rot + (static_cast<double>(mv.rot_deg) - tgt_rot) * mv.t; tgt_rot = mv.rot_deg; }
         if (mv.has_scale) { res.scale = tgt_scale + (mv.scale - tgt_scale) * mv.t; tgt_scale = mv.scale; }
+        if (mv.has_scale_y) { res.scale_y = tgt_scale_y + (mv.scale_y - tgt_scale_y) * mv.t; tgt_scale_y = mv.scale_y; }
         if (mv.has_opacity) { res.opacity = tgt_op + (mv.opacity - tgt_op) * mv.t; tgt_op = mv.opacity; }
     }
     return res;
@@ -1802,7 +1805,8 @@ TileMoveEval eval_tile_move_vfx(const VfxState& vfx, int32_t floor,
 void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     float& scale, float& opacity, uint32_t& color, uint8_t& style,
                     float* glow_gain_io, bool* recolored_out, float* rot_deg_io,
-                    uint16_t* color_seg_io, int64_t dbg_now_ns, float* move_own_w_out) {
+                    uint16_t* color_seg_io, int64_t dbg_now_ns, float* move_own_w_out,
+                    float* scale_y_io) {
     const bool check_mv = (floor >= vfx.move_min_floor && floor <= vfx.move_max_floor);
     const bool check_rc = (floor >= vfx.recolor_min_floor && floor <= vfx.recolor_max_floor);
     if (!check_mv && !check_rc) return;
@@ -1812,16 +1816,18 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
         //   后来者 `Kill(complete:true)` 掉前一个，新 tween 的起点是上一条的**目标值**（Kill 先补到终点），
         //   不是当时的动画值 ⇒ 同砖多条事件不累加，任一时刻只有最晚开始那条在动。
         double tgt_dx = 0.0, tgt_dy = 0.0, tgt_rot = 0.0;
-        float tgt_scale = scale, tgt_op = opacity;
+        float tgt_scale = scale, tgt_scale_y = scale_y_io ? *scale_y_io : scale, tgt_op = opacity;
         if (vfx.has_settled_tile_moves && floor >= 0 && static_cast<size_t>(floor) < vfx.settled_tile_moves.size()) {
             const auto& s = vfx.settled_tile_moves[static_cast<size_t>(floor)];
             tgt_dx = s.dx;
             tgt_dy = s.dy;
             tgt_rot = s.drot_deg;
             if (s.has_scale) tgt_scale = s.scale;
+            if (s.has_scale_y) tgt_scale_y = s.scale_y;
             if (s.has_opacity) tgt_op = s.opacity;
         }
         scale = tgt_scale;
+        float sc_y = tgt_scale_y;
         opacity = tgt_op;
         double dx = tgt_dx, dy = tgt_dy, drot = tgt_rot;
         float own_w = -1.0f;   // 6.554：最晚一条落在本砖上的 MoveTrack ⇒ 1-u
@@ -1831,9 +1837,11 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
             if (mv.has_dy) { dy = tgt_dy + (static_cast<double>(mv.dy) - tgt_dy) * mv.t; tgt_dy = mv.dy; }
             if (mv.has_rot) { drot = tgt_rot + (static_cast<double>(mv.rot_deg) - tgt_rot) * mv.t; tgt_rot = mv.rot_deg; }
             if (mv.has_scale) { scale = tgt_scale + (mv.scale - tgt_scale) * mv.t; tgt_scale = mv.scale; }
+            if (mv.has_scale_y) { sc_y = tgt_scale_y + (mv.scale_y - tgt_scale_y) * mv.t; tgt_scale_y = mv.scale_y; }
             if (mv.has_opacity) { opacity = tgt_op + (mv.opacity - tgt_op) * mv.t; tgt_op = mv.opacity; }
             own_w = 1.0f - mv.t;
         }
+        if (scale_y_io) *scale_y_io = sc_y;
         if (own_w < 0.0f) {
             // 没有在飞的 MoveTrack：若这块砖的移动已结算（跑完且位置就是绝对目标），动画位移同样不该再叠上去
             const bool settled_here = vfx.has_settled_tile_moves && floor >= 0 &&

@@ -1,11 +1,15 @@
 ﻿using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Threading;
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
 
 public static class Startup
@@ -371,6 +375,7 @@ public class Probe : MonoBehaviour
     // nodisk=1：只推进帧、不读像素不落文件。数据档（framedump）用得上——
     // 60fps 全谱 14800 帧 × 6 MB raw = 89 GB，磁盘根本放不下，而数据档要的是 CSV 不是像素。
     internal static bool NoDisk = false;
+    internal static bool FastPipe = false;
 
     // 7.1 全量逐帧取证（framedump=1）：不绑定任何时间驱动方。
     // 判据只有一条——scrConductor.songposition_minusi 变了就落一组数据，
@@ -391,6 +396,33 @@ public class Probe : MonoBehaviour
     static bool fdGateReady = false;
     static System.IO.StreamWriter fdFrames = null, fdTiles = null, fdDecos = null, fdFilters = null;
     static System.Collections.Generic.List<SpriteRenderer> fdTileSrs = null;
+    static System.Collections.Generic.List<Transform> fdTileTrs = null;
+
+    struct TileSnap { public int idx; public float x, y, rz, sx, sy, r, g, b, a; public int so, en; }
+    struct DecoSnap { public int idx; public byte kind; public float x, y, rz, sx, sy, r, g, b, a; public int so, en; }
+    struct DecoCacheEntry { public int idx; public byte kind; public string prefix; public Transform tr; public SpriteRenderer sr; }
+    struct FilterCacheEntry { public MonoBehaviour mb; public string name; public FieldInfo[] fields; }
+    class DumpPacket
+    {
+        public int row; public double t;
+        public float cpx, cpy, rotz, ortho, zs, stt, um;
+        public int curFl; public string state;
+        public float ppx, ppy, plx, ply, ts;
+        public int capFps;
+        public float flashTimer, flashDur, fov;
+        public TileSnap[] tiles; public int tileCount;
+        public DecoSnap[] decos; public int decoCount;
+        public string filterBlock;
+    }
+
+    static DecoCacheEntry[] fdDecoCache = null;
+    static List<FilterCacheEntry> fdFilterCache = null;
+    static ConcurrentQueue<DumpPacket> dumpQueue = null;
+    static ConcurrentQueue<DumpPacket> dumpPool = null;
+    static AutoResetEvent dumpWake = null;
+    static Thread dumpThread = null;
+    static volatile bool dumpStop = false;
+    static readonly object dumpLock = new object();
 
     // 连续录制模式：recstart>0 时按 recfps 均匀抓帧直到 recend
     static double recStart = -1.0;
@@ -713,6 +745,7 @@ public class Probe : MonoBehaviour
             else if (k == "fdtiles") int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out fdTileHalf);
             else if (k == "fddeco") int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out fdDecoStride);
             else if (k == "nodisk") NoDisk = (v == "1" || v.ToLowerInvariant() == "true");
+            else if (k == "fastpipe") FastPipe = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "sceneinv") sceneInv = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "paint") paintMode = (v == "1" || v.ToLowerInvariant() == "true");
             else if (k == "killglow") killGlow = (v == "1" || v.ToLowerInvariant() == "true");
@@ -1434,15 +1467,7 @@ public class Probe : MonoBehaviour
     {
         // 逐帧 CSV 必须在这里关：Application.Quit 之后进程结束，没 Close 的 StreamWriter
         // 会留下「文件长度 0 / 尾部截断」的假象（实测 temp\offline_test2 的四个 csv）
-        try
-        {
-            if (fdFrames != null) { fdFrames.Flush(); fdFrames.Close(); fdFrames = null; }
-            if (fdTiles != null) { fdTiles.Flush(); fdTiles.Close(); fdTiles = null; }
-            if (fdDecos != null) { fdDecos.Flush(); fdDecos.Close(); fdDecos = null; }
-            if (fdFilters != null) { fdFilters.Flush(); fdFilters.Close(); fdFilters = null; }
-            Log("framedump closed rows=" + fdRows);
-        }
-        catch { }
+        if (fdFrames != null) { FlushFrameDump(); }
         if (prefsSaved)
         {
             try
@@ -2017,22 +2042,145 @@ public class Probe : MonoBehaviour
         Log("dumped ui text -> " + Path.Combine(outdir, "uidump.txt"));
     }
 
-    // ===== 7.1 全量逐帧取证实现 =====
+    // ===== 7.1 全量逐帧取证实现（异步缓冲版） =====
+    static void AppendF(StringBuilder sb, float v)
+    {
+        sb.Append(v.ToString("F3", CultureInfo.InvariantCulture));
+    }
+
+    internal static void FlushFrameDump()
+    {
+        lock (dumpLock)
+        {
+            if (fdFrames == null && dumpThread == null) return;
+            try
+            {
+                dumpStop = true;
+                if (dumpWake != null) dumpWake.Set();
+                if (dumpThread != null) { dumpThread.Join(60000); dumpThread = null; }
+                if (dumpWake != null) { dumpWake.Close(); dumpWake = null; }
+                if (fdFrames != null) { fdFrames.Flush(); fdFrames.Close(); fdFrames = null; }
+                if (fdTiles != null) { fdTiles.Flush(); fdTiles.Close(); fdTiles = null; }
+                if (fdDecos != null) { fdDecos.Flush(); fdDecos.Close(); fdDecos = null; }
+                if (fdFilters != null) { fdFilters.Flush(); fdFilters.Close(); fdFilters = null; }
+                Log("framedump closed rows=" + fdRows);
+            }
+            catch (Exception ex) { Log("framedump flush err: " + ex.Message); }
+        }
+    }
+
     void OpenFrameDump()
     {
         try { Directory.CreateDirectory(outdir); } catch { }
-        fdFrames = new StreamWriter(Path.Combine(outdir, "frames.csv"), false);
+        var utf8 = new UTF8Encoding(false);
+        fdFrames = new StreamWriter(Path.Combine(outdir, "frames.csv"), false, utf8, 262144);
         fdFrames.WriteLine("# n,t,camx,camy,camrot,ortho,zoomSize,sizeTweenTime,userMul,curFloor,state,planetx,planety,playerx,playery,timeScale,capFps,flashTimer,flashDur,camFov");
         fdFrames.Flush();
-        fdTiles = new StreamWriter(Path.Combine(outdir, "tiles.csv"), false);
+        fdTiles = new StreamWriter(Path.Combine(outdir, "tiles.csv"), false, utf8, 262144);
         fdTiles.WriteLine("# n,idx,worldx,worldy,rotz,scalex,scaley,sr_r,sr_g,sr_b,sr_a,so,enabled");
         fdTiles.Flush();
-        fdDecos = new StreamWriter(Path.Combine(outdir, "decos.csv"), false);
+        fdDecos = new StreamWriter(Path.Combine(outdir, "decos.csv"), false, utf8, 262144);
         fdDecos.WriteLine("# n,idx,kind,tag,sprite,wx,wy,rotz,scalex,scaley,r,g,b,a,so,enabled");
         fdDecos.Flush();
-        fdFilters = new StreamWriter(Path.Combine(outdir, "filters.csv"), false);
+        fdFilters = new StreamWriter(Path.Combine(outdir, "filters.csv"), false, utf8, 262144);
         fdFilters.WriteLine("# n,comp,enabled,params");
         fdFilters.Flush();
+
+        dumpQueue = new ConcurrentQueue<DumpPacket>();
+        dumpPool = new ConcurrentQueue<DumpPacket>();
+        for (int i = 0; i < 16; i++) dumpPool.Enqueue(new DumpPacket());
+        dumpWake = new AutoResetEvent(false);
+        dumpStop = false;
+        dumpThread = new Thread(() =>
+        {
+            var sb = new StringBuilder(262144);
+            var ci = CultureInfo.InvariantCulture;
+            int writtenRows = 0;
+            try
+            {
+                while (!dumpStop || !dumpQueue.IsEmpty)
+                {
+                    DumpPacket pkt;
+                    if (dumpQueue.TryDequeue(out pkt))
+                    {
+                        string rowStr = pkt.row.ToString(ci);
+                        sb.Length = 0;
+                        sb.Append(rowStr).Append(',').Append(pkt.t.ToString("F3", ci)).Append(',');
+                        AppendF(sb, pkt.cpx); sb.Append(','); AppendF(sb, pkt.cpy); sb.Append(',');
+                        AppendF(sb, pkt.rotz); sb.Append(','); AppendF(sb, pkt.ortho); sb.Append(',');
+                        AppendF(sb, pkt.zs); sb.Append(','); AppendF(sb, pkt.stt); sb.Append(',');
+                        AppendF(sb, pkt.um); sb.Append(',').Append(pkt.curFl.ToString(ci)).Append(',').Append(pkt.state).Append(',');
+                        AppendF(sb, pkt.ppx); sb.Append(','); AppendF(sb, pkt.ppy); sb.Append(',');
+                        AppendF(sb, pkt.plx); sb.Append(','); AppendF(sb, pkt.ply); sb.Append(',');
+                        AppendF(sb, pkt.ts); sb.Append(',').Append(pkt.capFps.ToString(ci)).Append(',');
+                        AppendF(sb, pkt.flashTimer); sb.Append(','); AppendF(sb, pkt.flashDur); sb.Append(',');
+                        AppendF(sb, pkt.fov); sb.Append('\n');
+                        fdFrames.Write(sb.ToString());
+
+                        if (pkt.tileCount > 0)
+                        {
+                            sb.Length = 0;
+                            for (int i = 0; i < pkt.tileCount; i++)
+                            {
+                                TileSnap ts = pkt.tiles[i];
+                                sb.Append(rowStr).Append(',').Append(ts.idx.ToString(ci)).Append(',');
+                                AppendF(sb, ts.x); sb.Append(','); AppendF(sb, ts.y); sb.Append(',');
+                                AppendF(sb, ts.rz); sb.Append(','); AppendF(sb, ts.sx); sb.Append(','); AppendF(sb, ts.sy); sb.Append(',');
+                                AppendF(sb, ts.r); sb.Append(','); AppendF(sb, ts.g); sb.Append(','); AppendF(sb, ts.b); sb.Append(','); AppendF(sb, ts.a); sb.Append(',');
+                                sb.Append(ts.so.ToString(ci)).Append(',').Append(ts.en.ToString(ci)).Append('\n');
+                            }
+                            fdTiles.Write(sb.ToString());
+                        }
+
+                        if (pkt.decoCount > 0 && fdDecoCache != null)
+                        {
+                            sb.Length = 0;
+                            for (int i = 0; i < pkt.decoCount; i++)
+                            {
+                                DecoSnap ds = pkt.decos[i];
+                                DecoCacheEntry ce = fdDecoCache[ds.idx];
+                                sb.Append(rowStr).Append(',').Append(ds.idx.ToString(ci)).Append(ce.prefix);
+                                if (ds.kind == 0 || ds.kind == 2)
+                                {
+                                    sb.Append("0,0,0,0,0,0,0,0,0,0,-1\n");
+                                }
+                                else if (ds.kind == 1)
+                                {
+                                    AppendF(sb, ds.x); sb.Append(','); AppendF(sb, ds.y); sb.Append(','); AppendF(sb, ds.rz); sb.Append(',');
+                                    AppendF(sb, ds.sx); sb.Append(','); AppendF(sb, ds.sy); sb.Append(",0,0,0,0,-1,-1\n");
+                                }
+                                else
+                                {
+                                    AppendF(sb, ds.x); sb.Append(','); AppendF(sb, ds.y); sb.Append(','); AppendF(sb, ds.rz); sb.Append(',');
+                                    AppendF(sb, ds.sx); sb.Append(','); AppendF(sb, ds.sy); sb.Append(',');
+                                    AppendF(sb, ds.r); sb.Append(','); AppendF(sb, ds.g); sb.Append(','); AppendF(sb, ds.b); sb.Append(','); AppendF(sb, ds.a); sb.Append(',');
+                                    sb.Append(ds.so.ToString(ci)).Append(',').Append(ds.en == 1 ? '1' : '0').Append('\n');
+                                }
+                            }
+                            fdDecos.Write(sb.ToString());
+                        }
+
+                        if (!string.IsNullOrEmpty(pkt.filterBlock))
+                        {
+                            fdFilters.Write(pkt.filterBlock);
+                        }
+
+                        writtenRows++;
+                        if ((writtenRows % 300) == 0)
+                        {
+                            fdFrames.Flush(); fdTiles.Flush(); fdDecos.Flush(); fdFilters.Flush();
+                        }
+                        if (dumpPool.Count < 24) dumpPool.Enqueue(pkt);
+                    }
+                    else if (!dumpStop)
+                    {
+                        dumpWake.WaitOne(10);
+                    }
+                }
+            }
+            catch (Exception ex) { Log("framedump writer err: " + ex.Message); }
+        }) { IsBackground = true };
+        dumpThread.Start();
         Log("framedump open dir=" + outdir + " stride=" + fdStride + " tileHalf=" + fdTileHalf);
     }
 
@@ -2081,10 +2229,17 @@ public class Probe : MonoBehaviour
         if ((fdRows % 300) == 0) Log("framedump rows=" + fdRows + " t=" + F(t));
     }
 
+    static FieldInfo fiSizeTweenTime = null;
+    static bool fiSizeTweenChecked = false;
+
+    static StringBuilder fdFilterSb = new StringBuilder(4096);
+
     void DumpFrameSet(double t)
     {
         var ci = CultureInfo.InvariantCulture;
-        // --- 相机与玩家 ---
+        DumpPacket pkt;
+        if (dumpPool == null || !dumpPool.TryDequeue(out pkt)) pkt = new DumpPacket();
+
         scrCamera sc = null;
         try { sc = scrCamera.instance; } catch { }
         Vector3 cp = Vector3.zero; float rotz = 0f, ortho = -1f, fov = -1f;
@@ -2099,19 +2254,26 @@ public class Probe : MonoBehaviour
             try { zs = sc.zoomSize; um = sc.userSizeMultiplier; } catch { }
             try
             {
-                System.Reflection.FieldInfo fst = typeof(scrCamera).GetField("sizeTweenTime", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-                if (fst != null) stt = (float)fst.GetValue(sc);
+                if (!fiSizeTweenChecked)
+                {
+                    fiSizeTweenChecked = true;
+                    fiSizeTweenTime = typeof(scrCamera).GetField("sizeTweenTime", BindingFlags.NonPublic | BindingFlags.Instance);
+                }
+                if (fiSizeTweenTime != null) stt = (float)fiSizeTweenTime.GetValue(sc);
             }
             catch { }
         }
         int curFl = -1; string state = "-";
         try { if (scrController.instance != null) { curFl = scrController.instance.currentFloorID; state = scrController.instance.state.ToString(); } } catch { }
-        // 编辑器 Play 里 currentFloorID 恒 0，用 entryTime 求当前砖（与 DumpTileWin 同法）
         var fl = (scrLevelMaker.instance != null) ? scrLevelMaker.instance.listFloors : null;
-        if (fl != null)
+        if (fl != null && fl.Count > 0)
         {
-            int byT = -1;
-            for (int i = 0; i < fl.Count; i++) { if ((double)fl[i].entryTime <= t) byT = i; else break; }
+            int lo = 0, hi = fl.Count - 1, byT = -1;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) >> 1;
+                if ((double)fl[mid].entryTime <= t) { byT = mid; lo = mid + 1; } else hi = mid - 1;
+            }
             if (byT >= 0) curFl = byT;
         }
         float ppx = 0f, ppy = 0f, plx = 0f, ply = 0f;
@@ -2128,113 +2290,191 @@ public class Probe : MonoBehaviour
         }
         catch { }
         float flashTimer = -1f, flashDur = -1f;
-        // scrFlash 的状态是静态字段（temp\evidence\adofai_src\scrFlash.cs：colortimer/colorduration），没有实例属性
         try { flashTimer = scrFlash.colortimer; flashDur = scrFlash.colorduration; } catch { }
 
-        fdFrames.WriteLine(fdRows.ToString(ci) + "," + F(t) + "," + F(cp.x) + "," + F(cp.y) + "," + F(rotz) + ","
-            + F(ortho) + "," + F(zs) + "," + F(stt) + "," + F(um) + "," + curFl.ToString(ci) + "," + state + ","
-            + F(ppx) + "," + F(ppy) + "," + F(plx) + "," + F(ply) + "," + F(Time.timeScale) + "," + Time.captureFramerate.ToString(ci)
-            + "," + F(flashTimer) + "," + F(flashDur) + "," + F(fov));
-        fdFrames.Flush();
+        pkt.row = fdRows; pkt.t = t;
+        pkt.cpx = cp.x; pkt.cpy = cp.y; pkt.rotz = rotz; pkt.ortho = ortho;
+        pkt.zs = zs; pkt.stt = stt; pkt.um = um; pkt.curFl = curFl; pkt.state = state;
+        pkt.ppx = ppx; pkt.ppy = ppy; pkt.plx = plx; pkt.ply = ply;
+        pkt.ts = Time.timeScale; pkt.capFps = Time.captureFramerate;
+        pkt.flashTimer = flashTimer; pkt.flashDur = flashDur; pkt.fov = fov;
 
         // --- 砖（窗口） ---
+        pkt.tileCount = 0;
         if (fl != null && fl.Count > 0)
         {
             if (fdTileSrs == null || fdTileSrs.Count != fl.Count)
             {
                 fdTileSrs = new System.Collections.Generic.List<SpriteRenderer>(fl.Count);
+                fdTileTrs = new System.Collections.Generic.List<Transform>(fl.Count);
                 for (int i = 0; i < fl.Count; i++)
                 {
                     SpriteRenderer s = null;
                     try { s = fl[i].GetComponentInChildren<SpriteRenderer>(); } catch { }
                     fdTileSrs.Add(s);
+                    fdTileTrs.Add(fl[i].transform);
                 }
             }
             int a = Math.Max(0, curFl - fdTileHalf), b = Math.Min(fl.Count - 1, curFl + fdTileHalf);
-            for (int i = a; i <= b && i >= 0; i++)
+            int needT = (b >= a && a >= 0) ? (b - a + 1) : 0;
+            if (needT > 0)
             {
-                Transform tr = fl[i].transform;
-                Vector3 p = tr.position, ls = tr.lossyScale;
-                SpriteRenderer sr = (i < fdTileSrs.Count) ? fdTileSrs[i] : null;
-                float r = -1f, g = -1f, bb = -1f, al = -1f; int so = -9999; int en = -1;
-                if (sr != null)
+                if (pkt.tiles == null || pkt.tiles.Length < needT) pkt.tiles = new TileSnap[needT + 8];
+                int k = 0;
+                for (int i = a; i <= b; i++)
                 {
-                    Color col = sr.color; r = col.r; g = col.g; bb = col.b; al = col.a;
-                    so = sr.sortingOrder; en = sr.enabled ? 1 : 0;
+                    Transform tr = fdTileTrs[i];
+                    Vector3 p = tr.position, ls = tr.lossyScale;
+                    SpriteRenderer sr = fdTileSrs[i];
+                    TileSnap ts = new TileSnap { idx = i, x = p.x, y = p.y, rz = tr.eulerAngles.z, sx = ls.x, sy = ls.y, r = -1f, g = -1f, b = -1f, a = -1f, so = -9999, en = -1 };
+                    if (sr != null)
+                    {
+                        Color col = sr.color;
+                        ts.r = col.r; ts.g = col.g; ts.b = col.b; ts.a = col.a;
+                        ts.so = sr.sortingOrder; ts.en = sr.enabled ? 1 : 0;
+                    }
+                    pkt.tiles[k++] = ts;
                 }
-                fdTiles.WriteLine(fdRows.ToString(ci) + "," + i.ToString(ci) + "," + F(p.x) + "," + F(p.y) + "," + F(tr.eulerAngles.z) + ","
-                    + F(ls.x) + "," + F(ls.y) + "," + F(r) + "," + F(g) + "," + F(bb) + "," + F(al) + "," + so.ToString(ci) + "," + en.ToString(ci));
+                pkt.tileCount = k;
             }
-            fdTiles.Flush();
         }
 
-        // --- 装饰（全量：装饰会随 MoveDecorations/动画改位置，不能只拍一次；默认按 fddeco 降采样） ---
+        // --- 装饰（全量，元数据缓存一次） ---
+        pkt.decoCount = 0;
         if (fdDecoStride <= 1 || (fdRows % fdDecoStride) == 0)
         try
         {
             scrDecorationManager dm = scrDecorationManager.instance;
             if (dm != null && dm.allDecorations != null)
             {
-                for (int i = 0; i < dm.allDecorations.Count; i++)
+                int dc = dm.allDecorations.Count;
+                if (fdDecoCache == null || fdDecoCache.Length != dc)
                 {
-                    scrVisualDecoration v = dm.allDecorations[i] as scrVisualDecoration;
-                    if (v == null)
+                    fdDecoCache = new DecoCacheEntry[dc];
+                    for (int i = 0; i < dc; i++)
                     {
-                        scrObjectDecoration od = dm.allDecorations[i] as scrObjectDecoration;
-                        if (od == null) { fdDecos.WriteLine(fdRows.ToString(ci) + "," + i.ToString(ci) + ",?,?,-,0,0,0,0,0,0,0,0,0,0,-1"); continue; }
-                        Vector3 ow = od.transform.position, ol = od.transform.localScale;
-                        fdDecos.WriteLine(fdRows.ToString(ci) + "," + i.ToString(ci) + ",obj," + SafeTag(od.decorationTag) + "," + od.objectType.ToString() + ","
-                            + F(ow.x) + "," + F(ow.y) + "," + F(od.transform.eulerAngles.z) + "," + F(ol.x) + "," + F(ol.y)
-                            + ",0,0,0,0,-1,-1");
-                        continue;
+                        scrVisualDecoration v = dm.allDecorations[i] as scrVisualDecoration;
+                        if (v == null)
+                        {
+                            scrObjectDecoration od = dm.allDecorations[i] as scrObjectDecoration;
+                            if (od == null)
+                            {
+                                fdDecoCache[i] = new DecoCacheEntry { idx = i, kind = 0, prefix = ",?,?,-,", tr = null, sr = null };
+                            }
+                            else
+                            {
+                                fdDecoCache[i] = new DecoCacheEntry { idx = i, kind = 1, prefix = ",obj," + SafeTag(od.decorationTag) + "," + od.objectType.ToString() + ",", tr = od.transform, sr = null };
+                            }
+                        }
+                        else
+                        {
+                            SpriteRenderer sr = v.spriteRenderer;
+                            if (sr == null)
+                            {
+                                fdDecoCache[i] = new DecoCacheEntry { idx = i, kind = 2, prefix = ",vis," + SafeTag(v.decorationTag) + ",-,", tr = null, sr = null };
+                            }
+                            else
+                            {
+                                string sp = (sr.sprite != null) ? ((sr.sprite.texture != null) ? sr.sprite.texture.name : sr.sprite.name) : "-";
+                                fdDecoCache[i] = new DecoCacheEntry { idx = i, kind = 3, prefix = ",vis," + SafeTag(v.decorationTag) + "," + sp + ",", tr = sr.transform, sr = sr };
+                            }
+                        }
                     }
-                    SpriteRenderer sr = v.spriteRenderer;
-                    if (sr == null) { fdDecos.WriteLine(fdRows.ToString(ci) + "," + i.ToString(ci) + ",vis," + SafeTag(v.decorationTag) + ",-,0,0,0,0,0,0,0,0,0,0,-1"); continue; }
-                    Vector3 wp = sr.transform.position, ws = sr.transform.lossyScale;
-                    Color col = sr.color;
-                    string sp = (sr.sprite != null) ? ((sr.sprite.texture != null) ? sr.sprite.texture.name : sr.sprite.name) : "-";
-                    fdDecos.WriteLine(fdRows.ToString(ci) + "," + i.ToString(ci) + ",vis," + SafeTag(v.decorationTag) + "," + sp + ","
-                        + F(wp.x) + "," + F(wp.y) + "," + F(sr.transform.rotation.eulerAngles.z) + "," + F(ws.x) + "," + F(ws.y) + ","
-                        + F(col.r) + "," + F(col.g) + "," + F(col.b) + "," + F(col.a) + "," + sr.sortingOrder.ToString(ci) + "," + (sr.enabled ? "1" : "0"));
                 }
-                fdDecos.Flush();
+                if (dc > 0)
+                {
+                    if (pkt.decos == null || pkt.decos.Length < dc) pkt.decos = new DecoSnap[dc];
+                    for (int i = 0; i < dc; i++)
+                    {
+                        DecoCacheEntry ce = fdDecoCache[i];
+                        DecoSnap ds = new DecoSnap { idx = i, kind = ce.kind };
+                        if (ce.kind == 1 && ce.tr != null)
+                        {
+                            Vector3 ow = ce.tr.position, ol = ce.tr.localScale;
+                            ds.x = ow.x; ds.y = ow.y; ds.rz = ce.tr.eulerAngles.z; ds.sx = ol.x; ds.sy = ol.y;
+                        }
+                        else if (ce.kind == 3 && ce.sr != null)
+                        {
+                            Vector3 wp = ce.tr.position, ws = ce.tr.lossyScale;
+                            Color col = ce.sr.color;
+                            ds.x = wp.x; ds.y = wp.y; ds.rz = ce.tr.rotation.eulerAngles.z; ds.sx = ws.x; ds.sy = ws.y;
+                            ds.r = col.r; ds.g = col.g; ds.b = col.b; ds.a = col.a;
+                            ds.so = ce.sr.sortingOrder; ds.en = ce.sr.enabled ? 1 : 0;
+                        }
+                        pkt.decos[i] = ds;
+                    }
+                    pkt.decoCount = dc;
+                }
             }
         }
         catch (Exception e) { if (fdRows < 3) Log("framedump decos FAIL " + e.Message); }
 
-        // --- 相机上的滤镜栈（CameraFilterPack）：名字 + 开关 + 亮度类关键参 ---
+        // --- 相机上的滤镜栈（反射缓存一次） ---
+        pkt.filterBlock = null;
         try
         {
-            Camera cam = PickCam();
-            if (cam != null)
+            if (fdFilterCache == null)
             {
-                MonoBehaviour[] comps = cam.GetComponents<MonoBehaviour>();
-                for (int i = 0; i < comps.Length; i++)
+                Camera cam = PickCam();
+                if (cam != null)
                 {
-                    MonoBehaviour mb = comps[i];
-                    if (mb == null) continue;
-                    string tn = mb.GetType().Name;
-                    if (tn.IndexOf("CameraFilter", StringComparison.OrdinalIgnoreCase) < 0) continue;
-                    StringBuilder ps = new StringBuilder();
-                    FieldInfo[] fs = mb.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance);
-                    for (int k = 0; k < fs.Length; k++)
+                    fdFilterCache = new List<FilterCacheEntry>();
+                    MonoBehaviour[] comps = cam.GetComponents<MonoBehaviour>();
+                    for (int i = 0; i < comps.Length; i++)
                     {
-                        string fn = fs[k].Name.ToLowerInvariant();
-                        if (fn.IndexOf("intensity") < 0 && fn.IndexOf("exposure") < 0 && fn.IndexOf("bright") < 0
-                            && fn.IndexOf("gamma") < 0 && fn.IndexOf("threshold") < 0 && fn.IndexOf("fade") < 0) continue;
-                        object val = null;
-                        try { val = fs[k].GetValue(mb); } catch { }
-                        if (val == null) continue;
-                        string sv = "";
-                        try { sv = Convert.ToDouble(val, ci).ToString("R", ci); } catch { sv = val.ToString(); }
-                        ps.Append(fs[k].Name).Append('=').Append(sv).Append(';');
+                        MonoBehaviour mb = comps[i];
+                        if (mb == null) continue;
+                        string tn = mb.GetType().Name;
+                        if (tn.IndexOf("CameraFilter", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        FieldInfo[] fs = mb.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance);
+                        var keep = new List<FieldInfo>();
+                        for (int k = 0; k < fs.Length; k++)
+                        {
+                            string fn = fs[k].Name.ToLowerInvariant();
+                            if (fn.IndexOf("intensity") < 0 && fn.IndexOf("exposure") < 0 && fn.IndexOf("bright") < 0
+                                && fn.IndexOf("gamma") < 0 && fn.IndexOf("threshold") < 0 && fn.IndexOf("fade") < 0) continue;
+                            keep.Add(fs[k]);
+                        }
+                        fdFilterCache.Add(new FilterCacheEntry { mb = mb, name = tn, fields = keep.ToArray() });
                     }
-                    fdFilters.WriteLine(fdRows.ToString(ci) + "," + tn + "," + (mb.enabled ? "1" : "0") + "," + ps.ToString());
                 }
-                fdFilters.Flush();
+            }
+            if (fdFilterCache != null && fdFilterCache.Count > 0)
+            {
+                fdFilterSb.Length = 0;
+                string rowStr = fdRows.ToString(ci);
+                for (int i = 0; i < fdFilterCache.Count; i++)
+                {
+                    FilterCacheEntry fc = fdFilterCache[i];
+                    if (fc.mb == null) continue;
+                    bool en = fc.mb.enabled;
+                    fdFilterSb.Append(rowStr).Append(',').Append(fc.name).Append(',').Append(en ? '1' : '0').Append(',');
+                    if (en)
+                    {
+                        for (int k = 0; k < fc.fields.Length; k++)
+                        {
+                            object val = null;
+                            try { val = fc.fields[k].GetValue(fc.mb); } catch { }
+                            if (val == null) continue;
+                            string sv = "";
+                            try { sv = Convert.ToDouble(val, ci).ToString("R", ci); } catch { sv = val.ToString(); }
+                            fdFilterSb.Append(fc.fields[k].Name).Append('=').Append(sv).Append(';');
+                        }
+                    }
+                    fdFilterSb.Append('\n');
+                }
+                pkt.filterBlock = fdFilterSb.ToString();
             }
         }
         catch (Exception e) { if (fdRows < 3) Log("framedump filters FAIL " + e.Message); }
+
+        if (dumpQueue != null)
+        {
+            int spin = 0;
+            while (dumpQueue.Count > 64 && spin++ < 200) Thread.Sleep(1);
+            dumpQueue.Enqueue(pkt);
+            dumpWake.Set();
+        }
     }
 
     static string SafeTag(string s) { return string.IsNullOrEmpty(s) ? "-" : s.Replace(',', ' ').Replace('\t', ' '); }
@@ -4921,6 +5161,8 @@ public class FrameDriver : MonoBehaviour
         // （这就是之前 rfrom==rto 时一路渲染到片尾的原因）
         if (to >= from - 1e-9 && written > 0 && vtCur > to + 1e-9 && !busy)
         {
+            if (Probe.FastPipe) FlushFastPipe();
+            Probe.FlushFrameDump();
             double el = Time.realtimeSinceStartup - realStart;
             Log("RENDER done frames=" + written + " wall=" + el.ToString("F1", CultureInfo.InvariantCulture)
                 + "s  avg=" + (written / Math.Max(0.01, el)).ToString("F1", CultureInfo.InvariantCulture) + " fps"
@@ -5227,6 +5469,159 @@ public class FrameDriver : MonoBehaviour
             + " dir=" + dir + (pendingId.Length > 0 ? (" id=" + pendingId) : ""));
     }
 
+    RenderTexture pipeRt = null;
+    StreamWriter pipeIndex = null;
+    Process pipeFfmpeg = null;
+    ConcurrentQueue<byte[]> pipeQueue = null;
+    ConcurrentQueue<byte[]> pipePool = null;
+    AutoResetEvent pipeWake = null;
+    Thread pipeThread = null;
+    volatile bool pipeStop = false;
+    Queue<AsyncGPUReadbackRequest> pipeReqs = null;
+    int pipeW = 0, pipeH = 0, pipeFrameBytes = 0, pipeAllocCount = 0;
+
+    void InitFastPipe(int w, int h)
+    {
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = -1;
+        pipeW = w; pipeH = h;
+        pipeFrameBytes = w * h * 4;
+        pipeRt = new RenderTexture(w, h, 0, RenderTextureFormat.ARGB32)
+        {
+            antiAliasing = 1,
+            useMipMap = false,
+            autoGenerateMips = false,
+            filterMode = FilterMode.Bilinear,
+            wrapMode = TextureWrapMode.Clamp
+        };
+        pipeRt.Create();
+        pipeIndex = new StreamWriter(Path.Combine(dir, "r_index.txt"), false, new UTF8Encoding(false), 65536);
+        pipeReqs = new Queue<AsyncGPUReadbackRequest>();
+        pipeQueue = new ConcurrentQueue<byte[]>();
+        pipePool = new ConcurrentQueue<byte[]>();
+        pipeAllocCount = 16;
+        for (int i = 0; i < 16; i++) pipePool.Enqueue(new byte[pipeFrameBytes]);
+        pipeWake = new AutoResetEvent(false);
+        pipeStop = false;
+
+        string ffExe = @"D:\ffmpeg-2025-08-20-git-4d7c609be3-full_build\bin\ffmpeg.exe";
+        if (!File.Exists(ffExe)) ffExe = "ffmpeg";
+        string mkvPath = Path.Combine(dir, "truth_lossless.mkv");
+        var psi = new ProcessStartInfo
+        {
+            FileName = ffExe,
+            Arguments = string.Format(CultureInfo.InvariantCulture,
+                "-y -f rawvideo -pix_fmt rgba -s {0}x{1} -r {2} -i - -c:v libx264rgb -crf 0 -preset ultrafast -pix_fmt rgb24 \"{3}\"",
+                w, h, Math.Max(1, fps), mkvPath),
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        pipeFfmpeg = Process.Start(psi);
+        pipeFfmpeg.ErrorDataReceived += (s, e) => { };
+        pipeFfmpeg.BeginErrorReadLine();
+
+        pipeThread = new Thread(() =>
+        {
+            try
+            {
+                Stream bs = pipeFfmpeg.StandardInput.BaseStream;
+                while (!pipeStop || !pipeQueue.IsEmpty)
+                {
+                    byte[] frame;
+                    if (pipeQueue.TryDequeue(out frame))
+                    {
+                        bs.Write(frame, 0, frame.Length);
+                        if (pipePool.Count < 24) pipePool.Enqueue(frame);
+                    }
+                    else if (!pipeStop)
+                    {
+                        pipeWake.WaitOne(10);
+                    }
+                }
+                bs.Flush();
+            }
+            catch (Exception ex)
+            {
+                Log("FASTPIPE writer err: " + ex.Message);
+            }
+        }) { IsBackground = true };
+        pipeThread.Start();
+        Log("FASTPIPE started (vSync=0, pooled) " + w + "x" + h + " @" + fps + "fps -> " + mkvPath);
+    }
+
+    byte[] RentPipeBuf()
+    {
+        byte[] buf;
+        if (pipePool.TryDequeue(out buf)) return buf;
+        if (pipeAllocCount < 24)
+        {
+            pipeAllocCount++;
+            return new byte[pipeFrameBytes];
+        }
+        int spin = 0;
+        while (!pipePool.TryDequeue(out buf) && spin++ < 500) Thread.Sleep(1);
+        return buf ?? new byte[pipeFrameBytes];
+    }
+
+    void DrainPipeReqs()
+    {
+        if (pipeReqs == null) return;
+        while (pipeReqs.Count > 0 && pipeReqs.Peek().done)
+        {
+            AsyncGPUReadbackRequest req = pipeReqs.Dequeue();
+            if (!req.hasError)
+            {
+                byte[] buf = RentPipeBuf();
+                req.GetData<byte>().CopyTo(buf);
+                pipeQueue.Enqueue(buf);
+                pipeWake.Set();
+            }
+        }
+    }
+
+    void FlushFastPipe()
+    {
+        if (pipeFfmpeg == null && pipeRt == null && pipeIndex == null) return;
+        try
+        {
+            if (pipeReqs != null)
+            {
+                while (pipeReqs.Count > 0)
+                {
+                    AsyncGPUReadbackRequest req = pipeReqs.Dequeue();
+                    req.WaitForCompletion();
+                    if (!req.hasError)
+                    {
+                        byte[] buf = RentPipeBuf();
+                        req.GetData<byte>().CopyTo(buf);
+                        pipeQueue.Enqueue(buf);
+                        pipeWake.Set();
+                    }
+                }
+            }
+            pipeStop = true;
+            if (pipeWake != null) pipeWake.Set();
+            if (pipeThread != null) { pipeThread.Join(30000); pipeThread = null; }
+            if (pipeFfmpeg != null)
+            {
+                try { pipeFfmpeg.StandardInput.Close(); } catch { }
+                pipeFfmpeg.WaitForExit(30000);
+                try { pipeFfmpeg.Dispose(); } catch { }
+                pipeFfmpeg = null;
+            }
+            if (pipeWake != null) { pipeWake.Close(); pipeWake = null; }
+            if (pipeIndex != null) { pipeIndex.Flush(); pipeIndex.Close(); pipeIndex = null; }
+            if (pipeRt != null) { pipeRt.Release(); UnityEngine.Object.Destroy(pipeRt); pipeRt = null; }
+            Log("FASTPIPE flushed & closed");
+        }
+        catch (Exception ex)
+        {
+            Log("FASTPIPE flush err: " + ex.Message);
+        }
+    }
+
     IEnumerator Grab(int idx, double vt)
     {
         yield return new WaitForEndOfFrame();
@@ -5245,6 +5640,32 @@ public class FrameDriver : MonoBehaviour
             written = idx + 1;
             if ((idx % 600) == 0)
                 Log("RENDER nodisk frame " + idx + " t=" + vt.ToString("F3", CultureInfo.InvariantCulture));
+            yield break;
+        }
+        if (Probe.FastPipe)
+        {
+            if (pipeFfmpeg == null || w != pipeW || h != pipeH)
+            {
+                if (pipeFfmpeg != null) FlushFastPipe();
+                InitFastPipe(w, h);
+            }
+            ScreenCapture.CaptureScreenshotIntoRenderTexture(pipeRt);
+            pipeReqs.Enqueue(AsyncGPUReadback.Request(pipeRt, 0, TextureFormat.RGBA32));
+            DrainPipeReqs();
+            pipeIndex.WriteLine(idx.ToString("D5", CultureInfo.InvariantCulture) + "\t" + vt.ToString("F5", CultureInfo.InvariantCulture) + "\t" + w + "x" + h
+                + "\tgrabSong=" + grabSong.ToString("F5", CultureInfo.InvariantCulture) + "\tgrabSeq=" + grabSeq);
+            if ((idx % 300) == 0) pipeIndex.Flush();
+            busy = false;
+            written = idx + 1;
+            grabN++;
+            if ((idx % 300) == 0)
+            {
+                double elp = Time.realtimeSinceStartup - realStart;
+                Log("RENDER fastpipe frame " + idx + " t=" + vt.ToString("F4", CultureInfo.InvariantCulture)
+                    + " elapsed=" + elp.ToString("F1", CultureInfo.InvariantCulture)
+                    + "s rate=" + ((idx + 1) / Math.Max(0.01, elp)).ToString("F1", CultureInfo.InvariantCulture)
+                    + " fps q=" + (pipeQueue != null ? pipeQueue.Count : 0) + " reqs=" + pipeReqs.Count);
+            }
             yield break;
         }
         if (w != reqW || h != reqH) Log("WARN grab at " + w + "x" + h + " != req " + reqW + "x" + reqH);
