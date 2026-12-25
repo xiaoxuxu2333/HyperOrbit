@@ -857,22 +857,22 @@
     "gt8": 11.03
   },
   "CameraFilterPack_Drawing_CellShading__nz.adofai": {
-    "status": "REVIEW",
-    "meanD": 14.4614,
-    "max": 255,
-    "gt8": 6.74
+    "status": "PASS_A",
+    "meanD": 0.0,
+    "max": 0,
+    "gt8": 0.0
   },
   "CameraFilterPack_Drawing_CellShading2__nz.adofai": {
-    "status": "REVIEW",
-    "meanD": 17.8185,
-    "max": 255,
-    "gt8": 10.79
+    "status": "PASS_A",
+    "meanD": 0.0008,
+    "max": 134,
+    "gt8": 0.0
   },
   "CameraFilterPack_Drawing_Crosshatch__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 64.0267,
+    "meanD": 6.9128,
     "max": 255,
-    "gt8": 54.51
+    "gt8": 6.33
   },
   "CameraFilterPack_Drawing_EnhancedComics__nz.adofai": {
     "status": "PASS_A",
@@ -882,15 +882,15 @@
   },
   "CameraFilterPack_Drawing_Manga__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 14.6477,
+    "meanD": 0.0366,
     "max": 180,
-    "gt8": 21.53
+    "gt8": 0.04
   },
   "CameraFilterPack_Drawing_Manga_Color__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 22.0916,
-    "max": 181,
-    "gt8": 74.0
+    "meanD": 0.0096,
+    "max": 56,
+    "gt8": 0.02
   },
   "CameraFilterPack_Drawing_Manga_Flash__nz.adofai": {
     "status": "REVIEW",
@@ -911,28 +911,28 @@
     "gt8": 82.34
   },
   "CameraFilterPack_Drawing_Manga2__nz.adofai": {
-    "status": "REVIEW",
-    "meanD": 14.4022,
-    "max": 181,
-    "gt8": 28.6
+    "status": "PASS_A",
+    "meanD": 0.0026,
+    "max": 2,
+    "gt8": 0.0
   },
   "CameraFilterPack_Drawing_Manga3__nz.adofai": {
-    "status": "REVIEW",
-    "meanD": 21.2737,
-    "max": 255,
-    "gt8": 44.92
+    "status": "PASS_A",
+    "meanD": 0.0034,
+    "max": 3,
+    "gt8": 0.0
   },
   "CameraFilterPack_Drawing_Manga4__nz.adofai": {
-    "status": "REVIEW",
-    "meanD": 27.5327,
-    "max": 255,
-    "gt8": 38.61
+    "status": "PASS_A",
+    "meanD": 0.0033,
+    "max": 4,
+    "gt8": 0.0
   },
   "CameraFilterPack_Drawing_Manga5__nz.adofai": {
-    "status": "REVIEW",
-    "meanD": 23.2677,
-    "max": 255,
-    "gt8": 28.76
+    "status": "PASS_A",
+    "meanD": 0.0035,
+    "max": 4,
+    "gt8": 0.0
   },
   "CameraFilterPack_Drawing_NewCellShading__nz.adofai": {
     "status": "PASS_A",
@@ -966,9 +966,9 @@
   },
   "CameraFilterPack_FX_8bits__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 27.1827,
+    "meanD": 1.3942,
     "max": 255,
-    "gt8": 48.52
+    "gt8": 2.45
   },
   "CameraFilterPack_FX_Ascii__nz.adofai": {
     "status": "REVIEW",
@@ -1305,26 +1305,6 @@
     "meanD": 11.3052,
     "max": 255,
     "gt8": 35.1
-  },
-  "CameraFilterPack_Atmosphere_Rain_Pro__nz": {
-    "status": "MISSING",
-    "error": "not found: charts\\filters\\one\\CameraFilterPack_Atmosphere_Rain_Pro__nz"
-  },
-  "CameraFilterPack_TV_ARCADE_Fast__nz": {
-    "status": "MISSING",
-    "error": "not found: charts\\filters\\one\\CameraFilterPack_TV_ARCADE_Fast__nz"
-  },
-  "CameraFilterPack_Blur_Tilt_Shift__nz": {
-    "status": "MISSING",
-    "error": "not found: charts\\filters\\one\\CameraFilterPack_Blur_Tilt_Shift__nz"
-  },
-  "CameraFilterPack_Blur_Tilt_Shift_Hole__nz": {
-    "status": "MISSING",
-    "error": "not found: charts\\filters\\one\\CameraFilterPack_Blur_Tilt_Shift_Hole__nz"
-  },
-  "CameraFilterPack_Blur_Tilt_Shift_V__nz": {
-    "status": "MISSING",
-    "error": "not found: charts\\filters\\one\\CameraFilterPack_Blur_Tilt_Shift_V__nz"
   },
   "CameraFilterPack_Atmosphere_Rain_Pro__nz.adofai": {
     "status": "REVIEW",

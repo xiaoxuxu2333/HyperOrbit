@@ -748,11 +748,13 @@
             }
             case 40: { // FX_8bits
                 float2 rx = float2(max(gp0, 1.0), max(gp1, 1.0));
-                float2 q = floor(uv_u * rx) / rx;
-                float3 c = SceneColAt(float2(q.x, 1.0 - q.y)) + gp2;
+                float2 q = (floor(uv_u * rx) + 0.5) / rx;
+                float br = (abs(gp2) < 1e-9) ? 0.001 : gp2;
+                float3 c = SceneColAt(float2(q.x, 1.0 - q.y)) + br;
                 float3 c3 = c * c * c;
                 const float3 pal_c[16] = {
                     float3(0.0, 0.0, 0.0),
+                    float3(0.62890625, 0.30078125, 0.26171875),
                     float3(0.414062, 0.753906, 0.781250),
                     float3(0.632812, 0.339844, 0.644531),
                     float3(0.359375, 0.675781, 0.371094),
@@ -766,52 +768,44 @@
                     float3(0.605469, 0.886719, 0.613281),
                     float3(0.539062, 0.496094, 0.800781),
                     float3(0.683594, 0.683594, 0.683594),
-                    float3(1.0, 1.0, 1.0),
-                    float3(0.628906, 0.300781, 0.261719)
+                    float3(1.0, 1.0, 1.0)
                 };
-                float best1 = 1e9, best2 = 1e9;
+                float best1 = min(dot(c3, c3), 1000.0);
+                float best2 = 1000.0;
                 float3 col1 = pal_c[0], col2 = pal_c[0];
-                [unroll] for (int pi = 0; pi < 16; ++pi) {
+                [unroll] for (int pi = 1; pi < 16; ++pi) {
                     float3 p3 = pal_c[pi] * pal_c[pi] * pal_c[pi];
                     float d = dot(c3 - p3, c3 - p3);
                     if (d < best1) { best2 = best1; col2 = col1; best1 = d; col1 = pal_c[pi]; }
-                    else if (d < best2) { best2 = d; col2 = pal_c[pi]; }
                 }
-                float2 px = uv_u * rx;
-                float n = frac(sin(dot(px, float2(8.5, 0.05))) * 10000.0 * (abs(sin(dot(px, float2(6.5, 0.5)))) + 0.1));
-                float thr = best1 / max(best1 + best2, 1e-6) + n * 0.75;
-                // 6.567：锯齿阈值是 `v - floor(v*0.5)*2`，真值 asm `round_ni r1.y, r1.x*0.5` →
-                //   `mad r1.x, -r1.y, l(2), r1.x`（FX_8bits_1 L136-138），值域 [-1,1]；
-                //   用 floor 则值域 [0,2) —— 与 thr(≈[0,1.75]) 比较后抖动花纹整体错位。
-                float chk = (px.x + px.y) - floor((px.x + px.y) * 0.5) * 2.0;
-                col = (thr < chk) ? col1 : col2;
+                float n = frac(sin(dot(q, float2(8.5, 0.05))) * 10000.0 * (abs(sin(dot(float2(q.y, q.x), float2(6.5, 0.5)))) + 0.1));
+                float thr = best2 / max(best1 + best2, 1e-6) + n * 0.75;
+                float chk = (q.x + q.y) - floor((q.x + q.y) * 0.5) * 2.0;
+                col = (thr < chk) ? col2 : col1;
                 break;
             }
             case 41:   // Drawing_CellShading
             case 42: { // Drawing_CellShading2
-                float3 sum_c = 0.0, m_tl = 0.0, m_tr = 0.0, m_bl = 0.0, m_br = 0.0;
+                float3 sum_c = 0.0, m_bot = 0.0, m_top = 0.0, m_left = 0.0, m_right = 0.0;
                 for (int iy = -2; iy <= 2; ++iy) {
                     for (int ix = -2; ix <= 2; ++ix) {
                         float2 su = uv_u + float2(ix, iy) / res;
                         float3 s = SceneColAt(float2(su.x, 1.0 - su.y));
                         if (abs(ix) <= 1 && abs(iy) <= 1) sum_c += s;
-                        if (ix <= 0 && iy <= 0) m_bl += s;
-                        if (ix >= 0 && iy <= 0) m_br += s;
-                        if (ix <= 0 && iy >= 0) m_tl += s;
-                        if (ix >= 0 && iy >= 0) m_tr += s;
+                        if (abs(ix) <= 1 && iy <= 0) m_bot += s;
+                        if (abs(ix) <= 1 && iy >= 0) m_top += s;
+                        if (ix <= 0 && abs(iy) <= 1) m_left += s;
+                        if (ix >= 0 && abs(iy) <= 1) m_right += s;
                     }
                 }
-                float3 ed = (abs(m_tr * 0.111111 - m_bl * 0.111111) + abs(m_tl * 0.111111 - m_br * 0.111111)) * 0.5;
+                float3 ed = (abs(m_top * (1.0 / 9.0) - m_bot * (1.0 / 9.0)) + abs(m_right * (1.0 / 9.0) - m_left * (1.0 / 9.0))) * 0.5;
                 float edge_v = length(ed);
-                // 6.565：量化必须 round 不是 floor。真值 asm `round_ni r5.xyzw`（CellShading2_1 L118；
-                //   CellShading_1 L125 同）；floor 会把 [n, n+0.5) 整段压到下一级，ColorLevel=4 时
-                //   边缘一侧最多差 0.125 色阶、且系统性偏暗（round 是 round-to-nearest-even，HLSL floor() 同义）。
                 float3 quant = floor(sum_c * 0.777778) / max(gp1, 1e-6);
                 if (gk == 42) {
                     float3 blur_c = 0.0;
                     for (int by = -2; by <= 2; ++by) {
                         for (int bx = -2; bx <= 2; ++bx) {
-                            float2 bu = uv_u + float2(bx, by) * gp2 / res;
+                            float2 bu = uv_u + float2(bx, by) * (2.0 * gp2) / res;
                             blur_c += 0.16 * SceneColAt(float2(bu.x, 1.0 - bu.y));
                         }
                     }
@@ -846,10 +840,10 @@
                 float px_sum = px.x + px.y;
                 float px_dif = px.x - px.y;
                 float3 outc = float3(1.0, 1.0, 1.0);
-                if (lum < 0.8 && (px_sum - round(px_sum * 0.1) * 10.0) <= gp0) outc = sat_c * 0.8;
-                if (lum < 0.6 && (px_dif - round(px_dif * 0.1) * 10.0) <= gp0) outc = sat_c * 0.6;
-                if (lum < 0.3 && ((px_sum - 5.0) - round((px_sum - 5.0) * 0.1) * 10.0) <= gp0) outc = sat_c * 0.3;
-                if (lum < 0.15 && ((px_dif - 5.0) - round((px_dif - 5.0) * 0.1) * 10.0) <= gp0) outc = float3(0.0, 0.0, 0.0);
+                if (lum < 0.8 && (px_sum - floor(px_sum * 0.1) * 10.0) <= gp0) outc = sat_c * 0.8;
+                if (lum < 0.6 && (px_dif - floor(px_dif * 0.1) * 10.0) <= gp0) outc = sat_c * 0.6;
+                if (lum < 0.3 && ((px_sum - 5.0) - floor((px_sum - 5.0) * 0.1) * 10.0) <= gp0) outc = sat_c * 0.3;
+                if (lum < 0.15 && ((px_dif - 5.0) - floor((px_dif - 5.0) * 0.1) * 10.0) <= gp0) outc = float3(0.0, 0.0, 0.0);
                 col = outc * edge;
                 break;
             }
@@ -911,7 +905,7 @@
                 float k = (2136.28125 / max(gp0, 1e-4)) * 1.666667;
                 float u_p = uv_u.x * 0.707106 + uv_u.y * 0.707106;
                 float v_p = uv_u.x * 0.707106 - uv_u.y * 0.707106;
-                float d = sin(k * u_p) * ((gk == 54) ? 0.35 : 0.25) + sin(k * v_p) * 0.25 + 0.5;
+                float d = cos(k * u_p) * ((gk == 54) ? 0.35 : 0.25) + cos(k * v_p) * 0.25 + 0.5;
                 if (gk == 46) {
                     float t = smoothstep(0.0, 1.0, saturate((col.r - (gp0 * 0.125 - 0.2)) * 3.333333));
                     float b = (t > 0.3) ? (t + d) : t;
@@ -923,31 +917,36 @@
                     col = b + edge * d;
                 } else if (gk == 53) {
                     float t = smoothstep(0.0, 1.0, saturate((gp0 * 0.125 - 0.2) * (-3.333333)));
-                    float3 b = col + t;
-                    if (b.x > 0.3) b = col * 2.0 - d + b;
-                    col = b + edge * d;
+                    float3 b = float3(col.r, col.g, col.g) + t;
+                    if (b.x > 0.3) b = (col * 2.0 - d) + float3(b.x, b.z, b.z);
+                    col = b + 2.0 * edge * d;
                 } else {
-                    float t = smoothstep(0.0, 1.0, saturate(-(gp0 * 0.0625 - 0.2) / 0.3));
+                    float a0 = gp0 * 0.0625 - 0.2;
+                    float a1 = gp0 * 0.125 + 0.1;
+                    float t = smoothstep(0.0, 1.0, saturate(-a0 / max(a1 - a0, 1e-6)));
                     float3 b = col + t;
-                    if (b.x > 0.4) b = col * 2.0 - d + b;
-                    col = b + edge * d;
+                    if (b.x > 0.4) b = (col * 2.0 - d) + b;
+                    col = b + 2.0 * edge * d;
                 }
                 break;
             }
             case 47: { // Drawing_Manga_Color
                 const float4 w4 = float4(0.1125, 0.22125, 0.04125, 0.25);
-                float l1 = dot(float4(SceneColAt(float2(uv_u.x + 0.001953, 1.0 - (uv_u.y - 0.001953))), 1.0), w4);
-                float l2 = dot(float4(SceneColAt(float2(uv_u.x - 0.001953, 1.0 - (uv_u.y + 0.001953))), 1.0), w4);
+                float eo = gp0 * 0.001953125;
+                float l1 = dot(float4(SceneColAt(float2(uv_u.x + eo, 1.0 - (uv_u.y - eo))), 1.0), w4);
+                float l2 = dot(float4(SceneColAt(float2(uv_u.x - eo, 1.0 - (uv_u.y - eo))), 1.0), w4);
                 float d_e = l1 * 4.0 - l2 * 4.0;
                 float edge = (d_e * d_e > 0.04) ? -1.0 : 0.0;
                 float k = (2136.28125 / max(gp0, 1e-4)) * 0.625;
                 float u_p = uv_u.x * 0.707106 + uv_u.y * 0.707106;
                 float v_p = uv_u.x * 0.707106 - uv_u.y * 0.707106;
-                float d = sin(k * u_p) * 0.25 + sin(k * v_p) * 0.25 + 0.5;
-                float3 b = col + edge * d * 0.5;
-                float q = floor(1.4) * 0.357143;   // 6.567：真值 `round_ni r0.w, 1.4`（常量折叠=1.0，floor 同值但算子不一致）
-                float h = (uv_u.x < uv_u.y) ? cos((uv_u.x * 480.0 - uv_u.y * 480.0) * q * 3.15) : cos((uv_u.x * 480.0 + uv_u.y * 480.0) * q * 3.15);
-                col = b - h * 0.125;
+                float d = cos(k * u_p) * 0.25 + 0.5 + cos(k * v_p) * 0.25;
+                float4 r0 = (edge * d + 2.0 * float4(col.rgb, col.r)) * float4(0.5, 0.5, 0.5, 1.4);
+                float q = floor(r0.w) * 0.357143;
+                float s_sub = sin((uv_u.x * 480.0 - uv_u.y * 480.0) * q * 3.15);
+                float s_add = sin((uv_u.x * 480.0 + uv_u.y * 480.0) * q * 3.15);
+                float h = (r0.x < r0.y) ? s_sub : s_add;
+                col = r0.xyz - h * 0.125;
                 break;
             }
             case 48:   // Drawing_Manga_Flash
@@ -971,10 +970,10 @@
                 float k = (2136.28125 / max(gp0, 1e-4)) * 1.666667;
                 float u_p = uv_u.x * 0.707106 + uv_u.y * 0.707106;
                 float v_p = uv_u.x * 0.707106 - uv_u.y * 0.707106;
-                float d = sin(k * u_p) * 0.25 + sin(k * v_p) * 0.25 + 0.5;
+                float d = cos(k * v_p) * 0.25 + (cos(k * u_p) * 0.25 + 0.5);
                 float t = smoothstep(0.0, 1.0, saturate((gp0 * 0.125 - 0.2) * (-3.333333)));
-                float3 b = col + t;
-                col = (b.x > 0.3) ? (col - d * 0.5 + b) : b;
+                float3 b = float3(col.r, col.g, col.g) + t;
+                col = (b.x > 0.3) ? ((col - d * 0.5) + float3(b.x, b.z, b.z)) : b;
                 break;
             }
             case 55: { // Drawing_NewCellShading
