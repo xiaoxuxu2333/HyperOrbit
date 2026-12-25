@@ -627,6 +627,9 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                     if (!fe.advanced) {
                         const float fI = fe.intensity / 100.0f;
                         if (fe.filter_id == static_cast<uint8_t>(FilterType::DrawingPaper)) {
+                            // 6.625: scrCamera prefab serializes Pencil_Color=(0,0,0,1) & Pencil_Correction=1.1f
+                            out.gen[g].col[0] = 0xFF000000u;
+                            out.gen[g].p[1] = 1.1f;
                             out.gen[g].p[6] = std::clamp(fI, 0.0f, 1.0f);
                         } else if (fe.filter_id == static_cast<uint8_t>(FilterType::AAAWaterDrop)) {
                             const float t = std::clamp(fI, 0.0f, 1.0f);

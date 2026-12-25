@@ -18,7 +18,9 @@ void apply_FX8bitsGb(FilterTemps& F) {
             if (fe.enabled) {
                 out.gb_on = true;
                 if (gb_on_t < 0) gb_on_t = fe.t_ns;
-                float bv = (fe.cp_gb_bright > -9000.0f) ? fe.cp_gb_bright : 0.0f;
+                // 6.625: scrCamera prefab in ADOFAI serializes CameraFilterPackLegacy_FX_8bits_gb.Brightness = 0.2f
+                //   (verified in level1..level29 & resources.assets); SetFilterAdvanced uses .ctor 0.0f -> 0.001f.
+                float bv = (fe.cp_gb_bright > -9000.0f) ? fe.cp_gb_bright : (fe.advanced ? 0.0f : 0.2f);
                 if (bv == 0.0f) bv = 0.001f;   // IL：Brightness==0 → 0.001
                 out.gb_bright = bv;
                 out.filter_val[fe.filter_id] = 1.0f;
