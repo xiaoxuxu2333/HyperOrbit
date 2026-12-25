@@ -47,3 +47,4 @@
 - **系统分层在 `src\systems\`（6.560-6.562）**：`track flow render camera post input audio time planet` 九个目录；`events\`、`filters\`
   按要求留在 `src\` 根（一事件/一滤镜一 TU），公共层 + `shaders\` 也在根。`time\`＝三式（`now_ns()` 未接主循环），`planet\`＝
   `AutoPlayState`+`eval_autoplay`，`judge\` 仍空；`chart.cpp` 建砖循环三者仍交错、`main.cpp` 仍含窗口过程。见 `systems\README.md`。
+- **AutoPlay KeyViewer 真人手法引擎（`src\systems\input\keyviewer.h/.cpp`）**：基于 250ms 持续 KPS + 最大伪多压簇智能选键（2..68，含 12 键 `A S D F C V | N M J K L ;`、16 键 `Z X A S D F C V | N M J K L ; , .`），离线单趟前瞻规划（过滤 `is_midspin`、长停顿重置主手、同手外→内伪双/三/四压+奇偶拍换手、内/外/顺/逆连续轮指+控手插双压、压轮成对指法、三连音分指、Hold 占用避让与精准回退计数）；支持 `HYPERORBIT_KV_KEYS` / `STYLE` / `MAINHAND` / `TRACE`。`dev_check.ps1` 全绿。

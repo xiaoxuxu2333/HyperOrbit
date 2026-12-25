@@ -8,6 +8,30 @@
 
 constexpr int KV_MAX_KEYS = 68;
 
+enum class RollStyle : uint8_t {
+    Inward = 0,
+    Outward = 1,
+    Forward = 2,
+    Reverse = 3,
+};
+
+enum class HitPattern : uint8_t {
+    Single = 0,
+    Double = 1,
+    Triple = 2,
+    Quad = 3,
+    Roll = 4,
+    ChordRoll = 5,
+    Triplet = 6,
+    Hold = 7,
+};
+
+struct PlannedHit {
+    uint8_t key_idx = 0xFF;     // 0xFF means no key press (e.g., tile 0 or midspin)
+    uint8_t pattern = 0;        // HitPattern
+    uint16_t hold_ms = 36;      // Actual hold duration in milliseconds
+};
+
 struct WaterfallBar {
     int key_idx = 0;
     double start_px = 0.0;
@@ -47,6 +71,9 @@ public:
 private:
     int pick_next_key(double t_sec);
     void trigger_visual_press(int key_idx, double t_sec, double start_px, double hold_sec);
+    int choose_key_count(const Chart& chart, const std::vector<size_t>& hit_tiles) const;
+    void build_plan(const Chart& chart);
+    void recompute_counts_up_to(size_t cur_tile);
 
     int active_keys_ = 8;
     double max_bpm_ = 100.0;
@@ -54,6 +81,12 @@ private:
     std::vector<int> left_hand_;  // inside-out: index -> pinky
     std::vector<int> right_hand_; // inside-out: index -> pinky
     bool next_right_hand_ = false;
+    RollStyle roll_style_ = RollStyle::Inward;
+    bool main_right_hand_ = true;
+    int roll_finger_pos_ = 0;
+    bool roll_hand_right_ = true;
+
+    std::vector<PlannedHit> plan_;
 
     std::array<uint64_t, KV_MAX_KEYS> counts_{};
     std::array<bool, KV_MAX_KEYS> pressed_{};
