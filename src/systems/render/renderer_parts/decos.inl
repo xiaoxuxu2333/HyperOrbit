@@ -235,46 +235,16 @@ void D3D12Renderer::flush_retired_textures(UINT frame_idx) {
         if (r) r->Release();
     }
     retired_tex_res_[frame_idx].clear();
+    for (ID3D12DescriptorHeap* h : retired_srv_heaps_[frame_idx]) {
+        if (h) h->Release();
+    }
+    retired_srv_heaps_[frame_idx].clear();
 }
 
 UINT D3D12Renderer::alloc_deco_srv_slot(UINT frame_idx, int32_t owner_id) {
-    if (deco_slot_owner_.size() != MAX_DECO_TEXTURES) {
-        deco_slot_owner_.assign(MAX_DECO_TEXTURES, -1);
-    }
-    if (next_srv_slot_ < 2 + BS_COUNT + MAX_DECO_TEXTURES) {
-        const UINT slot = next_srv_slot_++;
-        deco_slot_owner_[slot - (2 + BS_COUNT)] = owner_id;
-        return slot;
-    }
-    int32_t best_idx = -1;
-    uint64_t best_frame = UINT64_MAX;
-    for (size_t i = 0; i < deco_slot_owner_.size(); ++i) {
-        const int32_t own = deco_slot_owner_[i];
-        if (own < 0 || static_cast<size_t>(own) >= deco_textures_.size()) continue;
-        const GpuTexture& old_gt = deco_textures_[static_cast<size_t>(own)];
-        if (!old_gt.res) continue;
-        if (old_gt.last_used_frame + FRAME_COUNT >= tex_frame_counter_) continue;
-        if (old_gt.last_used_frame < best_frame) {
-            best_frame = old_gt.last_used_frame;
-            best_idx = static_cast<int32_t>(i);
-        }
-    }
-    if (best_idx < 0) return UINT_MAX;
-    const int32_t old_id = deco_slot_owner_[static_cast<size_t>(best_idx)];
-    GpuTexture& old_gt = deco_textures_[static_cast<size_t>(old_id)];
-    if (old_gt.res) {
-        retired_tex_res_[frame_idx].push_back(old_gt.res);
-        old_gt.res = nullptr;
-    }
-    old_gt.tried = false;
-    {
-        std::lock_guard<std::mutex> lk(deco_pre_.mu);
-        if (static_cast<size_t>(old_id) < deco_pre_.items.size()) {
-            deco_pre_.items[static_cast<size_t>(old_id)].state = DecoDecodeState::Idle;
-        }
-    }
-    deco_slot_owner_[static_cast<size_t>(best_idx)] = owner_id;
-    return 2 + BS_COUNT + static_cast<UINT>(best_idx);
+    (void)owner_id;
+    if (!ensure_srv_capacity(next_srv_slot_ + 1, frame_idx)) return UINT_MAX;
+    return next_srv_slot_++;
 }
 
 void D3D12Renderer::reset_chart_textures(const Chart& chart) {
@@ -299,9 +269,8 @@ void D3D12Renderer::reset_chart_textures(const Chart& chart) {
     deco_textures_.assign(chart.image_names.size(), GpuTexture{});
     deco_img_dims_.assign(chart.image_names.size(), {0u, 0u});
     track_textures_.assign(chart.track_textures.size(), GpuTexture{});
-    deco_slot_owner_.assign(MAX_DECO_TEXTURES, -1);
     tex_chart_ = &chart;
-    next_srv_slot_ = 2 + BS_COUNT;
+    next_srv_slot_ = DYNAMIC_SRV_BASE;
     start_deco_preloader(chart);
 }
 
@@ -352,14 +321,12 @@ bool D3D12Renderer::upload_prepared_deco(int32_t image_id, UINT frame_idx, UINT 
     } else {
         set_tex_trim(slot, 0.0f, 0.0f, 1.0f, 1.0f);
     }
-    D3D12_CPU_DESCRIPTOR_HANDLE cpu_h = srv_heap_->GetCPUDescriptorHandleForHeapStart();
-    cpu_h.ptr += static_cast<SIZE_T>(slot) * srv_inc_;
     D3D12_SHADER_RESOURCE_VIEW_DESC srvd{};
     srvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     srvd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     srvd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srvd.Texture2D.MipLevels = mip_count;
-    device_->CreateShaderResourceView(gt.res, &srvd, cpu_h);
+    create_srv_at(slot, gt.res, &srvd);
     gt.orig_w = orig_w;
     gt.orig_h = orig_h;
     if (static_cast<size_t>(image_id) < deco_img_dims_.size()) {
@@ -389,7 +356,6 @@ bool D3D12Renderer::upload_decoded_deco(int32_t image_id, UINT frame_idx, UINT o
     const double tu0 = prof_now_ms();
     if (!upload_rgba_texture(rgba, gpu_w, gpu_h, slot, frame_idx, gt, mips, batch_barriers,
                              DXGI_FORMAT_R8G8B8A8_UNORM, pre_trim)) {
-        deco_slot_owner_[slot - (2 + BS_COUNT)] = -1;
         return false;
     }
     gt.orig_w = orig_w;
@@ -416,7 +382,7 @@ void D3D12Renderer::pump_deco_uploads(const Chart& chart, UINT frame_idx, double
     if (sync_tex_ || capture_dst_ != nullptr || sync_tex_env || budget_ms <= 0.0) return;
 
     deco_upload_barriers_.clear();
-    while (frame_deco_up_ms_ < budget_ms && next_srv_slot_ < 2 + BS_COUNT + MAX_DECO_TEXTURES - 32) {
+    while (frame_deco_up_ms_ < budget_ms) {
         int32_t id = -1;
         UINT orig_w = 0, orig_h = 0, gpu_w = 0, gpu_h = 0;
         std::vector<uint8_t> rgba;
@@ -568,7 +534,6 @@ int D3D12Renderer::ensure_deco_texture(const Chart& chart, int32_t image_id, UIN
         if (dt > g_prof.deco_tex_max) g_prof.deco_tex_max = dt;
     }
     if (!ok_load) {
-        deco_slot_owner_[slot - (2 + BS_COUNT)] = -1;
         return -1;
     }
     gt.last_used_frame = tex_frame_counter_;
@@ -593,10 +558,10 @@ int D3D12Renderer::ensure_track_texture(const Chart& chart, int32_t tex_id, UINT
 
     std::string full_utf8 = chart.settings.chart_dir + "\\" + chart.track_textures[static_cast<size_t>(tex_id) - 1];
     int wlen = MultiByteToWideChar(CP_UTF8, 0, full_utf8.c_str(), -1, nullptr, 0);
-    if (wlen <= 0) { deco_slot_owner_[slot - (2 + BS_COUNT)] = -1; return -1; }
+    if (wlen <= 0) { return -1; }
     std::wstring wpath(static_cast<size_t>(wlen - 1), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, full_utf8.c_str(), -1, wpath.data(), wlen);
-    if (!load_png_to_gpu(wpath, slot, frame_idx, gt)) { deco_slot_owner_[slot - (2 + BS_COUNT)] = -1; return -1; }
+    if (!load_png_to_gpu(wpath, slot, frame_idx, gt)) { return -1; }
     std::printf("[TrackTex] loaded %s (%ux%u)\n", chart.track_textures[static_cast<size_t>(tex_id) - 1].c_str(),
                 gt.orig_w, gt.orig_h);
     return tex_id;

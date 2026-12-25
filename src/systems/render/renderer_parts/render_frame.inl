@@ -432,6 +432,7 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
     const double ry_p = py_arr[0];
     const double bx_p = px_arr[1];
     const double by_p = py_arr[1];
+    vfx_.volume_tracker = hud.volume_tracker;
     eval_vfx(chart, static_cast<int64_t>(hud.time_sec * 1e9),
              blocks_ok ? size_t(0) : start, blocks_ok ? N : end, cam_x, cam_y,
              units_half_w, units_half_h, vfx_, rx_p, ry_p, bx_p, by_p, &deco_img_dims_,

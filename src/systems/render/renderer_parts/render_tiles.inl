@@ -548,7 +548,16 @@ c.n_tiles = chart.tiles.size();
                 out[3] = c1[3];
                 return;
             }
-            out[0] = c1[0]; out[1] = c1[1]; out[2] = c1[2]; out[3] = c1[3];   // Solid / Volume
+            if (ty == 5) {   // Volume（scrFloor.cs:1273-1286：vTrackerFloat.output 插值）
+                const float fv = std::clamp(vfx_.volume_tracker, 0.0f, 1.0f);
+                auto q = [](float v) { return static_cast<uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+                out[0] = kByteToUnit.v[q(c1[0] + (c2[0] - c1[0]) * fv)];
+                out[1] = kByteToUnit.v[q(c1[1] + (c2[1] - c1[1]) * fv)];
+                out[2] = kByteToUnit.v[q(c1[2] + (c2[2] - c1[2]) * fv)];
+                out[3] = c1[3];
+                return;
+            }
+            out[0] = c1[0]; out[1] = c1[1]; out[2] = c1[2]; out[3] = c1[3];   // Solid
         };
 
         // force_gen：只用来"生成某砖的静态实例数据"（上传进常驻缓存），此时跳过
@@ -1408,7 +1417,7 @@ c.dbg_est = 0;
             // 免得 est 是砖数、预算却是实例数，一半的屏幕被预算挡下（用户看到的"下半张黑"）。
             const size_t inst_need = (tile_lod_simple ? est : est * 2) + 8192;
             if (inst_need > inst_cap_) {
-                ensure_inst_capacity(std::min(inst_need, MAX_INSTANCES_HARD));
+                ensure_inst_capacity(inst_need);
                 tile_budget = (inst_cap_ > 6144) ? (inst_cap_ - 6144) : inst_cap_;
             }
             const bool saturated = est > tile_budget && !tiles_off;

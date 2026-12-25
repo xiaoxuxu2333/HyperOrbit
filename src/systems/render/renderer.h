@@ -57,6 +57,7 @@ struct HudStats {
     uint64_t seek_epoch = 0;
     const AutoPlayKeyViewer* kv = nullptr;
     bool skip_scene_render = false;
+    float volume_tracker = 1.0f;
     // 谱面 SetFrameRate 事件当前生效值（0 = 无事件）。>0 时渲染端要在「没走后处理」的帧上
     // 把场景原样存一份快照（frozen_rt_），冻结帧才能把上一帧画面拷回后备缓冲（T18）。
     double fps_event_cap = 0.0;
@@ -114,18 +115,13 @@ private:
     int pending_input_[2] = {0, 0};   // 待派发的按下/抬起次数（每帧消费）
     bool track_anim_on_ = true;       // F7 切换：轨道动画实时开关（默认开）
     static constexpr UINT FRAME_COUNT = 3;
-    // 实例容量：起步 262144，视口里砖更多时按需翻倍扩容（不再硬性砍掉多余的砖）
+    // 实例容量：起步 262144，视口里砖更多时按需翻倍扩容（不设上限）
     static constexpr size_t MAX_INSTANCES = 262144;
-    // 砖数不再设上限：实例缓冲按“视口里实际有多少块”按需扩容，这里只是防止
-    // 异常情况下把显存吃光的最后一道保险（逐砖范围已限制在默认视角窗口内，
-    // 正常最多几十万块，碰不到这个值）。
-    static constexpr size_t MAX_INSTANCES_HARD = 4194304;
     size_t inst_cap_ = MAX_INSTANCES;
     bool wcb_bench_done_ = false;
     size_t last_tile_need_ = 0;   // 上一帧实测需要多少实例（判断预算够不够，别被 est 骗）
     bool ensure_inst_capacity(size_t need);
-    static constexpr UINT MAX_DECO_TEXTURES = 8192;
-    static constexpr UINT MAX_TEXT_TEXTURES = 512;   // AddText/SetText 的真字形纹理缓存条目数
+    bool ensure_tile_slots_capacity(size_t need);
 
     enum BuiltinSprite {
         BS_TWIRL = 0,     // 原版 sprIconSwirlRed（num < π）
@@ -206,66 +202,50 @@ private:
     // 全谱概览层：极端缩出时用整谱烘焙的世界空间贴图，代替逐砖绘制
     static constexpr UINT OVERVIEW_MAX_PIXELS = 12u * 1024u * 1024u;  // 纹理像素总量上限
     static constexpr UINT OVERVIEW_MAX_DIM = 8192;
-    static constexpr UINT TEXT_SRV_SLOT = 2 + BS_COUNT + MAX_DECO_TEXTURES;
-    static constexpr UINT OVERVIEW_SRV_SLOT = TEXT_SRV_SLOT + MAX_TEXT_TEXTURES;   // 连续占 OVERVIEW_LEVELS 个槽位
+    // 固定系统 SRV 槽位集中放在堆前段 [0 .. DYNAMIC_SRV_BASE - 1]，其后全部为动态无上限槽位（装饰贴图 + 文字纹理）
+    static constexpr UINT OVERVIEW_SRV_SLOT = 2 + BS_COUNT;   // 连续占 OVERVIEW_LEVELS 个槽位
     static constexpr UINT OVERVIEW_LEVELS = 3;   // 概览层档位：0=最细（原始烘焙），逐级 2× 降采样
-    // Blur_Movie 的低分辨率靶放在 SRV 堆最后（post 的 t1）
+    // Blur_Movie 的低分辨率靶（post 的 t1）
     static constexpr UINT HALF_SRV_SLOT = OVERVIEW_SRV_SLOT + OVERVIEW_LEVELS;
     // CameraFilterPack_Noise_TV_3 用的噪点贴图（原版 Resources/CameraFilterPack_TV_Noise3，256×256）
     static constexpr UINT NOISE_SRV_SLOT = HALF_SRV_SLOT + 1;
-    // VideoBloom 的 352×198 降采样亮部靶（post 的 t3）。
-    // 原版 VideoBloom.cs:210-215 先把源降到 704×396 再降到 352×198，每个靶像素 = 5.45²
-    // 全屏像素的盒平均；缺这一层就是 84 s「雾弱、满屏椒盐」的根因。
+    // VideoBloom 的 352×198 降采样亮部靶（post 的 t3）
     static constexpr UINT BLOOM_SRV_SLOT = NOISE_SRV_SLOT + 1;
-    // 6.89：背景装饰（depth>=0）单渲一层，post 的 t4。原版 VideoBloom 挂在 camobj 上，
-    // 它的源里没有 bg 相机画的那层云（docs\原版对齐台账.md 6.88），所以亮部提取只能吃前景。
+    // 6.89：背景装饰（depth>=0）单渲一层，post 的 t4
     static constexpr UINT BG_SRV_SLOT = BLOOM_SRV_SLOT + 1;
-    // 6.176：两段后处理的中间靶（= 合成+滤镜+Arcade+Glow 之后的整幅画面，post 的 t5）。
-    //   原版 VideoBloom 是滤镜链之后的组件，它的源就是这张图；把 bloom 与暗角放到第二段，
-    //   才能让「bloom 加在衰减之前、衰减同时作用在两者上」这件事成立（见台账 6.173/6.174）。
+    // 6.176：两段后处理的中间靶，post 的 t5
     static constexpr UINT POST_SRV_SLOT = BG_SRV_SLOT + 1;
     // 可编程混合模式（Overlay / SoftLight / Difference）的当前靶读回拷贝（SpriteBlendPS 的 t1）
     static constexpr UINT GRAB_SRV_SLOT = POST_SRV_SLOT + 1;
     // SpriteMask 裁剪靶（R8_UNORM，SpriteBlendPS 的 t2）
     static constexpr UINT MASK_SRV_SLOT = GRAB_SRV_SLOT + 1;
-    // 6.362：CameraFilterPackLegacy_Blizzard 的雪花贴图（原版 Resources.Load("CameraFilterPack_Blizzard1")，
-    //   1024×1024 DXT5 → assets\textures\cfp_blizzard1.png）。跑在 post 的 t6，用独立的单槽
-    //   描述符表（root 参数 7），不并进 post 的 t0..t5 连续表 —— 否则 grab/mask 槽位要整体后移。
+    // 6.362：CameraFilterPackLegacy_Blizzard 的雪花贴图（post 的 t6）
     static constexpr UINT SNOW_SRV_SLOT = MASK_SRV_SLOT + 1;
-    // 6.364：CameraFilterPackLegacy_Atmosphere_Rain 的雨贴图（原版 SetTexture("Texture2",
-    //   Resources.Load("CameraFilterPack_Atmosphere_Rain_FX"))，1024×1024 → assets\textures\cfp_rain.png）。
-    //   跑在 post 的 t7，与 SNOW 一样用独立单槽 range（root 参数 7），不动已有槽位。
+    // 6.364：CameraFilterPackLegacy_Atmosphere_Rain 的雨贴图（post 的 t7）
     static constexpr UINT RAIN_SRV_SLOT = SNOW_SRV_SLOT + 1;
-    // 6.370：CameraFilterPackLegacy_Noise_TV（Static）的雪花贴图（256×256 白噪，post 的 t8）。
-    //   与 NOISE_SRV_SLOT 分开 —— 后者是 Noise_TV_3 的 Noise3（低频斑），两支的贴图统计不同。
-    //   顺带修正：SRV 堆此前只开到 MASK+1，SNOW/RAIN 实际写在堆外（core.inl 的 NumDescriptors 一并改）。
+    // 6.370：CameraFilterPackLegacy_Noise_TV（Static）的雪花贴图（post 的 t8）
     static constexpr UINT STATIC_NOISE_SRV_SLOT = RAIN_SRV_SLOT + 1;
-    // 6.372：CameraFilterPackLegacy_Real_VHS 的两张胶片贴图（原版 Resources.Load("CameraFilterPack_VHS1"/"VHS2")，
-    //   各 2048×2048 → assets\textures\CameraFilterPack_VHS1.png / VHS2.png）。
-    //   live DXBC（temp\rdc\vhs_live.asm）里是 t1 / t2，这里跟 t9 / t10 对应；与既有 range 一样单槽。
+    // 6.372：CameraFilterPackLegacy_Real_VHS 的两张胶片贴图（post 的 t9 / t10）
     static constexpr UINT VHS1_SRV_SLOT = STATIC_NOISE_SRV_SLOT + 1;
     static constexpr UINT VHS2_SRV_SLOT = VHS1_SRV_SLOT + 1;
     static constexpr UINT FLY_SRV_SLOT = VHS2_SRV_SLOT + 1;   // 6.447：Fly_Vision 的偏移图（t11）
-    // 路径2 分组分段 Blit：上游工作靶乒乓对（全屏 R8G8B8A8，格式同 post_rt_）。
-    //   B/C 组段从上游靶邻域取样，替代恒采原始 gScene。t12/t13，range 与 shader 声明在取样源改造阶段接入。
+    // 路径2 上游工作靶乒乓对（t12/t13）
     static constexpr UINT WORK1_SRV_SLOT = FLY_SRV_SLOT + 1;
     static constexpr UINT WORK2_SRV_SLOT = WORK1_SRV_SLOT + 1;
     static constexpr UINT BG_VIDEO_SRV_SLOT = WORK2_SRV_SLOT + 1;
     static constexpr UINT GEN_TEX_SRV_BASE = BG_VIDEO_SRV_SLOT + 1;
     static constexpr UINT GEN_TEX_COUNT = 13;
-    // 6.532：VideoBloom 三级合流（vb5_full/vb6_full，t0=src / t1=MediumBloom / t2=LargeBloom）
-    //   + 模糊乒乓链（vb1_full 5-tap / vb2_full 分数复合）。接在批量滤镜贴图（t14..t26）之后，
-    //   **不前移任何既有槽位**。B/D 与 A 同为 w×h，差在核半径（IL 已证，不是半分辨率金字塔）。
+    // 6.532：VideoBloom 三级合流 + 模糊乒乓链（t27..t30）
     static constexpr UINT BLOOM_MED_SRV_SLOT = GEN_TEX_SRV_BASE + GEN_TEX_COUNT;   // t27 = B
     static constexpr UINT BLOOM_LRG_SRV_SLOT = BLOOM_MED_SRV_SLOT + 1;             // t28 = D
     static constexpr UINT BLOOM_PING_SRV_SLOT = BLOOM_LRG_SRV_SLOT + 1;            // t29 = P/Q 乒乓 A
     static constexpr UINT BLOOM_PONG_SRV_SLOT = BLOOM_PING_SRV_SLOT + 1;           // t30 = P/Q 乒乓 B
     static constexpr UINT BLOOM_CHAIN_SRV_EXTRA = 4;
     static constexpr UINT HUD_FONT_SRV_SLOT = BLOOM_PONG_SRV_SLOT + 1;             // t7 (via floor root_sig_ param 8) = HUD Lucida Console 图集
-    static constexpr UINT SRV_HEAP_SIZE = HUD_FONT_SRV_SLOT + 1;
-    // 判定弹字独立实例缓冲（不跟砖块抢）：起步 262144 个实例，弹字更多时按需扩容
+    static constexpr UINT DYNAMIC_SRV_BASE = HUD_FONT_SRV_SLOT + 1;                // 装饰贴图与文字纹理动态区起点
+    static constexpr UINT SRV_HEAP_INIT_SIZE = DYNAMIC_SRV_BASE + 2048;            // 初始 SRV 堆大小，不足时翻倍扩容（无上限）
+    // 判定弹字独立实例缓冲（不跟砖块抢）：起步 262144 个实例，弹字更多时按需扩容（无上限）
     static constexpr size_t POPUP_MAX = 262144;
-    static constexpr size_t POPUP_MAX_HARD = 4194304;   // 最后一道显存保险（4M 实例 = 128MB/帧）
 
     bool create_pipeline();
     bool create_post_pipeline();
@@ -387,6 +367,8 @@ private:
     ID3D12PipelineState* post_pso_ = nullptr;
     ID3D12Resource* post_cb_upload_ = nullptr;
     uint8_t* post_cb_mapped_ = nullptr;
+    size_t post_cb_cap_ = 0;
+    bool ensure_post_cb_capacity(size_t need_slots);
     ID3D12RootSignature* sprite_root_sig_ = nullptr;
     ID3D12PipelineState* sprite_pso_alpha_ = nullptr;
     ID3D12PipelineState* sprite_pso_alpha_point_ = nullptr;
@@ -713,9 +695,14 @@ private:
     int ensure_text_texture(const std::string& utf8, int px, UINT frame_idx, UINT* out_w, UINT* out_h,
                             uint8_t font_id = 0, uint8_t align = 0,
                             uint32_t base_rgb = 0xFFFFFFu, bool* out_has_color = nullptr);
-    std::vector<int32_t> deco_slot_owner_;
-    uint64_t tex_frame_counter_ = 0;
     std::vector<ID3D12Resource*> retired_tex_res_[FRAME_COUNT];
+    std::vector<ID3D12DescriptorHeap*> retired_srv_heaps_[FRAME_COUNT];
+    ID3D12DescriptorHeap* srv_cpu_heap_ = nullptr;
+    UINT srv_heap_cap_ = 0;
+    uint64_t tex_frame_counter_ = 0;
+    bool ensure_srv_capacity(UINT need_slots, UINT frame_idx);
+    bool ensure_tex_trim_capacity(UINT need_cap);
+    void create_srv_at(UINT slot, ID3D12Resource* res, const D3D12_SHADER_RESOURCE_VIEW_DESC* desc);
     UINT alloc_deco_srv_slot(UINT frame_idx, int32_t owner_id);
     void flush_retired_textures(UINT frame_idx);
     // 本帧的砖面贴图 run（只在谱面真的用了 trackTexture 时非空）：
@@ -723,7 +710,7 @@ private:
     struct TileTexRun { uint32_t b; uint32_t e; int32_t tex; float scale; };
     std::vector<TileTexRun> tex_runs_;
     const Chart* tex_chart_ = nullptr;
-    UINT next_srv_slot_ = 2 + BS_COUNT;
+    UINT next_srv_slot_ = DYNAMIC_SRV_BASE;
     struct BgVideoState {
         const Chart* chart = nullptr;
         std::string filename;

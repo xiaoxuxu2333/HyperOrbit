@@ -903,3 +903,64 @@ bool AudioEngine::render_mix_wav(const Chart& chart, const std::string& out_wav_
     std::fclose(fp);
     return true;
 }
+
+float AudioEngine::sample_volume_tracker(double song_time_sec, int freq_bin, float min_mul, float max_mul) const {
+    const size_t music_frames = music_pcm_.size() / 2;
+    if (music_frames == 0 || freq_bin < 0 || freq_bin >= 512) return 1.0f;
+    constexpr int N = 1024;
+    constexpr double kPi = 3.14159265358979323846;
+    const double mf0 = (song_time_sec * static_cast<double>(SAMPLE_RATE) - static_cast<double>(music_start_frames_)) *
+                           static_cast<double>(song_pitch_) +
+                       static_cast<double>(offset_frames_);
+    double re[N]{};
+    double im[N]{};
+    for (int n = 0; n < N; ++n) {
+        const double mf = mf0 + static_cast<double>(n) * static_cast<double>(song_pitch_);
+        float s = 0.0f;
+        if (mf >= 0.0 && mf < static_cast<double>(music_frames - 1)) {
+            const size_t i0 = static_cast<size_t>(mf);
+            const float frac = static_cast<float>(mf - static_cast<double>(i0));
+            const float l0 = music_pcm_[i0 * 2];
+            const float l1 = music_pcm_[(i0 + 1) * 2];
+            s = (l0 + (l1 - l0) * frac) * song_gain_;
+        }
+        const double a = (2.0 * kPi * static_cast<double>(n)) / static_cast<double>(N - 1);
+        const double w = 0.35875 - 0.48829 * std::cos(a) + 0.14128 * std::cos(2.0 * a) - 0.01168 * std::cos(3.0 * a);
+        re[n] = static_cast<double>(s) * w;
+    }
+    for (int i = 1, j = 0; i < N; ++i) {
+        int bit = N >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            std::swap(re[i], re[j]);
+            std::swap(im[i], im[j]);
+        }
+    }
+    for (int len = 2; len <= N; len <<= 1) {
+        const double ang = -2.0 * kPi / static_cast<double>(len);
+        const double wlen_r = std::cos(ang);
+        const double wlen_i = std::sin(ang);
+        for (int i = 0; i < N; i += len) {
+            double wr = 1.0, wi = 0.0;
+            const int half = len >> 1;
+            for (int j = 0; j < half; ++j) {
+                const int u_idx = i + j;
+                const int v_idx = u_idx + half;
+                const double vr = re[v_idx] * wr - im[v_idx] * wi;
+                const double vi = re[v_idx] * wi + im[v_idx] * wr;
+                re[v_idx] = re[u_idx] - vr;
+                im[v_idx] = im[u_idx] - vi;
+                re[u_idx] += vr;
+                im[u_idx] += vi;
+                const double next_wr = wr * wlen_r - wi * wlen_i;
+                wi = wr * wlen_i + wi * wlen_r;
+                wr = next_wr;
+            }
+        }
+    }
+    const double mag = std::max(1e-7, std::hypot(re[freq_bin], im[freq_bin]) / static_cast<double>(N));
+    const float out = static_cast<float>(std::log(mag) / 10.0 * static_cast<double>(max_mul - min_mul) +
+                                         static_cast<double>(min_mul));
+    return std::clamp(out, 0.0f, 1.0f);
+}

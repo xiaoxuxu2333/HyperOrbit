@@ -498,8 +498,9 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         bg_pc.vignette = 0.0f;
         bg_pc.er_plane = 1.0f;
 
-        if (c.post_cb_slot < kPostCbSlots) {
-            const size_t off = (static_cast<size_t>(frame_idx) * kPostCbSlots + c.post_cb_slot) * POST_CB_BYTES;
+        if (ensure_post_cb_capacity(static_cast<size_t>(c.post_cb_slot) + 1) &&
+            post_cb_upload_ && post_cb_mapped_) {
+            const size_t off = (static_cast<size_t>(frame_idx) * post_cb_cap_ + c.post_cb_slot) * POST_CB_BYTES;
             ++c.post_cb_slot;
             std::memcpy(post_cb_mapped_ + off, &bg_pc, sizeof(PostConstants));
             set_pso(post_pso_);
@@ -1489,8 +1490,9 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 dpc.vignette = 0.0f;
                 dpc.er_plane = 1.0f;
 
-                if (c.post_cb_slot < kPostCbSlots) {
-                    const size_t off = (static_cast<size_t>(frame_idx) * kPostCbSlots + c.post_cb_slot) * POST_CB_BYTES;
+                if (ensure_post_cb_capacity(static_cast<size_t>(c.post_cb_slot) + 1) &&
+                    post_cb_upload_ && post_cb_mapped_) {
+                    const size_t off = (static_cast<size_t>(frame_idx) * post_cb_cap_ + c.post_cb_slot) * POST_CB_BYTES;
                     ++c.post_cb_slot;
                     std::memcpy(post_cb_mapped_ + off, &dpc, sizeof(PostConstants));
                     set_pso(post_pso_);
@@ -1832,8 +1834,9 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         bg_pc.vignette = 0.0f;
         bg_pc.er_plane = 1.0f;
 
-        if (c.post_cb_slot < kPostCbSlots) {
-            const size_t off = (static_cast<size_t>(frame_idx) * kPostCbSlots + c.post_cb_slot) * POST_CB_BYTES;
+        if (ensure_post_cb_capacity(static_cast<size_t>(c.post_cb_slot) + 1) &&
+            post_cb_upload_ && post_cb_mapped_) {
+            const size_t off = (static_cast<size_t>(frame_idx) * post_cb_cap_ + c.post_cb_slot) * POST_CB_BYTES;
             ++c.post_cb_slot;
             std::memcpy(post_cb_mapped_ + off, &bg_pc, sizeof(PostConstants));
             set_pso(post_pso_);

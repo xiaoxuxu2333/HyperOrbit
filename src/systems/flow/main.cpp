@@ -571,6 +571,7 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
         hudw.cur_tile = apw.cur_tile;
         hudw.total_tiles = chart.playable();
         hudw.show_hud = false;
+        hudw.volume_tracker = offline_audio.sample_volume_tracker(hudw.time_sec);
         renderer.render(chart, cam.state(), cam.user_zoom(), apw, false, hudw, &cam.prev_state());
     }
     for (int f = 0; f < total_frames; ++f) {
@@ -588,6 +589,7 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
         hud.total_tiles = chart.playable();
         hud.show_hud = render_hud;
         hud.kv = &kv;
+        hud.volume_tracker = offline_audio.sample_volume_tracker(hud.time_sec);
         if (renderer.render_and_capture(chart, cam.state(), cam.user_zoom(), ap, hud, rgba, &cam.prev_state())) {
             DWORD written = 0;
             WriteFile(pipe_w, rgba.data(), static_cast<DWORD>(rgba.size()), &written, nullptr);
@@ -988,6 +990,7 @@ int main() {
         hud.kv = &kv;
         hud.skip_scene_render = skip_scene_rt;
         hud.fps_event_cap = fps_ev;   // 渲染端据此为「没走后处理」的帧存冻结快照
+        hud.volume_tracker = audio.sample_volume_tracker(hud.time_sec);
 
         renderer.render(chart, cam.state(), cam.user_zoom(), ap, app.vsync, hud, &cam.prev_state());
 

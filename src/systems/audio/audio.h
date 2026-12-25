@@ -17,6 +17,9 @@ public:
     // Offline 48kHz stereo mix to 16-bit PCM WAV for --render muxing
     bool render_mix_wav(const Chart& chart, const std::string& out_wav_path, double start_sec, double end_sec);
 
+    // TrackColorType.Volume（scrVolumeTrackerFloat.cs）：1024 点 Blackman-Harris FFT 采样第 freq_bin 频点
+    float sample_volume_tracker(double song_time_sec, int freq_bin = 20, float min_mul = 1.0f, float max_mul = 1.2f) const;
+
     void play();
     void pause();
     void toggle_pause();

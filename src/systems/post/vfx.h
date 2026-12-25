@@ -144,6 +144,16 @@ struct ObjPlanetDraw {
     int32_t depth = 0;
 };
 
+// ---- AddObject 对象装饰（kind==3）· PlayerBubble（type=2）----
+// 真值链：PlayerBubble.cs + scrDecoration.cs:884-898
+struct ObjBubbleDraw {
+    float x = 0.0f, y = 0.0f;
+    float scale = 1.0f;
+    float alpha = 1.0f;
+    float spin_deg = 0.0f;
+    int32_t depth = 0;
+};
+
 struct VfxPostScalars {
     float bg_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};    // 6.315：当前 CustomBackground 图像（chart.image_names 下标，-1 = 无）
     int32_t bg_img_id = -1;
@@ -635,6 +645,7 @@ struct VfxState : VfxPostScalars {
     std::vector<ParticleItem> particles;
     std::vector<ObjFloorDraw> obj_floors;   // AddObject-Floor 副本砖（每帧重建）
     std::vector<ObjPlanetDraw> obj_planets; // AddObject-Planet 副本（每帧重建）
+    std::vector<ObjBubbleDraw> obj_bubbles; // AddObject-PlayerBubble 副本（合作模式显示）
     struct SettledTileMove {
         double dx = 0.0, dy = 0.0, drot_deg = 0.0;
         float scale = 1.0f, scale_y = 1.0f, opacity = 1.0f;
@@ -763,6 +774,7 @@ struct VfxState : VfxPostScalars {
     std::vector<DecoRenderItem> sort_deco_tmp;
     std::vector<ParticleItem> sort_part_tmp;
     std::vector<uint64_t> sort_keys_tmp;
+    float volume_tracker = 1.0f;
 };
 
 // half_w / half_h = 相机可视半宽/半高（世界格）。relativeTo:Camera / CameraAspect 的装饰

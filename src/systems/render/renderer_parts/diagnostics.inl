@@ -242,6 +242,8 @@ void D3D12Renderer::shutdown() {
         col_lut_cap_ = 0;
     }
     if (srv_heap_) { srv_heap_->Release(); srv_heap_ = nullptr; }
+    if (srv_cpu_heap_) { srv_cpu_heap_->Release(); srv_cpu_heap_ = nullptr; }
+    srv_heap_cap_ = 0;
     if (cmd_) { cmd_->Release(); cmd_ = nullptr; }
     for (UINT i = 0; i < FRAME_COUNT; ++i) {
         flush_retired_textures(i);

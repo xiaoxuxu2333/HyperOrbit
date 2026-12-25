@@ -191,6 +191,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     out.particles.clear();
     out.obj_floors.clear();
     out.obj_planets.clear();
+    out.obj_bubbles.clear();
     // SetDefaultText 改的是 HUD 关卡名，与装饰层无关：即使 0 装饰也要每帧求值
     out.hud_title = VfxState::HudTitle{};
     // SRC: LevelData.cs:337-338 —— SetDefaultText 未触发前，标题色取 miscSettings 的默认文本色
@@ -903,7 +904,6 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 if (tw.field == PF_LIFE || tw.field == PF_SIM) has_life_or_sim_tw = true;
             }
             if (sz_big <= 0.002f && !has_size_tw) continue;   // 直径 <0.2% 砖距 = 亚像素，原版也看不见
-            const int kill_limit = 3000;
             const int max_p = std::max(1, static_cast<int>(tw_at(PF_MAX, dc.p_max, now_sec)));
             int emitted_this = 0;
             struct BirthEval {
@@ -1056,7 +1056,6 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             int seq = 0;
             auto spawn_from = [&](const BirthEval& be, uint32_t seed) {
                 if (emitted_this >= max_p) return;
-                if (static_cast<int>(out.particles.size()) > kill_limit) return;
                 if (be.a_base <= 0.001f || has_skip_img) return;
                 uint32_t h = seed * 2654435761u ^ (static_cast<uint32_t>(seq) * 2246822519u);
                 auto rnd = [&](int k) {
@@ -1152,17 +1151,16 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 if (!dc.p_loop) win_b = std::min(win_b, since + static_cast<double>(dc.p_play_dur));
                 if (win_b >= win_a) {
                     double birth = win_b;
-                    int guard = 0;
-                    while (birth >= win_a && guard < 4000) {
-                        if (static_cast<int>(out.particles.size()) > kill_limit || emitted_this >= max_p) break;
+                    int seq_idx = 0;
+                    while (birth >= win_a && emitted_this < max_p) {
                         if ((now_sec - birth) > const_max_age_real) break;
                         const double rate = tw_at(PF_RATE, d.p_rate, birth);
                         if (rate <= 1e-6) break;
-                        seq = guard;
+                        seq = seq_idx;
                         const BirthEval be = eval_birth(birth, seq_life_rnd(base_seed, seq));
                         if (be.valid) spawn_from(be, base_seed);
                         birth -= 1.0 / rate;
-                        ++guard;
+                        ++seq_idx;
                     }
                 }
             }
@@ -1173,7 +1171,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 if (b.t <= clear_at) { seq += b.count; continue; }
                 const size_t before = out.particles.size();
                 for (int32_t k = 0; k < b.count; ++k) {
-                    if (emitted_this >= max_p || static_cast<int>(out.particles.size()) > kill_limit) {
+                    if (emitted_this >= max_p) {
                         seq += (b.count - k);
                         break;
                     }
@@ -1276,7 +1274,40 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 out.obj_planets.push_back(pd);
                 continue;
             }
-            if (o.type != 0) continue;   // 0=Floor；PlayerBubble 后续接
+            if (o.type == 2) {   // PlayerBubble（PlayerBubble.cs + scrDecoration.cs:884-898）
+                static const bool coop_on = EngineConfig::get().raw("HYPERORBIT_COOP") != nullptr;
+                if (!coop_on || n_tiles == 0) continue;
+                const int32_t fc = static_cast<int32_t>(n_tiles);
+                const int32_t fl = std::clamp(d.floor, 0, fc - 1);
+                const int32_t app_s = std::max<int32_t>(0, o.bubble_appear_start);
+                const int32_t dis_o = std::max<int32_t>(0, o.bubble_disappear);
+                const int32_t app_fl = std::clamp(fl - app_s, 0, fc - 1);
+                const int32_t dis_fl = std::clamp(fl + dis_o, 0, fc - 1);
+                const double t_app = static_cast<double>(chart.tiles[static_cast<size_t>(app_fl)].t_ns) * 1e-9;
+                const double t_dis = static_cast<double>(chart.tiles[static_cast<size_t>(dis_fl)].t_ns) * 1e-9;
+                if (now_sec < t_app || now_sec >= t_dis + 0.5) continue;
+                double bub_sc = 1.0;
+                if (now_sec < t_dis) {
+                    const double u = std::clamp((now_sec - t_app) / 0.5, 0.0, 1.0);
+                    bub_sc = eval_ease(EaseType::OutBack, u);
+                } else {
+                    const double u = std::clamp((now_sec - t_dis) / 0.5, 0.0, 1.0);
+                    bub_sc = 1.0 - eval_ease(EaseType::InBack, u);
+                }
+                if (bub_sc <= 1e-4) continue;
+                const float dx = static_cast<float>(std::sin(now_sec + 1.5) * (0.1 / 1.5));
+                const float dy = static_cast<float>(std::sin(now_sec * 0.6) * (0.1 / 1.5));
+                ObjBubbleDraw bd{};
+                bd.x = static_cast<float>(chart.tiles[static_cast<size_t>(fl)].x) + dx;
+                bd.y = static_cast<float>(chart.tiles[static_cast<size_t>(fl)].y) + dy;
+                bd.scale = static_cast<float>(bub_sc) * (std::abs(d.scale_x) / 100.0f);
+                bd.alpha = std::clamp(d.opacity / 100.0f, 0.0f, 1.0f);
+                bd.spin_deg = static_cast<float>(std::fmod(now_sec * 180.0, 360.0));
+                bd.depth = obj_depth;
+                out.obj_bubbles.push_back(bd);
+                continue;
+            }
+            if (o.type != 0) continue;   // 0=Floor
             ObjFloorDraw fd{};
             // 6.490 真值：对象装饰没有 parallax 组件，SetPosition 直接 return ⇒ 副本留在 prefab 原点
             fd.x = 0.0f;
@@ -1339,7 +1370,14 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 cr = rgb[0]; cg = rgb[1]; cb = rgb[2];
                 break;
             }
-            default: break;   // Single（0）/ Volume（5，vTracker 未实现，取 trackColor）
+            case 5: {   // Volume（scrFloor.cs:1273-1286：vTrackerFloat.output 插值）
+                const float v = std::clamp(out.volume_tracker, 0.0f, 1.0f);
+                cr = c1[0] + (c2[0] - c1[0]) * v;
+                cg = c1[1] + (c2[1] - c1[1]) * v;
+                cb = c1[2] + (c2[2] - c1[2]) * v;
+                break;
+            }
+            default: break;   // Single（0）
             }
             fd.r = cr;
             fd.g = cg;
@@ -1723,6 +1761,9 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         return a.depth > b.depth;
     });
     std::stable_sort(out.obj_planets.begin(), out.obj_planets.end(), [](const ObjPlanetDraw& a, const ObjPlanetDraw& b) {
+        return a.depth > b.depth;
+    });
+    std::stable_sort(out.obj_bubbles.begin(), out.obj_bubbles.end(), [](const ObjBubbleDraw& a, const ObjBubbleDraw& b) {
         return a.depth > b.depth;
     });
 

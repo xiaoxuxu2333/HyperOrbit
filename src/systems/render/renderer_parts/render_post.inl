@@ -68,13 +68,14 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     };
     uint32_t& post_cb_slot = c.post_cb_slot;
     auto bind_post_cb = [&](const PostConstants& p) {
-        if (!post_cb_upload_ || !post_cb_mapped_ || post_cb_slot >= kPostCbSlots) {
+        if (!ensure_post_cb_capacity(static_cast<size_t>(post_cb_slot) + 1) ||
+            !post_cb_upload_ || !post_cb_mapped_) {
             if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
                 std::fprintf(stderr, "[CBFAIL] slot=%u up=%d map=%d cm=%.2f\n", post_cb_slot,
                              post_cb_upload_ ? 1 : 0, post_cb_mapped_ ? 1 : 0, static_cast<double>(p.copy_mode));
             return;
         }
-        const size_t off = (static_cast<size_t>(frame_idx) * kPostCbSlots + post_cb_slot) * POST_CB_BYTES;
+        const size_t off = (static_cast<size_t>(frame_idx) * post_cb_cap_ + post_cb_slot) * POST_CB_BYTES;
         if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
             std::fprintf(stderr, "[CB] slot=%u off=%zu cm=%.2f gray=%.3f\n", post_cb_slot, off,
                          static_cast<double>(p.copy_mode), static_cast<double>(p.grayscale));

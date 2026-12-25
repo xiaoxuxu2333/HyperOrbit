@@ -275,12 +275,18 @@ bool D3D12Renderer::init(HWND hwnd, int width, int height) {
     rtv_inc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
     D3D12_DESCRIPTOR_HEAP_DESC srv_hd{};
-    srv_hd.NumDescriptors = SRV_HEAP_SIZE;   // 6.532: t26..t29 + HUD font
+    srv_hd.NumDescriptors = SRV_HEAP_INIT_SIZE;
     srv_hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     srv_hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(device_->CreateDescriptorHeap(&srv_hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&srv_heap_)))) {
         return false;
     }
+    D3D12_DESCRIPTOR_HEAP_DESC srv_cpu_hd = srv_hd;
+    srv_cpu_hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+    if (FAILED(device_->CreateDescriptorHeap(&srv_cpu_hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&srv_cpu_heap_)))) {
+        return false;
+    }
+    srv_heap_cap_ = SRV_HEAP_INIT_SIZE;
     srv_inc_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
     create_rtvs();
@@ -433,15 +439,11 @@ bool D3D12Renderer::create_scene_rt() {
     srvd.Texture2D.MipLevels = 1;
     D3D12_SHADER_RESOURCE_VIEW_DESC srvd_scene = srvd;
     srvd_scene.Format = scene_format_;
-    D3D12_CPU_DESCRIPTOR_HANDLE srv_h = srv_heap_->GetCPUDescriptorHandleForHeapStart();
-    device_->CreateShaderResourceView(scene_rt_, &srvd_scene, srv_h);
-    srv_h.ptr += srv_inc_;
-    device_->CreateShaderResourceView(feedback_rt_, &srvd_scene, srv_h);
+    create_srv_at(0, scene_rt_, &srvd_scene);
+    create_srv_at(1, feedback_rt_, &srvd_scene);
 
-    // Blur_Movie 的低分辨率靶，放在 SRV 堆最后一个槽（post 的 t1）
-    D3D12_CPU_DESCRIPTOR_HANDLE hsrv = srv_heap_->GetCPUDescriptorHandleForHeapStart();
-    hsrv.ptr += static_cast<SIZE_T>(HALF_SRV_SLOT) * srv_inc_;
-    device_->CreateShaderResourceView(half_rt_, &srvd, hsrv);
+    // Blur_Movie 的低分辨率靶（post 的 t1）
+    create_srv_at(HALF_SRV_SLOT, half_rt_, &srvd);
 
     // VideoBloom 亮部靶：高固定 198（VideoBloom.cs `num = 198/height`），宽按同比例。
     // 原版这里是两次硬件降采样（w→w/大量 像素平均），我们用一个 bright-pass 里 3×3 盒平均近似。
@@ -463,11 +465,9 @@ bool D3D12Renderer::create_scene_rt() {
     D3D12_CPU_DESCRIPTOR_HANDLE brtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
     brtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 2) * rtv_inc_;
     device_->CreateRenderTargetView(bloom_rt_, nullptr, brtv);
-    D3D12_CPU_DESCRIPTOR_HANDLE bsrv = srv_heap_->GetCPUDescriptorHandleForHeapStart();
-    bsrv.ptr += static_cast<SIZE_T>(BLOOM_SRV_SLOT) * srv_inc_;
     D3D12_SHADER_RESOURCE_VIEW_DESC srvd_a = srvd;
     srvd_a.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    device_->CreateShaderResourceView(bloom_rt_, &srvd_a, bsrv);
+    create_srv_at(BLOOM_SRV_SLOT, bloom_rt_, &srvd_a);
 
     // 6.532：VideoBloom 多级合流（B=MediumBloom / D=LargeBloom，均为 w×h）+ 模糊乒乓 P/Q（source W×H）。
     //   6.533：A（bloom_rt_）随真值一并升 R16G16B16A16_FLOAT，至此 A/B/D/P/Q 五张靶格式统一。
@@ -506,9 +506,7 @@ bool D3D12Renderer::create_scene_rt() {
             D3D12_CPU_DESCRIPTOR_HANDLE crtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
             crtv.ptr += static_cast<SIZE_T>(t.rtv_off) * rtv_inc_;
             device_->CreateRenderTargetView(*t.rt, nullptr, crtv);
-            D3D12_CPU_DESCRIPTOR_HANDLE csrv = srv_heap_->GetCPUDescriptorHandleForHeapStart();
-            csrv.ptr += static_cast<SIZE_T>(t.srv_slot) * srv_inc_;
-            device_->CreateShaderResourceView(*t.rt, &bsrvd, csrv);
+            create_srv_at(t.srv_slot, *t.rt, &bsrvd);
         }
         // 初始即 SRV 态（与创建状态一致），链内用 bloom_mid_in_srv_ 统一记账
         bloom_mid_in_srv_ = true;
@@ -528,9 +526,7 @@ bool D3D12Renderer::create_scene_rt() {
     D3D12_CPU_DESCRIPTOR_HANDLE grtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
     grtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 3) * rtv_inc_;
     device_->CreateRenderTargetView(bg_rt_, nullptr, grtv);
-    D3D12_CPU_DESCRIPTOR_HANDLE gsrv = srv_heap_->GetCPUDescriptorHandleForHeapStart();
-    gsrv.ptr += static_cast<SIZE_T>(BG_SRV_SLOT) * srv_inc_;
-    device_->CreateShaderResourceView(bg_rt_, &srvd_scene, gsrv);
+    create_srv_at(BG_SRV_SLOT, bg_rt_, &srvd_scene);
 
     // 6.176：两段后处理的中间靶（全屏，与 post PSO 的 RTV 同格式）
     D3D12_RESOURCE_DESC prd = rd;
@@ -545,9 +541,7 @@ bool D3D12Renderer::create_scene_rt() {
     D3D12_CPU_DESCRIPTOR_HANDLE prtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
     prtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 4) * rtv_inc_;
     device_->CreateRenderTargetView(post_rt_, nullptr, prtv);
-    D3D12_CPU_DESCRIPTOR_HANDLE psrv = srv_heap_->GetCPUDescriptorHandleForHeapStart();
-    psrv.ptr += static_cast<SIZE_T>(POST_SRV_SLOT) * srv_inc_;
-    device_->CreateShaderResourceView(post_rt_, &srvd, psrv);
+    create_srv_at(POST_SRV_SLOT, post_rt_, &srvd);
 
     // 路径2 上游工作靶乒乓对（全屏 R8G8B8A8_UNORM，格式同 post_rt_）。
     //   初始 SRV 态；B/C 组 Blit 链写靶前由 render.inl 屏障切到 RENDER_TARGET。
@@ -568,9 +562,7 @@ bool D3D12Renderer::create_scene_rt() {
         D3D12_CPU_DESCRIPTOR_HANDLE wrtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
         wrtv.ptr += static_cast<SIZE_T>(rtv_off) * rtv_inc_;
         device_->CreateRenderTargetView(*w, nullptr, wrtv);
-        D3D12_CPU_DESCRIPTOR_HANDLE wsrv = srv_heap_->GetCPUDescriptorHandleForHeapStart();
-        wsrv.ptr += static_cast<SIZE_T>(srv_slot) * srv_inc_;
-        device_->CreateShaderResourceView(*w, &srvd, wsrv);
+        create_srv_at(srv_slot, *w, &srvd);
     }
 
     D3D12_RESOURCE_DESC grab_d = rd;
@@ -580,9 +572,7 @@ bool D3D12Renderer::create_scene_rt() {
             __uuidof(ID3D12Resource), reinterpret_cast<void**>(&grab_rt_)))) {
         return false;
     }
-    D3D12_CPU_DESCRIPTOR_HANDLE gbsrv = srv_heap_->GetCPUDescriptorHandleForHeapStart();
-    gbsrv.ptr += static_cast<SIZE_T>(GRAB_SRV_SLOT) * srv_inc_;
-    device_->CreateShaderResourceView(grab_rt_, &srvd_scene, gbsrv);
+    create_srv_at(GRAB_SRV_SLOT, grab_rt_, &srvd_scene);
 
     D3D12_RESOURCE_DESC mrd = rd;
     mrd.Format = DXGI_FORMAT_R8_UNORM;
@@ -597,9 +587,7 @@ bool D3D12Renderer::create_scene_rt() {
     device_->CreateRenderTargetView(mask_rt_, nullptr, mrtv);
     D3D12_SHADER_RESOURCE_VIEW_DESC msrvd = srvd;
     msrvd.Format = DXGI_FORMAT_R8_UNORM;
-    D3D12_CPU_DESCRIPTOR_HANDLE msrv = srv_heap_->GetCPUDescriptorHandleForHeapStart();
-    msrv.ptr += static_cast<SIZE_T>(MASK_SRV_SLOT) * srv_inc_;
-    device_->CreateShaderResourceView(mask_rt_, &msrvd, msrv);
+    create_srv_at(MASK_SRV_SLOT, mask_rt_, &msrvd);
     return true;
 }
 
@@ -1044,26 +1032,48 @@ bool D3D12Renderer::create_post_pipeline() {
     // 6.378：RgbClamp 的 9 个 float 越过旧 512 B 槽 ⇒ 步长放宽到 1024 B（uint 常量见 POST_CB_BYTES）
     static_assert(sizeof(PostConstants) <= POST_CB_BYTES, "PostConstants exceeds CBV slot");
     if (!post_cb_upload_) {
-        D3D12_HEAP_PROPERTIES hp{};
-        hp.Type = D3D12_HEAP_TYPE_UPLOAD;
-        D3D12_RESOURCE_DESC rd{};
-        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        rd.Width = static_cast<UINT64>(FRAME_COUNT) * kPostCbSlots * POST_CB_BYTES;
-        rd.Height = 1;
-        rd.DepthOrArraySize = 1;
-        rd.MipLevels = 1;
-        rd.SampleDesc.Count = 1;
-        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
-                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-                __uuidof(ID3D12Resource), reinterpret_cast<void**>(&post_cb_upload_)))) {
-            return false;
-        }
-        D3D12_RANGE rr{0, 0};
-        if (FAILED(post_cb_upload_->Map(0, &rr, reinterpret_cast<void**>(&post_cb_mapped_)))) {
-            return false;
-        }
+        if (!ensure_post_cb_capacity(kPostCbSlots)) return false;
     }
+    return true;
+}
+
+bool D3D12Renderer::ensure_post_cb_capacity(size_t need_slots) {
+    if (post_cb_upload_ && post_cb_mapped_ && need_slots <= post_cb_cap_) return true;
+    const size_t old_cap = post_cb_cap_;
+    size_t new_cap = (old_cap > 0) ? old_cap : static_cast<size_t>(kPostCbSlots);
+    while (new_cap < need_slots) new_cap *= 2;
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = static_cast<UINT64>(FRAME_COUNT) * new_cap * POST_CB_BYTES;
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ID3D12Resource* new_buf = nullptr;
+    uint8_t* new_mapped = nullptr;
+    if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+            __uuidof(ID3D12Resource), reinterpret_cast<void**>(&new_buf)))) {
+        return false;
+    }
+    D3D12_RANGE rr{0, 0};
+    if (FAILED(new_buf->Map(0, &rr, reinterpret_cast<void**>(&new_mapped))) || !new_mapped) {
+        new_buf->Release();
+        return false;
+    }
+    if (post_cb_upload_ && post_cb_mapped_ && old_cap > 0) {
+        const size_t cur_off_old = static_cast<size_t>(cur_frame_idx_) * old_cap * POST_CB_BYTES;
+        const size_t cur_off_new = static_cast<size_t>(cur_frame_idx_) * new_cap * POST_CB_BYTES;
+        std::memcpy(new_mapped + cur_off_new, post_cb_mapped_ + cur_off_old, old_cap * POST_CB_BYTES);
+        retire_upload(post_cb_upload_);
+        post_cb_mapped_ = nullptr;
+    }
+    post_cb_upload_ = new_buf;
+    post_cb_mapped_ = new_mapped;
+    post_cb_cap_ = new_cap;
     return true;
 }
 
@@ -1561,30 +1571,108 @@ bool D3D12Renderer::create_sprite_inst_pipeline() {
     vs_blob->Release();
     ps_blob->Release();
     if (SUCCEEDED(hr) && !tex_trim_buf_) {
-        tex_trim_cap_ = SRV_HEAP_SIZE;
-        D3D12_HEAP_PROPERTIES hp{};
-        hp.Type = D3D12_HEAP_TYPE_UPLOAD;
-        D3D12_RESOURCE_DESC rd{};
-        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        rd.Width = static_cast<UINT64>(tex_trim_cap_) * 16ull;
-        rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1; rd.SampleDesc.Count = 1;
-        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        if (SUCCEEDED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
-                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource),
-                reinterpret_cast<void**>(&tex_trim_buf_)))) {
-            D3D12_RANGE rr{0, 0};
-            if (SUCCEEDED(tex_trim_buf_->Map(0, &rr, reinterpret_cast<void**>(&tex_trim_mapped_)))) {
-                for (UINT k = 0; k < tex_trim_cap_; ++k) {
-                    tex_trim_mapped_[k * 4 + 0] = 0.0f;
-                    tex_trim_mapped_[k * 4 + 1] = 0.0f;
-                    tex_trim_mapped_[k * 4 + 2] = 1.0f;
-                    tex_trim_mapped_[k * 4 + 3] = 1.0f;
-                }
-            }
-        }
+        ensure_tex_trim_capacity(srv_heap_cap_);
     }
     sprite_i_ready_ = SUCCEEDED(hr) && tex_trim_buf_ != nullptr;
     return sprite_i_ready_;
+}
+
+void D3D12Renderer::create_srv_at(UINT slot, ID3D12Resource* res, const D3D12_SHADER_RESOURCE_VIEW_DESC* desc) {
+    if (!device_ || !srv_heap_ || !srv_cpu_heap_ || !res || slot >= srv_heap_cap_) return;
+    D3D12_CPU_DESCRIPTOR_HANDLE gpu_h = srv_heap_->GetCPUDescriptorHandleForHeapStart();
+    gpu_h.ptr += static_cast<SIZE_T>(slot) * srv_inc_;
+    device_->CreateShaderResourceView(res, desc, gpu_h);
+
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu_h = srv_cpu_heap_->GetCPUDescriptorHandleForHeapStart();
+    cpu_h.ptr += static_cast<SIZE_T>(slot) * srv_inc_;
+    device_->CreateShaderResourceView(res, desc, cpu_h);
+}
+
+bool D3D12Renderer::ensure_tex_trim_capacity(UINT need_cap) {
+    if (tex_trim_buf_ && tex_trim_mapped_ && need_cap <= tex_trim_cap_) return true;
+    const UINT old_cap = tex_trim_cap_;
+    UINT new_cap = (old_cap > 0) ? old_cap : std::max<UINT>(SRV_HEAP_INIT_SIZE, need_cap);
+    while (new_cap < need_cap) new_cap *= 2;
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = static_cast<UINT64>(new_cap) * 16ull;
+    rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1; rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ID3D12Resource* new_buf = nullptr;
+    float* new_mapped = nullptr;
+    if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource),
+            reinterpret_cast<void**>(&new_buf)))) {
+        return false;
+    }
+    D3D12_RANGE rr{0, 0};
+    if (FAILED(new_buf->Map(0, &rr, reinterpret_cast<void**>(&new_mapped))) || !new_mapped) {
+        new_buf->Release();
+        return false;
+    }
+    if (tex_trim_buf_ && tex_trim_mapped_ && old_cap > 0) {
+        std::memcpy(new_mapped, tex_trim_mapped_, static_cast<size_t>(old_cap) * 16ull);
+        retire_upload(tex_trim_buf_);
+        tex_trim_mapped_ = nullptr;
+    }
+    for (UINT k = old_cap; k < new_cap; ++k) {
+        new_mapped[k * 4 + 0] = 0.0f;
+        new_mapped[k * 4 + 1] = 0.0f;
+        new_mapped[k * 4 + 2] = 1.0f;
+        new_mapped[k * 4 + 3] = 1.0f;
+    }
+    tex_trim_buf_ = new_buf;
+    tex_trim_mapped_ = new_mapped;
+    tex_trim_cap_ = new_cap;
+    return true;
+}
+
+bool D3D12Renderer::ensure_srv_capacity(UINT need_slots, UINT frame_idx) {
+    if (need_slots <= srv_heap_cap_) return true;
+    UINT new_cap = (srv_heap_cap_ > 0) ? srv_heap_cap_ : SRV_HEAP_INIT_SIZE;
+    while (new_cap < need_slots) new_cap *= 2;
+    D3D12_DESCRIPTOR_HEAP_DESC gpu_hd{};
+    gpu_hd.NumDescriptors = new_cap;
+    gpu_hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    gpu_hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    ID3D12DescriptorHeap* new_gpu = nullptr;
+    if (FAILED(device_->CreateDescriptorHeap(&gpu_hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&new_gpu)))) {
+        return false;
+    }
+    D3D12_DESCRIPTOR_HEAP_DESC cpu_hd = gpu_hd;
+    cpu_hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+    ID3D12DescriptorHeap* new_cpu = nullptr;
+    if (FAILED(device_->CreateDescriptorHeap(&cpu_hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&new_cpu)))) {
+        new_gpu->Release();
+        return false;
+    }
+    if (srv_heap_cap_ > 0 && srv_cpu_heap_) {
+        device_->CopyDescriptorsSimple(
+            srv_heap_cap_,
+            new_cpu->GetCPUDescriptorHandleForHeapStart(),
+            srv_cpu_heap_->GetCPUDescriptorHandleForHeapStart(),
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        device_->CopyDescriptorsSimple(
+            srv_heap_cap_,
+            new_gpu->GetCPUDescriptorHandleForHeapStart(),
+            srv_cpu_heap_->GetCPUDescriptorHandleForHeapStart(),
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    }
+    if (frame_idx < FRAME_COUNT) {
+        if (srv_heap_) retired_srv_heaps_[frame_idx].push_back(srv_heap_);
+        if (srv_cpu_heap_) retired_srv_heaps_[frame_idx].push_back(srv_cpu_heap_);
+    } else {
+        if (srv_heap_) srv_heap_->Release();
+        if (srv_cpu_heap_) srv_cpu_heap_->Release();
+    }
+    srv_heap_ = new_gpu;
+    srv_cpu_heap_ = new_cpu;
+    srv_heap_cap_ = new_cap;
+    ensure_tex_trim_capacity(new_cap);
+    std::fprintf(stderr, "[SRV] 描述符堆动态扩容至 %u 槽位\n", srv_heap_cap_);
+    return true;
 }
 
 void D3D12Renderer::set_tex_trim(UINT srv_slot, float u0, float v0, float u1, float v1) {

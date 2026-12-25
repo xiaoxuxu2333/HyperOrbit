@@ -210,14 +210,12 @@ bool D3D12Renderer::load_png_to_gpu(const std::wstring& wpath, UINT srv_slot, UI
     gt.orig_h = orig_h;
     gt.srv_slot = srv_slot;
 
-    D3D12_CPU_DESCRIPTOR_HANDLE cpu_h = srv_heap_->GetCPUDescriptorHandleForHeapStart();
-    cpu_h.ptr += static_cast<SIZE_T>(gt.srv_slot) * srv_inc_;
     D3D12_SHADER_RESOURCE_VIEW_DESC srvd{};
     srvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     srvd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     srvd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srvd.Texture2D.MipLevels = static_cast<UINT>(mip_count);
-    device_->CreateShaderResourceView(gt.res, &srvd, cpu_h);
+    create_srv_at(gt.srv_slot, gt.res, &srvd);
     return true;
 }
 
@@ -393,8 +391,6 @@ bool D3D12Renderer::upload_rgba_texture(const uint8_t* rgba, UINT w, UINT h, UIN
         set_tex_trim(srv_slot, 0.0f, 0.0f, 1.0f, 1.0f);
     }
 
-    D3D12_CPU_DESCRIPTOR_HANDLE cpu_h = srv_heap_->GetCPUDescriptorHandleForHeapStart();
-    cpu_h.ptr += static_cast<SIZE_T>(srv_slot) * srv_inc_;
     D3D12_SHADER_RESOURCE_VIEW_DESC srvd{};
     srvd.Format = fmt;
     srvd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -406,7 +402,7 @@ bool D3D12Renderer::upload_rgba_texture(const uint8_t* rgba, UINT w, UINT h, UIN
               D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0)
         : D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srvd.Texture2D.MipLevels = mip_count;
-    device_->CreateShaderResourceView(gt.res, &srvd, cpu_h);
+    create_srv_at(srv_slot, gt.res, &srvd);
     return true;
 }
 
@@ -419,14 +415,15 @@ static std::wstring r_utf8_to_wide(const std::string& s) {
     return w;
 }
 
-// 用 GDI 把一行 UTF-16 文字光栅化成白色 + alpha 的 RGBA8 位图（真字体，带 CJK 字体链接）。// 按 (文字, 像素高) 缓存，缓存满后不再新建（避免无上限吃显存）。
+// 用 GDI 把一行 UTF-16 文字光栅化成白色 + alpha 的 RGBA8 位图（真字体，带 CJK 字体链接）。
+// 按 (文字, 像素高) 缓存，SRV 槽位动态扩容、不设缓存条数上限。
 int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT frame_idx,
                                       UINT* out_w, UINT* out_h,
                                       uint8_t font_id, uint8_t align,
                                       uint32_t base_rgb, bool* out_has_color) {
     if (out_has_color) *out_has_color = false;
     if (utf8.empty() || px < 5) return -1;
-    px = std::clamp(px, 5, 320);
+    px = std::max(5, px);
     const bool may_have_tags = (utf8.find('<') != std::string::npos);
     uint64_t key = 14695981039346656037ULL;
     key ^= static_cast<uint64_t>(static_cast<uint32_t>(px));
@@ -454,18 +451,6 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
             return static_cast<int>(it.tex.srv_slot);
         }
     }
-    int evict_idx = -1;
-    if (text_textures_.size() >= MAX_TEXT_TEXTURES) {
-        uint64_t best_frame = UINT64_MAX;
-        for (size_t i = 0; i < text_textures_.size(); ++i) {
-            if (text_textures_[i].last_used_frame + FRAME_COUNT >= tex_frame_counter_) continue;
-            if (text_textures_[i].last_used_frame < best_frame) {
-                best_frame = text_textures_[i].last_used_frame;
-                evict_idx = static_cast<int>(i);
-            }
-        }
-        if (evict_idx < 0) return -1;
-    }
     const double t_tt0 = g_prof.on ? prof_now_ms() : 0.0;
     const std::wstring wtext = r_utf8_to_wide(utf8);
     if (wtext.empty()) return -1;
@@ -486,20 +471,22 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
         L"Georgia", L"Impact", L"Times New Roman"
     };
     const uint8_t fid = (font_id < 7) ? font_id : 0;
-    auto get_font = [&](int spx, bool bold, bool italic) -> HFONT {
+    auto get_font = [&](int spx, bool bold, bool italic, bool underline = false, bool strike = false) -> HFONT {
         const uint64_t fkey = (static_cast<uint64_t>(fid) << 32) |
                               (bold ? (1ULL << 30) : 0ULL) |
                               (italic ? (1ULL << 29) : 0ULL) |
+                              (underline ? (1ULL << 28) : 0ULL) |
+                              (strike ? (1ULL << 27) : 0ULL) |
                               static_cast<uint32_t>(spx);
         auto fit = text_gdi_fonts_.find(fkey);
         if (fit != text_gdi_fonts_.end()) return fit->second;
         HFONT f = CreateFontW(-spx, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL,
-                              italic ? TRUE : FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                              OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                              italic ? TRUE : FALSE, underline ? TRUE : FALSE, strike ? TRUE : FALSE,
+                              DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
                               DEFAULT_PITCH | FF_DONTCARE, kFontNames[fid]);
         if (!f) f = CreateFontW(-spx, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL,
-                                italic ? TRUE : FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                                italic ? TRUE : FALSE, underline ? TRUE : FALSE, strike ? TRUE : FALSE,
+                                DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
                                 DEFAULT_PITCH | FF_DONTCARE, L"Arial");
         if (f) text_gdi_fonts_[fkey] = f;
         return f;
@@ -611,25 +598,11 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
         tt.has_color = false;
         tt.last_used_frame = tex_frame_counter_;
         tt.cache_key = key;
-        UINT slot = 0;
-        size_t dst_idx = 0;
-        if (evict_idx >= 0) {
-            TextTex& old_tt = text_textures_[static_cast<size_t>(evict_idx)];
-            slot = old_tt.tex.srv_slot;
-            if (old_tt.tex.res) {
-                retired_tex_res_[frame_idx].push_back(old_tt.tex.res);
-                old_tt.tex.res = nullptr;
-            }
-            text_tex_idx_.erase(old_tt.cache_key);
-            if (!upload_rgba_texture(lum_buf, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, DXGI_FORMAT_R8_UNORM)) return -1;
-            text_textures_[static_cast<size_t>(evict_idx)] = std::move(tt);
-            dst_idx = static_cast<size_t>(evict_idx);
-        } else {
-            slot = TEXT_SRV_SLOT + static_cast<UINT>(text_textures_.size());
-            if (!upload_rgba_texture(lum_buf, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, DXGI_FORMAT_R8_UNORM)) return -1;
-            text_textures_.push_back(std::move(tt));
-            dst_idx = text_textures_.size() - 1;
-        }
+        if (!ensure_srv_capacity(next_srv_slot_ + 1, frame_idx)) return -1;
+        const UINT slot = next_srv_slot_++;
+        if (!upload_rgba_texture(lum_buf, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, DXGI_FORMAT_R8_UNORM)) return -1;
+        text_textures_.push_back(std::move(tt));
+        const size_t dst_idx = text_textures_.size() - 1;
         text_tex_idx_[key] = static_cast<int>(dst_idx);
         if (g_prof.on) {
             const double dt = prof_now_ms() - t_tt0;
@@ -643,11 +616,13 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
         return static_cast<int>(slot);
     }
 
-    // Unity RichTag 路径：解析 <b> / <i> / <size=N> / <color=...>（跨行保持标签栈）
+    // Unity RichTag 路径：解析 <b> / <i> / <u> / <s> / <size=N> / <color=...> / <alpha=#XX>（跨行保持标签栈）
     struct RichSpan {
         std::wstring text;
         bool bold = false;
         bool italic = false;
+        bool underline = false;
+        bool strike = false;
         int px = 16;
         bool has_col = false;
         uint8_t r = 255, g = 255, b = 255, a = 255;
@@ -675,6 +650,18 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
                 if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
                 return -1;
             };
+            if (s.size() == 4 || s.size() == 5) {
+                int v[4]{};
+                for (size_t k = 1; k < s.size(); ++k) {
+                    v[k - 1] = hex_val(s[k]);
+                    if (v[k - 1] < 0) return false;
+                }
+                out_c.r = static_cast<uint8_t>(v[0] * 17);
+                out_c.g = static_cast<uint8_t>(v[1] * 17);
+                out_c.b = static_cast<uint8_t>(v[2] * 17);
+                out_c.a = (s.size() == 5) ? static_cast<uint8_t>(v[3] * 17) : 255;
+                return true;
+            }
             if (s.size() == 7 || s.size() == 9) {
                 int v[8]{};
                 for (size_t k = 1; k < s.size(); ++k) {
@@ -711,8 +698,11 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
 
     int bold_depth = 0;
     int italic_depth = 0;
+    int underline_depth = 0;
+    int strike_depth = 0;
     std::vector<int> size_stack;
     std::vector<RichCol> col_stack;
+    std::vector<uint8_t> alpha_stack;
     bool any_color = false;
 
     std::vector<std::vector<RichSpan>> rich_lines(1);
@@ -726,6 +716,8 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
         sp.text = std::move(wrun);
         sp.bold = (bold_depth > 0);
         sp.italic = (italic_depth > 0);
+        sp.underline = (underline_depth > 0);
+        sp.strike = (strike_depth > 0);
         sp.px = size_stack.empty() ? px : size_stack.back();
         if (!col_stack.empty()) {
             sp.has_col = true;
@@ -740,6 +732,11 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
             sp.g = base_g;
             sp.b = base_b;
             sp.a = 255;
+        }
+        if (!alpha_stack.empty()) {
+            sp.a = static_cast<uint8_t>((static_cast<uint32_t>(sp.a) * alpha_stack.back() + 127u) / 255u);
+            sp.has_col = true;
+            any_color = true;
         }
         rich_lines.back().push_back(std::move(sp));
     };
@@ -762,9 +759,13 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
                 else if (tag == "/b") bold_depth = std::max(0, bold_depth - 1);
                 else if (tag == "i") ++italic_depth;
                 else if (tag == "/i") italic_depth = std::max(0, italic_depth - 1);
+                else if (tag == "u") ++underline_depth;
+                else if (tag == "/u") underline_depth = std::max(0, underline_depth - 1);
+                else if (tag == "s") ++strike_depth;
+                else if (tag == "/s") strike_depth = std::max(0, strike_depth - 1);
                 else if (tag.rfind("size=", 0) == 0) {
                     const double n = std::atof(tag.c_str() + 5);
-                    const int spx = std::clamp(static_cast<int>(std::lround(static_cast<double>(px) * (n / 40.0))), 5, 320);
+                    const int spx = std::max(5, static_cast<int>(std::lround(static_cast<double>(px) * (n / 40.0))));
                     size_stack.push_back(spx);
                 } else if (tag == "/size") {
                     if (!size_stack.empty()) size_stack.pop_back();
@@ -773,6 +774,16 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
                     if (parse_rich_color(tag_raw.substr(6), c)) col_stack.push_back(c);
                 } else if (tag == "/color") {
                     if (!col_stack.empty()) col_stack.pop_back();
+                } else if (tag.rfind("alpha=#", 0) == 0 && tag.size() == 9) {
+                    auto hv = [](char c) -> int {
+                        if (c >= '0' && c <= '9') return c - '0';
+                        if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+                        return -1;
+                    };
+                    const int hi = hv(tag[7]), lo = hv(tag[8]);
+                    if (hi >= 0 && lo >= 0) alpha_stack.push_back(static_cast<uint8_t>((hi << 4) | lo));
+                } else if (tag == "/alpha") {
+                    if (!alpha_stack.empty()) alpha_stack.pop_back();
                 }
                 i = close + 1;
                 continue;
@@ -792,7 +803,7 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
         int lh = 0;
         for (auto& sp : rich_lines[i]) {
             if (sp.italic) any_italic = true;
-            HFONT sf = get_font(sp.px, sp.bold, sp.italic);
+            HFONT sf = get_font(sp.px, sp.bold, sp.italic, sp.underline, sp.strike);
             if (sf) SelectObject(dc, sf);
             SIZE sz{};
             GetTextExtentPoint32W(dc, sp.text.c_str(), static_cast<int>(sp.text.size()), &sz);
@@ -854,7 +865,7 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
             if (align == 1) cur_x = margin_x + (max_w - line_w[i]) / 2;
             else if (align == 2) cur_x = margin_x + (max_w - line_w[i]);
             for (const auto& sp : rich_lines[i]) {
-                HFONT sf = get_font(sp.px, sp.bold, sp.italic);
+                HFONT sf = get_font(sp.px, sp.bold, sp.italic, sp.underline, sp.strike);
                 if (sf) SelectObject(dc, sf);
                 const int sy = cur_y + (line_h[i] - sp.h);
                 TextOutW(dc, cur_x, sy, sp.text.c_str(), static_cast<int>(sp.text.size()));
@@ -896,7 +907,7 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
                                         (static_cast<size_t>(y) * text_dib_w_ + static_cast<size_t>(x0)) * 4,
                                     0, static_cast<size_t>(x1 - x0) * 4);
                     }
-                    HFONT sf = get_font(sp.px, sp.bold, sp.italic);
+                    HFONT sf = get_font(sp.px, sp.bold, sp.italic, sp.underline, sp.strike);
                     if (sf) SelectObject(dc, sf);
                     TextOutW(dc, cur_x, sy, sp.text.c_str(), static_cast<int>(sp.text.size()));
                     GdiFlush();
@@ -939,25 +950,11 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
     tt.has_color = any_color;
     tt.last_used_frame = tex_frame_counter_;
     tt.cache_key = key;
-    UINT slot = 0;
-    size_t dst_idx = 0;
-    if (evict_idx >= 0) {
-        TextTex& old_tt = text_textures_[static_cast<size_t>(evict_idx)];
-        slot = old_tt.tex.srv_slot;
-        if (old_tt.tex.res) {
-            retired_tex_res_[frame_idx].push_back(old_tt.tex.res);
-            old_tt.tex.res = nullptr;
-        }
-        text_tex_idx_.erase(old_tt.cache_key);
-        if (!upload_rgba_texture(upload_ptr, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, upload_fmt)) return -1;
-        text_textures_[static_cast<size_t>(evict_idx)] = std::move(tt);
-        dst_idx = static_cast<size_t>(evict_idx);
-    } else {
-        slot = TEXT_SRV_SLOT + static_cast<UINT>(text_textures_.size());
-        if (!upload_rgba_texture(upload_ptr, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, upload_fmt)) return -1;
-        text_textures_.push_back(std::move(tt));
-        dst_idx = text_textures_.size() - 1;
-    }
+    if (!ensure_srv_capacity(next_srv_slot_ + 1, frame_idx)) return -1;
+    const UINT slot = next_srv_slot_++;
+    if (!upload_rgba_texture(upload_ptr, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, upload_fmt)) return -1;
+    text_textures_.push_back(std::move(tt));
+    const size_t dst_idx = text_textures_.size() - 1;
     text_tex_idx_[key] = static_cast<int>(dst_idx);
     if (g_prof.on) {
         const double dt = prof_now_ms() - t_tt0;

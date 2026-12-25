@@ -242,9 +242,7 @@ void D3D12Renderer::ensure_overview(const Chart& chart) {
         sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         sd.Texture2D.MipLevels = 1;
-        D3D12_CPU_DESCRIPTOR_HANDLE hd = srv_heap_->GetCPUDescriptorHandleForHeapStart();
-        hd.ptr += static_cast<SIZE_T>(OVERVIEW_SRV_SLOT + l) * srv_inc_;
-        device_->CreateShaderResourceView(overview_tex_[l], &sd, hd);
+        create_srv_at(OVERVIEW_SRV_SLOT + l, overview_tex_[l], &sd);
 
         ups.push_back(up_buf);   // 命令列还没执行，上传缓冲要等 GPU 跑完才能放
     }

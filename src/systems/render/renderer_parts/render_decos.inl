@@ -173,7 +173,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
         //     tileSize = 1.5000（世界单位/砖）
         //     portalGlow : sprite=tiles_portal_circle_new_outer 256² ppu=290
         //                  color=(0.584,0.211,0.877,1.0)  order=506  bounds=0.8828×0.8828
-        //     portalParticles: order=507（粒子，暂不画）
+        //     portalParticles: order=507（已于下方 BS_PORTAL_PARTICLE 接入）
         //     cap        : sprite=tiles_portal_cap_slight_glow 256² ppu=290
         //                  color=(0.960,0.960,0.960,1.0) order=508  bounds=0.8828×0.8828
         //     topGlow    : order=515（= 砖 505 + 10）⇒ 门在砖之上、点亮光晕之下
@@ -691,9 +691,6 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             size_t hi = ap.cur_tile;
             if (hi >= lo) {
                 if (hi >= N) hi = N - 1;
-                // 只防御"跳转/拖进度条"造成的病态跨度（一次跨几百万砖），正常播放不受影响
-                constexpr size_t kMaxSpawnPerFrame = 262144;
-                if (hi - lo + 1 > kMaxSpawnPerFrame) lo = hi + 1 - kMaxSpawnPerFrame;
                 // 一帧跨几十万块只可能是跳转（这里只防御 seek_epoch 没覆盖到的病态跨度），
                 // 正常播放哪怕 10fps × 100000BPM（一帧 166 块）也照实计入。
                 const bool count_this_frame = !seek_frame && (hi - lo + 1) <= 20000;
@@ -884,7 +881,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             }
             const size_t need = vis * 10u + 64u;
             if (need > popup_cap_) {
-                ensure_popup_capacity(need < POPUP_MAX_HARD ? need : POPUP_MAX_HARD);
+                ensure_popup_capacity(need);
             }
         } else {
             popup_hits_.clear();
@@ -959,7 +956,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
         auto emit_text = [&](double wx, double wy, float size_px, const std::string& s,
                              float rot_deg, uint8_t align, float r, float g, float b, float a) {
             if (s.empty() || a <= 0.01f || size_px < 4.0f) return;
-            const int rpx = std::clamp(static_cast<int>(std::lround(size_px * 1.3f)), 6, 300);
+            const int rpx = std::max(6, static_cast<int>(std::lround(size_px * 1.3f)));
             UINT tw = 0, th = 0;
             const int slot = ensure_text_texture(s, rpx, frame_idx, &tw, &th);
             if (slot < 0 || th == 0) return;
@@ -977,7 +974,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             const float base_px = std::max(6.0f, ti.size_px * static_cast<float>(px_per_unit) / 50.0f);
             const float max_sc = std::max(std::fabs(ti.scale_x), std::fabs(ti.scale_y));
             if (max_sc < 1e-4f) continue;
-            const int rpx = std::clamp(static_cast<int>(std::lround(base_px * max_sc * 1.3f)), 6, 300);
+            const int rpx = std::max(6, static_cast<int>(std::lround(base_px * max_sc * 1.3f)));
             UINT tw = 0, th = 0;
             const uint32_t base_rgb =
                 (static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(ti.r * 255.0f)), 0, 255)) << 16) |
@@ -1307,6 +1304,29 @@ c.t_hE = prof ? prof_now_ms() : 0.0;
                          static_cast<double>(op.glow_r), static_cast<double>(op.glow_g),
                          static_cast<double>(op.glow_b), static_cast<double>(op.glow_a),
                          static_cast<int>(op.depth));
+        }
+    }
+    // ---- AddObject-PlayerBubble 副本（合作模式复活泡泡）----
+    for (const auto& ob : vfx_.obj_bubbles) {
+        if (ob.alpha <= 0.002f || ob.scale <= 1e-4f) continue;
+        if (builtin_sprites_[BS_PLANET_RING].res) {
+            overlay_sprites_.push_back({static_cast<int>(builtin_sprites_[BS_PLANET_RING].srv_slot),
+                                        ob.x, ob.y, 0.55f * ob.scale, 0.55f * ob.scale, 0.0f,
+                                        1.0f, 1.0f, 1.0f, ob.alpha * 0.85f, 0});
+        }
+        const float r_rad = ob.spin_deg * (static_cast<float>(PI) / 180.0f);
+        const float off = 0.22f * ob.scale;
+        const float ox = std::cos(r_rad) * off;
+        const float oy = std::sin(r_rad) * off;
+        if (builtin_sprites_[BS_OBJ_PLANET_R].res) {
+            overlay_sprites_.push_back({static_cast<int>(builtin_sprites_[BS_OBJ_PLANET_R].srv_slot),
+                                        ob.x + ox, ob.y + oy, 0.14f * ob.scale, 0.14f * ob.scale, 0.0f,
+                                        1.0f, 1.0f, 1.0f, ob.alpha, 0});
+        }
+        if (builtin_sprites_[BS_OBJ_PLANET_B].res) {
+            overlay_sprites_.push_back({static_cast<int>(builtin_sprites_[BS_OBJ_PLANET_B].srv_slot),
+                                        ob.x - ox, ob.y - oy, 0.14f * ob.scale, 0.14f * ob.scale, 0.0f,
+                                        1.0f, 1.0f, 1.0f, ob.alpha, 0});
         }
     }
     // ---- AddObject-Floor 副本砖（台账 6.489/6.490）----

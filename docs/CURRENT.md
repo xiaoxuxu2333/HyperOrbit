@@ -40,11 +40,10 @@
 
 ## 瓶颈与下一步
 
-- GPU wait 主导：每趟都跑巨型 `PostPS`（`fxc /Od`），9 趟把 p50 压到 ~5 ms；滤镜链 ≈72% 帧时间、bloom 附加 ≈18%，场景/装饰/CPU 不是瓶颈（`NOFILTER` 就 1249 FPS）。
-- 路线（成本从低到高）：① MotionBlur 速度场预计算到 240×135 RT，主趟只做 11-tap 采样；② 纯变换型（Fisheye/Aberration/
-  Contrast/Grayscale/Sepia/Invert）走 O3 迷你入口，须先过零差异；③ Bloom 趟数/分辨率复核。
+- GPU wait 主导：每趟都跑巨型 `PostPS`（`fxc /Od`），9 趟把 p50 压到 ~5 ms；滤镜链 ≈72% 帧时间、bloom 附加 ≈18%，场景/装饰/CPU 不是瓶颈（`NOFILTER` 就 1249 FPS）。路线：① MotionBlur 速度场预计算 240×135；② 纯变换型走 O3 迷你入口；③ Bloom 趟数/分辨率复核。
 - **未完成**：Release 全量 `.\build.ps1`、刺激图目检、本谱半分辨率/粗筛的画面验收；逐趟 GPU 成本不可测（无时间戳查询，`[Prof]` 只到整帧五段）。
 - **系统分层在 `src\systems\`（6.560-6.562）**：`track flow render camera post input audio time planet` 九个目录；`events\`、`filters\`
   按要求留在 `src\` 根（一事件/一滤镜一 TU），公共层 + `shaders\` 也在根。`time\`＝三式（`now_ns()` 未接主循环），`planet\`＝
   `AutoPlayState`+`eval_autoplay`，`judge\` 仍空；`chart.cpp` 建砖循环三者仍交错、`main.cpp` 仍含窗口过程。见 `systems\README.md`。
-- **AutoPlay KeyViewer 真人手法引擎（`src\systems\input\keyviewer.h/.cpp`）**：基于 250ms 持续 KPS + 最大伪多压簇智能选键（2..68，含 12 键 `A S D F C V | N M J K L ;`、16 键 `Z X A S D F C V | N M J K L ; , .`），离线单趟前瞻规划（过滤 `is_midspin`、长停顿重置主手、同手外→内伪双/三/四压+奇偶拍换手、内/外/顺/逆连续轮指+控手插双压、压轮成对指法、三连音分指、Hold 占用避让与精准回退计数）；支持 `HYPERORBIT_KV_KEYS` / `STYLE` / `MAINHAND` / `TRACE`。`dev_check.ps1` 全绿。
+- **AutoPlay KeyViewer 真人手法引擎（`src\systems\input\keyviewer.h/.cpp`）**：基于 250ms 持续 KPS + 最大伪多压簇智能选键（2..68，含 12/16 键），离线单趟前瞻规划（过滤 `is_midspin`、长停顿重置、伪双/三/四压、轮指/三连音分指、Hold 避让）；支持 `HYPERORBIT_KV_KEYS`/`STYLE`/`MAINHAND`/`TRACE`。
+- **6.632 无上限原则与装饰/对象/文字次级模块补全**：`AGENTS.md` 明确禁止任何缓冲区/贴图槽/描述符堆/粒子/弹字/CB/字号/视频分辨率设人为硬顶或静默截断，统一动态扩容（SRV CPU+GPU 双堆 `CopyDescriptorsSimple` 翻倍扩容、`post_cb_upload_` / `tile_slots_up_` / `inst_upload_` / `popup_upload_` 无上限扩容，取消粒子 `kill_limit=3000` 与 `kMaxDim=1920`）。补齐 `Volume` 1024 点 Blackman-Harris FFT 驱动变色（`audio.cpp`+`render_tiles.inl`+`vfx.cpp`）、`PlayerBubble`（`type=2`，`HYPERORBIT_COOP=1`）、富文本 `#RGB/#RGBA/<u>/<s>/<alpha=#XX>`（`textures.inl`），清理废弃 `strip_rich_tags` 与 `portalParticles` 过时注释。`dev_check.ps1` 全绿。

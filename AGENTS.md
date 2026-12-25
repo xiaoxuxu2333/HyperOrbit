@@ -31,6 +31,7 @@ C++20 + D3D12 ADOFIA 播放器（LLVM-MinGW `clang++`）。接手先读 `HANDOFF
 ## 需要判断的
 
 - 复刻数值只取反编译 IL / shader / prefab 真值（`temp\evidence\`），禁止凭观感猜参调参。
+- **禁止设人为上限**：任何缓冲区、贴图槽、描述符堆、粒子数、弹字数、CB 槽、字号与视频分辨率均不得设置人为硬顶或静默截断，必须按需动态扩容；性能优化留待后续专门处理。
 - 删文件一律永久删除（`Remove-Item -Force` / `os.remove`），不丢回收站。
 - 改 `.horb` 结构必须升 magic；不动 `FrameConstants` CB 的字节布局。
 - 渲染是 3 个 TU：`renderer.cpp`（设备/资源）、`renderer_build.cpp`（CPU 帧构建）、`renderer_record.cpp`（GPU 录制），

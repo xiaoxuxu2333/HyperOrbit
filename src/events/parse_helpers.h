@@ -456,24 +456,6 @@ inline int32_t intern_image(std::vector<std::string>& names, std::unordered_map<
     return id;
 }
 
-// Unity 富文本标签剥离（<b>/<i>/<size=..>/<color=..> 等）。源码里 decText 的显示由 Unity Text 解析 RichTag，
-// 本渲染器不支持富文本，只能先剥成纯文本；`[[键]]` 本地化替换需要 RDString 表，暂不处理（保留原样）。
-inline std::string strip_rich_tags(const std::string& s) {
-    std::string out;
-    out.reserve(s.size());
-    for (size_t i = 0; i < s.size();) {
-        if (s[i] == '<') {
-            const size_t close = s.find('>', i);
-            if (close != std::string::npos && close - i <= 32) { i = close + 1; continue; }
-        }
-        out.push_back(s[i]);
-        ++i;
-    }
-    return out;
-}
-
-
-
 }  // namespace ho::parse
 
 

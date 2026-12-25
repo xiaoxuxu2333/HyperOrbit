@@ -5,7 +5,6 @@ bool D3D12Renderer::create_popup_upload_buffer() {
         if (v > 0) popup_cap_ = static_cast<size_t>(v);
     }
     if (popup_cap_ < 1024) popup_cap_ = 1024;
-    if (popup_cap_ > POPUP_MAX_HARD) popup_cap_ = POPUP_MAX_HARD;
     const UINT64 total_bytes = static_cast<UINT64>(FRAME_COUNT) * popup_cap_ * sizeof(InstanceData);
     D3D12_HEAP_PROPERTIES hp{};
     hp.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -202,24 +201,10 @@ bool D3D12Renderer::ensure_tile_cache(size_t n_tiles) {
     }
     tile_cache_n_ = n_tiles;
 
-    // 每帧槽位表：FRAME_COUNT 份切片，宽度按实例硬上限的一半起步够用，用时再扩
-    {
-        D3D12_HEAP_PROPERTIES hu{};
-        hu.Type = D3D12_HEAP_TYPE_UPLOAD;
-        D3D12_RESOURCE_DESC sd = rd;
-        sd.Width = static_cast<UINT64>(FRAME_COUNT) * MAX_INSTANCES_HARD * sizeof(uint32_t);
-        if (FAILED(device_->CreateCommittedResource(&hu, D3D12_HEAP_FLAG_NONE, &sd,
-                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-                __uuidof(ID3D12Resource), reinterpret_cast<void**>(&tile_slots_up_)))) {
-            release_tile_cache();
-            return false;
-        }
-        D3D12_RANGE rr{0, 0};
-        if (FAILED(tile_slots_up_->Map(0, &rr, reinterpret_cast<void**>(&tile_slots_mapped_)))) {
-            release_tile_cache();
-            return false;
-        }
-        tile_slots_cap_ = MAX_INSTANCES_HARD;
+    // 每帧槽位表：FRAME_COUNT 份切片，起步 MAX_INSTANCES，后续随 inst_cap_ 按需扩容（不设上限）
+    if (!ensure_tile_slots_capacity(std::max(inst_cap_, MAX_INSTANCES))) {
+        release_tile_cache();
+        return false;
     }
 
     // 新砖块暂存（每帧一份切片，一次最多 256 个 4096 砖的大块）
@@ -316,12 +301,42 @@ void D3D12Renderer::release_tile_cache() {
     boost_slot_prev_ = -1;
 }
 
-// 视口里的砖比当前容量多时，按需翻倍扩容实例缓冲（只增不减，最多到硬上限）
-bool D3D12Renderer::ensure_inst_capacity(size_t need) {    if (need <= inst_cap_) return true;
-    // 一次扩到“够用”为止（按 4096 对齐），不再翻倍到两倍多，省内存也少一次重建
+bool D3D12Renderer::ensure_tile_slots_capacity(size_t need) {
+    if (tile_slots_up_ && tile_slots_mapped_ && need <= tile_slots_cap_) return true;
     size_t cap = (need + 4095u) & ~static_cast<size_t>(4095u);
-    if (cap > MAX_INSTANCES_HARD) cap = MAX_INSTANCES_HARD;
-    if (cap <= inst_cap_) return false;
+    if (tile_slots_cap_ > 0) cap = std::max(cap, tile_slots_cap_ * 2);
+    if (tile_slots_up_) {
+        retire_upload(tile_slots_up_);
+        tile_slots_mapped_ = nullptr;
+    }
+    D3D12_HEAP_PROPERTIES hu{};
+    hu.Type = D3D12_HEAP_TYPE_UPLOAD;
+    D3D12_RESOURCE_DESC sd{};
+    sd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    sd.Width = static_cast<UINT64>(FRAME_COUNT) * cap * sizeof(uint32_t);
+    sd.Height = 1; sd.DepthOrArraySize = 1; sd.MipLevels = 1; sd.SampleDesc.Count = 1;
+    sd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(device_->CreateCommittedResource(&hu, D3D12_HEAP_FLAG_NONE, &sd,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+            __uuidof(ID3D12Resource), reinterpret_cast<void**>(&tile_slots_up_)))) {
+        tile_slots_cap_ = 0;
+        return false;
+    }
+    D3D12_RANGE rr{0, 0};
+    if (FAILED(tile_slots_up_->Map(0, &rr, reinterpret_cast<void**>(&tile_slots_mapped_))) || !tile_slots_mapped_) {
+        retire_upload(tile_slots_up_);
+        tile_slots_mapped_ = nullptr;
+        tile_slots_cap_ = 0;
+        return false;
+    }
+    tile_slots_cap_ = cap;
+    return true;
+}
+
+// 视口里的砖比当前容量多时，按需扩容实例缓冲（不设上限）
+bool D3D12Renderer::ensure_inst_capacity(size_t need) {
+    if (need <= inst_cap_) return true;
+    size_t cap = (need + 4095u) & ~static_cast<size_t>(4095u);
     if (inst_upload_) {
         retire_upload(inst_upload_);
         inst_mapped_ = nullptr;
@@ -332,8 +347,9 @@ bool D3D12Renderer::ensure_inst_capacity(size_t need) {    if (need <= inst_cap_
         return false;
     }
     instances_.reserve(inst_cap_ + 4096);
-    // 恒等槽位表要跟着实例容量一起长（容量不够会被 GPU 读越界）
+    // 恒等槽位表与砖槽位表跟着实例容量一起长
     if (!ident_slots_ || ident_slots_cap_ < inst_cap_) ensure_identity_slots(inst_cap_);
+    if (tile_cache_ready_ && tile_slots_cap_ < inst_cap_) ensure_tile_slots_capacity(inst_cap_);
     std::fprintf(stderr, "[Instances] 实例缓冲扩容到 %zu（%.0f MB/帧）\n",
                  inst_cap_, static_cast<double>(inst_cap_ * sizeof(InstanceData)) / (1024.0 * 1024.0));
     return true;
@@ -342,8 +358,6 @@ bool D3D12Renderer::ensure_inst_capacity(size_t need) {    if (need <= inst_cap_
 bool D3D12Renderer::ensure_popup_capacity(size_t need) {
     if (need <= popup_cap_) return true;
     size_t cap = (need + 4095u) & ~static_cast<size_t>(4095u);
-    if (cap > POPUP_MAX_HARD) cap = POPUP_MAX_HARD;
-    if (cap <= popup_cap_) return false;
     if (popup_upload_) {
         retire_upload(popup_upload_);
         popup_mapped_ = nullptr;

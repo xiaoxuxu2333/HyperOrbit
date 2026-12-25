@@ -171,12 +171,6 @@ void D3D12Renderer::update_bg_video(const Chart& chart, double t_now, UINT frame
         bg_vid_.duration_s = dur;
 
         UINT dw = ow, dh = oh;
-        constexpr UINT kMaxDim = 1920;
-        if (dw > kMaxDim || dh > kMaxDim) {
-            double sc = static_cast<double>(kMaxDim) / static_cast<double>(std::max(dw, dh));
-            dw = static_cast<UINT>(dw * sc);
-            dh = static_cast<UINT>(dh * sc);
-        }
         dw = std::max<UINT>(2u, (dw + 1u) & ~1u);
         dh = std::max<UINT>(2u, (dh + 1u) & ~1u);
         bg_vid_.dec_w = dw;
@@ -205,9 +199,7 @@ void D3D12Renderer::update_bg_video(const Chart& chart, double t_now, UINT frame
         srvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         srvd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         srvd.Texture2D.MipLevels = 1;
-        D3D12_CPU_DESCRIPTOR_HANDLE ch = srv_heap_->GetCPUDescriptorHandleForHeapStart();
-        ch.ptr += static_cast<SIZE_T>(BG_VIDEO_SRV_SLOT) * srv_inc_;
-        device_->CreateShaderResourceView(bg_vid_.tex.res, &srvd, ch);
+        create_srv_at(BG_VIDEO_SRV_SLOT, bg_vid_.tex.res, &srvd);
         bg_vid_.tex.srv_slot = BG_VIDEO_SRV_SLOT;
         bg_vid_.tex.orig_w = ow;
         bg_vid_.tex.orig_h = oh;
