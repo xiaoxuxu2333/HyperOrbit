@@ -50,6 +50,7 @@ struct DecoRenderItem {
     float pivot_x = 0.0f, pivot_y = 0.0f;
     float rot_deg = 0.0f;
     float scale_x = 1.0f, scale_y = 1.0f;
+    float orig_w = 0.0f, orig_h = 0.0f;
     float tile_x = 1.0f, tile_y = 1.0f;
     float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;
     int32_t seq = 0; // 收集顺序（= 谱面 decorations 下标顺序），用于同 depth 内的稳定叠放
@@ -148,6 +149,7 @@ struct VfxPostScalars {
     uint8_t bg_img_lock_rot = 1;
     uint8_t bg_img_mode = 0;     // 0=FitToScreen 1=Unscaled 2=Tiled
     float bg_img_scaling = 1.0f;
+    float bg_orig_w = 0.0f, bg_orig_h = 0.0f;
     uint8_t bg_img_loop = 1;     // loopBG（scrCustomBackgroundSprite.cs:91-184 的重复逻辑）
     uint8_t bg_img_smooth = 1;   // imageSmoothing（false ⇒ SetPointSamplingVariant(true)）
     // SRC: scrFloor.cs:1623-1655 —— _ShadowColor 按风格给默认（Basic/Minimal 透明、
@@ -670,6 +672,7 @@ struct VfxState : VfxPostScalars {
         float pos_x = 0.0f, pos_y = 0.0f;
         float pivot_x = 0.0f, pivot_y = 0.0f;
         float crop_pivot_x = 0.0f, crop_pivot_y = 0.0f;
+        float orig_w = 0.0f, orig_h = 0.0f;
         float rot_deg = 0.0f;
         float scale_x = 100.0f, scale_y = 100.0f;
         float tile_x = 1.0f, tile_y = 1.0f;

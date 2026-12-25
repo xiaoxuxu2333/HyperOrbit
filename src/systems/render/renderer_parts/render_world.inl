@@ -100,21 +100,23 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             static const float kBgPpu = 150.0f;
             const float iw = static_cast<float>(bgt.orig_w) / kBgPpu;
             const float ih = static_cast<float>(bgt.orig_h) / kBgPpu;
-            const float scl = vfx_.bg_img_scaling;
+            const bool has_orig = (bgt.orig_w > 0 && bgt.orig_h > 0 && vfx_.bg_orig_w > 0.0f && vfx_.bg_orig_h > 0.0f);
+            const float scl_x = vfx_.bg_img_scaling * (has_orig ? (vfx_.bg_orig_w / static_cast<float>(bgt.orig_w)) : 1.0f);
+            const float scl_y = vfx_.bg_img_scaling * (has_orig ? (vfx_.bg_orig_h / static_cast<float>(bgt.orig_h)) : 1.0f);
             const int mode = static_cast<int>(vfx_.bg_img_mode);
             const bool loop = vfx_.bg_img_loop != 0;
             if (fw > 1e-6f && fh > 1e-6f && iw > 1e-6f && ih > 1e-6f) {
                 SpriteConstants sc{};
-                float half_w = fw * scl, half_h = fh * scl;   // FitToScreen
+                float half_w = fw * scl_x, half_h = fh * scl_y;   // FitToScreen
                 float tile_x = 1.0f, tile_y = 1.0f;
-                float ux = 2.0f * fw * scl, uy = 2.0f * fh * scl;  // 一个重复单位（世界单位）
+                float ux = 2.0f * fw * scl_x, uy = 2.0f * fh * scl_y;  // 一个重复单位（世界单位）
                 int cells = 1;                                     // 非平铺循环时的副本网格边长
                 if (mode == 1) {
                     // Unscaled：size = imgSize（scrCustomBackgroundSprite.cs:80）
-                    half_w = iw * 0.5f * scl;
-                    half_h = ih * 0.5f * scl;
-                    ux = iw * scl;
-                    uy = ih * scl;
+                    half_w = iw * 0.5f * scl_x;
+                    half_h = ih * 0.5f * scl_y;
+                    ux = iw * scl_x;
+                    uy = ih * scl_y;
                     // 非平铺 + loopBG：原版另开 8 个 loopSprites，位置 = loopCoords[i]*(imgSize)，
                     //   即 3×3 邻格（scrCustomBackgroundSprite.cs:245-250 ToggleTiledAndLooping）
                     cells = loop ? 3 : 1;
@@ -126,8 +128,8 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                     const int ny = even_up(2.0f * fh / ih);
                     const float w = static_cast<float>(nx) * iw;
                     const float h = static_cast<float>(ny) * ih;
-                    half_w = w * 0.5f * scl;
-                    half_h = h * 0.5f * scl;
+                    half_w = w * 0.5f * scl_x;
+                    half_h = h * 0.5f * scl_y;
                     tile_x = static_cast<float>(nx) * (loop ? 3.0f : 1.0f);
                     tile_y = static_cast<float>(ny) * (loop ? 3.0f : 1.0f);
                     if (loop) { half_w *= 3.0f; half_h *= 3.0f; }
@@ -632,8 +634,10 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             int mtid = ensure_deco_texture(chart, m.image_id, frame_idx, tex_budget);
             if (mtid < 0) continue;
             const GpuTexture& mgt = deco_textures_[mtid];
-            float mhw = (static_cast<float>(mgt.orig_w) / kMaskPpu) * 0.5f * m.scale_x;
-            float mhh = (static_cast<float>(mgt.orig_h) / kMaskPpu) * 0.5f * m.scale_y;
+            const float mtw = (m.orig_w > 0.0f && m.orig_h > 0.0f) ? m.orig_w : static_cast<float>(mgt.orig_w);
+            const float mth = (m.orig_w > 0.0f && m.orig_h > 0.0f) ? m.orig_h : static_cast<float>(mgt.orig_h);
+            float mhw = (mtw / kMaskPpu) * 0.5f * m.scale_x;
+            float mhh = (mth / kMaskPpu) * 0.5f * m.scale_y;
             if (m.lock_scale != 0) {
                 float lock_mul = static_cast<float>(eff_zoom / base_zoom);
                 mhw *= lock_mul;
@@ -1218,8 +1222,10 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 if (eff_sx == 0.0f) eff_sx = eff_sy;
                 else if (eff_sy == 0.0f) eff_sy = eff_sx;
             }
-            float hw = (static_cast<float>(gt.orig_w) / kDecoPpu) * 0.5f * eff_sx;
-            float hh = (static_cast<float>(gt.orig_h) / kDecoPpu) * 0.5f * eff_sy;
+            const float tex_w = (d.orig_w > 0.0f && d.orig_h > 0.0f) ? d.orig_w : static_cast<float>(gt.orig_w);
+            const float tex_h = (d.orig_w > 0.0f && d.orig_h > 0.0f) ? d.orig_h : static_cast<float>(gt.orig_h);
+            float hw = (tex_w / kDecoPpu) * 0.5f * eff_sx;
+            float hh = (tex_h / kDecoPpu) * 0.5f * eff_sy;
             // 6.396：relativeTo=Camera 的装饰是**屏幕空间**（render.inl 里 rel_cam 分支直接把 sp_x/hw 当像素用），
             //   尺寸口径也与世界空间不同：scrDecoration.UpdateScreenClamp 把 position 归一到
             //   (pos+pivot)/20+0.5，scale 走 camScaleMultiplier（zoom≈100 时 ≈1），即
@@ -1232,8 +1238,8 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             //   ⇒ relativeTo=Camera 只影响**位置**（UpdateScreenClamp 归一），**尺寸仍走世界单位**。
             //   HYPERORBIT_DECOSCR=1 可还原旧口径做 A/B。
             if (d.rel_to == 1 && kDecoScrSize) {
-                const float ndc_hw = (static_cast<float>(gt.orig_w) * 0.5f * eff_sx) / (static_cast<float>(width_) * 0.5f);
-                const float ndc_hh = (static_cast<float>(gt.orig_h) * 0.5f * eff_sy) / (static_cast<float>(height_) * 0.5f);
+                const float ndc_hw = (tex_w * 0.5f * eff_sx) / (static_cast<float>(width_) * 0.5f);
+                const float ndc_hh = (tex_h * 0.5f * eff_sy) / (static_cast<float>(height_) * 0.5f);
                 hw = ndc_hw / dfc.scale_x;
                 hh = ndc_hh / dfc.scale_y;
                 if (kDecoFixNdc && *kDecoFixNdc) {

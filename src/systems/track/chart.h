@@ -433,6 +433,7 @@ struct BgColorEvent {
     uint8_t bg_lock_rot = 0;
     uint8_t bg_loop = 0;
     float bg_scaling = 1.0f;       // scalingRatio / 100
+    float orig_w = 0.0f, orig_h = 0.0f;
 };
 
 struct BloomEvent {
@@ -1002,6 +1003,7 @@ struct Decoration {
     float pos_x = 0.0f, pos_y = 0.0f;
     float pivot_x = 0.0f, pivot_y = 0.0f;
     float crop_pivot_x = 0.0f, crop_pivot_y = 0.0f;
+    float orig_w = 0.0f, orig_h = 0.0f;
     float rot_deg = 0.0f;
     float scale_x = 100.0f, scale_y = 100.0f;
     float tile_x = 1.0f, tile_y = 1.0f;
@@ -1083,6 +1085,7 @@ struct MoveDecoEvent {
     uint32_t mask = 0; // bitmask: 0=vis,1=px,2=py,3=rot,4=sx,5=sy,6=col,7=opac,8=depth,9=parx,10=pary,11=parox,12=paroy,13=img,14=maskType,15=useMaskDepth,16=maskFront,17=maskBack,18=pivotX,19=pivotY,20=relTo
     float pivot_x = 0.0f, pivot_y = 0.0f;
     float crop_pivot_x = 0.0f, crop_pivot_y = 0.0f;
+    float orig_w = 0.0f, orig_h = 0.0f;
     // relativeTo（DecPlacementType）：0=Tile 1=Camera 2=Global 3=RedPlanet 4=BluePlanet 5=CameraAspect 6=LastPosition
     uint8_t rel_to = 6;
     uint8_t masking_type = 0;

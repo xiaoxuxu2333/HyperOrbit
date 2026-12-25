@@ -395,6 +395,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             dst.pos_x = src.pos_x; dst.pos_y = src.pos_y;
             dst.pivot_x = src.pivot_x; dst.pivot_y = src.pivot_y;
             dst.crop_pivot_x = src.crop_pivot_x; dst.crop_pivot_y = src.crop_pivot_y;
+            dst.orig_w = src.orig_w; dst.orig_h = src.orig_h;
             dst.rot_deg = src.rot_deg;
             dst.scale_x = src.scale_x; dst.scale_y = src.scale_y;
             dst.tile_x = src.tile_x; dst.tile_y = src.tile_y;
@@ -499,6 +500,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             if (md.mask & (1u << 21)) d.mask_target_tag = md.mask_target_tag;
             if (md.mask & (1u << 22)) d.crop_pivot_x = md.crop_pivot_x;
             if (md.mask & (1u << 23)) d.crop_pivot_y = md.crop_pivot_y;
+            if (md.mask & (1u << 24)) { d.orig_w = md.orig_w; d.orig_h = md.orig_h; }
         }
     };
 
@@ -1468,8 +1470,10 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             if (ow > 0 && oh > 0) {
                 const double sx_abs = std::abs(static_cast<double>(eff_scale_x) * 0.01);
                 const double sy_abs = std::abs(static_cast<double>(eff_scale_y) * 0.01);
-                const double hw = (static_cast<double>(ow) / static_cast<double>(kDecoPpu)) * 0.5 * sx_abs;
-                const double hh = (static_cast<double>(oh) / static_cast<double>(kDecoPpu)) * 0.5 * sy_abs;
+                const double tw_px = (d.orig_w > 0.0f && d.orig_h > 0.0f) ? static_cast<double>(d.orig_w) : static_cast<double>(ow);
+                const double th_px = (d.orig_w > 0.0f && d.orig_h > 0.0f) ? static_cast<double>(d.orig_h) : static_cast<double>(oh);
+                const double hw = (tw_px / static_cast<double>(kDecoPpu)) * 0.5 * sx_abs;
+                const double hh = (th_px / static_cast<double>(kDecoPpu)) * 0.5 * sy_abs;
                 const double piv_pad = (eff_piv_x != 0.0f || eff_piv_y != 0.0f)
                     ? (std::abs(static_cast<double>(eff_piv_x)) * (1.0 + sx_abs) + std::abs(static_cast<double>(eff_piv_y)) * (1.0 + sy_abs))
                     : 0.0;
@@ -1547,6 +1551,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         }
         item.pivot_x = eff_piv_x;
         item.pivot_y = eff_piv_y;
+        item.orig_w = d.orig_w;
+        item.orig_h = d.orig_h;
         item.rot_deg = eff_rot_deg;
         item.scale_x = eff_scale_x / 100.0f;
         item.scale_y = eff_scale_y / 100.0f;

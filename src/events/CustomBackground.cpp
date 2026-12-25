@@ -25,8 +25,12 @@ void ev_bg_color(EvCtx& c) {
                 out.bg_img_mode = ev.bg_display_mode;
                 out.bg_img_scaling = ev.bg_scaling;
                 out.bg_img_loop = ev.bg_loop;
+                out.bg_orig_w = ev.orig_w;
+                out.bg_orig_h = ev.orig_h;
             } else {
                 out.bg_img_id = -1;
+                out.bg_orig_w = 0.0f;
+                out.bg_orig_h = 0.0f;
             }
         }
     }
@@ -52,13 +56,16 @@ void store_custom_background(ParseTemps& T) {
     auto& bg_lock = T.bg_lock;
     auto& bg_loop = T.bg_loop;
     auto& bg_scaling = T.bg_scaling;
+    auto& morig_w = T.morig_w;
+    auto& morig_h = T.morig_h;
     auto& ev_tag = T.ev_tag;
                         const int32_t bg_im = bg_img_name.empty()
                                                   ? -1
                                                   : intern_image(out.image_names, img_map, bg_img_name);
                         raw_bgs.push_back({floor, ao_val, ev_col, static_cast<uint8_t>(bg_im >= 0 ? 1 : 0),
                                            ev_tag, bg_im, std::string(), bg_img_col, bg_mode, bg_lock,
-                                           bg_loop, bg_scaling});
+                                           bg_loop, bg_scaling,
+                                           static_cast<float>(morig_w), static_cast<float>(morig_h)});
                     
 }
 

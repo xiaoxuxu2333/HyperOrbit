@@ -1449,6 +1449,7 @@ std::vector<HoldEv> holds;
                     uint32_t md_mask = 0;
     double mpiv_x = 0.0, mpiv_y = 0.0;
     double mcrop_x = 0.0, mcrop_y = 0.0;
+    double morig_w = 0.0, morig_h = 0.0;
     uint8_t mrel = 3;
                     uint8_t md_mask_type = 0, md_use_mdepth = 0;
                     int32_t md_mfront = 0, md_mback = 0;
@@ -1686,7 +1687,7 @@ std::vector<HoldEv> holds;
                         f_tvnoise, cp_movx, cp_movy, st_x, st_y, ev_tag,
                         deco_tag, deco_img, ev_target_mode, d_sx, d_sy, d_has_sx,
                         d_has_sy, d_vis, par_x, par_y, par_ox, par_oy,
-                        d_depth, md_mask, mpiv_x, mpiv_y, mcrop_x, mcrop_y, mrel, md_mask_type,
+                        d_depth, md_mask, mpiv_x, mpiv_y, mcrop_x, mcrop_y, morig_w, morig_h, mrel, md_mask_type,
                         md_use_mdepth, md_mfront, md_mback, md_mask_target, rep_is_floor, rep_exec,
                         rep_cnt, rep_fcount, rep_interval, an_has_ap, an_ap, an_has_dp,
                         an_dp, an_ba, an_bb, dis_ap, dis_dp, cs_has_c2,
@@ -1782,6 +1783,15 @@ std::vector<HoldEv> holds;
                             sc.read_nullable_vec2(vx, vy, hx, hy);
                             if (hx) { mcrop_x = vx; md_mask |= (1u << 22); }
                             if (hy) { mcrop_y = vy; md_mask |= (1u << 23); }
+                        }
+                        else if (key == "originalSize" && (et == "MoveDecorations" || et == "CustomBackground")) {
+                            double vx = 0.0, vy = 0.0; uint8_t hx = 0, hy = 0;
+                            sc.read_nullable_vec2(vx, vy, hx, hy);
+                            if (hx || hy) {
+                                morig_w = vx;
+                                morig_h = vy;
+                                if (et == "MoveDecorations") md_mask |= (1u << 24);
+                            }
                         }
                         // 6.516：relativeTo（SUPERMIX 20 处：LastPosition 12 / Camera 3 / RedPlanet 2 / BluePlanet 2 / CameraAspect 1）
                         //   SRC ffxMoveDecorationsPlus.cs:436-441 `movementType = (DecPlacementType)evnt["relativeTo"]`；
@@ -2955,6 +2965,7 @@ std::vector<HoldEv> holds;
                         else if (key == "position") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.pos_x=static_cast<float>(x); if(hy) d.pos_y=static_cast<float>(y); }
                         else if (key == "pivotOffset") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.pivot_x=static_cast<float>(x); if(hy) d.pivot_y=static_cast<float>(y); }
                         else if (key == "cropPivotOffset") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.crop_pivot_x=static_cast<float>(x/100.0); if(hy) d.crop_pivot_y=static_cast<float>(y/100.0); }
+                        else if (key == "originalSize") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.orig_w=static_cast<float>(x); if(hy) d.orig_h=static_cast<float>(y); }
                         else if (key == "scale") { double x=100,y=100; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.scale_x=static_cast<float>(x); if(hy) d.scale_y=static_cast<float>(y); }
                         else if (key == "tile") { double x=1,y=1; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.tile_x=static_cast<float>(x); if(hy) d.tile_y=static_cast<float>(y); }
                         else if (key == "parallax") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.parallax_x=static_cast<float>(x); if(hy) d.parallax_y=static_cast<float>(y); }
@@ -3925,12 +3936,8 @@ std::vector<HoldEv> holds;
         double abs_bpm = std::abs(out.tiles[fl].bpm);
         if (abs_bpm < 1e-6) abs_bpm = 100.0;
         double beat_ns = (60.0 / (abs_bpm * pitch_mul)) * 1e9;
-        // SRC: ffxPlusBase.SetStartTime = entryTime + (ao/180)*(60/(bpm*speed))
-        //   ao/180 是「砖数」，括号里是该砖实际时长（含 speed）。我们暂时保持"名义拍长"口径：
-        //   改成跨砖累加会牵动 445 条 ao≥180 的事件（含 -999999 这类社区 hack 值），
-        //   实测 t=30/40 亮度跑到 90/124（原版 6.5/20.7），整段崩掉，因此回退。
-        //   待确认项：deco_light(pxd_2024bg) 事件 ao=4310=23.94 砖，旧口径给 15.5 s，
-        //   而原版顶部像素 0→33.9 出现在 37~38 s —— 差别不能只用 speed 解释，需继续取证。
+        // SRC: ffxPlusBase.cs:119 `startTime = component.entryTime + (degreeOffset / 180f) * (60f / (bpm * component.speed))`
+        //   已按反编译源码确认：原版即是单砖 bpm*speed 口径（无跨砖累加），与下面 ao_ns 完全一致。
         int64_t ao_ns = static_cast<int64_t>((ao_deg / 180.0) * beat_ns);
         t_ns_out = out.tiles[fl].t_ns + ao_ns;
         dur_ns_out = std::max<int64_t>(0, static_cast<int64_t>(dur_beats * beat_ns));
@@ -3973,7 +3980,7 @@ std::vector<HoldEv> holds;
         floor_time_info(rb.floor, rb.angle_offset, 0.0, t_ns, dur_ns, fl);
         out.bg_color_events.push_back({t_ns, rb.color, rb.has_image ? 1u : 0u,
                                        rb.image_id, rb.image_color, rb.display_mode, rb.lock_rot,
-                                       rb.loop_bg, rb.scaling});
+                                       rb.loop_bg, rb.scaling, rb.orig_w, rb.orig_h});
     }
     if (!std::is_sorted(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t)) std::stable_sort(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t);
 
@@ -4344,6 +4351,7 @@ std::vector<HoldEv> holds;
             static_cast<float>(md.piv_x), static_cast<float>(md.piv_y),
             static_cast<float>(md.crop_piv_x / (100.0 * std::max(0.1f, out.settings.tile_size))),
             static_cast<float>(md.crop_piv_y / (100.0 * std::max(0.1f, out.settings.tile_size))),
+            static_cast<float>(md.orig_w), static_cast<float>(md.orig_h),
             md.rel_to,
             md.masking_type, md.use_mask_depth, md.mask_front_depth, md.mask_back_depth, md.mask_target_tag
         });
