@@ -315,6 +315,7 @@ enum class FilterType : uint8_t {
     DistortionTwistSquare,
     FlipScreen,
     LightWaterOld,
+    PolarScreen,
     Count
 };
 

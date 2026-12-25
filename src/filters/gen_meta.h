@@ -176,6 +176,8 @@ static constexpr GenFilterMeta kGenMeta[] = {
     // SRC: CameraFilterPack Light_Water 旧版 (.ctor: TimeX=1, Alpha=0.07, Distance=10, Size=4)
     //   时间口径：TimeX += dt·Speed(0.4)，>100 归 0（本实现按 LifeFrom1Wrap100，未乘 Speed ⇒ 遗留）
     {{0.07f, 10.0f, 4.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: ADOFAI/PolarScreen (globalgamemanagers.assets path_id=8)
+    {{}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
 };
 
 }  // namespace ho::filters

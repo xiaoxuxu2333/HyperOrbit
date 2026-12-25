@@ -1,0 +1,817 @@
+{
+  "CameraFilterPackLegacy_Color_Invert.adofai": {
+    "status": "PASS_A",
+    "tier": "A",
+    "meanD": 0.0018,
+    "max": 1,
+    "gt8": 0.0,
+    "src": "6.587"
+  },
+  "CameraFilterPackLegacy_Color_GrayScale.adofai": {
+    "status": "PASS_A",
+    "tier": "A",
+    "meanD": 0.0018,
+    "max": 1,
+    "gt8": 0.0,
+    "src": "6.588"
+  },
+  "CameraFilterPackLegacy_Color_Contrast.adofai": {
+    "status": "PASS_A",
+    "tier": "A",
+    "meanD": 0.0018,
+    "max": 1,
+    "gt8": 0.0,
+    "src": "6.590"
+  },
+  "CameraFilterPackLegacy_Color_Sepia.adofai": {
+    "status": "PASS_A",
+    "tier": "A",
+    "meanD": 0.0011,
+    "max": 1,
+    "gt8": 0.0,
+    "src": "6.591"
+  },
+  "CameraFilterPackLegacy_Pixel_Pixelisation.adofai": {
+    "status": "PASS_A",
+    "tier": "A",
+    "meanD": 0.0074,
+    "max": 255,
+    "gt8": 0.0,
+    "src": "6.592"
+  },
+  "CameraFilterPackLegacy_Color_Chromatic_Aberration.adofai": {
+    "status": "PASS_A",
+    "tier": "A",
+    "meanD": 0.002,
+    "max": 1,
+    "gt8": 0.0,
+    "src": "6.599"
+  },
+  "CameraFilterPackLegacy_Edge_Neon.adofai": {
+    "status": "PASS_A",
+    "tier": "A",
+    "meanD": 0.0,
+    "max": 1,
+    "gt8": 0.0,
+    "src": "6.603"
+  },
+  "CameraFilterPackLegacy_Distortion_FishEye.adofai": {
+    "status": "PASS_A",
+    "tier": "A",
+    "meanD": 0.0,
+    "max": 1,
+    "gt8": 0.0,
+    "src": "6.603"
+  },
+  "CameraFilterPackLegacy_Blur_Blurry.adofai": {
+    "status": "PASS_A",
+    "tier": "A",
+    "meanD": 0.0,
+    "max": 1,
+    "gt8": 0.0,
+    "src": "6.603"
+  },
+  "CameraFilterPackLegacy_Blur_Focus__CameraFilterPackLegacy_Blur_Focus_bf_long.adofai": {
+    "status": "PASS_A",
+    "tier": "A",
+    "meanD": 0.0,
+    "max": 1,
+    "gt8": 0.0,
+    "src": "6.603"
+  },
+  "CameraFilterPack_Color_Switching__cs_mode3.adofai": {
+    "status": "PASS_A",
+    "tier": "A",
+    "meanD": 0.0,
+    "max": 1,
+    "gt8": 0.0,
+    "src": "6.603"
+  },
+  "CameraFilterPackLegacy_Blur_GaussianBlur.adofai": {
+    "status": "PASS_A",
+    "tier": "A",
+    "meanD": 0.0,
+    "max": 1,
+    "gt8": 0.0,
+    "src": "6.603"
+  },
+  "CameraFilterPack_TV_WideScreenHorizontal.adofai": {
+    "status": "PASS_A",
+    "tier": "A",
+    "meanD": 0.0,
+    "max": 0,
+    "gt8": 0.0,
+    "src": "6.606"
+  },
+  "CameraFilterPack_TV_Chromatical2__nz.adofai": {
+    "status": "PASS_A",
+    "tier": "A",
+    "meanD": 0.0018,
+    "max": 2,
+    "gt8": 0.0,
+    "src": "6.607"
+  },
+  "CameraFilterPackLegacy_Distortion_Wave_Horizontal.adofai": {
+    "status": "PASS_B",
+    "tier": "B",
+    "meanD": 3.62,
+    "max": 255,
+    "gt8": 0.0,
+    "src": "6.594"
+  },
+  "CameraMotionBlur__motionblur_fast6.adofai": {
+    "status": "PASS_B",
+    "tier": "B",
+    "meanD": 0.715,
+    "max": 34,
+    "gt8": 3.72,
+    "src": "6.595"
+  },
+  "CameraFilterPackLegacy_TV_ARCADE.adofai": {
+    "status": "PASS_B",
+    "tier": "B",
+    "meanD": 0.091,
+    "max": 255,
+    "gt8": 0.0,
+    "src": "6.601"
+  },
+  "CameraFilterPackLegacy_TV_LED.adofai": {
+    "status": "PASS_B",
+    "tier": "B",
+    "meanD": 0.0,
+    "max": 1,
+    "gt8": 0.0,
+    "src": "6.604"
+  },
+  "CameraFilterPackLegacy_TV_80__eightiestv.adofai": {
+    "status": "PASS_B",
+    "tier": "B",
+    "meanD": 0.0,
+    "max": 1,
+    "gt8": 0.0,
+    "src": "6.604"
+  },
+  "CameraFilterPackLegacy_FX_Funk__funk.adofai": {
+    "status": "PASS_B",
+    "tier": "B",
+    "meanD": 0.0,
+    "max": 1,
+    "gt8": 0.0,
+    "src": "6.604"
+  },
+  "CameraFilterPackLegacy_TV_CompressionFX.adofai": {
+    "status": "PASS_C",
+    "tier": "C",
+    "meanD": 4.09,
+    "max": 255,
+    "gt8": 0.0,
+    "src": "6.588"
+  },
+  "CameraFilterPackLegacy_Blizzard.adofai": {
+    "status": "PASS_C",
+    "tier": "C",
+    "meanD": 11.37,
+    "max": 255,
+    "gt8": 0.0,
+    "src": "6.597"
+  },
+  "CameraFilterPackLegacy_Noise_TV.adofai": {
+    "status": "PASS_C",
+    "tier": "C",
+    "meanD": 45.69,
+    "max": 255,
+    "gt8": 0.0,
+    "src": "6.598"
+  },
+  "CameraFilterPackLegacy_FX_Glitch1.adofai": {
+    "status": "PASS_C",
+    "tier": "C",
+    "meanD": 0.0,
+    "max": 255,
+    "gt8": 0.0,
+    "src": "6.596"
+  },
+  "CameraFilterPackLegacy_Film_Grain.adofai": {
+    "status": "PASS_C",
+    "tier": "C",
+    "meanD": 0.0,
+    "max": 255,
+    "gt8": 0.0,
+    "src": "6.605"
+  },
+  "CameraFilterPackLegacy_Real_VHS.adofai": {
+    "status": "PASS_C",
+    "tier": "C",
+    "meanD": 0.0,
+    "max": 255,
+    "gt8": 0.0,
+    "src": "6.605"
+  },
+  "CameraFilterPack_Fly_Vision__nz.adofai": {
+    "status": "REVIEW",
+    "tier": "A?",
+    "meanD": 2.8807,
+    "max": 255,
+    "gt8": 7.06,
+    "src": "6.607"
+  },
+  "CameraFilterPack_Blur_Movie__nz.adofai": {
+    "status": "REVIEW",
+    "tier": "A?",
+    "meanD": 2.9213,
+    "max": 80,
+    "gt8": 10.9,
+    "src": "6.607"
+  },
+  "CameraFilterPackLegacy_Sharpen_Sharpen.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0006,
+    "max": 5,
+    "gt8": 0.0
+  },
+  "CameraFilterPackLegacy_TV_Posterize.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0,
+    "max": 0,
+    "gt8": 0.0
+  },
+  "CameraFilterPackLegacy_Edge_BlackLine.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.004,
+    "max": 255,
+    "gt8": 0.0
+  },
+  "CameraFilterPackLegacy_FX_8bits_gb.adofai": {
+    "status": "REVIEW",
+    "meanD": 31.1959,
+    "max": 165,
+    "gt8": 46.59
+  },
+  "CameraFilterPackLegacy_FX_Hexagon_Black.adofai": {
+    "status": "REVIEW",
+    "meanD": 0.927,
+    "max": 49,
+    "gt8": 4.72
+  },
+  "CameraFilterPackLegacy_Pixelisation_OilPaint.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0063,
+    "max": 255,
+    "gt8": 0.0
+  },
+  "CameraFilterPackLegacy_TV_50.adofai": {
+    "status": "REVIEW",
+    "meanD": 17.6685,
+    "max": 244,
+    "gt8": 43.75
+  },
+  "CameraFilterPackLegacy_Atmosphere_Rain.adofai": {
+    "status": "REVIEW",
+    "meanD": 26.3515,
+    "max": 255,
+    "gt8": 65.68
+  },
+  "CameraFilterPackLegacy_Atmosphere_Snow_8bits.adofai": {
+    "status": "REVIEW",
+    "meanD": 45.1294,
+    "max": 255,
+    "gt8": 47.82
+  },
+  "CameraFilterPackLegacy_Light_Water2.adofai": {
+    "status": "REVIEW",
+    "meanD": 53.9905,
+    "max": 255,
+    "gt8": 91.49
+  },
+  "CameraFilterPackLegacy_Oculus_NightVision1.adofai": {
+    "status": "REVIEW",
+    "meanD": 1.3067,
+    "max": 177,
+    "gt8": 7.35
+  },
+  "CameraFilterPackLegacy_Drawing_Paper.adofai": {
+    "status": "REVIEW",
+    "meanD": 12.8626,
+    "max": 239,
+    "gt8": 12.94
+  },
+  "CameraFilterPackLegacy_FX_superDot.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0015,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPackLegacy_TV_Video3D.adofai": {
+    "status": "REVIEW",
+    "meanD": 6.1344,
+    "max": 230,
+    "gt8": 9.25
+  },
+  "CameraFilterPackLegacy_AAA_WaterDrop.adofai": {
+    "status": "REVIEW",
+    "meanD": 38.4989,
+    "max": 255,
+    "gt8": 39.43
+  },
+  "PolarScreen.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0012,
+    "max": 2,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Colors_RgbClamp__rgbclamp4.adofai": {
+    "status": "INVALID_CHART",
+    "reason": "SetFilter with advanced component name",
+    "meanD": 50.8904,
+    "max": 255,
+    "gt8": 75.52
+  },
+  "CameraFilterPack_Colors_RgbClamp__std.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0015,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Colors_Adjust_ColorRGB.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0014,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Colors_DarkColor.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0002,
+    "max": 4,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Colors_NewPosterize.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0016,
+    "max": 5,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Colors_Threshold.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0,
+    "max": 0,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Blur_Dithering2x2.adofai": {
+    "status": "REVIEW",
+    "meanD": 3.8114,
+    "max": 85,
+    "gt8": 10.72
+  },
+  "CameraFilterPack_Blur_Noise.adofai": {
+    "status": "REVIEW",
+    "meanD": 4.6233,
+    "max": 127,
+    "gt8": 14.45
+  },
+  "CameraFilterPack_Color_Noise.adofai": {
+    "status": "REVIEW",
+    "meanD": 8.4828,
+    "max": 26,
+    "gt8": 44.63
+  },
+  "CameraFilterPack_Color_RGB.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0011,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Color_Switching__std.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0018,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Color_YUV.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0005,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Colors_Adjust_FullColors.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Colors_BleachBypass.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0016,
+    "max": 2,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Colors_Brightness__std.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0018,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Colors_HSV.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0018,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Distortion_BigFace.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0019,
+    "max": 2,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Distortion_Dissipation.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0013,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Distortion_Dream.adofai": {
+    "status": "REVIEW",
+    "meanD": 9.257,
+    "max": 255,
+    "gt8": 10.08
+  },
+  "CameraFilterPack_Distortion_Dream2.adofai": {
+    "status": "REVIEW",
+    "meanD": 21.0261,
+    "max": 255,
+    "gt8": 23.85
+  },
+  "CameraFilterPack_Distortion_Flag.adofai": {
+    "status": "REVIEW",
+    "meanD": 43.1994,
+    "max": 255,
+    "gt8": 44.46
+  },
+  "CameraFilterPack_Distortion_Flush.adofai": {
+    "status": "REVIEW",
+    "meanD": 8.5091,
+    "max": 255,
+    "gt8": 11.24
+  },
+  "CameraFilterPack_Distortion_Heat.adofai": {
+    "status": "REVIEW",
+    "meanD": 0.0141,
+    "max": 66,
+    "gt8": 0.07
+  },
+  "CameraFilterPack_Distortion_Lens.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0042,
+    "max": 2,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Distortion_Twist.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0004,
+    "max": 2,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Drawing_Comics.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0015,
+    "max": 8,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Drawing_Curve.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0055,
+    "max": 84,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Drawing_Lines.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0034,
+    "max": 255,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Drawing_Toon.adofai": {
+    "status": "REVIEW",
+    "meanD": 0.7256,
+    "max": 31,
+    "gt8": 9.44
+  },
+  "CameraFilterPack_EXTRA_Rotation.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0151,
+    "max": 3,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Edge_BlackLine.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.004,
+    "max": 255,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Edge_Edge_filter.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0018,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Edge_Golden.adofai": {
+    "status": "REVIEW",
+    "meanD": 0.0352,
+    "max": 51,
+    "gt8": 0.2
+  },
+  "CameraFilterPack_Edge_Sigmoid.adofai": {
+    "status": "REVIEW",
+    "meanD": 0.241,
+    "max": 43,
+    "gt8": 0.71
+  },
+  "CameraFilterPack_Edge_Sobel.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.012,
+    "max": 7,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_FX_Dot_Circle.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0,
+    "max": 0,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_FX_EarthQuake__probe_p0_earthquake.adofai": {
+    "status": "INVALID_CHART",
+    "note": "filterProperties wrapped in {}"
+  },
+  "CameraFilterPack_FX_Glitch2__gl2_F.adofai": {
+    "status": "REVIEW",
+    "meanD": 6.2665,
+    "max": 236,
+    "gt8": 11.39
+  },
+  "CameraFilterPack_FX_Grid.adofai": {
+    "status": "REVIEW",
+    "meanD": 0.0228,
+    "max": 154,
+    "gt8": 0.02
+  },
+  "CameraFilterPack_FX_InverChromiLum.adofai": {
+    "status": "INVALID_CHART",
+    "note": "filterProperties wrapped in {}"
+  },
+  "CameraFilterPack_FX_Mirror.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0041,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_FX_Scan.adofai": {
+    "status": "REVIEW",
+    "meanD": 1.491,
+    "max": 255,
+    "gt8": 1.23
+  },
+  "CameraFilterPack_FX_Spot.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_FX_ZebraColor.adofai": {
+    "status": "REVIEW",
+    "meanD": 0.9534,
+    "max": 238,
+    "gt8": 2.21
+  },
+  "CameraFilterPack_Film_ColorPerfection.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0025,
+    "max": 3,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_FlipScreen.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0018,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Glow_Glow.adofai": {
+    "status": "REVIEW",
+    "meanD": 3.8638,
+    "max": 124,
+    "gt8": 9.56
+  },
+  "CameraFilterPack_Glow_Glow_Color.adofai": {
+    "status": "REVIEW",
+    "meanD": 0.1985,
+    "max": 10,
+    "gt8": 0.01
+  },
+  "CameraFilterPack_Gradients_Ansi.adofai": {
+    "status": "REVIEW",
+    "meanD": 0.1158,
+    "max": 255,
+    "gt8": 0.05
+  },
+  "CameraFilterPack_Gradients_Desert.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0017,
+    "max": 39,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Gradients_ElectricGradient.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0013,
+    "max": 2,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Gradients_FireGradient.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0004,
+    "max": 7,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Gradients_Hue.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0037,
+    "max": 6,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Gradients_Stripe.adofai": {
+    "status": "REVIEW",
+    "meanD": 0.0232,
+    "max": 51,
+    "gt8": 0.05
+  },
+  "CameraFilterPack_Gradients_Tech.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0003,
+    "max": 95,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_TV_Artefact.adofai": {
+    "status": "REVIEW",
+    "meanD": 6.2286,
+    "max": 235,
+    "gt8": 32.9
+  },
+  "CameraFilterPack_TV_Chromatical.adofai": {
+    "status": "REVIEW",
+    "meanD": 8.4206,
+    "max": 255,
+    "gt8": 23.33
+  },
+  "CameraFilterPack_TV_Distorted.adofai": {
+    "status": "REVIEW",
+    "meanD": 6.5662,
+    "max": 255,
+    "gt8": 11.09
+  },
+  "CameraFilterPack_TV_Noise.adofai": {
+    "status": "REVIEW",
+    "meanD": 36.7926,
+    "max": 255,
+    "gt8": 72.37
+  },
+  "CameraFilterPack_TV_Old.adofai": {
+    "status": "REVIEW",
+    "meanD": 21.266,
+    "max": 255,
+    "gt8": 51.69
+  },
+  "CameraFilterPack_TV_Rgb.adofai": {
+    "status": "REVIEW",
+    "meanD": 2.055,
+    "max": 255,
+    "gt8": 8.31
+  },
+  "CameraFilterPack_TV_VHS.adofai": {
+    "status": "REVIEW",
+    "meanD": 63.3011,
+    "max": 255,
+    "gt8": 83.67
+  },
+  "CameraFilterPack_TV_Videoflip.adofai": {
+    "status": "REVIEW",
+    "meanD": 88.5134,
+    "max": 255,
+    "gt8": 78.15
+  },
+  "CameraFilterPack_TV_WideScreenCircle.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0016,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_TV_WideScreenHV.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0013,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Vision_Tunnel.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0016,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_AAA_SuperComputer__nz.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0018,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Blur_BlurHole__nz.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0018,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Blur_Radial__nz.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0018,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Blur_Radial_Fast__nz.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0018,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Color_BrightContrastSaturation__nz.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0,
+    "max": 0,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Colors_HUE_Rotate__nz.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0339,
+    "max": 2,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Drawing_Laplacian__nz.adofai": {
+    "status": "REVIEW",
+    "meanD": 0.9518,
+    "max": 255,
+    "gt8": 0.67
+  },
+  "CameraFilterPack_FX_8bits_gb__nz.adofai": {
+    "status": "REVIEW",
+    "meanD": 5.7352,
+    "max": 165,
+    "gt8": 15.57
+  },
+  "CameraFilterPack_Gradients_NeonGradient__nz.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0018,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Gradients_Therma__nz.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0018,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_Noise_TV_3__nz.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0018,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_TV_ARCADE__nz.adofai": {
+    "status": "REVIEW",
+    "meanD": 17.2251,
+    "max": 255,
+    "gt8": 50.72
+  },
+  "CameraFilterPack_TV_Old_Movie_2__nz.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0018,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_TV_PlanetMars__nz.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0006,
+    "max": 1,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_TV_WideScreenVertical__nz.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0,
+    "max": 0,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_FX_InverChromiLum__nz.adofai": {
+    "status": "PASS_A",
+    "meanD": 0.0071,
+    "max": 255,
+    "gt8": 0.0
+  },
+  "CameraFilterPack_FX_EarthQuake__nz.adofai": {
+    "status": "REVIEW",
+    "meanD": 59.7926,
+    "max": 255,
+    "gt8": 58.72
+  }
+}

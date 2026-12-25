@@ -309,8 +309,9 @@ inline constexpr GenPropSpec kGenPropSpecs[] = {
     {FilterType::DistortionTwistSquare, 1, 0, "filter_CenterX"},
     {FilterType::DistortionTwistSquare, 2, 0, "filter_CenterY"},
     {FilterType::DistortionTwistSquare, 3, 0, "filter_Size"},
-    {FilterType::FlipScreen, 0, 4, "filter_flipX"},
-    {FilterType::FlipScreen, 1, 4, "filter_flipY"},
+    // 真值（temp\evidence\adofai_src\ffxSetFilterAdvancedPlus.cs:186-194）：原版反射只处理 int/float/Color/Vector2，跳过 bool 字段（flipX/flipY 无法通过 SetFilterAdvanced 写入）
+    // {FilterType::FlipScreen, 0, 4, "filter_flipX"},
+    // {FilterType::FlipScreen, 1, 4, "filter_flipY"},
     {FilterType::LightWaterOld, 0, 0, "filter_Alpha"},
     {FilterType::LightWaterOld, 1, 0, "filter_Distance"},
     {FilterType::LightWaterOld, 2, 0, "filter_Size"},

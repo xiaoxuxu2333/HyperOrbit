@@ -301,7 +301,8 @@ if (has("FX_superDot") || has("SuperDot")) return FilterType::FXSuperDot;
     //   组件本身三处都有保护（Shader.Find 为 null 时直通 Blit；SetTexture 传 null 不抛；类存在不会 NRE），
     //   所以不是硬崩溃，而是「效果不可信」。⇒ 显式落 None，与 6.394 那两支同性质：不拿推测值冒充原版。
     if (has("TV_Vignetting")) return FilterType::None;
-    if (has("Tunnel") || has("Tilt_Shift")) return FilterType::Vignette;
+    if (has("Tunnel")) return FilterType::PolarScreen;
+    if (has("Tilt_Shift")) return FilterType::Vignette;
     if (has("Blur_Radial_Fast")) return FilterType::RadialBlur;
     if (has("Blur_Radial")) return FilterType::RadialBlur16;
     // 6.354：Legacy Blur 家族是三个独立组件（scrVfxPlus.cs:122-138 分别绑 Blur_Blurry /

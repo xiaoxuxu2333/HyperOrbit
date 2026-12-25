@@ -1852,7 +1852,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         // 25-27：符号 + frac + round（往最近格中心靠）
         r0.zw = (r2.yz >= (-r2.yz)) ? float2(1.0, 1.0) : float2(0.0, 0.0);
         r3.xy = frac(abs(r2.yz));
-        r2.xyz = round(r2.xyz);
+        r2.xyz = floor(r2.xyz);
         r0.zw = (r0.zw != 0.0) ? r3.xy : (-r3.xy);
         // 29
         r0.zw = float2(r1.w, r1.z) * r0.zw;
@@ -2062,30 +2062,31 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   ⚠ [loop] 必须写：80 步体内有函数调用，不强制循环 fxc 会展开 80 份，编译时间爆掉。
     if (w3d_on > 0.5) {
         float2 w3U = float2(uv.x, 1.0 - uv.y);                    // Unity uv
-        float2 w3Q = round(w3U * 500.0) * 0.002;                  // 1-3：量化到 1/500 网格
+        float2 w3Q = floor(w3U * 500.0) * 0.002;                  // 1-3：量化到 1/500 网格 (asm: round_ni)
         float3 w3A = float3(0.0, 0.0, 0.0);                       // r2 初值 0
         [loop] for (int w3I = 0; w3I < 80; ++w3I) {               // 5-16：无 break，后满足者覆盖前者
             float  w3Y  = w3Q.y - (float)w3I * 0.002;             // 8
-            float2 w3SP = float2(w3Q.x + 0.75, 2.0 * w3Y + 0.375) * 0.4;                 // 10-12
+            float2 w3R3 = float2(w3Q.x + 0.75, 2.0 * w3Y + 0.375); // 10-11 (r3.xy)
+            float2 w3SP = w3R3 * 0.4;                              // 12
             float  w3S  = SceneColAt(clamp(float2(w3SP.x, 1.0 - w3SP.y), 0.0, 1.0)).r;   // 13
-            if (w3Q.y < w3S * 0.2 + w3Y) w3A = float3(w3SP, w3S * 0.2);                  // 14-16 movc
+            if (w3Q.y < w3S * 0.2 + w3Y) w3A = float3(w3R3, w3S * 0.2);                  // 14-16 movc
         }
-        float2 w3C   = w3A.xy;                                    // r2.xy
+        float2 w3C   = w3A.xy;                                    // r2.xy (未乘 0.4)
         float  w3CY  = w3C.y * 0.4;
         float3 w3Col = SceneColAt(clamp(float2(w3C.x * 0.4, 1.0 - w3CY), 0.0, 1.0)).rgb; // 17-18 主色
         float  w3Up  = SceneColAt(clamp(float2(w3C.x * 0.4, 1.0 - (w3C.y + 0.004) * 0.4), 0.0, 1.0)).r;  // 19-22
         float  w3Dn  = SceneColAt(clamp(float2(w3C.x * 0.4, 1.0 - (w3C.y - 0.004) * 0.4), 0.0, 1.0)).r;  // 21-22
         float  w3Gy  = max(w3Up * 0.2 - w3Dn * 0.2, 0.003);       // 23-24
         float  w3Rt  = SceneColAt(clamp(float2((w3C.x + 0.004) * 0.4, 1.0 - w3CY), 0.0, 1.0)).r;         // 25-28
-        float  w3Lf  = SceneColAt(clamp(float2((w3C.x - 0.004) * 0.4, 1.0 - w3CY), 0.0, 1.0)).r;         // 27-28
-        float  w3Gx  = max(w3Lf * 0.2 - w3Rt * 0.2, 0.003);       // 29-30
+        float  w3Lf  = SceneColAt(clamp(float2((w3C.x - 0.004) * 0.4, 1.0 - w3CY), 0.0, 1.0)).r; // 27-28
+        float  w3Gx  = max(w3Rt * 0.2 - w3Lf * 0.2, 0.003);       // 29-30 (asm: mad r0.x, r5.x, 0.2, -r0.x)
         float3 w3N   = normalize(float3(w3Gx * 0.008, w3Gy * 0.008, -0.000064));         // 31-36
         float  w3K   = w3N.x * 0.707107 - w3N.z * 0.707107;       // 37
         w3Col *= max(w3K, 0.2);                                   // 38-39
         float  w3K2  = w3K * w3K;                                 // 40
         w3Col *= (w3K2 * (w3K2 * w3K2) + 1.0);                    // 41-43：k⁶+1
-        float2 w3Dec = float2(round(w3U.x * 500.0) * 0.0016 - 0.4,   // 44-45：r0.z = round(v0.x·500)
-                              round(w3U.y * 500.0) * 0.002);         // 46：   r0.y = round(v0.y·500)
+        float2 w3Dec = float2(floor(w3U.x * 500.0) * 0.0016 - 0.4,   // 44-45：r0.z = round_ni(v0.x·500)
+                              floor(w3U.y * 500.0) * 0.002);         // 46：   r0.y = round_ni(v0.y·500)
         float  w3DD  = dot(w3Dec, w3Dec) + w3A.z * w3A.z;         // 47
         col = w3Col * (1.0 - w3DD) + w3DD * 0.8;                  // 48-49
     }

@@ -7,7 +7,7 @@
             float t = saturate((r - vig_size) / sm);
             s = 1.0 - (3.0 - 2.0 * t) * t * t;
         } else {
-            float ax = abs(d.x), ay = abs(d.y);
+            float ax = abs(d.x) * 1.41421356, ay = abs(d.y) * 1.41421356;
             float tx = saturate((ax - vig_size) / sm);
             float ty = saturate((ay - vig_size) / sm);
             float sx = 1.0 - (3.0 - 2.0 * tx) * tx * tx;

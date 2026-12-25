@@ -4,7 +4,7 @@
         const float3 GB2 = float3(0.47, 0.69, 0.42);
         const float3 GB3 = float3(0.68, 0.79, 0.27);
         float2 gq = (floor(i.uv * float2(160.0, 144.0)) + 0.5) / float2(160.0, 144.0);
-        float vb = 1.0 - i.uv.y;                       // 原版 uv 底原点
+        float vb = 1.0 - gq.y;                         // 原版 RT 160x144 下 uv 底原点
         float3 c = SceneColAt(gq) + gb_bright;
         float3 c3 = c * c * c;
         float3 q0 = c3 - GB0 * GB0 * GB0, q1 = c3 - GB1 * GB1 * GB1;
@@ -40,4 +40,5 @@
                                   : ((C > 0.5) ? chainB : ((B > 0.5) ? A0 : 0.0));
         float3 chElse = (D > 0.5) ? GB3 : ((C > 0.5) ? GB2 : chainB);
         col = (cond > 0.5) ? chThen : chElse;
+        if (col.r == 0.0) col = GB0;
     }
