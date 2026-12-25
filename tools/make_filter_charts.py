@@ -41,7 +41,9 @@ PROPS = {
     'CameraFilterPack_Distortion_Twist': '"filter_CenterX": 0, "filter_CenterY": 0, "filter_Distortion": 300, "filter_Size": 500',
     'CameraFilterPack_Distortion_Flush': '"filter_Value": 500',
     'CameraFilterPack_FX_Dot_Circle': '"filter_Value": 5000',
-    'CameraFilterPack_Fly_Vision': '"filter_Distortion": 25, "filter_Fade": 40',
+    'CameraFilterPack_Fly_Vision': '"filter_Zoom": 25, "filter_Distortion": 25, "filter_Fade": 40',
+    'CameraFilterPack_Blur_Movie': '"filter_Radius": 150, "filter_Factor": 200, "filter_FastFilter": 2',
+    'CameraFilterPack_TV_Chromatical2': '"filter_Aberration": 100, "filter_Fade": 100, "filter_ZoomFade": 0, "filter_ZoomSpeed": 0',
     'CameraFilterPack_FX_ZebraColor': '"filter_Value": 300',
     'CameraFilterPack_TV_WideScreenCircle': '"filter_Size": 55, "filter_Smooth": 1',
     'CameraFilterPack_TV_WideScreenHV': '"filter_Size": 55, "filter_Smooth": 1',
@@ -94,7 +96,9 @@ def template_path(outdir):
     raise SystemExit('template not found: ' + TEMPLATE_NAME)
 
 
-def make(name, props, outdir):
+def make(name, props, outdir, suffix=''):
+    if isinstance(props, dict):
+        props = ', '.join(f'{json.dumps(k)}: {json.dumps(v)}' for k, v in props.items())
     with io.open(template_path(outdir), encoding='utf-8-sig') as f:
         data = json.load(f)
     hit = 0
@@ -104,7 +108,7 @@ def make(name, props, outdir):
             a['filterProperties'] = props
             hit += 1
     os.makedirs(outdir, exist_ok=True)
-    path = os.path.join(outdir, slug(name) + '.adofai')
+    path = os.path.join(outdir, slug(name) + suffix + '.adofai')
     with io.open(path, 'w', encoding='utf-8', newline='') as f:
         json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
     return path, hit
@@ -115,6 +119,7 @@ def main():
     ap.add_argument('--filters', default='')
     ap.add_argument('--out', default=os.path.join('charts', 'filters'))
     ap.add_argument('--split', action='store_true', help='兼容旧参数：每支一谱写进 <out>\\one')
+    ap.add_argument('--suffix', default='', help='输出文件名后缀（如 __nz）')
     args = ap.parse_args()
 
     if args.filters.strip() == 'all':
@@ -127,7 +132,7 @@ def main():
 
     outdir = os.path.join(ROOT, args.out, 'one') if args.split else os.path.join(ROOT, args.out)
     for n in names:
-        p, hit = make(n, PROPS.get(n, PLACEHOLDER), outdir)
+        p, hit = make(n, PROPS.get(n, PLACEHOLDER), outdir, args.suffix)
         print('[gen] %-52s %-46s events=%d' % (os.path.basename(p), n.split('#')[0], hit))
     print('[gen] %d 张 -> %s' % (len(names), outdir))
 

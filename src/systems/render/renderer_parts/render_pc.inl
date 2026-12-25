@@ -408,11 +408,9 @@ static PostConstants build_pc_impl(
     float blur_mode = v.blur_movie;
     pc.chroma_on = v.chroma_on ? 1.0f : 0.0f;
     if (EngineConfig::get().raw("HYPERORBIT_NOCHROMA")) pc.chroma_on = 0.0f;   // 调试：跳过 Chromatical2
-    // 6.235：shader 里的 `_Value` 是 **filter_Aberration / 100**（chromatical2_p1 的 CB 映射，
-    //   见 1315 行注释）；vfx_ 里存的是谱面原值（86.56 原版 DumpFx `Aberration=2.000`）。
-    //   不除 100 的话 off = 0.019*2.0*|q.x-0.5| ≈ 36px，整条砖链被染成黄蓝双影（实测过），
-    //   原版只有 ~0.4px 的细彩边。
-    pc.chroma_a = v.chroma_a * 0.01f;
+    // 6.607：Aberration.cpp:17 已把 cp_aber 除以 100（v.chroma_a 已是 0..1 的 _Value），
+    //   删掉 6.235 遗留的二次 * 0.01f（TV_Chromatical2__nz 实测 truth 右缘左移 16px = 0.019*|q.x-0.5|*1.0*1920）。
+    pc.chroma_a = v.chroma_a;
     // 6.236 调试口：HYPERORBIT_CHROMASCALE 覆盖 0.01 这个「/100」折算，用同刻 |R-B| 分位数标定。
     if (const char* cs = EngineConfig::get().raw("HYPERORBIT_CHROMASCALE")) pc.chroma_a = v.chroma_a * static_cast<float>(std::atof(cs));
     pc.chroma_fade = v.chroma_fade;

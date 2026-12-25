@@ -1413,8 +1413,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     if (fly_on > 0.5) {
         float2 uvU = float2(i.uv.x, 1.0 - i.uv.y);
         float2 q = (uvU - 0.5) / fly_value4;
-        float4 o1 = gFly.Sample(gFlySamp, q);
-        float4 o2 = gFly.Sample(gFlySamp, uvU);
+        float4 o1 = gFly.Sample(gFlySamp, float2(q.x, 1.0 - q.y));
+        float4 o2 = gFly.Sample(gFlySamp, i.uv);
         float k = fly_fade * (1.0 - o2.z) + o2.z;
         float2 off = float2(1.0 - o1.y, o1.x) * k - uvU;
         float2 uv2 = fly_dist * off + uvU;   // 参数扫描：权重是 Distortion 不是 Fade
@@ -2690,15 +2690,16 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //    那种“细彩边”，而不是整块被染色。
     // 路径2：两段模式首段(mode6)不跑本 B 位移段，回采留给末段块(mode7)采 gPost；
     //   仅单段模式(mode0)在此回采 gScene（单段既有缺陷，完整修需多 pass 链）。
-    if (chroma_on > 0.5 && chroma_a >= 0.0 && copy_mode < 0.5) {
+    if (chroma_on > 0.5 && chroma_a >= 0.0 && (copy_mode < 0.5 || copy_mode > 8.5)) {
         float zoomf = 1.0 + chroma_zoom * (sin(0.1 * time_sec * chroma_speed) * 0.1 - 0.1);
         float2 q = uv + chroma_fade * (uv - 0.5) * (zoomf - 1.0);
         float d = abs(q.x - 0.5) * chroma_a;
         float off = 0.019 * d;
-        float3 c0 = col;
+        float3 c0 = SceneColAt(clamp(q, 0.0, 1.0));
         float rr = SceneColAt(clamp(float2(q.x + off, q.y), 0.0, 1.0)).r;
         float bb = SceneColAt(clamp(float2(q.x - off, q.y), 0.0, 1.0)).b;
         col.r = c0.r + chroma_fade * (rr - c0.r);
+        col.g = c0.g;
         col.b = c0.b + chroma_fade * (bb - c0.b);
     }
     // C) CameraFilterPack_Distortion_Dream2（dd2_01.asm）：回采型（uv2 = (i.uv + 0.02*rx/ry)*0.9）。

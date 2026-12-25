@@ -32,8 +32,8 @@ python scripts\embed_shaders.py      # 期望「重写 0 个」= post.hlsl 与�
 ## 2. 当前三件未闭环
 
 1. **Arcade（6.601，已闭环，B 类锁 `_TimeX` 通过）** — 查清真值 `CameraFilterPackLegacy_TV_ARCADE` 三处实错：无 `_Distortion` `lerp`（100% CRT 输出）、`jit` 中 `21*qym` 误写 `cos`、Unity Y-up 与 D3D Y-down 未翻转。已在 `render_pc.inl`（`arcade_on=1/2/3`）+ `post.hlsl` 分流 Legacy/Advanced，锁相 `-0.23434` 实机 37 帧平均 **`meanΔ 0.0910` / >8% 均值 `0.00%`**（f01–f36 全 0.00%，f00 0.01%）。`ArcadeWarp()`（`post.hlsl` L851）与两段模式段（`copy_mode > 5.5`）暂保留。
-2. **探针谱参数整串丢** — `tools\make_filter_charts.py` 把 `filterProperties` 写成 JSON **对象**，而 `src\systems\track\chart.cpp:619` 的 `read_string` 只认原版那种**字符串** ⇒ 参数全丢。改生成器还是改已生成谱，未定。
-3. **第四层 11 支原版高频已全部清零**（6.603–6.605）；**6.606 SetFilterAdvanced 批**：`TV_WideScreenHorizontal`（`0.0000`）与 `TV_Chromatical2`（`0.0018`）已过 A 类；`Fly_Vision`（已修 `Zoom`/`Fade` 接线）与 `Blur_Movie`（已改 `10×10`）因旧探针谱 `Zoom=0` / `FastFilter=0` 除零，待新建非零参探针谱验收。
+2. **探针谱参数整串丢（6.607 已闭环）** — `tools\make_filter_charts.py` 已硬化为将 `filterProperties` 字典序列化为 `"k": v` 字符串并支持 `--suffix`；全量审计 `charts\filters\one\*.adofai` 为 `dict=2 / str=94 / str_empty=21`（旧谱不动，新建 3 个 `*__nz.adofai` 探针谱）。
+3. **第四层 11 支原版高频已全部清零**（6.603–6.605）；**6.606–6.607 SetFilterAdvanced 批**：`TV_WideScreenHorizontal`（`0.0000`）与 `TV_Chromatical2__nz`（去 `render_pc.inl` 二次 `*0.01f` 后 **`0.0018` / >8% `0.00%`**）过 A 类；`Fly_Vision__nz`（修 `gFly` Y 翻转，`46.89→2.8807`，50/90% 分位 `[0,0]`）与 `Blur_Movie__nz`（`2.9213 / max 80 / >8% 10.90%`）已完成非零参实测。
 
 ## 3. 判据三档（全项目最贵的知识，别自己另立标准）
 
