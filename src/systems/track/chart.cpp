@@ -186,7 +186,7 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     //   ⚠ Color_Noise 故意不在此列：SUPERMIX floor=3 起它一直 enabled，摘掉会让 t=268 掉出 quick 基线
     //   （实测 MAE 0.0402 / max 4 / 233356 字节）。待 Color_Noise 的 shader 真值到手后单独实现再摘。
     if (has("TV_Noise") && !has("Noise_TV")) return FilterType::TVNoise;
-    if (has("Noise_TV") || has("Distortion_Noise")) return FilterType::None;
+    if (has("Noise_TV")) return FilterType::None;
     // 6.394：原版类名是 Color_GrayScale（大写 S），只认 "Grayscale" 会漏
     if (has("Grayscale") || has("GrayScale")) return FilterType::Grayscale;
     if (has("Sepia")) return FilterType::Sepia;
@@ -209,6 +209,8 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     if (has("WideScreenVertical")) return FilterType::WideScreenV;
     // BlurHole 是中心清晰孔洞模糊（CameraFilterPack_BlurHole_1.asm），不是暗角 Vignette
     if (has("BlurHole") || has("Tilt_Shift_Hole") || has("TiltShiftHole")) return FilterType::BlurHole;
+    if (has("Blur_Tilt_Shift_V") || has("BlurTiltShift_V")) return FilterType::BlurHole;
+    if (has("Blur_Tilt_Shift") || has("BlurTiltShift")) return FilterType::BlurHole;
     // UnityStandardAssets/ImageEffects/CameraMotionBlur：filterType=Reconstruction(2)，
     // OnRenderImage 走 motionBlurMaterial pass 2/3/4（velocity buffer + 24-tap），不是高斯。
     // 6.368：真值已取全（temp\evidence\shaders\motion\blob08_d.asm = pass4 全式，
@@ -233,6 +235,36 @@ inline FilterType parse_filter_type(std::string_view s) {    auto has = [&](std:
     if (has("AAA_SuperHexagon")) return FilterType::AAASuperHexagon;
     if (has("Special_Bubble")) return FilterType::SpecialBubble;
     if (has("Retro_Loading")) return FilterType::RetroLoading;
+    if (has("Color_Adjust_Levels")) return FilterType::ColorAdjustLevels;
+    if (has("Color_Chromatic_Plus")) return FilterType::ColorChromaticPlus;
+    if (has("Convert_Normal")) return FilterType::ConvertNormal;
+    if (has("Distortion_ShockWaveManual")) return FilterType::DistortionShockWaveManual;
+    if (has("TV_MovieNoise")) return FilterType::TVMovieNoise;
+    if (has("Broken_Simple")) return FilterType::BrokenSimple;
+    if (has("Broken_Spliter")) return FilterType::BrokenSpliter;
+    if (has("FX_Psycho")) return FilterType::FXPsycho;
+    if (has("Glitch_Mozaic")) return FilterType::GlitchMozaic;
+    if (has("Blur_Regular")) return FilterType::BlurRegular;
+    if (has("Light_Rainbow2")) return FilterType::LightRainbow2;
+    if (has("Light_Rainbow")) return FilterType::LightRainbow;
+    if (has("Pixelisation_Dot")) return FilterType::PixelisationDot;
+    if (has("TV_Vintage")) return FilterType::TVVintage;
+    if (has("Distortion_Noise")) return FilterType::DistortionNoise;
+    if (has("Gradients_Rainbow")) return FilterType::GradientsRainbow;
+    if (has("TV_VHS_Rewind")) return FilterType::TVVHSRewind;
+    if (has("TV_ARCADE_3")) return FilterType::TVArcade3;
+    if (has("Vision_Rainbow")) return FilterType::VisionRainbow;
+    if (has("Vision_Psycho")) return FilterType::VisionPsycho;
+    if (has("Blur_Bloom")) return FilterType::BlurBloom;
+    if (has("Blur_DitherOffset")) return FilterType::BlurDitherOffset;
+    if (has("Blur_Steam")) return FilterType::BlurSteam;
+    if (has("TV_ARCADE_2")) return FilterType::TVArcade2;
+    if (has("VHS_Tracking")) return FilterType::VHSTracking;
+    if (has("Pixelisation_OilPaintHQ")) return FilterType::PixelisationOilPaintHQ;
+    if (has("FX_Glitch3")) return FilterType::FXGlitch3;
+    if (has("TV_Old_Movie") && !has("TV_Old_Movie_2")) return FilterType::TVOldMovie;
+    if (has("Atmosphere_Rain_Pro")) return FilterType::AtmosphereRainPro;
+    if (has("TV_ARCADE_Fast")) return FilterType::TVArcadeFast;
     if (has("Atmosphere_Snow_8bits")) return FilterType::AtmosphereSnow8bits;
     if (has("Oculus_NightVision1")) return FilterType::OculusNightVision1;
     if (has("Oculus_NightVision2")) return FilterType::OculusNightVision2;
@@ -1939,7 +1971,11 @@ std::vector<HoldEv> holds;
                             sc.read_string(val_str);
                             f_type = parse_filter_type(val_str);
                             f_tilt_shift_hole = (val_str.find("Tilt_Shift_Hole") != std::string::npos ||
-                                                 val_str.find("TiltShiftHole") != std::string::npos) ? 1 : 0;
+                                                 val_str.find("TiltShiftHole") != std::string::npos) ? 1 :
+                                                (val_str.find("Blur_Tilt_Shift_V") != std::string::npos ||
+                                                 val_str.find("BlurTiltShift_V") != std::string::npos) ? 3 :
+                                                (val_str.find("Blur_Tilt_Shift") != std::string::npos ||
+                                                 val_str.find("BlurTiltShift") != std::string::npos) ? 2 : 0;
                             f_vintage = (val_str.find("Vintage") != std::string::npos) ? 1 : 0;
                             f_movie = (val_str.find("Blur_Movie") != std::string::npos) ? 1 : 0;
                             f_tvnoise = (val_str.find("Noise_TV") != std::string::npos ||
@@ -2289,7 +2325,7 @@ std::vector<HoldEv> holds;
                                 // 6.533：原来是 cp_zoomfade = −100 当哨兵，现在只置标志位
                                 cp_vintage = 1;
                             }
-                            if (f_type == FilterType::BlurHole && f_tilt_shift_hole) {
+                            if (f_type == FilterType::BlurHole && f_tilt_shift_hole == 1) {
                                 double amt = grab2("filter_Amount");
                                 double ff = grab2("filter_FastFilter");
                                 double sm = grab2("filter_Smooth");
@@ -2309,6 +2345,24 @@ std::vector<HoldEv> holds;
                                 cp_movy = py_v / 100.0;
                                 cp_fade = 100.0;
                                 cp_hole = 1;   // 6.533：原 cp_zoomfade = −100 哨兵，改为显式标志
+                            } else if (f_type == FilterType::BlurHole && (f_tilt_shift_hole == 2 || f_tilt_shift_hole == 3)) {
+                                double amt = grab2("filter_Amount");
+                                double ff = grab2("filter_FastFilter");
+                                double sm = grab2("filter_Smooth");
+                                double sz = grab2("filter_Size");
+                                double pos_v = grab2("filter_Position");
+                                if (amt < -9000.0) amt = 300.0;
+                                if (ff < -9000.0) ff = 8.0;
+                                if (sm < -9000.0) sm = 50.0;
+                                if (sz < -9000.0) sz = 50.0;
+                                if (pos_v < -9000.0) pos_v = 50.0;
+                                fp_radius = amt * std::max(1.0, std::floor(ff + 0.5));
+                                fp_factor = sz;
+                                cp_aber = sm;
+                                cp_movx = pos_v / 100.0;
+                                cp_movy = pos_v / 100.0;
+                                cp_fade = 100.0;
+                                cp_hole = f_tilt_shift_hole;
                             } else if (f_type == FilterType::BlurHole) {
                                 auto grab_exact = [&](const char* name) -> double {
                                     const size_t nl = std::strlen(name);

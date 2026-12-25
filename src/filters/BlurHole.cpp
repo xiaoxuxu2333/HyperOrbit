@@ -36,7 +36,7 @@ void apply_BlurHole(FilterTemps& F) {
                 //   `lerp(binner, bacc, 0) = col` 直通 ⇒ 兜底 0.0 正确，勿改成 1.0。
                 float tab = ap(fe.cp_fade >= 0.0f, fe.cp_fade / 100.0f, 0.0f, out.bh_alpha);
                 // 6.533：hole 支由显式标志判定（原为 cp_zoomfade = −100 哨兵，会被 clamp 抹平）
-                float tabi = fe.cp_hole ? -1.0f
+                float tabi = fe.cp_hole ? -static_cast<float>(fe.cp_hole)
                                         : ap(fe.has_zoomfade && fe.cp_zoomfade >= 0.0f,
                                              fe.cp_zoomfade / 100.0f, 0.0f, out.bh_alpha_in);
                 if (!out.bh_on) {

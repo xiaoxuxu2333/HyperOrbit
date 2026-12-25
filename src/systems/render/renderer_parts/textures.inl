@@ -1128,7 +1128,7 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
         }
     }
 
-    // Group B 批量滤镜外挂贴图（t14[0..11]，GEN_TEX_SRV_BASE..+11；缺失时填 1x1 黑图防空描述符）
+    // Group B 批量滤镜外挂贴图（t14[0..12]，GEN_TEX_SRV_BASE..+12；缺失时填 1x1 黑图防空描述符）
     {
         static constexpr const wchar_t* kGenTexRel[GEN_TEX_COUNT] = {
             L"textures\\CameraFilterPack_WaterDrop.png",
@@ -1143,6 +1143,7 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
             L"textures\\CameraFilterPack_TV_BrokenGlass1.png",
             L"textures\\CameraFilterPack_TV_BrokenGlass_2.png",
             L"textures\\CameraFilterPack_TV_HorrorFX.png",
+            L"textures\\CameraFilterPack_TV_Arcade1.png",
         };
         static constexpr uint8_t kBlack1x1[4] = {0, 0, 0, 255};
         for (UINT i = 0; i < GEN_TEX_COUNT; ++i) {

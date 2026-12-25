@@ -399,12 +399,12 @@ Texture2D gFly  : register(t11);   // 6.447：Fly_Vision 的偏移图
 // 路径2 上游工作靶乒乓对（W1=t12 / W2=t13，全屏 R8G8B8A8）。B/C 组 Blit 链从上游靶邻域取样。
 Texture2D gWork1 : register(t12);
 Texture2D gWork2 : register(t13);
-Texture2D gGenTex[12] : register(t14);
+Texture2D gGenTex[13] : register(t14);
 // 6.532：VideoBloom 多级合流（vb5_full/vb6_full 的 t1/t2）+ 模糊乒乓链（vb1/vb2 的源）
-Texture2D gBloomMed : register(t26);    // B = MediumBloom（w×h）
-Texture2D gBloomLrg : register(t27);    // D = LargeBloom（w×h，LargeAmount=0 时 dormant）
-Texture2D gBloomPing : register(t28);   // P/Q 乒乓 A（source W×H）
-Texture2D gBloomPong : register(t29);   // P/Q 乒乓 B（source W×H）
+Texture2D gBloomMed : register(t27);    // B = MediumBloom（w×h）
+Texture2D gBloomLrg : register(t28);    // D = LargeBloom（w×h，LargeAmount=0 时 dormant）
+Texture2D gBloomPing : register(t29);   // P/Q 乒乓 A（source W×H）
+Texture2D gBloomPong : register(t30);   // P/Q 乒乓 B（source W×H）
 SamplerState gSamp : register(s0);
 SamplerState gNoiseSamp : register(s1);
 SamplerState gFlySamp : register(s2);   // 6.447
@@ -939,12 +939,14 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   源选择走 bloom_src_sel：0 = 合成场景（第 1 趟）、1 = 乒乓 A（水平趟 / 第 4 趟）、2 = 乒乓 B（第 3 趟）。
     if (copy_mode > 4.95 && copy_mode < 5.6) {
         const float2 uvU = i.uv;                                         // asm 20-21 不翻 v；与复合支保持同一口径
-        const float dW = length(float2(bh_cx, bh_cy) - uvU);
+        const float dW = (bh_alpha_in > -1.5) ? length(float2(bh_cx, bh_cy) - uvU)
+                       : ((bh_alpha_in > -2.5) ? length(float2(bh_cx - uvU.x, 0.5 - uvU.x))
+                                               : length(float2(0.5 - uvU.y, bh_cx - uvU.y)));
         const float tW = saturate((dW - bh_radius) * (1.0 / -max(bh_spot, 1e-4)));
         const float wM = 1.0 - tW * tW * (3.0 - 2.0 * tW);               // 1 − smoothstep
         const float3 ctr = BhSrcAt(i.uv);
         float3 a, b;
-        if (copy_mode < 5.5) {
+        if (copy_mode < 5.05) {
             // btsh_1：垂直趟，步长 = w·amount/width
             const float oy = wM * bh_size * inv_w;
             a = BhSrcAt(i.uv + float2(0.0, oy));
@@ -2635,7 +2637,9 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             //   我方按 uniform 名传值，槽↔字段名映射台账记 APPROX。
             //   t1 的编排：render_post.inl 的 bh 段先跑 btsh_1（垂直→乒乓A）、btsh_3（水平→乒乓B），
             //   本趟读乒乓 B（t29）。三张靶都是全分辨率 ARGBHalf⇔R16G16B16A16_FLOAT。
-            float d = length(float2(bh_cx, bh_cy) - uv);
+            float d = (bh_alpha_in > -1.5) ? length(float2(bh_cx, bh_cy) - uv)
+                    : ((bh_alpha_in > -2.5) ? length(float2(bh_cx - uv.x, 0.5 - uv.x))
+                                            : length(float2(0.5 - uv.y, bh_cx - uv.y)));
             float t = saturate((d - bh_radius) / (-max(bh_spot, 1e-4)));
             float m = t * t * (3.0 - 2.0 * t);          // smoothstep(t)
             float3 t0 = SceneColAt(uv);                  // _MainTex：源原图
@@ -5252,6 +5256,531 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float u_out = frac(r + 0.4);
                 float v_out = frac(a * 0.15915494 + 0.5);
                 col = SceneColAt(float2(u_out, 1.0 - v_out));
+                break;
+            }
+            case 73: { // Color_Adjust_Levels
+                float denom = gp2 - gp0;
+                float3 v = (abs(denom) > 1e-6) ? min(max(col - gp0, 0.0) / denom, 1.0) : float3(0.0, 0.0, 0.0);
+                float inv_mid = (abs(gp1) > 1e-6) ? (1.0 / gp1) : 1.0;
+                v = float3(
+                    v.r > 0.0 ? exp2(log2(v.r) * inv_mid) : 0.0,
+                    v.g > 0.0 ? exp2(log2(v.g) * inv_mid) : 0.0,
+                    v.b > 0.0 ? exp2(log2(v.b) * inv_mid) : 0.0);
+                col = v * (gp4 - gp3) + gp3;
+                break;
+            }
+            case 74: { // Color_Chromatic_Plus
+                float3 cR = SceneColAt(float2(uv_u.x + gp2, 1.0 - uv_u.y));
+                float3 cB = SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y + gp2)));
+                float3 cG = col;
+                float dist = length(0.5 - uv_u);
+                float t = saturate((dist - gp0) / (-gp1));
+                float s = 1.0 - (3.0 - 2.0 * t) * t * t;
+                col = lerp(cG, float3(cR.r, cG.g, cB.b), s);
+                break;
+            }
+            case 75: { // Convert_Normal
+                float iv = gp1;
+                float3 c_px = SceneColAt(float2(uv_u.x + iv, 1.0 - uv_u.y));
+                float3 c_py = SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y + iv)));
+                float3 c_mx = SceneColAt(float2(uv_u.x - iv, 1.0 - uv_u.y));
+                float3 c_my = SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y - iv)));
+                float h_px = (c_px.r + c_px.g + c_px.b) * gp0 * (1.0 / 3.0);
+                float h_mx = (c_mx.r + c_mx.g + c_mx.b) * gp0 * (1.0 / 3.0);
+                float h_py = (c_py.r + c_py.g + c_py.b) * gp0 * (1.0 / 3.0);
+                float h_my = (c_my.r + c_my.g + c_my.b) * gp0 * (1.0 / 3.0);
+                float3 n = normalize(float3((h_mx - h_px) / (2.0 * iv), (h_my - h_py) / (2.0 * iv), 1.0));
+                col = n * 0.5 + 0.5;
+                break;
+            }
+            case 76: { // Distortion_ShockWaveManual
+                float d = length(uv_u - float2(gp0, gp1));
+                float k = saturate((1.0 - exp2(log2(max(abs((d - gp2) * 10.0), 1e-9)) * 0.8)) * gp3 * 0.02);
+                float2 uv2 = uv_u - k;
+                col = SceneColAt(float2(uv2.x, 1.0 - uv2.y)) + k;
+                break;
+            }
+            case 77: { // TV_MovieNoise
+                float t = floor(gen_time * 25.0);
+                float n = frac(sin(dot(uv_u * t, float2(12.9898, 78.233002))) * 43758.546875);
+                col = col - n * gp0 * 0.3;
+                break;
+            }
+            case 78: { // Broken_Simple
+                float2 pos = float2(gp2, gp3);
+                float2 d = uv_u - pos;
+                float m = (abs(d.x) > 1e-7) ? fmod(d.x + d.y, d.x * 0.5) : 0.0;
+                float sc = gp0 - m * gp1;
+                float2 uv2 = d * sc + pos;
+                col = SceneColAt(float2(uv2.x, 1.0 - uv2.y));
+                break;
+            }
+            case 79: { // Broken_Spliter
+                float2 pos = float2(gp0, gp1);
+                float2 uv2 = abs(uv_u - pos) + pos;
+                col = SceneColAt(float2(uv2.x, 1.0 - uv2.y));
+                break;
+            }
+            case 80: { // FX_Psycho
+                float3 c = frac(col + gen_time * 0.5);
+                c = floor(c * 8.0) * gp0;
+                col = c - floor(c * 0.5) * 2.0;
+                break;
+            }
+            case 81: { // Glitch_Mozaic
+                float b = max(gp0 * 0.04, 1e-6);
+                float2 cell = floor(uv_u / b + 0.5) * b;
+                float3 s = SceneColAt(float2(cell.x, 1.0 - cell.y));
+                float k = exp2(log2(max(1.0 - (s.r + s.g + s.b) * (1.0 / 3.0), 1e-9)) * gp0);
+                float b2 = max(b * k, 1e-6);
+                float2 cell2 = floor(uv_u / b2 + 0.5) * b2;
+                float2 uv2 = (cell - cell2) * k + uv_u;
+                col = SceneColAt(float2(uv2.x, 1.0 - uv2.y));
+                break;
+            }
+            case 82: { // Blur_Regular
+                int lv = max(1, (int)gp0);
+                float lvf = round(gp0);
+                float2 step_tot = float2(gp1, gp2) / res;
+                float2 p0 = uv_u - step_tot * 0.5;
+                float2 d = step_tot / max(lvf - 1.0, 1.0);
+                float3 acc = SceneColAt(float2(p0.x, 1.0 - p0.y));
+                for (int k = 1; k < lv; ++k) {
+                    p0 += d;
+                    acc += SceneColAt(float2(p0.x, 1.0 - p0.y));
+                }
+                col = acc / max(lvf, 1.0);
+                break;
+            }
+            case 83:   // Light_Rainbow
+            case 84: { // Light_Rainbow2
+                float2 p = uv_u - 0.5;
+                float w = sin((p.y * gp0) * p.x * 11.1 + gen_time);
+                float2 q = float2(p.x, p.y * gp0) + w * 0.15;
+                float h = q.x * 0.1 + gen_time * 0.25;
+                float3 t = h * 6.0 + float3(0.0, 4.0, 2.0);
+                float3 rgb = saturate(abs(t - floor(t * (1.0 / 6.0)) * 6.0 - 3.0) - 1.0);
+                float fade = saturate((0.7 - abs(q.y)) * 3.0);
+                float band = 1.0 - sin(q.y * q.y * 30.0) * 0.26;
+                float3 rb = rgb * fade * band;
+                col = (gk == 83) ? (rb + col * 0.5) : (col * rb * 0.5);
+                break;
+            }
+            case 85: { // Pixelisation_Dot
+                float sz = max(gp0, 1e-6);
+                float2 idx = floor(uv_u / sz);
+                float2 cell = idx * sz;
+                float2 f = abs((uv_u - cell) / sz - 0.5);
+                float3 s = SceneColAt(float2(cell.x, 1.0 - cell.y));
+                float3 d3 = s - float3(0.0, 1.0, 0.0);
+                float d2 = dot(d3, d3);
+                float d8 = d2 * d2 * d2 * d2;
+                float t = min(d8 * (2.0 / 3.0), 1.0);
+                t = t * t * (3.0 - 2.0 * t);
+                float3 c1 = lerp(float3(gp1, gp1, gp1), s, t);
+                float lum = dot(c1, float3(0.2126, 0.7152, 0.0722));
+                float l2 = lum * lum;
+                float lhs = exp2(log2(max(f.x, 1e-9)) * (l2 * 16.0)) + exp2(log2(max(f.y, 1e-9)) * (l2 * 16.0));
+                float rhs = exp2(-l2 * 16.0);
+                col = (lhs < rhs) ? c1 : float3(gp1, gp1, gp1);
+                break;
+            }
+            case 86: { // TV_Vintage
+                float2 p = uv_u - 0.5;
+                float s1 = sin(gen_time * 0.1) * 0.1 + 0.9;
+                float s2 = sin(gen_time * 110.0) * 0.01 + 0.99;
+                float2 uv0 = p * s1 + 0.5;
+                float3 cG = SceneColAt(float2(uv0.x, 1.0 - uv0.y));
+                float3 cR = SceneColAt(float2(uv0.x + gp0 * 0.003, 1.0 - uv0.y));
+                float3 cB = SceneColAt(float2(uv0.x - gp0 * 0.003, 1.0 - uv0.y));
+                float3 c3 = float3(cR.r, cG.g, cB.b);
+                float3 q = saturate(c3 * (c3 * 0.5) * 1.2 + c3 * 0.5);
+                float vig = (1.0 - uv0.x) * (uv0.x * uv0.y * 8.0) * (1.0 - uv0.y) + 0.5;
+                float scan = sin(uv0.y * 1000.0 + gen_time * 10.0) * 0.1 + 0.9;
+                col = q * vig * float3(0.95, 1.05, 0.95) * scan * s2;
+                break;
+            }
+            case 87: { // Distortion_Noise
+                float2 p10 = uv_u * 10.0;
+                float4 i0 = floor(float4(p10.x, p10.x, p10.y, p10.y));
+                float4 a = i0 + float4(0.0, 1.0, 0.0, 1.0);
+                float2 f = p10 - i0.yw;
+                float4 b = a.xyxy * (a.xyxy * 34.0 + 1.0);
+                b = b - floor(b * (1.0 / 289.0)) * 289.0;
+                b = a.zzww + b;
+                b = b * (b * 34.0 + 1.0);
+                b = b - floor(b * (1.0 / 289.0)) * 289.0;
+                float4 p1 = b * (b * 34.0 + 1.0);
+                p1 = frac((p1 - floor(p1 * (1.0 / 289.0)) * 289.0) * (1.0 / 41.0));
+                float4 b1 = b + 1.0;
+                float4 p2 = b1 * (b1 * 34.0 + 1.0);
+                p2 = frac((p2 - floor(p2 * (1.0 / 289.0)) * 289.0) * (1.0 / 41.0));
+                float2 u = f * f * (3.0 - 2.0 * f);
+                float nx = lerp(lerp(p1.x, p1.y, u.x), lerp(p1.z, p1.w, u.x), u.y);
+                float ny = lerp(lerp(p2.x, p2.y, u.x), lerp(p2.z, p2.w, u.x), u.y);
+                float2 uv2 = uv_u + float2(nx, ny) * gp0 * 0.1;
+                col = SceneColAt(float2(uv2.x, 1.0 - uv2.y));
+                break;
+            }
+            case 88: { // Gradients_Rainbow
+                float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+                float t = gp0 * (1.0 - 2.0 * lum) + lum;
+                float a = abs(t - 0.65) * 3.0;
+                float b = abs(t - 0.04) * 5.0;
+                float s = saturate((t - 0.04) * 2.439024);
+                s = s * s * (3.0 - 2.0 * s);
+                float r2z = 1.0 - exp2(log2(max(a, 1e-9)) * 1.5);
+                float r2y = (t < 0.5) ? s : r2z;
+                float r2x = max(0.15 - b * b, r2z);
+                col = lerp(col, saturate(float3(r2x, r2y, r2z)), gp1);
+                break;
+            }
+            case 89: { // TV_VHS_Rewind
+                float sx = sin(gen_time * 0.2) * 0.1 + 0.9;
+                float rx = abs(sx * (uv_u.x - 0.5)) * gp0;
+                float3 r1 = clamp(uv_u.y * gp0 - frac(float3(gp2, gp1, gp1) * (-gen_time)) - 0.05, 0.0, 0.1);
+                float rw = (r1.y * 10.0 - 0.5) * (-4.0) + 2.0;
+                r1 *= float3(10.0, 10.0, 100.0);
+                float rz = rw * sin(r1.z) * 0.02;
+                float2 uvc = uv_u + float2(rz, 0.0);
+                float ux_p = uvc.x + rx * 0.019;
+                float ux_m = uvc.x - rx * 0.019;
+                float3 c_m = SceneColAt(float2(ux_m, 1.0 - uvc.y));
+                float3 c_p = SceneColAt(float2(ux_p, 1.0 - uvc.y));
+                float3 c_c = SceneColAt(float2(uvc.x, 1.0 - uvc.y));
+                float3 c3 = float3(c_p.r, c_c.g, c_m.b);
+                float w0 = 1.0 - uvc.y;
+                float ax = w0 * r1.x;
+                float az = w0 * r1.y;
+                float3 q = lerp(c3, c3.rrr, ax);
+                col = lerp(q, q.rrr, az);
+                break;
+            }
+            case 90: { // TV_ARCADE_3
+                float2 d = (uv_u - 0.5) * 2.2;
+                float r1y = d.x * (1.0 + (abs(d.y) * 0.18) * (abs(d.y) * 0.18));
+                float r1z = d.y * (1.0 + (abs(r1y) * 0.25) * (abs(r1y) * 0.25));
+                float2 q = float2(r1y, r1z) * 0.5 + 0.5;
+                float uy = q.y * 0.92 + 0.04;
+                float ux = q.x * 0.92 + 0.04;
+                float uz = q.y * 0.92 + 0.041;
+                float s1 = sin(uy * 21.0 + gen_time * 0.3) * sin(uy * 29.0 + gen_time * 0.7);
+                float s2 = sin(uy * 31.0 + gen_time * 0.3 + 0.3);
+                float u_samp = ux + s1 * s2 * 0.0017 + 0.001;
+                float3 s = SceneColAt(float2(u_samp, 1.0 - uz)) + 0.05;
+                s = saturate(s * 0.6 + s * s * 0.4);
+                float vig = exp2(log2(max(16.0 * ux * uy * (1.0 - ux) * (1.0 - uy), 1e-9)) * 0.3);
+                s *= vig * float3(2.66, 2.94, 2.66);
+                float sc = exp2(log2(max(sin(uy * res.y * 1.5 + gen_time * 3.5) * 0.35 + 0.35, 1e-9)) * 1.7);
+                s *= (sc * gp2 * 0.7 + 0.4) * 1.01;
+                bool oob = (ux < 0.0 || uy < 0.0 || ux > 1.0 || uy > 1.0);
+                col = oob ? float3(0.0, 0.0, 0.0) : s;
+                break;
+            }
+            case 91: { // Vision_Rainbow
+                float2 d = uv_u - float2(gp1, gp2);
+                float a = (abs(d.x) + abs(d.y) > 1e-6) ? atan2(d.y, d.x) : 0.0;
+                float h = gp3 * a + (gen_time * gp0 + 20.0);
+                float3 t = h * 6.0 + float3(0.0, 4.0, 2.0);
+                float3 f = saturate(abs(fmod(t, 6.0) - 3.0) - 1.0);
+                float3 rb = f * f * (3.0 - 2.0 * f);
+                float dist = length(float2(gp1, gp2) - uv_u);
+                float m = saturate((dist - gp4) * (-2.857143));
+                float sm = 1.0 - (3.0 - 2.0 * m) * m * m;
+                col = lerp(col, rb, sm);
+                break;
+            }
+            case 92: { // Vision_Psycho
+                float3 r1 = float3(uv_u, 1.0) - 0.5;
+                float3 s01 = SceneColAt(float2(0.1, 0.5));
+                float3 r2 = (s01 * 0.01 + r1) * 0.5;
+                float ct = cos(gen_time);
+                float3 r4 = r1;
+                float3 r5 = float3(0.0, 0.0, 0.0);
+                float r6x = 0.0;
+                for (int w = 0; w < 12; ++w) {
+                    float3 r8 = r4 + ct;
+                    float r1w = r6x;
+                    for (int k = 0; k < 10; ++k) {
+                        r8 = abs(r8.zyx - 0.2) - 0.7;
+                        r1w += exp2(abs(dot(r8, r4)) * (-2.885390));
+                    }
+                    r6x = r1w * 0.333333;
+                    float r6y = r1w * 0.033333;
+                    r4 += r2 * r6x;
+                    float p2 = r6x * r6x;
+                    float p3 = r6x * p2;
+                    r5 = r5 * 0.97 + float3(p3 * gp2, p2 * gp3, gp3) * r6y;
+                }
+                float r0z = (gp0 - 0.05) - gp1;
+                float r0w = length(0.5 - uv_u);
+                float t = saturate((r0w - gp0) / r0z);
+                float sm = 1.0 - (3.0 - 2.0 * t) * t * t;
+                float3 lg = log2(max(r5 + 1.0, 1e-9));
+                float2 uv2 = uv_u * (lg.r * 0.138629);
+                float3 c2 = SceneColAt(float2(uv2.x, 1.0 - uv2.y)) + lg * 0.277259;
+                col = lerp(col, c2, sm);
+                break;
+            }
+            case 93: { // Blur_Bloom
+                float2 step = gp0 / res;
+                float w[3] = { 1.0, 2.0, 1.0 };
+                float3 acc = float3(0.0, 0.0, 0.0);
+                for (int i = 0; i < 3; ++i) {
+                    for (int j = 0; j < 3; ++j) {
+                        float2 uv2 = uv_u + float2((float)(i - 1) * step.x, (float)(j - 1) * step.y);
+                        acc += SceneColAt(float2(uv2.x, 1.0 - uv2.y)) * (w[i] * w[j]);
+                    }
+                }
+                col = lerp(col, acc * 0.125, gp1);
+                break;
+            }
+            case 94: { // Blur_DitherOffset
+                int lv = max(1, (int)gp0);
+                float lvf = round(gp0);
+                float2 step_tot = float2(gp1, gp2) / res;
+                float n = frac(sin(dot(uv_u + frac(gen_time), float2(12.9898, 78.233002))) * 43758.546875);
+                float2 d = step_tot / max(lvf - 1.0, 1.0);
+                float2 p0 = uv_u - step_tot * 0.5 + ((n <= 0.5) ? 0.5 : 0.0) * d;
+                float3 acc = SceneColAt(float2(p0.x, 1.0 - p0.y));
+                for (int k = 1; k < lv; ++k) {
+                    p0 += d;
+                    acc += SceneColAt(float2(p0.x, 1.0 - p0.y));
+                }
+                col = acc / max(lvf, 1.0);
+                break;
+            }
+            case 95: { // Blur_Steam
+                float step_q = (gp1 == 1.0) ? 0.01 : max(1.0 - gp1, 0.01);
+                float3 acc = float3(0.0, 0.0, 0.0);
+                for (float r = 0.0; r < 1.0; r += step_q) {
+                    float rad = r * gp0;
+                    for (float a = 0.0; a < 1.0; a += step_q) {
+                        float ang = a * 6.283184;
+                        float2 uv2 = uv_u + float2(cos(ang), sin(ang)) * rad;
+                        acc += SceneColAt(float2(uv2.x, 1.0 - uv2.y));
+                    }
+                }
+                col = acc * (step_q * step_q);
+                break;
+            }
+            case 96: { // TV_ARCADE_2
+                float2 d = (uv_u - 0.5) * 2.2;
+                float r1x = d.x * (1.0 + (abs(d.y) * 0.2) * (abs(d.y) * 0.2));
+                float r1y = d.y * (1.0 + (abs(r1x) * 0.25) * (abs(r1x) * 0.25));
+                float2 q = (float2(r1x, r1y) * 0.5 + 0.5) * 0.92 + 0.04;
+                float2 uvc = saturate(uv_u + gp3 * (q - uv_u));
+                float s1 = sin(uvc.y * 21.0 + gen_time * 0.3) * sin(uvc.y * 29.0 + gen_time * 0.7);
+                float s2 = sin(uvc.y * 31.0 + gen_time * 0.3 + 0.3);
+                float jit = s1 * s2;
+                float u_a = uvc.x + jit * 0.0017 + 0.001;
+                float3 c2 = SceneColAt(float2(u_a, 1.0 - (uvc.y + 0.001))) + 0.05;
+                float w = clamp(uvc.y * gp0 - frac(-gp1 * gen_time) - 0.05, 0.0, 0.1);
+                float w1 = (1.0 - pow(w * 10.0 - 0.5, 2.0) * 4.0) * sin(w * 100.0) * 0.02;
+                float2 uvd = uvc + float2(w1, 0.0);
+                float u_b = uvd.x + (jit * 0.0017 + 0.025) * 0.75 + 0.001;
+                float3 c1 = SceneColAt(float2(u_b, 1.0 - (uvd.y - 0.015 + 0.001)));
+                float3 s = c2 + c1 * float3(0.08, 0.05, 0.08);
+                s = saturate(s * 0.6 + s * s * 0.4);
+                float vig = exp2(log2(max(16.0 * uvd.x * uvd.y * (1.0 - uvd.x) * (1.0 - uvd.y), 1e-9)) * 0.3);
+                s *= vig * float3(2.66, 2.94, 2.66);
+                float sc = exp2(log2(max(sin(uvd.y * res.y * 1.5 + gen_time * 3.5) * 0.35 + 0.35, 1e-9)) * 1.7);
+                s *= (sc * gp2 * 0.7 + 0.4) * (1.0 + sin(gen_time * 110.0) * 0.01);
+                float3 base = SceneColAt(float2(uvd.x, 1.0 - uvd.y));
+                col = lerp(base, s, gp3);
+                break;
+            }
+            case 97: { // VHS_Tracking
+                float r0x = frac(sin(dot(float2(gen_time, gen_time), float2(12.98, 78.129997))) * 43858.554688);
+                float r0y = sin(r0x) * 0.1;
+                float rx = r0x * abs(cos(gen_time)) * 100.0;
+                float ry = exp2(-pow(uv_u.y * 32.0 - rx, 2.0) * 0.060112);
+                float rz = uv_u.x - r0y * ry;
+                float r2x = -r0y * ry;
+                float row = floor(rz * 10.0);
+                float off = rz * 100.0 - row * 10.0;
+                float r1x = sin(gen_time) * off;
+                float r0y2 = frac(sin(dot(float2(off, off), float2(12.98, 78.129997))) * 43858.554688);
+                float r1y2 = sin(cos(rx * 0.5) * 36.0);
+                bool band_noise = (0.4 < r0y2) || (r1y2 < r1x);
+                float bt = floor(gen_time * 0.6);
+                float r1z = frac(sin(dot(float2(bt, bt), float2(12.98, 78.129997))) * 43858.554688) * gp0;
+                float r1x2 = frac(sin(dot(float2(r1z, gen_time), float2(12.98, 78.129997))) * 43858.554688);
+                float y0 = cos(rx * 0.5);
+                float y1 = y0 + r1x2 * 0.25;
+                bool in_band = band_noise && (y0 < uv_u.y) && (uv_u.y < y1);
+                float2 uv2 = uv_u + gp0 * float2(r2x, 0.0);
+                col = SceneColAt(float2(uv2.x, 1.0 - uv2.y)) + (in_band ? 1.0 : 0.0);
+                break;
+            }
+            case 98: { // Pixelisation_OilPaintHQ
+                float2 step = gp0 / res;
+                float3 m0 = float3(0.0, 0.0, 0.0), s0 = float3(0.0, 0.0, 0.0);
+                float3 m1 = float3(0.0, 0.0, 0.0), s1 = float3(0.0, 0.0, 0.0);
+                for (int j = 0; j <= 4; ++j) {
+                    for (int ii = 0; ii <= 4; ++ii) {
+                        float2 uv0 = uv_u + float2((float)ii, (float)j) * step;
+                        float3 c0 = SceneColAt(float2(uv0.x, 1.0 - uv0.y));
+                        m0 += c0; s0 += c0 * c0;
+                        float2 uv1 = uv_u + float2((float)(ii - 4), (float)(j - 4)) * step;
+                        float3 c1 = SceneColAt(float2(uv1.x, 1.0 - uv1.y));
+                        m1 += c1; s1 += c1 * c1;
+                    }
+                }
+                m0 *= 0.04; m1 *= 0.04;
+                float3 d0 = abs(s0 * 0.04 - m0 * m0);
+                float3 d1 = abs(s1 * 0.04 - m1 * m1);
+                float v0 = d0.r + d0.g + d0.b;
+                float v1 = d1.r + d1.g + d1.b;
+                float3 base0 = (v0 < 100.0) ? m0 : float3(0.0, 0.0, 0.0);
+                col = (v1 < min(v0, 100.0)) ? m1 : base0;
+                break;
+            }
+            case 99: { // FX_Glitch3
+                float t_q = floor(gen_time * 4.0) * 37.5;
+                float band = floor(uv_u.y * 16.0);
+                float h0 = frac(sin(dot(float2(band * 0.0625 + t_q, band * 0.0625 + t_q), float2(12.9898, 78.233002))) * 43758.546875) * 16.0;
+                float q0 = floor(h0 * gen_time) / max(h0, 1e-6) * 5.0 + uv_u.y;
+                float b1 = floor(q0 * 11.0) * 0.090909;
+                float b2 = floor(q0 * 7.0) * 0.142857;
+                float r1x = frac(sin(dot(float2(b1, b1), float2(12.9898, 78.233002))) * 43758.546875);
+                float r0x = frac(sin(dot(float2(b2, b2), float2(12.9898, 78.233002))) * 43758.546875) * 1.5;
+                float rv = (r1x * 0.5 + r0x) * 2.0 - 1.0;
+                float sg = (0.0 < rv ? 1.0 : 0.0) - (rv < 0.0 ? 1.0 : 0.0);
+                float mag = saturate((abs(rv) - 0.6) * 2.5) * sg;
+                float r1x_div = saturate(10.5 - gp0 * mag);
+                float r1y = mag * gp0;
+                float r0x_clamp = saturate(gp0 * mag - 0.5);
+                float denom_y = 1.0 - abs(r1y) * 3.0 * r1x_div;
+                float2 uv2 = saturate(uv_u + float2(r1y * 0.1, 0.0));
+                float n = frac(sin(dot(uv_u * (gen_time * 100.0), float2(12.9898, 78.233002))) * 43758.546875) * 0.5;
+                float3 s = SceneColAt(float2(uv2.x, 1.0 - uv2.y));
+                float y0 = dot(s, float3(-0.299, 0.587, 0.114));
+                float u0 = dot(s, float3(-0.14713, -0.28886, 0.436)) / denom_y;
+                float v0 = dot(s, float3(0.615, -0.51499, -0.10001)) + r1y * 1.125 * r0x_clamp;
+                float3 yuv_c = float3(y0 + v0 * 1.13983, y0 + dot(float2(-0.39465, -0.58060), float2(u0, v0)), y0 + u0 * 2.03211);
+                float3 mixed = lerp(yuv_c, float3(0.0, 0.0, 0.0), n);
+                col = lerp(s, mixed * 2.0, gp1);
+                break;
+            }
+            case 100: { // TV_Old_Movie
+                float t_s = round(gen_time * 15.0);
+                float h1 = frac(sin(dot(float2(t_s, 1.0), float2(12.9898, 78.233002))) * 43758.546875);
+                float h2 = frac(sin(dot(float2(t_s + 23.0, t_s + 8.0), float2(12.9898, 78.233002))) * 43758.546875);
+                float2 uvs = uv_u + float2(h1, h2) * 0.002;
+                float3 s = SceneColAt(float2(uvs.x, 1.0 - uvs.y));
+                float lum = dot(float3(0.2126, 0.7152, 0.0722), s);
+                float rw = frac(sin(dot(float2(1.0, 1.0), float2(12.9898, 78.233002))) * 43758.546875);
+                float v1 = uv_u.x * (1.0 - uv_u.x) * uv_u.y * (1.0 - uv_u.y) * 16.0;
+                float r1w = v1 * ((rw + 0.5) * 0.3 + 0.7) + (rw * 0.4) + 1.0;
+                float vig = exp2(log2(max(v1, 1e-9)) * 0.4) * r1w;
+                int n_scr = (int)(rw * 8.0);
+                for (int si = 0; si < 2; ++si) {
+                    if (si < n_scr) {
+                        float sh = frac(sin(dot(float2(t_s + (si == 0 ? 7.0 : 24.0), 0.0), float2(12.9898, 78.233002))) * 43758.546875);
+                        float d0 = (uv_u.y * 0.01 + uv_u.x) * sh + (sh - 0.5);
+                        float sc = exp2(log2(max(abs(d0), 1e-9)) * 0.125);
+                        if (0.2 >= sh) sc = 2.0 - sc;
+                        vig *= sc * 0.5 + 0.5;
+                    }
+                }
+                float hw = frac(sin(dot(float2(t_s + 18.0, 0.0), float2(12.9898, 78.233002))) * 43758.546875);
+                int n_bl = (int)max(hw * 8.0 - 2.0, 0.0);
+                if (0 < n_bl) {
+                    float bx = frac(sin(dot(float2(t_s + 6.0, 0.0), float2(12.9898, 78.233002))) * 43758.546875);
+                    float rad = rw * 0.01;
+                    float2 dd = float2(bx, 0.0) - uv_u;
+                    float a = atan2(dd.y, dd.x);
+                    float w = sin(a * bx * 6.2831) * 0.1 + 1.0;
+                    float d2 = dot(dd, dd);
+                    float r2 = rad * rad;
+                    float bl = (d2 < r2 * w) ? 0.2 : exp2(log2(max(d2 - r2 * w, 1e-9)) * 0.0625);
+                    float k0 = (1.0 - rw * 0.5) * 0.2 + 0.3;
+                    vig *= lerp(k0, 1.0, bl);
+                }
+                if (1 < n_bl) {
+                    float bx = frac(sin(dot(float2(t_s + 25.0, 0.0), float2(12.9898, 78.233002))) * 43758.546875);
+                    float by = frac(sin(dot(float2(t_s + 26.0, 0.0), float2(12.9898, 78.233002))) * 43758.546875);
+                    float rad = frac(sin(dot(float2(t_s + 27.0, 0.0), float2(12.9898, 78.233002))) * 43758.546875) * 0.01;
+                    float2 dd = float2(bx, by) - uv_u;
+                    float a = atan2(dd.y, dd.x);
+                    float w = sin(a * bx * 6.2831) * 0.1 + 1.0;
+                    float d2 = dot(dd, dd);
+                    float r2 = rad * rad;
+                    float bl = (d2 < r2 * w) ? 0.2 : exp2(log2(max(d2 - r2 * w, 1e-9)) * 0.0625);
+                    float k0 = (1.0 - rw * 0.5) * 0.2 + 0.3;
+                    vig *= lerp(k0, 1.0, bl);
+                }
+                float res_l = lum * 0.7 * vig;
+                col = float3(res_l, res_l, res_l);
+                break;
+            }
+            case 101: { // CameraFilterPack_Atmosphere_Rain_Pro
+                float2 r1xy = uv;
+                float r1z = 1.0 - uv.y;
+                float2 r0 = float2(r1xy.x, r1z) * gp4;
+                r0.x = gp2 * r0.y + r0.x;
+                float2 r2uv;
+                r2uv.x = r0.x * 3.0 + 0.1;
+                float2 r3uv;
+                r3uv.x = r2uv.x * 0.65 + 0.1;
+                float tS = gen_time * gp3;
+                float4 r4 = tS * float4(0.8, 0.01, 1.2, 0.2);
+                r2uv.y = r0.y * 3.0 + r4.x;
+                r3uv.y = r2uv.y * 0.65 + tS;
+                float s1 = gRain.SampleLevel(gNoiseSamp, r2uv, 0.0).x;
+                float s2 = gRain.SampleLevel(gNoiseSamp, r3uv, 0.0).x;
+                float2 r6uv = float2(r3uv.x * 0.65 + 0.1, r3uv.y * 0.65 + r4.z);
+                float iy = gp1 * 0.25;
+                float acc = (iy * s2) * 0.5 + (iy * s1) * 0.3;
+                float s3 = gRain.SampleLevel(gNoiseSamp, r6uv, 0.0).x;
+                acc += (iy * s3) * 0.7;
+                float2 r3b = float2(r6uv.x * 0.5 + 0.1, r6uv.y * 0.5 + r4.z);
+                float s4 = gRain.SampleLevel(gNoiseSamp, r3b, 0.0).x;
+                float2 r5uv = float2(r3b.x * 0.4 + 0.1, r3b.y * 0.4 + r4.z);
+                float s5 = gRain.SampleLevel(gNoiseSamp, r5uv, 0.0).x;
+                acc += (iy * s4) * 0.9 + (iy * s5) * 0.9;
+                float3 cD = SceneColAt(clamp(r1xy + acc * gp5, 0.0, 1.0)) + acc;
+                float3 c0 = SceneColAt(r1xy);
+                float3 r2c = c0 + gp0 * (cD - c0);
+                float st = gRain.SampleLevel(gNoiseSamp, float2(r1xy.x * 0.001 + r4.w, r4.y), 0.0).y;
+                r2c += 2.0 * (iy * st) * gp6;
+                float fi = floor(tS * 32.0);
+                float du = r1xy.x * 2.0 + fi * 0.0625 - (tS * gp2) * 0.55;
+                float dv = tS * 0.15 + fi * (1.0 / 18.0) + r1z;
+                float dropZ = gRain.SampleLevel(gNoiseSamp, float2(du, dv), 0.0).z;
+                float2 invR = float2(inv_w, inv_h);
+                float4 eA = float4(SceneColAt(clamp(r1xy + float2(-3.0,  3.0) * invR, 0.0, 1.0)), 1.0);
+                float4 eB = float4(SceneColAt(clamp(r1xy + float2( 3.0,  3.0) * invR, 0.0, 1.0)), 1.0);
+                float4 eC = float4(SceneColAt(clamp(r1xy + float2( 3.0, -3.0) * invR, 0.0, 1.0)), 1.0);
+                float4 ed = (abs(eB - eC) + abs(eB - eA)) * 0.5;
+                float el = length(ed);
+                float3 outC = r2c + gp7 * (dropZ * el);
+                col = c0 + gp0 * (outC - c0);
+                break;
+            }
+            case 102: { // CameraFilterPack_TV_ARCADE_Fast
+                float t = gp1 * gen_time * (2.0 / 3.0);
+                float tf = (t >= -t) ? frac(abs(t)) : -frac(abs(t));
+                float4 m = gGenTex[12].SampleLevel(gNoiseSamp, uv, 0.0);
+                float d1 = tf * 1.5 - m.y;
+                float2 s1 = saturate(d1 * float2(50.0, -50.0));
+                s1 = s1 * s1 * (3.0 - 2.0 * s1);
+                float w = s1.x + s1.y;
+                float d2 = tf * 1.5 - (m.y + 0.04);
+                float2 s2 = saturate(d2 * float2(50.0, -50.0));
+                s2 = s2 * s2 * (3.0 - 2.0 * s2);
+                w = 1.0 - 0.5 * (w + s2.x + s2.y);
+                float2 u2;
+                u2.x = uv_u.x + (w * gp0) * gp3;
+                float ax = abs(uv_u.x) * 0.25;
+                u2.y = (ax * ax * gp3 + 1.0) * uv_u.y;
+                float3 c3 = SceneColAt(clamp(float2(u2.x, 1.0 - u2.y), 0.0, 1.0));
+                float2 u2b = u2 + float2(0.01875, -0.015);
+                float3 c2 = SceneColAt(clamp(float2(u2b.x, 1.0 - u2b.y), 0.0, 1.0));
+                float3 acc = (c3 + 0.05 + c2 * float3(0.18, 0.15, 0.18)) * (m.z * gp2) * float3(3.46, 3.94, 3.46);
+                float sc = sin(u2.y * (1.0 / inv_h) * 1.8 + gen_time * 2.0) * 0.175 + 0.4;
+                col = c3 + gp3 * (acc * sc - c3);
                 break;
             }
             default: break;

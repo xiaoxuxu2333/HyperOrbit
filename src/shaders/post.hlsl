@@ -396,12 +396,12 @@ Texture2D gFly  : register(t11);   // 6.447：Fly_Vision 的偏移图
 // 路径2 上游工作靶乒乓对（W1=t12 / W2=t13，全屏 R8G8B8A8）。B/C 组 Blit 链从上游靶邻域取样。
 Texture2D gWork1 : register(t12);
 Texture2D gWork2 : register(t13);
-Texture2D gGenTex[12] : register(t14);
+Texture2D gGenTex[13] : register(t14);
 // 6.532：VideoBloom 多级合流（vb5_full/vb6_full 的 t1/t2）+ 模糊乒乓链（vb1/vb2 的源）
-Texture2D gBloomMed : register(t26);    // B = MediumBloom（w×h）
-Texture2D gBloomLrg : register(t27);    // D = LargeBloom（w×h，LargeAmount=0 时 dormant）
-Texture2D gBloomPing : register(t28);   // P/Q 乒乓 A（source W×H）
-Texture2D gBloomPong : register(t29);   // P/Q 乒乓 B（source W×H）
+Texture2D gBloomMed : register(t27);    // B = MediumBloom（w×h）
+Texture2D gBloomLrg : register(t28);    // D = LargeBloom（w×h，LargeAmount=0 时 dormant）
+Texture2D gBloomPing : register(t29);   // P/Q 乒乓 A（source W×H）
+Texture2D gBloomPong : register(t30);   // P/Q 乒乓 B（source W×H）
 SamplerState gSamp : register(s0);
 SamplerState gNoiseSamp : register(s1);
 SamplerState gFlySamp : register(s2);   // 6.447
@@ -936,12 +936,14 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   源选择走 bloom_src_sel：0 = 合成场景（第 1 趟）、1 = 乒乓 A（水平趟 / 第 4 趟）、2 = 乒乓 B（第 3 趟）。
     if (copy_mode > 4.95 && copy_mode < 5.6) {
         const float2 uvU = i.uv;                                         // asm 20-21 不翻 v；与复合支保持同一口径
-        const float dW = length(float2(bh_cx, bh_cy) - uvU);
+        const float dW = (bh_alpha_in > -1.5) ? length(float2(bh_cx, bh_cy) - uvU)
+                       : ((bh_alpha_in > -2.5) ? length(float2(bh_cx - uvU.x, 0.5 - uvU.x))
+                                               : length(float2(0.5 - uvU.y, bh_cx - uvU.y)));
         const float tW = saturate((dW - bh_radius) * (1.0 / -max(bh_spot, 1e-4)));
         const float wM = 1.0 - tW * tW * (3.0 - 2.0 * tW);               // 1 − smoothstep
         const float3 ctr = BhSrcAt(i.uv);
         float3 a, b;
-        if (copy_mode < 5.5) {
+        if (copy_mode < 5.05) {
             // btsh_1：垂直趟，步长 = w·amount/width
             const float oy = wM * bh_size * inv_w;
             a = BhSrcAt(i.uv + float2(0.0, oy));
@@ -2243,7 +2245,9 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             //   我方按 uniform 名传值，槽↔字段名映射台账记 APPROX。
             //   t1 的编排：render_post.inl 的 bh 段先跑 btsh_1（垂直→乒乓A）、btsh_3（水平→乒乓B），
             //   本趟读乒乓 B（t29）。三张靶都是全分辨率 ARGBHalf⇔R16G16B16A16_FLOAT。
-            float d = length(float2(bh_cx, bh_cy) - uv);
+            float d = (bh_alpha_in > -1.5) ? length(float2(bh_cx, bh_cy) - uv)
+                    : ((bh_alpha_in > -2.5) ? length(float2(bh_cx - uv.x, 0.5 - uv.x))
+                                            : length(float2(0.5 - uv.y, bh_cx - uv.y)));
             float t = saturate((d - bh_radius) / (-max(bh_spot, 1e-4)));
             float m = t * t * (3.0 - 2.0 * t);          // smoothstep(t)
             float3 t0 = SceneColAt(uv);                  // _MainTex：源原图

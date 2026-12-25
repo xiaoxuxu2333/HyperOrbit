@@ -869,26 +869,26 @@ bool D3D12Renderer::create_post_pipeline() {
     ranges[14].RegisterSpace = 0;
     ranges[14].OffsetInDescriptorsFromTableStart = GEN_TEX_SRV_BASE;
 
-    // 6.532：t26..t29 = VideoBloom 多级合流的三源合流靶 + 模糊乒乓对。
-    //   全部单槽 range、各自带堆内偏移，既有 t0..t25 的 range 一字不动。
+    // 6.532：t27..t30 = VideoBloom 多级合流的三源合流靶 + 模糊乒乓对。
+    //   全部单槽 range、各自带堆内偏移，既有 t0..t26 的 range 一字不动。
     ranges[15].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[15].NumDescriptors = 1;
-    ranges[15].BaseShaderRegister = 26;    // t26 = B（MediumBloom，w×h）
+    ranges[15].BaseShaderRegister = 27;    // t27 = B（MediumBloom，w×h）
     ranges[15].RegisterSpace = 0;
     ranges[15].OffsetInDescriptorsFromTableStart = BLOOM_MED_SRV_SLOT;
     ranges[16].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[16].NumDescriptors = 1;
-    ranges[16].BaseShaderRegister = 27;    // t27 = D（LargeBloom，w×h）
+    ranges[16].BaseShaderRegister = 28;    // t28 = D（LargeBloom，w×h）
     ranges[16].RegisterSpace = 0;
     ranges[16].OffsetInDescriptorsFromTableStart = BLOOM_LRG_SRV_SLOT;
     ranges[17].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[17].NumDescriptors = 1;
-    ranges[17].BaseShaderRegister = 28;    // t28 = 乒乓 A
+    ranges[17].BaseShaderRegister = 29;    // t29 = 乒乓 A
     ranges[17].RegisterSpace = 0;
     ranges[17].OffsetInDescriptorsFromTableStart = BLOOM_PING_SRV_SLOT;
     ranges[18].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[18].NumDescriptors = 1;
-    ranges[18].BaseShaderRegister = 29;    // t29 = 乒乓 B
+    ranges[18].BaseShaderRegister = 30;    // t30 = 乒乓 B
     ranges[18].RegisterSpace = 0;
     ranges[18].OffsetInDescriptorsFromTableStart = BLOOM_PONG_SRV_SLOT;
 

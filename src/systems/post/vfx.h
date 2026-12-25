@@ -603,7 +603,7 @@ float np_green = 1.0f;
     int g2_kind = 0;
 
     // 批量通用滤镜状态（FilterType::GenFirst..Count-1 共用）
-    static constexpr size_t kGenFilterCap = 96;
+    static constexpr size_t kGenFilterCap = 128;
     struct GenFilterSlot {
         bool on = false;
         uint16_t tex_id = 0;

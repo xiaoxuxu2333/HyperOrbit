@@ -278,6 +278,70 @@ public class Probe : MonoBehaviour
     static string rReqFile = "";
     static string rListFile = "";
     public static bool phase2Played = false;
+
+    public static void SwitchChart(string newChart, string newDir)
+    {
+        chart = newChart;
+        outdir = newDir;
+        phase2Played = false;
+        didPlay = false;
+        phase = 1;
+        phaseTime = Time.realtimeSinceStartup;
+        retries = 0;
+        Log("SERVE SwitchChart -> chart=" + chart + " outdir=" + outdir);
+    }
+
+    public static void CleanupFilters()
+    {
+        try
+        {
+            scrCamera sc = scrCamera.instance;
+            if (sc != null)
+            {
+                Camera[] cams = new Camera[] { sc.camobj, sc.BGcam };
+                for (int i = 0; i < cams.Length; i++)
+                {
+                    if (cams[i] == null) continue;
+                    MonoBehaviour[] mbs = cams[i].GetComponents<MonoBehaviour>();
+                    for (int j = 0; j < mbs.Length; j++)
+                    {
+                        MonoBehaviour mb = mbs[j];
+                        if (mb == null) continue;
+                        string tn = mb.GetType().Name;
+                        if (tn.StartsWith("CameraFilterPack_", StringComparison.Ordinal))
+                        {
+                            UnityEngine.Object.DestroyImmediate(mb);
+                        }
+                        else if (tn.StartsWith("CameraFilterPackLegacy_", StringComparison.Ordinal) || tn == "PolarScreen")
+                        {
+                            mb.enabled = false;
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception e) { Log("CleanupFilters cam err: " + e.Message); }
+
+        try
+        {
+            ffxSetFilterAdvancedPlus.ResetVariables();
+            string[] statFields = new string[] {
+                "usedFilters", "modifiedFilters", "filterOriginalValues", "filterFieldTweens", "initializedFilters"
+            };
+            Type tAdv = typeof(ffxSetFilterAdvancedPlus);
+            for (int i = 0; i < statFields.Length; i++)
+            {
+                System.Reflection.FieldInfo fi = tAdv.GetField(statFields[i],
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+                if (fi != null)
+                {
+                    System.Collections.IDictionary dict = fi.GetValue(null) as System.Collections.IDictionary;
+                    if (dict != null) dict.Clear();
+                }
+            }
+        }
+        catch (Exception e) { Log("CleanupFilters adv err: " + e.Message); }
+    }
     static bool renderMode = false;   // 帧步进渲染时禁掉旧的 rec/shots 抓帧路径，避免两边抢帧
     static double rFrom = -1.0, rTo = -1.0;
     static bool rPrimed = false;
@@ -4799,6 +4863,7 @@ public class FrameDriver : MonoBehaviour
                 if (ctl == null || ctl.state != States.PlayerControl) return;
             }
             double sp = c.songposition_minusi;
+            if (from > 2.0 && sp > from - 0.5) return;
             if (!useCheckpoint && !c.song.isPlaying && sp < -0.25) return;
             started = true;
             RDC.auto = true;
@@ -5035,6 +5100,52 @@ public class FrameDriver : MonoBehaviour
             try { if (scrController.instance != null && scrController.instance.chosenPlanet != null && scrController.instance.chosenPlanet.currfloor != null) { sq = scrController.instance.chosenPlanet.currfloor.seqID; fl = scrController.instance.chosenPlanet.currfloor.seqID; } } catch { }
             ProbeServer.Out.Enqueue("STAT t=" + st + " seq=" + sq + " floor=" + fl
                 + " state=" + (waiting ? "wait" : "run") + " written=" + written + " scale=" + Time.timeScale.ToString("F2", CultureInfo.InvariantCulture));
+            return;
+        }
+        if (cmd.StartsWith("load\t", StringComparison.OrdinalIgnoreCase))
+        {
+            string[] lp = cmd.Split('\t');
+            double nf = 0.0, nt = 0.0;
+            if (lp.Length < 5
+                || !double.TryParse(lp[3], NumberStyles.Float, CultureInfo.InvariantCulture, out nf)
+                || !double.TryParse(lp[4], NumberStyles.Float, CultureInfo.InvariantCulture, out nt))
+            {
+                Log("RENDER bad load request: " + cmd);
+                ProbeServer.Out.Enqueue("ERR bad load: " + cmd);
+                return;
+            }
+            string newChart = lp[1].Trim();
+            string newDir = lp[2].Trim();
+            Time.timeScale = 1f;
+            Time.captureFramerate = 0;
+            try { if (scnEditor.instance != null) scnEditor.instance.SwitchToEditMode(); }
+            catch (Exception e) { Log("SERVE SwitchToEditMode err: " + e.Message); }
+            try { if (scrConductor.instance != null) scrConductor.instance.dspTimeSong = AudioSettings.dspTime; }
+            catch { }
+            Probe.CleanupFilters();
+            try
+            {
+                if (Directory.Exists(newDir)) Directory.Delete(newDir, true);
+                Directory.CreateDirectory(newDir);
+            }
+            catch { }
+            dir = newDir;
+            from = nf;
+            capFrom = nf;
+            to = nt;
+            started = false;
+            waiting = false;
+            finished = false;
+            busy = false;
+            written = 0;
+            grabMsSum = grabRpSum = grabWrSum = 0;
+            grabN = 0;
+            dtGateSkips = 0;
+            resWaits = 0;
+            vtCur = 0.0;
+            highResSet = false;
+            capIsCoarse = false;
+            Probe.SwitchChart(newChart, newDir);
             return;
         }
 

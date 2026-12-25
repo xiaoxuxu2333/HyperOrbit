@@ -483,29 +483,38 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         if (base.bh_on < 0.5f || base.bh_alpha_in >= -0.5f) return;
         if (!bloom_ping_rt_ || !bloom_pong_rt_ || !post_pso_half_) return;
         if (width_ < 2 || height_ < 2) return;
-        ID3D12Resource* bh_rt[2] = {bloom_ping_rt_, bloom_pong_rt_};
-        for (ID3D12Resource* r : bh_rt) {
+        bloom_mid_in_srv_ = false;
+        D3D12_RESOURCE_STATES st_ping = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        D3D12_RESOURCE_STATES st_pong = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        auto set_rt_state = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES& cur, D3D12_RESOURCE_STATES want) {
+            if (!r || cur == want) return;
             D3D12_RESOURCE_BARRIER tb{};
             tb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
             tb.Transition.pResource = r;
             tb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-            tb.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-            tb.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            tb.Transition.StateBefore = cur;
+            tb.Transition.StateAfter = want;
             cmd_->ResourceBarrier(1, &tb);
-        }
-        bloom_mid_in_srv_ = false;
+            cur = want;
+        };
         const float fw = static_cast<float>(std::max(1, width_));
         const float fh = static_cast<float>(std::max(1, height_));
+        const float bpw = static_cast<float>(std::max<UINT>(1, bloom_pw_));
+        const float bph = static_cast<float>(std::max<UINT>(1, bloom_ph_));
         struct BhPass { int rtv_off; float mode; int src_sel; float amt_scale; };
         const BhPass bh_passes[4] = {
-            {10, 5.0f, 0, 1.0f}, {11, 5.1f, 1, 1.0f}, {10, 5.0f, 2, 2.0f}, {11, 5.1f, 1, 2.0f},
+            {10, 5.1f, 0, 1.0f}, {11, 5.0f, 1, 1.0f}, {10, 5.1f, 2, 2.0f}, {11, 5.0f, 1, 2.0f},
         };
         for (const BhPass& bp : bh_passes) {
+            if (bp.src_sel == 1) set_rt_state(bloom_ping_rt_, st_ping, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            else if (bp.src_sel == 2) set_rt_state(bloom_pong_rt_, st_pong, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            if (bp.rtv_off == 10) set_rt_state(bloom_ping_rt_, st_ping, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            else set_rt_state(bloom_pong_rt_, st_pong, D3D12_RESOURCE_STATE_RENDER_TARGET);
             D3D12_CPU_DESCRIPTOR_HANDLE bdrt = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
             bdrt.ptr += static_cast<SIZE_T>(FRAME_COUNT + bp.rtv_off) * rtv_inc_;
             cmd_->OMSetRenderTargets(1, &bdrt, FALSE, nullptr);
-            D3D12_VIEWPORT bhvp{0.0f, 0.0f, fw, fh, 0.0f, 1.0f};
-            D3D12_RECT bhsc{0, 0, static_cast<LONG>(fw), static_cast<LONG>(fh)};
+            D3D12_VIEWPORT bhvp{0.0f, 0.0f, bpw, bph, 0.0f, 1.0f};
+            D3D12_RECT bhsc{0, 0, static_cast<LONG>(bpw), static_cast<LONG>(bph)};
             cmd_->RSSetViewports(1, &bhvp);
             cmd_->RSSetScissorRects(1, &bhsc);
             set_pso(post_pso_half_);
@@ -524,20 +533,13 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             if (EngineConfig::get().raw("HYPERORBIT_BHDBG"))
                 std::fprintf(stderr, "[BH] t=%.3f cm=%.1f sel=%d rt=%ux%u rad=%.4f spot=%.4f amt=%.3f c=%.3f,%.3f\n",
                              hud.time_sec, static_cast<double>(bp.mode), bp.src_sel,
-                             static_cast<unsigned>(fw), static_cast<unsigned>(fh),
+                             static_cast<unsigned>(bpw), static_cast<unsigned>(bph),
                              static_cast<double>(base.bh_radius), static_cast<double>(base.bh_spot),
                              static_cast<double>(bhpb.bh_size),
                              static_cast<double>(base.bh_cx), static_cast<double>(base.bh_cy));
         }
-        for (ID3D12Resource* r : bh_rt) {
-            D3D12_RESOURCE_BARRIER tb{};
-            tb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            tb.Transition.pResource = r;
-            tb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-            tb.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
-            tb.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-            cmd_->ResourceBarrier(1, &tb);
-        }
+        set_rt_state(bloom_ping_rt_, st_ping, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        set_rt_state(bloom_pong_rt_, st_pong, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         bloom_mid_in_srv_ = true;
     };
 

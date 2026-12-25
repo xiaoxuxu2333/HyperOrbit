@@ -178,6 +178,66 @@ static constexpr GenFilterMeta kGenMeta[] = {
     {{0.07f, 10.0f, 4.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
     // SRC: ADOFAI/PolarScreen (globalgamemanagers.assets path_id=8)
     {{}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Color_Adjust_Levels (.ctor: levelMinimum=0, levelMiddle=0.5, levelMaximum=1, minOutput=0, maxOutput=1)
+    {{0.0f, 0.5f, 1.0f, 0.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Color_Chromatic_Plus (.ctor: Size=0.55, Smooth=0.26, Offset=0.005)
+    {{0.55f, 0.26f, 0.005f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Convert_Normal (.ctor: _Heigh=0.0125, _Intervale=0.0025)
+    {{0.0125f, 0.0025f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Distortion_ShockWaveManual (.ctor: PosX=0.5, PosY=0.5, Value=0.5, Size=1)
+    {{0.5f, 0.5f, 0.5f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_TV_MovieNoise (.ctor: Fade=0.01, TimeX=1)
+    {{0.01f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Broken_Simple (.ctor: _Broke1=1, _Broke2=1, _PosX=0.5, _PosY=0.5)
+    {{1.0f, 1.0f, 0.5f, 0.5f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Broken_Spliter (.ctor: _PosX=0.5, _PosY=0.5)
+    {{0.5f, 0.5f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_FX_Psycho (.ctor: Distortion=1, TimeX=1)
+    {{1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Glitch_Mozaic (.ctor: Intensity=1)
+    {{1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Blur_Regular (.ctor: Level=4, Distance=(30,0))
+    {{4.0f, 30.0f, 0.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Light_Rainbow (.ctor: Value=1.5, TimeX=1)
+    {{1.5f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Light_Rainbow2 (.ctor: Value=1.5, TimeX=1)
+    {{1.5f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Pixelisation_Dot (.ctor: Size=0.005, LightBackGround=0.3)
+    {{0.005f, 0.3f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_TV_Vintage (.ctor: Distortion=1, TimeX=1)
+    {{1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Distortion_Noise (.ctor: Distortion=1)
+    {{1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Gradients_Rainbow (.ctor: Switch=1, Fade=1)
+    {{1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_TV_VHS_Rewind (.ctor: Cryptage=1, Parasite=9, Parasite2=12, TimeX=1)
+    {{1.0f, 9.0f, 12.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_TV_ARCADE_3 (.ctor: Interferance_Size=1, Interferance_Speed=0.5, Contrast=1, TimeX=1)
+    {{1.0f, 0.5f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Vision_Rainbow (.ctor: Speed=1, PosX=0.5, PosY=0.5, Colors=0.5, Vision=0.5, TimeX=1)
+    {{1.0f, 0.5f, 0.5f, 0.5f, 0.5f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Vision_Psycho (.ctor: HoleSize=0.6, HoleSmooth=0.3, Color1=0.2, Color2=0.9, TimeX=1)
+    {{0.6f, 0.3f, 0.2f, 0.9f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Blur_Bloom (.ctor: Amount=4.5, Glow=0.5)
+    {{4.5f, 0.5f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Blur_DitherOffset (.ctor: Level=4, Distance=(30,0), TimeX=1)
+    {{4.0f, 30.0f, 0.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Blur_Steam (.ctor: Radius=0.1, Quality=0.75)
+    {{0.1f, 0.75f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_TV_ARCADE_2 (.ctor: Interferance_Size=1, Interferance_Speed=0.5, Contrast=1, Fade=1, TimeX=1)
+    {{1.0f, 0.5f, 1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_VHS_Tracking (.ctor: Tracking=1, TimeX=1)
+    {{1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Pixelisation_OilPaintHQ (.ctor: Value=2)
+    {{2.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_FX_Glitch3 (.ctor: _Glitch=1, _Noise=1, TimeX=1)
+    {{1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_TV_Old_Movie (.ctor: Distortion=1, TimeX=1)
+    {{1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Atmosphere_Rain_Pro (.ctor: Fade=1, Intensity=0.5, DirectionX=0.12, Speed=0.275, Size=1.5, Distortion=0.025, StormFlashOnOff=1, DropOnOff=1, TimeX=1)
+    {{1.0f, 0.5f, 0.12f, 0.275f, 1.5f, 0.025f, 1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_TV_ARCADE_Fast (.ctor: Interferance_Size=0.02, Interferance_Speed=0.5, Contrast=1, Fade=1, TimeX=1)
+    {{0.02f, 0.5f, 1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
 };
 
 }  // namespace ho::filters

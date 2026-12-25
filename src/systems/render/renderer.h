@@ -252,14 +252,14 @@ private:
     static constexpr UINT WORK2_SRV_SLOT = WORK1_SRV_SLOT + 1;
     static constexpr UINT BG_VIDEO_SRV_SLOT = WORK2_SRV_SLOT + 1;
     static constexpr UINT GEN_TEX_SRV_BASE = BG_VIDEO_SRV_SLOT + 1;
-    static constexpr UINT GEN_TEX_COUNT = 12;
+    static constexpr UINT GEN_TEX_COUNT = 13;
     // 6.532：VideoBloom 三级合流（vb5_full/vb6_full，t0=src / t1=MediumBloom / t2=LargeBloom）
-    //   + 模糊乒乓链（vb1_full 5-tap / vb2_full 分数复合）。接在批量滤镜贴图（t14..t25）之后，
+    //   + 模糊乒乓链（vb1_full 5-tap / vb2_full 分数复合）。接在批量滤镜贴图（t14..t26）之后，
     //   **不前移任何既有槽位**。B/D 与 A 同为 w×h，差在核半径（IL 已证，不是半分辨率金字塔）。
-    static constexpr UINT BLOOM_MED_SRV_SLOT = GEN_TEX_SRV_BASE + GEN_TEX_COUNT;   // t26 = B
-    static constexpr UINT BLOOM_LRG_SRV_SLOT = BLOOM_MED_SRV_SLOT + 1;             // t27 = D
-    static constexpr UINT BLOOM_PING_SRV_SLOT = BLOOM_LRG_SRV_SLOT + 1;            // t28 = P/Q 乒乓 A
-    static constexpr UINT BLOOM_PONG_SRV_SLOT = BLOOM_PING_SRV_SLOT + 1;           // t29 = P/Q 乒乓 B
+    static constexpr UINT BLOOM_MED_SRV_SLOT = GEN_TEX_SRV_BASE + GEN_TEX_COUNT;   // t27 = B
+    static constexpr UINT BLOOM_LRG_SRV_SLOT = BLOOM_MED_SRV_SLOT + 1;             // t28 = D
+    static constexpr UINT BLOOM_PING_SRV_SLOT = BLOOM_LRG_SRV_SLOT + 1;            // t29 = P/Q 乒乓 A
+    static constexpr UINT BLOOM_PONG_SRV_SLOT = BLOOM_PING_SRV_SLOT + 1;           // t30 = P/Q 乒乓 B
     static constexpr UINT BLOOM_CHAIN_SRV_EXTRA = 4;
     // 判定弹字独立实例缓冲（不跟砖块抢）：起步 262144 个实例，弹字更多时按需扩容
     static constexpr size_t POPUP_MAX = 262144;
