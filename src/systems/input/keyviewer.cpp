@@ -285,24 +285,29 @@ void AutoPlayKeyViewer::build_plan(const Chart& chart) {
         return chart.tiles[ti].hold_length >= 0 && (ti + 1) < chart.tiles.size();
     };
 
-    auto compute_hold_ms = [&](size_t hi, double dt_next_s, bool is_chord) -> uint16_t {
+    auto compute_hold_ms = [&](size_t hi, double dt_next_s, HitPattern pat, bool is_chord) -> uint16_t {
         size_t ti = hits[hi];
         if (is_hold_tile(ti)) {
             double h_ms = static_cast<double>(chart.tiles[ti + 1].t_ns - chart.tiles[ti].t_ns) / 1e6;
             int clamped = std::clamp(static_cast<int>(std::llround(h_ms)), 30, 60000);
             return static_cast<uint16_t>(clamped);
         }
-        double h_sec = is_chord
-            ? std::clamp(std::min(dt_next_s * 0.55, 0.038), 0.018, 0.038)
-            : std::clamp(dt_next_s * 0.58, 0.020, 0.068);
-        return static_cast<uint16_t>(std::clamp(static_cast<int>(std::llround(h_sec * 1000.0)), 18, 68));
+        double h_sec;
+        if (is_chord) {
+            h_sec = std::clamp(std::min(dt_next_s * 0.50, 0.032), 0.018, 0.032);
+        } else if (pat == HitPattern::Roll) {
+            h_sec = std::clamp(dt_next_s * 0.72, 0.022, 0.042);
+        } else {
+            h_sec = std::clamp(dt_next_s * 0.45, 0.028, 0.052);
+        }
+        return static_cast<uint16_t>(std::clamp(static_cast<int>(std::llround(h_sec * 1000.0)), 18, 52));
     };
 
     auto emit_hit = [&](size_t hi, int key_idx, HitPattern pat, bool is_chord) {
         size_t ti = hits[hi];
         double t_s = hit_time(hi);
         double dt_next = hit_dt(hi);
-        uint16_t h_ms = compute_hold_ms(hi, dt_next, is_chord);
+        uint16_t h_ms = compute_hold_ms(hi, dt_next, pat, is_chord);
         if (is_hold_tile(ti)) {
             pat = HitPattern::Hold;
         }
@@ -325,17 +330,17 @@ void AutoPlayKeyViewer::build_plan(const Chart& chart) {
             cur_right = main_right_hand_;
         }
 
-        // 1) ChordRoll detection: >= 2 consecutive pairs of (dt_in <= 48ms, 45ms <= dt_gap <= 145ms)
+        // 1) ChordRoll detection: >= 2 consecutive pairs of (dt_in <= 55ms, 42ms <= dt_gap <= 160ms)
         if (p + 3 < M) {
             double d0 = hit_dt(p);
             double d1 = hit_dt(p + 1);
             double d2 = hit_dt(p + 2);
-            if (d0 <= 0.048 && d1 >= 0.045 && d1 <= 0.145 && d1 > d0 * 1.4 && d2 <= 0.048) {
+            if (d0 <= 0.055 && d1 >= 0.042 && d1 <= 0.160 && d1 > d0 * 1.35 && d2 <= 0.055) {
                 size_t pairs = 2;
                 while (p + pairs * 2 + 1 < M) {
                     double dg = hit_dt(p + pairs * 2 - 1);
                     double di = hit_dt(p + pairs * 2);
-                    if (dg >= 0.045 && dg <= 0.145 && dg > di * 1.4 && di <= 0.048) {
+                    if (dg >= 0.042 && dg <= 0.160 && dg > di * 1.35 && di <= 0.055) {
                         ++pairs;
                     } else {
                         break;
@@ -405,16 +410,13 @@ void AutoPlayKeyViewer::build_plan(const Chart& chart) {
                     }
                 }
                 double seg_dt = (filt_cnt > 0) ? (filt_sum / static_cast<double>(filt_cnt)) : raw_avg;
-                size_t seg_len = end_p - p;
 
                 int k_per_hand = 2;
-                if (seg_dt >= 0.056) {
+                if (seg_dt >= 0.038) {
                     k_per_hand = std::min(half, 2);
-                } else if (seg_dt >= 0.036) {
-                    if ((seg_len % 6) == 0 && half >= 3) k_per_hand = 3;
-                    else if (half >= 4) k_per_hand = 4;
-                    else k_per_hand = half;
-                } else if (seg_dt >= 0.022) {
+                } else if (seg_dt >= 0.028) {
+                    k_per_hand = std::min(half, 3);
+                } else if (seg_dt >= 0.018) {
                     k_per_hand = std::min(half, 4);
                 } else {
                     k_per_hand = half;
@@ -448,20 +450,37 @@ void AutoPlayKeyViewer::build_plan(const Chart& chart) {
                 while (q < end_p) {
                     const RollSlot& sl = seq[slot_idx];
                     double tq = hit_time(q);
-                    int key_q = pick_free_finger(sl.right, sl.finger, tq);
-                    emit_hit(q, key_q, HitPattern::Roll, false);
-                    last_hand = sl.right;
 
-                    // Embedded pseudo-double inside roll (hand control): keep slot rhythm intact
+                    // Embedded pseudo-double inside roll (hand control & 3-note corner turns)
                     if (q + 1 < end_p) {
                         double dq = hit_dt(q);
-                        if (dq < seg_dt * 0.52 && dq <= 0.042 && half >= 2) {
+                        if (dq < seg_dt * 0.55 && dq <= 0.045 && half >= 2) {
+                            // 4-key inward roll corner turn: 3-note inward roll (ring -> middle -> index) on same hand
+                            if (k_per_hand == 2 && roll_style_ == RollStyle::Inward && half >= 3 &&
+                                sl.finger == 1 && q + 2 < end_p) {
+                                int k2 = pick_free_finger(sl.right, 2, tq);
+                                int k1 = pick_free_finger(sl.right, 1, hit_time(q + 1));
+                                int k0 = pick_free_finger(sl.right, 0, hit_time(q + 2));
+                                emit_hit(q, k2, HitPattern::Roll, false);
+                                emit_hit(q + 1, k1, HitPattern::Roll, false);
+                                emit_hit(q + 2, k0, HitPattern::Roll, false);
+                                last_hand = sl.right;
+                                slot_idx = (slot_idx + 2) % seq.size();
+                                q += 3;
+                                continue;
+                            }
+
+                            int key_q = pick_free_finger(sl.right, sl.finger, tq);
+                            emit_hit(q, key_q, HitPattern::Roll, false);
+                            last_hand = sl.right;
+
                             double tq1 = hit_time(q + 1);
-                            int alt_f = (sl.finger > 0) ? 0 : 1;
-                            int key_q1 = pick_free_finger(sl.right, alt_f, tq1);
+                            // Always prefer adjacent finger (outer neighbor first, else inner neighbor)
+                            int adj_f = (sl.finger + 1 < half) ? (sl.finger + 1) : std::max(0, sl.finger - 1);
+                            int key_q1 = pick_free_finger(sl.right, adj_f, tq1);
                             if (key_q1 == key_q) {
-                                int alt_f2 = (sl.finger + 1 < half) ? (sl.finger + 1) : std::max(0, sl.finger - 1);
-                                key_q1 = pick_free_finger(sl.right, alt_f2, tq1);
+                                int alt_f = (sl.finger > 0) ? (sl.finger - 1) : std::min(half - 1, sl.finger + 1);
+                                key_q1 = pick_free_finger(sl.right, alt_f, tq1);
                             }
                             emit_hit(q + 1, key_q1, HitPattern::Double, true);
                             slot_idx = (slot_idx + 1) % seq.size();
@@ -469,6 +488,10 @@ void AutoPlayKeyViewer::build_plan(const Chart& chart) {
                             continue;
                         }
                     }
+
+                    int key_q = pick_free_finger(sl.right, sl.finger, tq);
+                    emit_hit(q, key_q, HitPattern::Roll, false);
+                    last_hand = sl.right;
 
                     slot_idx = (slot_idx + 1) % seq.size();
                     ++q;
@@ -492,21 +515,33 @@ void AutoPlayKeyViewer::build_plan(const Chart& chart) {
                     break;
                 }
             }
+            bool matched_cluster = false;
             if (c >= 2) {
                 double first_dt = hit_dt(p);
                 double after_dt = (p + static_cast<size_t>(c) < M) ? hit_dt(p + static_cast<size_t>(c) - 1) : 1.0;
                 if (p + static_cast<size_t>(c) >= M || after_dt > first_dt * 1.6) {
-                    HitPattern cpat = (c == 2) ? HitPattern::Double : ((c == 3) ? HitPattern::Triple : HitPattern::Quad);
-                    for (int idx = 0; idx < c; ++idx) {
-                        int finger = c - 1 - idx; // outer -> inner (e.g., D->F or K->J)
-                        double tc = hit_time(p + static_cast<size_t>(idx));
-                        int k = pick_free_finger(cur_right, finger, tc);
-                        emit_hit(p + static_cast<size_t>(idx), k, cpat, true);
-                    }
-                    cur_right = !cur_right;
-                    p += static_cast<size_t>(c);
-                    continue;
+                    matched_cluster = true;
                 }
+            } else if (p + 1 < M && half >= 2) {
+                // Relative right-angle pseudo-double: d0 <= 95ms and surrounded by >= 1.55x slower intervals
+                double d0 = hit_dt(p);
+                double d_after = (p + 2 < M) ? hit_dt(p + 1) : 1.0;
+                if (d0 <= 0.095 && dt_prev >= d0 * 1.55 && d_after >= d0 * 1.55) {
+                    c = 2;
+                    matched_cluster = true;
+                }
+            }
+            if (matched_cluster) {
+                HitPattern cpat = (c == 2) ? HitPattern::Double : ((c == 3) ? HitPattern::Triple : HitPattern::Quad);
+                for (int idx = 0; idx < c; ++idx) {
+                    int finger = c - 1 - idx; // outer -> inner (e.g., D->F or K->J)
+                    double tc = hit_time(p + static_cast<size_t>(idx));
+                    int k = pick_free_finger(cur_right, finger, tc);
+                    emit_hit(p + static_cast<size_t>(idx), k, cpat, true);
+                }
+                cur_right = !cur_right;
+                p += static_cast<size_t>(c);
+                continue;
             }
         }
 
