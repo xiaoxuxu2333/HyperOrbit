@@ -822,9 +822,9 @@
   },
   "CameraFilterPack_Alien_Vision__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 36.4131,
-    "max": 223,
-    "gt8": 97.73
+    "meanD": 9.171,
+    "max": 90,
+    "gt8": 91.54
   },
   "CameraFilterPack_Distortion_Aspiration__nz.adofai": {
     "status": "PASS_A",
@@ -894,21 +894,21 @@
   },
   "CameraFilterPack_Drawing_Manga_Flash__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 33.8872,
-    "max": 249,
-    "gt8": 74.57
+    "meanD": 34.1879,
+    "max": 248,
+    "gt8": 74.89
   },
   "CameraFilterPack_Drawing_Manga_Flash_Color__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 35.7888,
+    "meanD": 35.6446,
     "max": 254,
-    "gt8": 73.74
+    "gt8": 74.05
   },
   "CameraFilterPack_Drawing_Manga_FlashWhite__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 47.4613,
+    "meanD": 47.4294,
     "max": 254,
-    "gt8": 82.34
+    "gt8": 82.45
   },
   "CameraFilterPack_Drawing_Manga2__nz.adofai": {
     "status": "PASS_A",
@@ -984,9 +984,9 @@
   },
   "CameraFilterPack_FX_DigitalMatrix__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 29.0391,
+    "meanD": 28.1732,
     "max": 255,
-    "gt8": 28.02
+    "gt8": 27.26
   },
   "CameraFilterPack_FX_DigitalMatrixDistortion__nz.adofai": {
     "status": "REVIEW",
@@ -1068,9 +1068,9 @@
   },
   "CameraFilterPack_OldFilm_Cutting1__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 43.1738,
+    "meanD": 19.6743,
     "max": 255,
-    "gt8": 57.58
+    "gt8": 43.08
   },
   "CameraFilterPack_OldFilm_Cutting2__nz.adofai": {
     "status": "REVIEW",

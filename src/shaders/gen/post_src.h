@@ -4117,7 +4117,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                     float2 q = p + 0.2 * cos(float2(a * fk + r1x, a * fk + r1x));
                     float2 g = abs(q) * 10.0;
                     float2 f = frac(g) - 0.5;
-                    float2 cell = round(g);
+                    float2 cell = floor(g);
                     float dmin = 1.0;
                     for (int ix = -1; ix <= 1; ++ix) {
                         for (int iy = -1; iy <= 1; ++iy) {
@@ -4301,21 +4301,21 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 break;
             }
             case 13: { // Retro_Loading
-                float r0x = (round(gen_time + 1.0) + gp0 * gen_time * 50.0) * 0.000667;
+                float r0x = (floor(gen_time + 1.0) + gp0 * gen_time * 50.0) * 0.000667;
                 float f0 = r0x >= 0 ? frac(r0x) : -frac(-r0x);
                 float f30 = f0 * 30.0;
-                float bar_y = 30.0 - round(f30);
+                float bar_y = 30.0 - floor(f30);
                 float bar_x = (f30 >= 0 ? frac(f30) : -frac(-f30)) * 50.0;
                 float2 g = uv_u * float2(50.0, 30.0);
-                float2 gi = round(g);
+                float2 gi = floor(g);
                 float mask_bar = min(((gi.y >= bar_y) ? 1.0 : 0.0) + ((gi.x >= bar_x) ? 0.0 : ((gi.y + 1.0 >= bar_y) ? 1.0 : 0.0)), 1.0);
                 float sgn = (((gi.y * 0.5) >= 0 ? frac(gi.y * 0.5) : -frac(-(gi.y * 0.5))) >= 0.5) ? 1.0 : -1.0;
                 float r0w = frac(cos(gi.y) * 10000.0);
-                float2 ng = g + float2(-round(gp0 * gen_time * 10.0) * sgn * r0w, 0.0);
+                float2 ng = g + float2(-floor(gp0 * gen_time * 10.0) * sgn * r0w, 0.0);
                 float mask_grid = ((frac(g.y) >= 0.1) && (frac(ng.x) >= 0.1)) ? 1.0 : 0.0;
-                float h0 = frac(sin(dot(round(ng), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
-                float h1 = frac(sin(dot(round(ng + float2(0.1, 0.0)), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
-                float h2 = frac(sin(dot(round(ng - float2(0.1, 0.0)), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
+                float h0 = frac(sin(dot(floor(ng), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
+                float h1 = frac(sin(dot(floor(ng + float2(0.1, 0.0)), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
+                float h2 = frac(sin(dot(floor(ng - float2(0.1, 0.0)), float2(12.9898, 78.233))) * 43758.546875) * mask_bar;
                 float3 s3 = smoothstep(0.0, 1.0, min(float3(h1, h0, h2) * float3(h1, h0, h2) * 4.0, 1.0));
                 float3 step_c = float3(s3.x >= 0.25 ? 1.0 : 0.0, s3.y >= 0.25 ? 1.0 : 0.0, s3.z >= 0.25 ? 1.0 : 0.0);
                 col = col + step_c * mask_grid;
@@ -4347,9 +4347,9 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         [unroll] for (int li = 0; li < 8; ++li) {
             float4 p = L[li];
             float2 q = u0 * p.xy + gen_time * p.zw;
-            float2 cell = round((q - round(q)) * gp1);
+            float2 cell = floor((q - floor(q)) * gp1);
             float hv = (li == 0) ? sin(dot(cell, float2(12.9898, 78.233)))
-                                 : cos(dot(cell, float2(12.9898, 78.233)));
+                                 : sin(dot(cell, float2(12.9898, 78.233)));
             float h = frac(hv * 13758.544922);
             float m = smoothstep(0.0, 1.0, saturate((h * gp0 - thrs[li]) * mul_s[li]));
             float3 tgt = (li == 0) ? float3(0.1, 1.0, 1.0) : float3(1.0, 1.0, 1.0);
@@ -4488,20 +4488,21 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             }
             case 22: { // Alien_Vision
                 float bt = gp2 * gen_time;
-                float f0 = (cos(bt * 6.0) + 1.0) * 0.5 * (cos(bt * 16.0) * 0.5 + 1.0);
+                float f0 = (sin(bt * 6.0) + 1.0) * 0.5 * (sin(bt * 16.0) * 0.5 + 1.0);
                 float f3 = f0 * f0 * f0;
                 float r = length(uv_u - 0.5);
                 float off = r * f3;
                 float3 s;
-                s.r = SceneColAt(float2(uv_u.x + off * 0.05, 1.0 - uv_u.y)).r;
+                s.r = SceneColAt(clamp(float2(uv_u.x + off * 0.05, 1.0 - uv_u.y), 0.0, 1.0)).r;
                 s.g = col.g;
-                s.b = SceneColAt(float2(uv_u.x - off * 0.05, 1.0 - uv_u.y)).b;
-                s -= cos(uv_u.y * 800.0) * 0.04;
+                s.b = SceneColAt(clamp(float2(uv_u.x - off * 0.05, 1.0 - uv_u.y), 0.0, 1.0)).b;
+                s -= sin(uv_u.y * 800.0) * 0.04;
                 float vig = 1.0 - r * 0.5;
-                float l = (s.r * vig + s.g + s.b * vig) * 0.333333;
+                float l = (s.r * vig + s.g * vig + s.b * vig) * 0.333333;
                 float tv = max(gp0, 1e-6);
-                float3 c_hi = lerp(float3(0.0, 0.0, 0.1), float3(0.1, sin(gen_time * 4.0) * 0.241546 + 0.5, 0.0), (l - tv) / tv);
-                float3 c_lo = lerp(float3(0.0, cos(gen_time) * 0.241546 + 0.5, 0.1), float3(0.1, cos(gen_time * 4.0) * 0.241546 + 0.5, 0.0), l / tv);
+                float3 c_top = float3(0.1, sin(gen_time * 4.0) * 0.241546 + 0.5, 0.0);
+                float3 c_hi = lerp(float3(0.1, cos(gen_time * 2.0) * 0.241546 + 1.0, 0.1), c_top, (l - tv) / tv);
+                float3 c_lo = lerp(float3(0.0, sin(gen_time) * 0.241546 + 0.5, 0.1), c_top, l / tv);
                 col = (l >= tv) ? c_hi : c_lo;
                 break;
             }
@@ -4526,8 +4527,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 // 6.567：扫描线/噪声单元是 `round_ni`（250 行像素化 + 亮度档位），三处均为 round。
                 float rx = floor(u1.x * 250.0);
                 float ry = floor(u1.y * 250.0);
-                float h = frac(cos(dot(float2(rx, ry) * gen_time * 0.001, float2(12.9898, 78.233))) * 43758.546875) + 0.25;
-                float bar = min(round(cos(u1.y * 6.0 + gen_time * 2.6) + 1.95), 1.0);
+                float h = frac(sin(dot(float2(rx, ry) * gen_time * 0.001, float2(12.9898, 78.233))) * 43758.546875) + 0.25;
+                float bar = min(floor(cos(u1.y * 6.0 + gen_time * 2.6) + 1.95), 1.0);
                 float flk = cos(gen_time * 110.0) * 0.01 + 1.0;
                 float g = min(h, 1.1) * min(bar, 1.1);
                 float3 tv50 = lum * (h * bar + flk);
@@ -4649,7 +4650,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float c1 = cos(ceil(g1.x) * 12.0) * 4000.0;   // 6.568：真值 `round_pi(ceil)` 取格 + `ge/frc|.|/movc` 向零取整的小数（负值留符号）
                 float h1c = c1 - trunc(c1);
                 float y1 = uv_u.y * s1 + ceil(gen_time * spd * h1c * 5.0);
-                float h1 = frac(cos(dot(float2(ceil(g1.x), ceil(y1)), float2(12.0, 7.0))) * 4000.0);
+                float h1 = frac(sin(dot(float2(ceil(g1.x), ceil(y1)), float2(12.0, 7.0))) * 4000.0);
                 float2 f1 = frac(float2(g1.x, y1)) * 6.0 - float2(0.5, 0.5);
                 float bit1 = (abs(frac(g1.x) * 6.0 - 2.0) <= 1.1 && int(ceil(f1.y)) == 1) ? 1.0 : 0.0;
                 float d1 = (h1 > 0.3) ? bit1 : 0.0;
@@ -4658,7 +4659,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float c2 = cos(ceil(g2.x) * 12.0) * 4000.0;
                 float h2c = c2 - trunc(c2);
                 float y2 = uv_u.y * s2 + ceil(gen_time * spd * h2c * 10.0);
-                float h2 = frac(cos(dot(float2(ceil(g2.x), ceil(y2)), float2(12.0, 7.0))) * 4000.0);
+                float h2 = frac(sin(dot(float2(ceil(g2.x), ceil(y2)), float2(12.0, 7.0))) * 4000.0);
                 float bit2 = (abs(frac(g2.x) * 6.0 - 2.0) <= 1.1 && h2 > 0.4) ? 1.0 : 0.0;
                 if (gk == 29) {
                     float a = d1 * 0.5 + bit2;
@@ -5019,7 +5020,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float ang_n = floor((a + gp0 * 3.141593) / max(gp0 * 6.283185, 1e-5) * 700.0);
                 float spd = max(gp1, 1.0);
                 float tf = max(floor(spd * gen_time) / spd, 0.1);
-                float h = frac(cos(dot(float2(ang_n * tf * 0.001429, 1.414214), float2(12.9898, 78.233))) * 43758.546875) * 0.7 + 0.3;
+                float h = frac(sin(dot(float2(ang_n * tf * 0.001429, ang_n * tf * 0.001429), float2(12.9898, 78.233002))) * 43758.546875) * 0.7 + 0.3;
                 float ray = (h < tf) ? abs(r * 1.414214 - h) : 0.0;
                 if (gk == 48) col = col - gp4 * ray;
                 else if (gk == 49) col = lerp(col, float3(gc0_r, gc0_g, gc0_b), ray * gp4);
@@ -5149,7 +5150,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                     float3 neg = sc / max(vig, 1e-4) - sc * vig;
                     float3 c = sc * vig + gp2 * neg;
                     float lum = dot(float3(0.2126, 0.7152, 0.0722), c) * gp0;
-                    float3 film = gGenTex[7].Sample(gNoiseSamp, float2(gen_time * gp3 + i.uv.y, ry * 0.01 + i.uv.x)).rgb * 4.0;
+                    float3 film = gGenTex[7].Sample(gNoiseSamp, float2(gen_time * gp3 + i.uv.x, ry * 0.01 + i.uv.y)).rgb * 4.0;
                     col = lum / max(film, 1e-4);
                 } else {
                     float3 c = (sc + gp2 * (1.0 - 2.0 * sc)) * vig;
