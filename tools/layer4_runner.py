@@ -2,6 +2,7 @@
 """Resumable Layer-4 60fps pixel-diff batch runner (supports --serve resident mode)."""
 import argparse
 import glob
+import hashlib
 import json
 import os
 import re
@@ -15,8 +16,74 @@ RESULTS_PATH = os.path.join(ROOT, "docs", "layer4_results.json")
 CHARTS_DIR = os.path.join(ROOT, "charts", "filters", "one")
 CFG_PATH = os.path.join(ROOT, "tools", "orbitprobe", "cfg.txt")
 REQ_PATH = os.path.join(ROOT, "temp", "l4_req.txt")
+CACHE_DIR = os.path.join(ROOT, "temp", "l4_truth_cache")
 GAME_DIR = r"D:\Program Files (x86)\Steam\steamapps\common\A Dance of Fire and Ice"
 GAME_EXE = os.path.join(GAME_DIR, "A Dance of Fire and Ice.exe")
+
+
+def chart_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def cache_dir_for(name):
+    return os.path.join(CACHE_DIR, os.path.splitext(name)[0])
+
+
+def get_cached_truth(chart_abs, name):
+    cdir = cache_dir_for(name)
+    meta_path = os.path.join(cdir, "cache_meta.json")
+    idx_path = os.path.join(cdir, "r_index.txt")
+    if not (os.path.exists(meta_path) and os.path.exists(idx_path)):
+        return None
+    try:
+        with open(meta_path, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        if meta.get("sha256") != chart_sha256(chart_abs):
+            return None
+        frames = int(meta.get("frames", 0))
+        if frames <= 0:
+            return None
+        pngs = glob.glob(os.path.join(cdir, "r_*.png"))
+        if len(pngs) != frames:
+            return None
+        return cdir
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def populate_truth_cache(truth_dir, chart_abs, name):
+    if glob.glob(os.path.join(truth_dir, "r_*.raw")):
+        subprocess.run([sys.executable, "tools/raw2png.py", "--dir", truth_dir], cwd=ROOT, check=True)
+    for raw_p in glob.glob(os.path.join(truth_dir, "r_*.raw")):
+        try:
+            os.remove(raw_p)
+        except OSError:
+            pass
+    idx_src = os.path.join(truth_dir, "r_index.txt")
+    pngs = sorted(glob.glob(os.path.join(truth_dir, "r_*.png")))
+    if not os.path.exists(idx_src) or not pngs:
+        return
+    cdir = cache_dir_for(name)
+    if os.path.exists(cdir):
+        shutil.rmtree(cdir, ignore_errors=True)
+    os.makedirs(cdir, exist_ok=True)
+    shutil.copy2(idx_src, os.path.join(cdir, "r_index.txt"))
+    for p in pngs:
+        shutil.copy2(p, os.path.join(cdir, os.path.basename(p)))
+    meta = {
+        "chart": name,
+        "sha256": chart_sha256(chart_abs),
+        "from": 17.0,
+        "to": 17.6,
+        "frames": len(pngs),
+    }
+    with open(os.path.join(cdir, "cache_meta.json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
+        f.write("\n")
 
 
 def load_results():
@@ -128,11 +195,21 @@ def run_ours_and_diff(chart_rel, truth_dir):
     return {"status": status, "meanD": mean_d, "max": max_d, "gt8": gt8}
 
 
-def run_one_restart(chart_name):
+def run_one_restart(chart_name, use_cache=True, recache=False):
     chart_rel = os.path.join("charts", "filters", "one", chart_name)
     chart_abs = os.path.join(ROOT, chart_rel)
     if not os.path.exists(chart_abs):
         return {"status": "MISSING", "error": f"not found: {chart_rel}"}
+
+    if use_cache and not recache:
+        cached = get_cached_truth(chart_abs, chart_name)
+        if cached:
+            print(f"[CACH] {chart_name} ...", flush=True)
+            res = run_ours_and_diff(chart_rel, cached)
+            ours_dir = os.path.join(ROOT, "temp", "l4_ours")
+            if os.path.exists(ours_dir):
+                shutil.rmtree(ours_dir, ignore_errors=True)
+            return res
 
     cleanup_temp()
     ps_cmd = (
@@ -157,6 +234,10 @@ def run_one_restart(chart_name):
         cleanup_temp()
         return {"status": "ERROR", "error": f"repro_60fps rc={r1.returncode}: {err}"}
 
+    truth_dir = os.path.join(ROOT, "temp", "l4_truth")
+    if glob.glob(os.path.join(truth_dir, "r_*.raw")):
+        subprocess.run([sys.executable, "tools/raw2png.py", "--dir", truth_dir], cwd=ROOT, check=True)
+
     r2 = subprocess.run(
         [sys.executable, "temp/pixdiff2.py", "temp/l4_truth", "temp/l4_ours"],
         cwd=ROOT,
@@ -165,20 +246,24 @@ def run_one_restart(chart_name):
         timeout=60,
     )
     out = (r2.stdout or "") + "\n" + (r2.stderr or "")
-    cleanup_temp()
 
     m = re.search(
         r"平均\s+meanD=\s*([0-9.]+)\s+max=\s*([0-9]+)\s+>8%均值=\s*([0-9.]+)",
         out,
     )
     if not m:
+        cleanup_temp()
         return {"status": "ERROR", "error": f"pixdiff2 parse failed: {out.strip()[-300:]}"}
 
     mean_d = float(m.group(1))
     max_d = int(m.group(2))
     gt8 = float(m.group(3))
     status = "PASS_A" if (mean_d <= 2.0 and gt8 == 0.0) else "REVIEW"
-    return {"status": status, "meanD": mean_d, "max": max_d, "gt8": gt8}
+    res = {"status": status, "meanD": mean_d, "max": max_d, "gt8": gt8}
+    if use_cache:
+        populate_truth_cache(truth_dir, chart_abs, chart_name)
+    cleanup_temp()
+    return res
 
 
 def wait_for_done(truth_dir, timeout_sec):
@@ -227,7 +312,7 @@ def start_serve_game(first_chart_abs, first_truth_dir):
     subprocess.Popen([GAME_EXE], cwd=GAME_DIR)
 
 
-def run_serve_batch(targets, results, force, limit):
+def run_serve_batch(targets, results, force, limit, use_cache=True, recache=False):
     summary = []
     ran = 0
     game_running = False
@@ -248,6 +333,23 @@ def run_serve_batch(targets, results, force, limit):
             save_results(results)
             summary.append((name, res))
             continue
+
+        if use_cache and not recache:
+            cached = get_cached_truth(chart_abs, name)
+            if cached:
+                print(f"[CACH] {name} ...", flush=True)
+                t_chart0 = time.time()
+                res = run_ours_and_diff(chart_rel, cached)
+                dt = time.time() - t_chart0
+                ours_dir = os.path.join(ROOT, "temp", "l4_ours")
+                if os.path.exists(ours_dir):
+                    shutil.rmtree(ours_dir, ignore_errors=True)
+                results[name] = res
+                save_results(results)
+                ran += 1
+                print(f"[DONE] {name} ({dt:.1f}s) -> {res}", flush=True)
+                summary.append((name, res))
+                continue
 
         truth_dir = os.path.join(ROOT, "temp", f"l4_truth_{idx}")
         if os.path.exists(truth_dir):
@@ -276,6 +378,8 @@ def run_serve_batch(targets, results, force, limit):
             game_running = False
         else:
             res = run_ours_and_diff(chart_rel, truth_dir)
+            if use_cache and res.get("status") not in ("TIMEOUT", "ERROR", "MISSING"):
+                populate_truth_cache(truth_dir, chart_abs, name)
 
         dt = time.time() - t_chart0
         shutil.rmtree(truth_dir, ignore_errors=True)
@@ -309,8 +413,11 @@ def main():
     ap.add_argument("--limit", type=int, default=0, help="Max charts to run")
     ap.add_argument("--force", action="store_true", help="Re-run even if already PASS_*")
     ap.add_argument("--serve", action="store_true", help="Keep ADOFAI running and switch charts via load")
+    ap.add_argument("--recache", action="store_true", help="Ignore existing truth cache and re-capture from ADOFAI")
+    ap.add_argument("--no-cache", action="store_true", help="Do not read or write truth cache")
     args = ap.parse_args()
 
+    use_cache = not args.no_cache
     results = load_results()
     if args.charts:
         targets = args.charts
@@ -322,7 +429,7 @@ def main():
         )
 
     if args.serve:
-        summary = run_serve_batch(targets, results, args.force, args.limit)
+        summary = run_serve_batch(targets, results, args.force, args.limit, use_cache=use_cache, recache=args.recache)
     else:
         ran = 0
         summary = []
@@ -333,8 +440,9 @@ def main():
                 continue
             if args.limit and ran >= args.limit:
                 break
-            print(f"[RUN ] {name} ...", flush=True)
-            res = run_one_restart(name)
+            if not (use_cache and not args.recache):
+                print(f"[RUN ] {name} ...", flush=True)
+            res = run_one_restart(name, use_cache=use_cache, recache=args.recache)
             results[name] = res
             save_results(results)
             ran += 1
