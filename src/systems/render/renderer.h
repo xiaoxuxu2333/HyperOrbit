@@ -635,6 +635,7 @@ private:
         uint8_t align = 0;
         GpuTexture tex;
         UINT w = 0, h = 0;
+        bool has_color = false;
         uint64_t last_used_frame = 0;
         uint64_t cache_key = 0;
     };
@@ -701,7 +702,8 @@ private:
                              DXGI_FORMAT fmt = DXGI_FORMAT_R8G8B8A8_UNORM,
                              const float* pre_trim = nullptr);
     int ensure_text_texture(const std::string& utf8, int px, UINT frame_idx, UINT* out_w, UINT* out_h,
-                            uint8_t font_id = 0, uint8_t align = 0);
+                            uint8_t font_id = 0, uint8_t align = 0,
+                            uint32_t base_rgb = 0xFFFFFFu, bool* out_has_color = nullptr);
     std::vector<int32_t> deco_slot_owner_;
     uint64_t tex_frame_counter_ = 0;
     std::vector<ID3D12Resource*> retired_tex_res_[FRAME_COUNT];

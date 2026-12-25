@@ -422,14 +422,21 @@ static std::wstring r_utf8_to_wide(const std::string& s) {
 // 用 GDI 把一行 UTF-16 文字光栅化成白色 + alpha 的 RGBA8 位图（真字体，带 CJK 字体链接）。// 按 (文字, 像素高) 缓存，缓存满后不再新建（避免无上限吃显存）。
 int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT frame_idx,
                                       UINT* out_w, UINT* out_h,
-                                      uint8_t font_id, uint8_t align) {
+                                      uint8_t font_id, uint8_t align,
+                                      uint32_t base_rgb, bool* out_has_color) {
+    if (out_has_color) *out_has_color = false;
     if (utf8.empty() || px < 5) return -1;
     px = std::clamp(px, 5, 320);
+    const bool may_have_tags = (utf8.find('<') != std::string::npos);
     uint64_t key = 14695981039346656037ULL;
     key ^= static_cast<uint64_t>(static_cast<uint32_t>(px));
     key *= 1099511628211ULL;
     key ^= static_cast<uint64_t>((static_cast<uint32_t>(font_id) << 8) | align);
     key *= 1099511628211ULL;
+    if (may_have_tags) {
+        key ^= static_cast<uint64_t>(base_rgb & 0xFFFFFFu);
+        key *= 1099511628211ULL;
+    }
     key ^= static_cast<uint64_t>(utf8.size());
     key *= 1099511628211ULL;
     for (unsigned char ch : utf8) {
@@ -443,6 +450,7 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
             it.last_used_frame = tex_frame_counter_;
             if (out_w) *out_w = it.w;
             if (out_h) *out_h = it.h;
+            if (out_has_color) *out_has_color = it.has_color;
             return static_cast<int>(it.tex.srv_slot);
         }
     }
@@ -478,51 +486,328 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
         L"Georgia", L"Impact", L"Times New Roman"
     };
     const uint8_t fid = (font_id < 7) ? font_id : 0;
-    const uint64_t fkey = (static_cast<uint64_t>(fid) << 32) | static_cast<uint32_t>(px);
-    HFONT font = nullptr;
-    auto fit = text_gdi_fonts_.find(fkey);
-    if (fit != text_gdi_fonts_.end()) {
-        font = fit->second;
-    } else {
-        font = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                           OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
-                           DEFAULT_PITCH | FF_DONTCARE, kFontNames[fid]);
-        if (!font) font = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                      OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
-                                      DEFAULT_PITCH | FF_DONTCARE, L"Arial");
-        if (!font) return -1;
-        text_gdi_fonts_[fkey] = font;
-    }
+    auto get_font = [&](int spx, bool bold, bool italic) -> HFONT {
+        const uint64_t fkey = (static_cast<uint64_t>(fid) << 32) |
+                              (bold ? (1ULL << 30) : 0ULL) |
+                              (italic ? (1ULL << 29) : 0ULL) |
+                              static_cast<uint32_t>(spx);
+        auto fit = text_gdi_fonts_.find(fkey);
+        if (fit != text_gdi_fonts_.end()) return fit->second;
+        HFONT f = CreateFontW(-spx, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL,
+                              italic ? TRUE : FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                              OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                              DEFAULT_PITCH | FF_DONTCARE, kFontNames[fid]);
+        if (!f) f = CreateFontW(-spx, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL,
+                                italic ? TRUE : FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                                DEFAULT_PITCH | FF_DONTCARE, L"Arial");
+        if (f) text_gdi_fonts_[fkey] = f;
+        return f;
+    };
+
+    HFONT font = get_font(px, false, false);
+    if (!font) return -1;
     HGDIOBJ old_font = SelectObject(dc, font);
 
-    std::vector<std::wstring> lines;
-    {
-        size_t start = 0;
-        while (start <= wtext.size()) {
-            size_t pos = wtext.find(L'\n', start);
-            std::wstring ln = (pos == std::wstring::npos) ? wtext.substr(start) : wtext.substr(start, pos - start);
-            if (!ln.empty() && ln.back() == L'\r') ln.pop_back();
-            lines.push_back(std::move(ln));
-            if (pos == std::wstring::npos) break;
-            start = pos + 1;
+    if (!may_have_tags) {
+        std::vector<std::wstring> lines;
+        {
+            size_t start = 0;
+            while (start <= wtext.size()) {
+                size_t pos = wtext.find(L'\n', start);
+                std::wstring ln = (pos == std::wstring::npos) ? wtext.substr(start) : wtext.substr(start, pos - start);
+                if (!ln.empty() && ln.back() == L'\r') ln.pop_back();
+                lines.push_back(std::move(ln));
+                if (pos == std::wstring::npos) break;
+                start = pos + 1;
+            }
         }
-    }
-    int max_w = 1, tot_h = 0;
-    std::vector<int> line_w(lines.size(), 0);
-    std::vector<int> line_h(lines.size(), px);
-    for (size_t i = 0; i < lines.size(); ++i) {
-        if (lines[i].empty()) {
-            line_h[i] = std::max(1, px);
+        int max_w = 1, tot_h = 0;
+        std::vector<int> line_w(lines.size(), 0);
+        std::vector<int> line_h(lines.size(), px);
+        for (size_t i = 0; i < lines.size(); ++i) {
+            if (lines[i].empty()) {
+                line_h[i] = std::max(1, px);
+            } else {
+                SIZE sz{};
+                GetTextExtentPoint32W(dc, lines[i].c_str(), static_cast<int>(lines[i].size()), &sz);
+                line_w[i] = static_cast<int>(sz.cx);
+                line_h[i] = std::max(1, static_cast<int>(sz.cy));
+            }
+            max_w = std::max(max_w, line_w[i]);
+            tot_h += line_h[i];
+        }
+        const int tw = std::max(1, max_w + 4);
+        const int th = std::max(1, tot_h + 4);
+
+        if (!text_dib_ || tw > text_dib_w_ || th > text_dib_h_) {
+            if (text_dib_) {
+                DeleteObject(text_dib_);
+                text_dib_ = nullptr;
+                text_dib_bits_ = nullptr;
+            }
+            const int nw = std::max(256, std::max(tw, text_dib_w_));
+            const int nh = std::max(128, std::max(th, text_dib_h_));
+            BITMAPINFO bi{};
+            bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bi.bmiHeader.biWidth = nw;
+            bi.bmiHeader.biHeight = -nh;          // top-down
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB;
+            text_dib_ = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &text_dib_bits_, nullptr, 0);
+            if (!text_dib_ || !text_dib_bits_) {
+                text_dib_ = nullptr;
+                text_dib_bits_ = nullptr;
+                text_dib_w_ = 0;
+                text_dib_h_ = 0;
+                SelectObject(dc, old_font);
+                return -1;
+            }
+            text_dib_w_ = nw;
+            text_dib_h_ = nh;
+        }
+        HGDIOBJ old_bmp = SelectObject(dc, text_dib_);
+        for (int y = 0; y < th; ++y) {
+            std::memset(static_cast<uint8_t*>(text_dib_bits_) + static_cast<size_t>(y) * text_dib_w_ * 4, 0,
+                        static_cast<size_t>(tw) * 4);
+        }
+        int cur_y = 2;
+        for (size_t i = 0; i < lines.size(); ++i) {
+            if (!lines[i].empty()) {
+                int ox = 2;
+                if (align == 1) ox = 2 + (max_w - line_w[i]) / 2;
+                else if (align == 2) ox = 2 + (max_w - line_w[i]);
+                TextOutW(dc, ox, cur_y, lines[i].c_str(), static_cast<int>(lines[i].size()));
+            }
+            cur_y += line_h[i];
+        }
+        GdiFlush();
+
+        // BGRA → R8_UNORM（亮度即 alpha，SRV swizzle 补齐 RGB=1.0）
+        text_rgba_scratch_.resize(static_cast<size_t>(tw) * th);
+        uint8_t* lum_buf = text_rgba_scratch_.data();
+        const uint8_t* src = static_cast<const uint8_t*>(text_dib_bits_);
+        for (int y = 0; y < th; ++y) {
+            const uint8_t* srow = src + static_cast<size_t>(y) * text_dib_w_ * 4;
+            uint8_t* drow = lum_buf + static_cast<size_t>(y) * tw;
+            for (int x = 0; x < tw; ++x) {
+                const size_t o = static_cast<size_t>(x) * 4;
+                const uint8_t b = srow[o + 0], g = srow[o + 1], r = srow[o + 2];
+                drow[x] = static_cast<uint8_t>((r * 77 + g * 151 + b * 28) >> 8);
+            }
+        }
+
+        SelectObject(dc, old_bmp);
+        SelectObject(dc, old_font);
+
+        TextTex tt;
+        tt.text = wtext;
+        tt.px = px;
+        tt.font_id = font_id;
+        tt.align = align;
+        tt.w = static_cast<UINT>(tw);
+        tt.h = static_cast<UINT>(th);
+        tt.has_color = false;
+        tt.last_used_frame = tex_frame_counter_;
+        tt.cache_key = key;
+        UINT slot = 0;
+        size_t dst_idx = 0;
+        if (evict_idx >= 0) {
+            TextTex& old_tt = text_textures_[static_cast<size_t>(evict_idx)];
+            slot = old_tt.tex.srv_slot;
+            if (old_tt.tex.res) {
+                retired_tex_res_[frame_idx].push_back(old_tt.tex.res);
+                old_tt.tex.res = nullptr;
+            }
+            text_tex_idx_.erase(old_tt.cache_key);
+            if (!upload_rgba_texture(lum_buf, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, DXGI_FORMAT_R8_UNORM)) return -1;
+            text_textures_[static_cast<size_t>(evict_idx)] = std::move(tt);
+            dst_idx = static_cast<size_t>(evict_idx);
         } else {
-            SIZE sz{};
-            GetTextExtentPoint32W(dc, lines[i].c_str(), static_cast<int>(lines[i].size()), &sz);
-            line_w[i] = static_cast<int>(sz.cx);
-            line_h[i] = std::max(1, static_cast<int>(sz.cy));
+            slot = TEXT_SRV_SLOT + static_cast<UINT>(text_textures_.size());
+            if (!upload_rgba_texture(lum_buf, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, DXGI_FORMAT_R8_UNORM)) return -1;
+            text_textures_.push_back(std::move(tt));
+            dst_idx = text_textures_.size() - 1;
         }
+        text_tex_idx_[key] = static_cast<int>(dst_idx);
+        if (g_prof.on) {
+            const double dt = prof_now_ms() - t_tt0;
+            g_prof.text_tex_ms += dt;
+            g_prof.text_tex_cnt++;
+            if (dt > g_prof.text_tex_max) g_prof.text_tex_max = dt;
+        }
+        if (out_w) *out_w = text_textures_[dst_idx].w;
+        if (out_h) *out_h = text_textures_[dst_idx].h;
+        if (out_has_color) *out_has_color = false;
+        return static_cast<int>(slot);
+    }
+
+    // Unity RichTag 路径：解析 <b> / <i> / <size=N> / <color=...>（跨行保持标签栈）
+    struct RichSpan {
+        std::wstring text;
+        bool bold = false;
+        bool italic = false;
+        int px = 16;
+        bool has_col = false;
+        uint8_t r = 255, g = 255, b = 255, a = 255;
+        int w = 0, h = 0;
+    };
+    struct RichCol { uint8_t r = 255, g = 255, b = 255, a = 255; };
+    const uint8_t base_r = static_cast<uint8_t>((base_rgb >> 16) & 0xFFu);
+    const uint8_t base_g = static_cast<uint8_t>((base_rgb >> 8) & 0xFFu);
+    const uint8_t base_b = static_cast<uint8_t>(base_rgb & 0xFFu);
+
+    auto lower_ascii = [](std::string s) {
+        for (char& c : s) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        }
+        return s;
+    };
+    auto parse_rich_color = [&](const std::string& raw, RichCol& out_c) -> bool {
+        std::string s = lower_ascii(raw);
+        if (!s.empty() && s.front() == '"' && s.back() == '"' && s.size() >= 2) {
+            s = s.substr(1, s.size() - 2);
+        }
+        if (!s.empty() && s[0] == '#') {
+            auto hex_val = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+                return -1;
+            };
+            if (s.size() == 7 || s.size() == 9) {
+                int v[8]{};
+                for (size_t k = 1; k < s.size(); ++k) {
+                    v[k - 1] = hex_val(s[k]);
+                    if (v[k - 1] < 0) return false;
+                }
+                out_c.r = static_cast<uint8_t>((v[0] << 4) | v[1]);
+                out_c.g = static_cast<uint8_t>((v[2] << 4) | v[3]);
+                out_c.b = static_cast<uint8_t>((v[4] << 4) | v[5]);
+                out_c.a = (s.size() == 9) ? static_cast<uint8_t>((v[6] << 4) | v[7]) : 255;
+                return true;
+            }
+            return false;
+        }
+        struct NamedCol { const char* name; uint8_t r, g, b; };
+        static const NamedCol kCols[] = {
+            {"aqua", 0, 255, 255}, {"cyan", 0, 255, 255}, {"black", 0, 0, 0},
+            {"blue", 0, 0, 255}, {"brown", 165, 42, 42}, {"darkblue", 0, 0, 160},
+            {"fuchsia", 255, 0, 255}, {"magenta", 255, 0, 255}, {"green", 0, 128, 0},
+            {"grey", 128, 128, 128}, {"gray", 128, 128, 128}, {"lightblue", 173, 216, 230},
+            {"lime", 0, 255, 0}, {"maroon", 128, 0, 0}, {"navy", 0, 0, 128},
+            {"olive", 128, 128, 0}, {"orange", 255, 165, 0}, {"purple", 128, 0, 128},
+            {"red", 255, 0, 0}, {"silver", 192, 192, 192}, {"teal", 0, 128, 128},
+            {"white", 255, 255, 255}, {"yellow", 255, 255, 0},
+        };
+        for (const auto& nc : kCols) {
+            if (s == nc.name) {
+                out_c = {nc.r, nc.g, nc.b, 255};
+                return true;
+            }
+        }
+        return false;
+    };
+
+    int bold_depth = 0;
+    int italic_depth = 0;
+    std::vector<int> size_stack;
+    std::vector<RichCol> col_stack;
+    bool any_color = false;
+
+    std::vector<std::vector<RichSpan>> rich_lines(1);
+    std::string cur_run;
+    auto flush_run = [&]() {
+        if (cur_run.empty()) return;
+        std::wstring wrun = r_utf8_to_wide(cur_run);
+        cur_run.clear();
+        if (wrun.empty()) return;
+        RichSpan sp;
+        sp.text = std::move(wrun);
+        sp.bold = (bold_depth > 0);
+        sp.italic = (italic_depth > 0);
+        sp.px = size_stack.empty() ? px : size_stack.back();
+        if (!col_stack.empty()) {
+            sp.has_col = true;
+            sp.r = col_stack.back().r;
+            sp.g = col_stack.back().g;
+            sp.b = col_stack.back().b;
+            sp.a = col_stack.back().a;
+            any_color = true;
+        } else {
+            sp.has_col = false;
+            sp.r = base_r;
+            sp.g = base_g;
+            sp.b = base_b;
+            sp.a = 255;
+        }
+        rich_lines.back().push_back(std::move(sp));
+    };
+
+    for (size_t i = 0; i < utf8.size();) {
+        if (utf8[i] == '\r') { ++i; continue; }
+        if (utf8[i] == '\n') {
+            flush_run();
+            rich_lines.emplace_back();
+            ++i;
+            continue;
+        }
+        if (utf8[i] == '<') {
+            const size_t close = utf8.find('>', i);
+            if (close != std::string::npos && close - i <= 32) {
+                const std::string tag_raw = utf8.substr(i + 1, close - i - 1);
+                const std::string tag = lower_ascii(tag_raw);
+                flush_run();
+                if (tag == "b") ++bold_depth;
+                else if (tag == "/b") bold_depth = std::max(0, bold_depth - 1);
+                else if (tag == "i") ++italic_depth;
+                else if (tag == "/i") italic_depth = std::max(0, italic_depth - 1);
+                else if (tag.rfind("size=", 0) == 0) {
+                    const double n = std::atof(tag.c_str() + 5);
+                    const int spx = std::clamp(static_cast<int>(std::lround(static_cast<double>(px) * (n / 40.0))), 5, 320);
+                    size_stack.push_back(spx);
+                } else if (tag == "/size") {
+                    if (!size_stack.empty()) size_stack.pop_back();
+                } else if (tag.rfind("color=", 0) == 0) {
+                    RichCol c;
+                    if (parse_rich_color(tag_raw.substr(6), c)) col_stack.push_back(c);
+                } else if (tag == "/color") {
+                    if (!col_stack.empty()) col_stack.pop_back();
+                }
+                i = close + 1;
+                continue;
+            }
+        }
+        cur_run.push_back(utf8[i]);
+        ++i;
+    }
+    flush_run();
+
+    int max_w = 1, tot_h = 0;
+    std::vector<int> line_w(rich_lines.size(), 0);
+    std::vector<int> line_h(rich_lines.size(), px);
+    bool any_italic = false;
+    for (size_t i = 0; i < rich_lines.size(); ++i) {
+        int lw = 0;
+        int lh = 0;
+        for (auto& sp : rich_lines[i]) {
+            if (sp.italic) any_italic = true;
+            HFONT sf = get_font(sp.px, sp.bold, sp.italic);
+            if (sf) SelectObject(dc, sf);
+            SIZE sz{};
+            GetTextExtentPoint32W(dc, sp.text.c_str(), static_cast<int>(sp.text.size()), &sz);
+            sp.w = static_cast<int>(sz.cx);
+            sp.h = std::max(1, static_cast<int>(sz.cy));
+            lw += sp.w;
+            lh = std::max(lh, sp.h);
+        }
+        line_w[i] = lw;
+        line_h[i] = (lh > 0) ? lh : std::max(1, px);
         max_w = std::max(max_w, line_w[i]);
         tot_h += line_h[i];
     }
-    const int tw = std::max(1, max_w + 4);
+    const int margin_x = any_italic ? 6 : 2;
+    const int tw = std::max(1, max_w + margin_x * 2);
     const int th = std::max(1, tot_h + 4);
 
     if (!text_dib_ || tw > text_dib_w_ || th > text_dib_h_) {
@@ -553,34 +838,92 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
         text_dib_h_ = nh;
     }
     HGDIOBJ old_bmp = SelectObject(dc, text_dib_);
-    for (int y = 0; y < th; ++y) {
-        std::memset(static_cast<uint8_t*>(text_dib_bits_) + static_cast<size_t>(y) * text_dib_w_ * 4, 0,
-                    static_cast<size_t>(tw) * 4);
-    }
-    int cur_y = 2;
-    for (size_t i = 0; i < lines.size(); ++i) {
-        if (!lines[i].empty()) {
-            int ox = 2;
-            if (align == 1) ox = 2 + (max_w - line_w[i]) / 2;
-            else if (align == 2) ox = 2 + (max_w - line_w[i]);
-            TextOutW(dc, ox, cur_y, lines[i].c_str(), static_cast<int>(lines[i].size()));
-        }
-        cur_y += line_h[i];
-    }
-    GdiFlush();
 
-    // BGRA → R8_UNORM（亮度即 alpha，SRV swizzle 补齐 RGB=1.0）
-    text_rgba_scratch_.resize(static_cast<size_t>(tw) * th);
-    uint8_t* lum_buf = text_rgba_scratch_.data();
-    const uint8_t* src = static_cast<const uint8_t*>(text_dib_bits_);
-    for (int y = 0; y < th; ++y) {
-        const uint8_t* srow = src + static_cast<size_t>(y) * text_dib_w_ * 4;
-        uint8_t* drow = lum_buf + static_cast<size_t>(y) * tw;
-        for (int x = 0; x < tw; ++x) {
-            const size_t o = static_cast<size_t>(x) * 4;
-            const uint8_t b = srow[o + 0], g = srow[o + 1], r = srow[o + 2];
-            drow[x] = static_cast<uint8_t>((r * 77 + g * 151 + b * 28) >> 8);
+    DXGI_FORMAT upload_fmt = DXGI_FORMAT_R8_UNORM;
+    const uint8_t* upload_ptr = nullptr;
+    std::vector<uint8_t> rgba_buf;
+
+    if (!any_color) {
+        for (int y = 0; y < th; ++y) {
+            std::memset(static_cast<uint8_t*>(text_dib_bits_) + static_cast<size_t>(y) * text_dib_w_ * 4, 0,
+                        static_cast<size_t>(tw) * 4);
         }
+        int cur_y = 2;
+        for (size_t i = 0; i < rich_lines.size(); ++i) {
+            int cur_x = margin_x;
+            if (align == 1) cur_x = margin_x + (max_w - line_w[i]) / 2;
+            else if (align == 2) cur_x = margin_x + (max_w - line_w[i]);
+            for (const auto& sp : rich_lines[i]) {
+                HFONT sf = get_font(sp.px, sp.bold, sp.italic);
+                if (sf) SelectObject(dc, sf);
+                const int sy = cur_y + (line_h[i] - sp.h);
+                TextOutW(dc, cur_x, sy, sp.text.c_str(), static_cast<int>(sp.text.size()));
+                cur_x += sp.w;
+            }
+            cur_y += line_h[i];
+        }
+        GdiFlush();
+        text_rgba_scratch_.resize(static_cast<size_t>(tw) * th);
+        uint8_t* lum_buf = text_rgba_scratch_.data();
+        const uint8_t* src = static_cast<const uint8_t*>(text_dib_bits_);
+        for (int y = 0; y < th; ++y) {
+            const uint8_t* srow = src + static_cast<size_t>(y) * text_dib_w_ * 4;
+            uint8_t* drow = lum_buf + static_cast<size_t>(y) * tw;
+            for (int x = 0; x < tw; ++x) {
+                const size_t o = static_cast<size_t>(x) * 4;
+                const uint8_t b = srow[o + 0], g = srow[o + 1], r = srow[o + 2];
+                drow[x] = static_cast<uint8_t>((r * 77 + g * 151 + b * 28) >> 8);
+            }
+        }
+        upload_fmt = DXGI_FORMAT_R8_UNORM;
+        upload_ptr = lum_buf;
+    } else {
+        rgba_buf.assign(static_cast<size_t>(tw) * th * 4, 0);
+        int cur_y = 2;
+        for (size_t i = 0; i < rich_lines.size(); ++i) {
+            int cur_x = margin_x;
+            if (align == 1) cur_x = margin_x + (max_w - line_w[i]) / 2;
+            else if (align == 2) cur_x = margin_x + (max_w - line_w[i]);
+            for (const auto& sp : rich_lines[i]) {
+                const int sy = cur_y + (line_h[i] - sp.h);
+                const int x0 = std::max(0, cur_x - 6);
+                const int x1 = std::min(tw, cur_x + sp.w + 6);
+                const int y0 = std::max(0, sy);
+                const int y1 = std::min(th, sy + sp.h);
+                if (x1 > x0 && y1 > y0) {
+                    for (int y = y0; y < y1; ++y) {
+                        std::memset(static_cast<uint8_t*>(text_dib_bits_) +
+                                        (static_cast<size_t>(y) * text_dib_w_ + static_cast<size_t>(x0)) * 4,
+                                    0, static_cast<size_t>(x1 - x0) * 4);
+                    }
+                    HFONT sf = get_font(sp.px, sp.bold, sp.italic);
+                    if (sf) SelectObject(dc, sf);
+                    TextOutW(dc, cur_x, sy, sp.text.c_str(), static_cast<int>(sp.text.size()));
+                    GdiFlush();
+                    const uint8_t* src = static_cast<const uint8_t*>(text_dib_bits_);
+                    for (int y = y0; y < y1; ++y) {
+                        const uint8_t* srow = src + static_cast<size_t>(y) * text_dib_w_ * 4;
+                        uint8_t* drow = rgba_buf.data() + static_cast<size_t>(y) * tw * 4;
+                        for (int x = x0; x < x1; ++x) {
+                            const size_t o = static_cast<size_t>(x) * 4;
+                            const uint8_t cov = static_cast<uint8_t>((srow[o + 2] * 77 + srow[o + 1] * 151 + srow[o + 0] * 28) >> 8);
+                            if (cov == 0) continue;
+                            const uint8_t sa = static_cast<uint8_t>((static_cast<uint32_t>(cov) * sp.a + 127u) / 255u);
+                            if (sa == 0) continue;
+                            const uint32_t inv = 255u - sa;
+                            drow[o + 0] = static_cast<uint8_t>((static_cast<uint32_t>(sp.r) * sa + drow[o + 0] * inv + 127u) / 255u);
+                            drow[o + 1] = static_cast<uint8_t>((static_cast<uint32_t>(sp.g) * sa + drow[o + 1] * inv + 127u) / 255u);
+                            drow[o + 2] = static_cast<uint8_t>((static_cast<uint32_t>(sp.b) * sa + drow[o + 2] * inv + 127u) / 255u);
+                            drow[o + 3] = static_cast<uint8_t>(std::min<uint32_t>(255u, sa + (drow[o + 3] * inv + 127u) / 255u));
+                        }
+                    }
+                }
+                cur_x += sp.w;
+            }
+            cur_y += line_h[i];
+        }
+        upload_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+        upload_ptr = rgba_buf.data();
     }
 
     SelectObject(dc, old_bmp);
@@ -593,6 +936,7 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
     tt.align = align;
     tt.w = static_cast<UINT>(tw);
     tt.h = static_cast<UINT>(th);
+    tt.has_color = any_color;
     tt.last_used_frame = tex_frame_counter_;
     tt.cache_key = key;
     UINT slot = 0;
@@ -605,12 +949,12 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
             old_tt.tex.res = nullptr;
         }
         text_tex_idx_.erase(old_tt.cache_key);
-        if (!upload_rgba_texture(lum_buf, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, DXGI_FORMAT_R8_UNORM)) return -1;
+        if (!upload_rgba_texture(upload_ptr, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, upload_fmt)) return -1;
         text_textures_[static_cast<size_t>(evict_idx)] = std::move(tt);
         dst_idx = static_cast<size_t>(evict_idx);
     } else {
         slot = TEXT_SRV_SLOT + static_cast<UINT>(text_textures_.size());
-        if (!upload_rgba_texture(lum_buf, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, DXGI_FORMAT_R8_UNORM)) return -1;
+        if (!upload_rgba_texture(upload_ptr, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, upload_fmt)) return -1;
         text_textures_.push_back(std::move(tt));
         dst_idx = text_textures_.size() - 1;
     }
@@ -623,6 +967,7 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
     }
     if (out_w) *out_w = text_textures_[dst_idx].w;
     if (out_h) *out_h = text_textures_[dst_idx].h;
+    if (out_has_color) *out_has_color = any_color;
     return static_cast<int>(slot);
 }
 

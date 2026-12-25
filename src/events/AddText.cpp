@@ -12,9 +12,8 @@ void store_add_text(DecoTemps& T) {
                         d.image_id = -1;
                         // 字号固定走 prefab startingSize(=40)×fontScale，事件里没有字号键（scrTextDecoration.cs:50-56）
                         d.font_size = 40.0f;
-                        // 显示文本 = GetStringLocalized("decText")；RichTag 由 Unity Text 自己解析，本渲染器不支持，
-                        // 这里先剥成纯文本（<b>/<color=..>/<size=..> 等），避免把标签当字画出来
-                        d.text = strip_rich_tags(d.text);
+                        // 显示文本 = GetStringLocalized("decText")；Unity RichTag（<b>/<i>/<size>/<color>）
+                        //   交由 ensure_text_texture 在渲染端解析，读谱侧保留原样。
                         out.decorations.push_back(std::move(d));
                     
 }

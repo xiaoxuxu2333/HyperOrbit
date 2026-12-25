@@ -9,7 +9,7 @@ void store_set_text(ParseTemps& T) {
     auto& ao_val = T.ao_val;
     auto& deco_tag = T.deco_tag;
     auto& dec_text_val = T.dec_text_val;
-                        raw_set_texts.push_back({floor, ao_val, deco_tag, strip_rich_tags(dec_text_val)});
+                        raw_set_texts.push_back({floor, ao_val, deco_tag, dec_text_val});
                     
 }
 

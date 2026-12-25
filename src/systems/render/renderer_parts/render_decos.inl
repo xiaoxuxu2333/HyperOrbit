@@ -979,7 +979,13 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             if (max_sc < 1e-4f) continue;
             const int rpx = std::clamp(static_cast<int>(std::lround(base_px * max_sc * 1.3f)), 6, 300);
             UINT tw = 0, th = 0;
-            const int slot = ensure_text_texture(ti.text, rpx, frame_idx, &tw, &th, ti.font_id, ti.align);
+            const uint32_t base_rgb =
+                (static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(ti.r * 255.0f)), 0, 255)) << 16) |
+                (static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(ti.g * 255.0f)), 0, 255)) << 8) |
+                static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(ti.b * 255.0f)), 0, 255));
+            bool has_col = false;
+            const int slot = ensure_text_texture(ti.text, rpx, frame_idx, &tw, &th, ti.font_id, ti.align,
+                                                 base_rgb, &has_col);
             if (slot < 0 || th == 0) continue;
             float lock_mul = 1.0f;
             if (ti.lock_scale != 0) {
@@ -999,9 +1005,12 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             const double rr = static_cast<double>(eff_rot) * (PI / 180.0);
             const double ox = std::cos(rr) * off, oy = std::sin(rr) * off;
             DepthSpriteDraw dsd{};
+            const float dr = has_col ? 1.0f : ti.r;
+            const float dg = has_col ? 1.0f : ti.g;
+            const float db = has_col ? 1.0f : ti.b;
             dsd.d = {slot, static_cast<float>(ti.x + ox), static_cast<float>(ti.y + oy),
                      static_cast<float>(world_w * 0.5), static_cast<float>(world_h * 0.5),
-                     static_cast<float>(rr), ti.r, ti.g, ti.b, ti.a, 0};
+                     static_cast<float>(rr), dr, dg, db, ti.a, 0};
             dsd.depth = ti.depth;
             dsd.seq = ti.seq;
             if (ti.depth >= 0) bg_text_draws_.push_back(dsd);
