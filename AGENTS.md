@@ -1,6 +1,7 @@
 # HyperOrbit AI 协作指南
 
-C++20 + D3D12 ADOFIA 播放器（LLVM-MinGW `clang++`）。开工读 `docs\CURRENT.md`，收工更新它（≤ 50 行）。
+C++20 + D3D12 ADOFIA 播放器（LLVM-MinGW `clang++`）。接手先读 `HANDOFF.md`（自检命令 / 目录实况 / 三档判据 / 禁止事项），
+再用 `docs\CURRENT.md`（≤ 50 行）确认状态基线；收工更新 CURRENT。
 
 ## 验收口径
 
