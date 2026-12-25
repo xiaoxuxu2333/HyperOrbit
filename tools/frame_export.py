@@ -160,7 +160,7 @@ def main(argv):
     ots = read_ours_ts(a.log)
     tgt = []
     if a.times and os.path.exists(a.times):
-        for tok in open(a.times, encoding="utf-8").read().replace("\n", ",").split(","):
+        for tok in open(a.times, encoding="utf-8-sig").read().replace("\n", ",").split(","):
             tok = tok.strip()
             if tok:
                 tgt.append(float(tok))

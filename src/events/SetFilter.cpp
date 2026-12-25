@@ -105,6 +105,7 @@ void store_set_filter(ParseTemps& T) {
     auto& fp_dotc_n = T.fp_dotc_n;
     auto& fp_fly_dist = T.fp_fly_dist;
     auto& fp_fly_fade = T.fp_fly_fade;
+    auto& fp_fly_zoom = T.fp_fly_zoom;
     auto& fp_zebra_value = T.fp_zebra_value;
     auto& fp_vig_size = T.fp_vig_size;
     auto& fp_tun_val = T.fp_tun_val;
@@ -220,7 +221,7 @@ void store_set_filter(ParseTemps& T) {
                                                //   参数位恢复成纯数值、照旧钳到 ≥0 ⇒ 白名单已删除。
                                                std::max(0.0, cp_zoomfade),
                                                std::max(0.0, cp_zoomspeed),
-                                               static_cast<uint8_t>(f_type == FilterType::Aberration && cp_aber >= 0.0 ? 1 : 0),
+                                               static_cast<uint8_t>(f_type == FilterType::Aberration && (cp_aber >= 0.0 || et == "SetFilterAdvanced") ? 1 : 0),
                                                // Noise_TV 的 Fade 允许负值：floor 6718 用的是 -100
                                                // （-1 = 满雪花，0 = 无效果，+100 = 反向）。不能 clamp 到 0。
                                                (f_type == FilterType::TVArtefact ? av_c : tv_fade),
@@ -313,6 +314,7 @@ void store_set_filter(ParseTemps& T) {
                                                                | (cp_aber >= -0.5 ? 8u : 0u));
                             rfe.cp_hole = cp_hole;
                             rfe.cp_vintage = cp_vintage;
+                            rfe.fp_fly_zoom = fp_fly_zoom;
                         }
                         if (f_type >= FilterType::GenFirst) {
                             parse_gen_filter_props(f_type, fp_raw, raw_filters.back());

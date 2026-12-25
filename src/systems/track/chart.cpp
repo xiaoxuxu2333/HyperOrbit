@@ -1390,7 +1390,7 @@ std::vector<HoldEv> holds;
                     double fp_lens_cx = -1e9, fp_lens_cy = -1e9, fp_lens_dis = -1e9, fp_spot_r = -1e9;   // 6.441-6.442
     double fp_flush_value = -1e9;   // 6.444
     double fp_dotc_n = -1e9;   // 6.446
-    double fp_fly_dist = -1e9, fp_fly_fade = -1e9;   // 6.447
+    double fp_fly_dist = -1e9, fp_fly_fade = -1e9, fp_fly_zoom = -1e9;   // 6.447
     double fp_zebra_value = -1e9;   // 6.449：FX_ZebraColor 的 filter_Value
     double fp_vig_size = -1e9;   // 6.450/6.451：Circle/HV 的 filter_Size（%）
     double fp_tun_val = -1e9, fp_tun_val2 = -1e9, fp_tun_int = -1e9;   // 6.452：Vision_Tunnel 三参
@@ -1674,7 +1674,7 @@ std::vector<HoldEv> holds;
                         fp_cg, fp_cb, fp_sw, fp_fd, fp_rgbcol, fp_dc_col,
                         fp_yuv_y, fp_yuv_u, fp_yuv_v, fp_hsv_h, fp_hsv_s, fp_hsv_v,
                         fp_heat_dis, fp_bf_size, fp_bf_dis, fp_cp_gamma, fp_lens_cx, fp_lens_cy,
-                        fp_lens_dis, fp_spot_r, fp_flush_value, fp_dotc_n, fp_fly_dist, fp_fly_fade,
+                        fp_lens_dis, fp_spot_r, fp_flush_value, fp_dotc_n, fp_fly_dist, fp_fly_fade, fp_fly_zoom,
                         fp_zebra_value, fp_vig_size, fp_tun_val, fp_tun_val2, fp_tun_int, cp_hole,
                         cp_vintage, fp_fast, f_movie, cp_aber, cp_fade, cp_zoomfade,
                         cp_zoomspeed, tv_fade, tv_add, tv_dist, cp_noise, cp_bright,
@@ -2042,6 +2042,7 @@ std::vector<HoldEv> holds;
                             if (f_type == FilterType::FlyVision) {
                                 fp_fly_dist = grab_signed("filter_Distortion");
                                 fp_fly_fade = grab_signed("filter_Fade");
+                                fp_fly_zoom = grab_signed("filter_Zoom");
                             }
                             // 6.449：FX_ZebraColor —— _Value 是 public 字段（.ctor 3）；IL 未写 _Distortion
                             if (f_type == FilterType::FXZebraColor) fp_zebra_value = grab_signed("filter_Value");
@@ -4281,6 +4282,7 @@ std::vector<HoldEv> holds;
         fe.has_aber = static_cast<uint8_t>((rf.pf_mask & 8u) ? 1 : 0);
         fe.cp_hole = rf.cp_hole;
         fe.cp_vintage = rf.cp_vintage;
+        fe.cp_fly_zoom = static_cast<float>(rf.fp_fly_zoom == -1e9 ? 0.0 : rf.fp_fly_zoom / 100.0);
         if (rf.target_type == 1) {
             out.deco_filter_events.push_back({rf.deco_tag, fe});
         } else {

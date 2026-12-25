@@ -344,7 +344,8 @@ static PostConstants build_pc_impl(
         }
     }
     {
-        pc.arcade_on = v.arcade_on ? 1.0f : 0.0f;
+        pc.arcade_on = v.arcade_on_leg ? (v.arcade_on_adv ? 3.0f : 1.0f)
+                                       : (v.arcade_on_adv ? 2.0f : 0.0f);
         // 6.205：实验用缩放（默认 1.0）。实测原版场亮 ≈ 我方的 0.64（中心）/0.35~0.50（边缘），
     //   先用 HYPERORBIT_ARCSCALE 把整体幅度对齐，再解 cb0[4] 的映射做边缘项。
     {

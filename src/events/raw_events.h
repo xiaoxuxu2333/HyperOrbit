@@ -362,6 +362,7 @@ struct RawFilterEv {
     uint8_t cp_hole = 0;      // 1 = Blur_Tilt_Shift_Hole（原 cp_zoomfade = −100 的合成哨兵）
     uint8_t cp_vintage = 0;   // 1 = TV_VHS vintage（原 cp_zoomfade = −100 的合成哨兵）
     uint8_t pad_m = 0;
+    double fp_fly_zoom = -1e9;
 };
 
 struct RawScreenTileEv {

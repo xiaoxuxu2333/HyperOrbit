@@ -1180,6 +1180,11 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         double lt = 1.0 + acc;
         if (lt > 100.0) lt = 0.0;
         out.led_time = static_cast<float>(lt);
+        if (const char* lto = EngineConfig::get().raw("HYPERORBIT_LEDTIME")) {
+            out.led_time = (lto[0] == '+' || lto[0] == '-')
+                ? static_cast<float>(lt + std::atof(lto))
+                : static_cast<float>(std::atof(lto));
+        }
     }
     // 6.395：Funk / TV_80 的 _TimeX —— 与 Compression/LED 同口径（1 + Σ启用时长；>100 归零）
     {
@@ -1190,8 +1195,11 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         out.funk_time = static_cast<float>(ft);
         out.funk_on = out.filter_val[static_cast<size_t>(FilterType::Funk)] > 0.5f;
         // 调试探针：标定相位用（与 HYPERORBIT_LWTIME 同性质，不参与正式行为）
-        if (const char* fto = EngineConfig::get().raw("HYPERORBIT_FUNKTIME"))
-            out.funk_time = static_cast<float>(std::atof(fto));
+        if (const char* fto = EngineConfig::get().raw("HYPERORBIT_FUNKTIME")) {
+            out.funk_time = (fto[0] == '+' || fto[0] == '-')
+                ? static_cast<float>(ft + std::atof(fto))
+                : static_cast<float>(std::atof(fto));
+        }
     }
     {
         double acc = static_cast<double>(e80_acc_ns) / 1e9;
@@ -1200,8 +1208,11 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         if (et > 100.0) et = 0.0;
         out.e80_time = static_cast<float>(et);
         out.e80_on = out.filter_val[static_cast<size_t>(FilterType::EightiesTV)] > 0.5f;
-        if (const char* eto = EngineConfig::get().raw("HYPERORBIT_E80TIME"))
-            out.e80_time = static_cast<float>(std::atof(eto));
+        if (const char* eto = EngineConfig::get().raw("HYPERORBIT_E80TIME")) {
+            out.e80_time = (eto[0] == '+' || eto[0] == '-')
+                ? static_cast<float>(et + std::atof(eto))
+                : static_cast<float>(std::atof(eto));
+        }
     }
     // 6.576：FiftiesTV(TV_50) 的 _TimeX —— 与 Funk/TV_80 同一口径（1 + Σ启用时长，>100 归零）
     {
@@ -1212,8 +1223,11 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         out.f50_time = static_cast<float>(ft);
         out.f50_fade = 1.0f;   // SetFilter 不写 _Fade ⇒ 恒 .ctor 缺省
         out.f50_on = out.filter_val[static_cast<size_t>(FilterType::FiftiesTV)] > 0.5f;
-        if (const char* fto = EngineConfig::get().raw("HYPERORBIT_F50TIME"))
-            out.f50_time = static_cast<float>(std::atof(fto));
+        if (const char* fto = EngineConfig::get().raw("HYPERORBIT_F50TIME")) {
+            out.f50_time = (fto[0] == '+' || fto[0] == '-')
+                ? static_cast<float>(ft + std::atof(fto))
+                : static_cast<float>(std::atof(fto));
+        }
     }
     // 6.578：Arcade(TV_ARCADE) 的 _TimeX —— 与 Funk/TV_80/TV_50 同一口径（1 + Σ启用时长，>100 归零）。
     //   真值：legacy 组件 OnRenderImage 每帧 `TimeX += deltaTime`、`>100` 归零（il_arcade.txt L41-57），
@@ -1224,8 +1238,12 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         double at2 = 1.0 + acc;
         if (at2 > 100.0) at2 = 0.0;
         out.arcade_time = static_cast<float>(at2);
-        if (const char* ato = EngineConfig::get().raw("HYPERORBIT_ARCTIME"))
-            out.arcade_time = static_cast<float>(std::atof(ato));
+        if (const char* ato = EngineConfig::get().raw("HYPERORBIT_ARCTIME")) {
+            if (ato[0] == '+' || ato[0] == '-')
+                out.arcade_time = static_cast<float>(at2 + std::atof(ato));
+            else
+                out.arcade_time = static_cast<float>(std::atof(ato));
+        }
     }
     // 6.362：Blizzard 的 _TimeX 与 Compression/LED 同口径（1 + Σ启用时长；>100 归零）
     {

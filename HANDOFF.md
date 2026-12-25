@@ -31,9 +31,9 @@ python scripts\embed_shaders.py      # 期望「重写 0 个」= post.hlsl 与�
 
 ## 2. 当前三件未闭环
 
-1. **Arcade（6.601）** — 真值跑的是 `CameraFilterPackLegacy_TV_ARCADE`（asm 里**没有** UV 变形），此前照了同名非 Legacy 支。按 asm 重写后 `meanΔ 35.46`（改前 35.99 / 整段禁用 44.85），中心亮度与周边黑框已对，全屏仍未达 A 类。**用户明确说「先不要搞 arcade」**：`ArcadeWarp()`（`post.hlsl` L851）是死代码，两段模式段（L2650 起 `if (arcade_on > 0.5 && copy_mode < 5.5)`）仍是旧公式。
+1. **Arcade（6.601，已闭环，B 类锁 `_TimeX` 通过）** — 查清真值 `CameraFilterPackLegacy_TV_ARCADE` 三处实错：无 `_Distortion` `lerp`（100% CRT 输出）、`jit` 中 `21*qym` 误写 `cos`、Unity Y-up 与 D3D Y-down 未翻转。已在 `render_pc.inl`（`arcade_on=1/2/3`）+ `post.hlsl` 分流 Legacy/Advanced，锁相 `-0.23434` 实机 37 帧平均 **`meanΔ 0.0910` / >8% 均值 `0.00%`**（f01–f36 全 0.00%，f00 0.01%）。`ArcadeWarp()`（`post.hlsl` L851）与两段模式段（`copy_mode > 5.5`）暂保留。
 2. **探针谱参数整串丢** — `tools\make_filter_charts.py` 把 `filterProperties` 写成 JSON **对象**，而 `src\systems\track\chart.cpp:619` 的 `read_string` 只认原版那种**字符串** ⇒ 参数全丢。改生成器还是改已生成谱，未定。
-3. **第四层剩 11 支**（按原版谱频次）：Neon 28 / Fisheye 25 / Grain 15 / LED 14 / Blur 14 / BlurFocus 7 / EightiesTV 6 / Funk 6 / Color_Switching 4 / VHS 2 / GaussianBlur 1。另有 SetFilterAdvanced 批：Blur_Movie 96、Fly_Vision 37、TV_Chromatical2 24、TV_WideScreenHorizontal 24。
+3. **第四层 11 支原版高频已全部清零**（6.603–6.605）；**6.606 SetFilterAdvanced 批**：`TV_WideScreenHorizontal`（`0.0000`）与 `TV_Chromatical2`（`0.0018`）已过 A 类；`Fly_Vision`（已修 `Zoom`/`Fade` 接线）与 `Blur_Movie`（已改 `10×10`）因旧探针谱 `Zoom=0` / `FastFilter=0` 除零，待新建非零参探针谱验收。
 
 ## 3. 判据三档（全项目最贵的知识，别自己另立标准）
 

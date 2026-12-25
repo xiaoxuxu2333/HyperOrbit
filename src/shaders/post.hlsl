@@ -1478,8 +1478,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float3 acc = float3(0.0, 0.0, 0.0);
         float3 wsumc = float3(0.0, 0.0, 0.0);
         float gain = blur_gain;
-        [loop] for (int i = -5; i <= 5; ++i) {
-            [loop] for (int j = -5; j <= 5; ++j) {
+        [loop] for (int i = -5; i < 5; ++i) {
+            [loop] for (int j = -5; j < 5; ++j) {
                 float2 off = float2(float(i + j) * blur_tex_x, float(i - j) * blur_tex_y) * blur_step;
                 // 必须显式 clamp：Radius 极大时 off 会跨出好几屏，一旦采样器 wrap 就把整帧
                 // 复制成一格格的网格（intro t=3 曾因此出现满屏 8×8 日期）。原版 Blit 用 Clamp。
@@ -1513,20 +1513,15 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             }
             col = acc * 0.0625;
         } else if (blur_gauss > 0.001) {
-            // Blur_GaussianBlur：6.530 勘误（真值 blur_gaussianblur_1.asm L27-47 + IL OnRenderImage）
-            //   asm 只有 **5 个抽头、每个 ×0.2**，不是两趟可分离：IL 里 OnRenderImage 只有一次
-            //   Graphics::Blit（il_all.txt:2115-2119），不存在第二趟。
-            //   抽头 = 中心 + ±off + ±2off，off(像素) = Size * cb0[4].xy；
-            //   cb0[3].xy = _ScreenResolution，cb0[2].y = _Distortion(=Size)；
-            //   cb0[4].xy 是同族里 _MainTex_ST 所在的槽（eq_p1.asm L37 同槽），默认 (1,1) ⇒ 对角向。
-            const float2 gdir = float2(1.0, 1.0);
-            float2 goff = txl * (blur_gauss * gdir);
-            float3 acc = SceneColAt(uv);
-            acc += SceneColAt(uv + goff);
-            acc += SceneColAt(uv - goff);
-            acc += SceneColAt(uv + goff * 2.0);
-            acc += SceneColAt(uv - goff * 2.0);
-            col = acc * 0.2;
+            // 6.605 勘误：CameraFilterPackLegacy/Blur_GaussianBlur 在 Unity .shader 中含 H+V 两趟 5-tap
+            //   （Graphics.Blit 无 pass 参数时顺序执行全部 Pass），两趟可分离 5-tap ×0.2 等价 5×5 盒模糊 ×0.04。
+            float3 acc = float3(0.0, 0.0, 0.0);
+            [unroll] for (int gy = -2; gy <= 2; ++gy) {
+                [unroll] for (int gx = -2; gx <= 2; ++gx) {
+                    acc += SceneColAt(uv + txl * float2(float(gx), float(gy)) * blur_gauss);
+                }
+            }
+            col = acc * 0.04;
         } else {
             // Blur_Focus：sd = uv - (0.5*Center + 0.5)（CenterX/Y=0 ⇒ 屏幕中心），
             //   采样点 = uv + sd²*sd*(i/_Circle)，i 从 0 起步长 0.2 直到 _Size，_Circle = _Eyes = 2
@@ -1601,41 +1596,28 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   o = (c + gated) - 0.2 + 0.2*alpha，alpha = 0.5*min(1, sin(6*y_px + 5.6*_TimeX) + 1.25)
     if (led_on > 0.5) {
         float2 lres = float2(1.0 / inv_w, 1.0 / inv_h);
-        // 6.391：按 temp\evidence\shaders\tv_led_1.asm 逐条落码
-        //   L29  r0 = v0.xy * _ScreenResolution.xy            ⇒ 像素坐标
-        //   L30/L33/L34/L35/L36  r = round_ni(pos/Size)*Size/res ⇒ 格中心 = k·Size（round 语义，
-        //        即格子覆盖 [k·Size−Size/2, k·Size+Size/2)，与 floor 语义差半格 ⇒ 之前「1 格相位残差」的根因）
-        //   L37-38 f = frac_signed(pos/Size)*Size               ⇒ 格内偏移 0..Size
-        //   L39-40/L53 f.x < Size/3 → 只留 R；< 2Size/3 → 留 G,B —— 注意中段是 (0, G, B) 不是只留 G
-        //   L41/L54 f.y < Size 恒真（f.y∈[0,Size)）⇒ 掩码恒开
-        //   L42-46 alpha = 0.5·min(1, sin(6·y_px + 5.6·_Size) + 1.25)  —— **不含时间项**
-        //   L56-58 o = (c + gated) − 0.2 + 0.2·alpha（asm 的 r1=r0−0.2、r0=r0−r1 恒等于 0.2）
-        //   旧实现的两处观感参数（2.8·_TimeX 时间项、+5.05 常数、floor 格划分）在本轮全部删除。
-        float2 lposc = uv * lres;
+        // 6.604：按 temp\evidence\shaders\tv_led_1.asm 修正三处实错：
+        //   ① Unity Y-up：lposc.y = (1 - uv.y) * res.y，采样前再翻回 D3D Y-down；
+        //   ② L30 round_ni 是 floor（向负无穷取整），非 round；
+        //   ③ L42 5.6 * cb0[2].x 是 _TimeX（led_time），非 _Size。
+        float2 lposc = float2(uv.x, 1.0 - uv.y) * lres;
         float sz = led_size;
         float3 lc;
         float3 gated = float3(0.0, 0.0, 0.0);
         if (sz >= 0.5) {
-            // 注意 asm 的两个坐标是**不同基准**：采样点用 round_ni(pos/sz)*sz，而通道选择用
-            // frac(pos/sz)*sz（相对 floor）。frac>0.5 时二者差一格 —— 这是原版行为，照抄。
             float2 lq    = lposc / sz;
-            float2 cellc = round(lq) * sz;
-            lc = SceneColAt(cellc / lres);
+            float2 cellc = floor(lq) * sz;
+            lc = SceneColAt(float2(cellc.x / lres.x, 1.0 - cellc.y / lres.y));
             float2 loff = frac(lq) * sz;
             float th1 = sz / 3.0;
             float th2 = 2.0 * sz / 3.0;
-            // 三段各只留一个通道（asm L47-53 的 movc 链：r1.yz 第二分支取 r0.yz，而 r0.z 恒为
-            //   L28 写入的 0 ⇒ 中段只剩 G；随后 movc r1.xyz 的第一分支用 r4=(r3.x,0,0) 只留 R）
             if (loff.x < th1) gated = float3(lc.x, 0.0, 0.0);
             else if (loff.x < th2) gated = float3(0.0, lc.y, 0.0);
             else gated = float3(0.0, 0.0, lc.z);
         } else {
-            lc = SceneColAt(float2(0.0, 0.0));
+            lc = SceneColAt(float2(0.0, 1.0));
         }
-        // 扫描线相位：asm L39-42 = 6·y_px + 5.6·cb0[2].x。实测同强度 t=13/14.5/15 三帧条纹相位
-        //   仅差 0.04/0.17 rad（≈1 px），与 5.6·_TimeX 应产生的 5.6 rad/s 完全不符 ⇒ 该项无时间成分，
-        //   cb0[2].x 与 cb0[2].z 同为 _Size。旧实现的 2.8·_TimeX + 5.05 是反解出的观感参数，已删除。
-        float lphase = 6.0 * lposc.y + 5.6 * sz;
+        float lphase = 6.0 * lposc.y + 5.6 * led_time;
         float lalpha = 0.5 * min(1.0, sin(lphase) + 1.25);
         col = (lc + gated) - 0.2 + lalpha * 0.2;
     }
@@ -1789,7 +1771,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         // 56-65：0.35 + 0.35·sin(v.y·1080·1.5 + T·3.5)，pow(·, 1.7)，再 ·0.7 + 0.4
         float eScan = pow(clamp(sin(evy * (1.0 / inv_h) * 1.5 + eT * 3.5) * 0.35 + 0.35, 0.0, 1.0), 1.7);
         ec *= (eScan * 0.7 + 0.4);
-        float eGain = min(round(sin(evy * 6.0 + eT * 2.6) + 1.95), 1.1) * 0.25
+        // 6.604：DXBC round_ni 为 floor（非 round），sin+1.95 ∈ [0.95, 1.0) 时落 0 形成暗带
+        float eGain = min(floor(sin(evy * 6.0 + eT * 2.6) + 1.95), 1.1) * 0.25
                     + (1.0 + sin(eT * 110.0) * 0.01);
         ec *= eGain;
         bool eOut = (evx < 0.0 || evy < 0.0 || evx > 1.0 || evy > 1.0);
@@ -2565,7 +2548,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float x3  = 1.0 - x2;
 
         // L64-89：噪点相位
-        float py  = round(vv.y * 288.0);
+        float py  = floor(vv.y * 288.0);
         float pr  = py * 0.003472;                            // py/288
         float R2  = VhsHash(dot(float2(0.4 * T, pr), float2(12.9898, 78.233)));
         float R3  = VhsHash(dot(float2(0.013 * T, py * 0.001458), float2(12.9898, 78.233)));
@@ -2573,12 +2556,12 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         //   此前漏掉 cos(R2) 项 ⇒ 抖动相位只剩一个 hash 通道，颗粒图案与相位都不对。
         //   待核（BLOCKED）：VhsHash 内层 asm 为 cos、我方为 sin，全链改 cos 需实机帧对比，本轮不动。
         float xd  = (0.004 * R3 + 0.005 * cos(R2)) * x3 + x2;   // L81/L89/L90
-        float qx  = round(xd * 52.0) * 0.019231;              // L91-93 列量化 1/52
+        float qx  = floor(xd * 52.0) * 0.019231;              // L91-93 列量化 1/52
 
         // L94-105：相位微扰（垂直量化到 288 行）
         float sn  = sin(pr), cs = cos(pr);
         float nz  = 0.5 * (max(sin(64.0 * T + 0.083333 * py), 0.0)
-                         + max(cos(16.0 * T + 0.048611 * py), 0.0)) + 0.5;
+                         + max(sin(16.0 * T + 0.048611 * py), 0.0)) + 0.5;
         float r4x = sn * 0.007812;
         float sx  = (sn * 0.007812 - 0.01) * r4x + qx;
         float sy  = (cs * r4x) * r4x + pr;
@@ -2599,8 +2582,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float  cC  = clamp(nzU * 2.032 + lum, 0.08, 0.95);     // r1.z
 
         // L128-138：VHS1 噪点按 1/8 屏幕块取样（wrap）
-        float r2xr = round(VhsSgnFrac(30.0 * T) * 8.0);
-        float r2yr = round(VhsSgnFrac(3.75 * T) * 8.0);
+        float r2xr = floor(VhsSgnFrac(30.0 * T) * 8.0);
+        float r2yr = floor(VhsSgnFrac(3.75 * T) * 8.0);
         float2 t1uv = float2(frac(vv.x * 0.125 + r2xr * 0.125),
                              frac(vv.y * 0.125 + (1.0 - r2yr * 0.125)));
         float3 ntex = gVhs1.SampleLevel(gNoiseSamp, float2(t1uv.x, 1.0 - t1uv.y), 0.0).rgb;
@@ -2648,40 +2631,57 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   （实测均值 26.2，原版 45.0）。第二路只差 0.001/0.014 的 uv，用同点近似。
     // 6.176/6.178：两段模式的第一段在这里收尾（bloom 与 m·sc 都留给第二段）
     if (arcade_on > 0.5 && copy_mode < 5.5) {
-                // 6.600：CameraFilterPackLegacy/TV_ARCADE 逐指令重写
-                //   真值 asm = temp\evidence\shaders_asm\camerafilterpacklegacy_tv_arcade_1.asm（ps_4_0，63 条）
-                //   此前照的是 CameraFilterPack/TV_ARCADE（同名撞车），两处根因：
-                //     ① 重映射写成 0.46 系（旧版风格），asm 是 q = 0.5*w + 0.5
-                //     ② 漏掉随后的 0.92 收缩重映射 q' = 0.92*q + 0.04（qy" 用 +0.041）
-                //   反解校核（f5 中心）：真值 40.09 / 无滤镜 26.27 = 1.526，与 m·sc2·2.66 = 1×0.575×2.66 = 1.53 吻合
-                float2 duv = (uv - 0.5) * 2.2;
-                float wx = duv.x * (1.0 + (0.2 * abs(duv.y)) * (0.2 * abs(duv.y)));
-                float wy = duv.y * (1.0 + (0.25 * abs(wx)) * (0.25 * abs(wx)));
-                float qx = wx * 0.5 + 0.5;
-                float qy = wy * 0.5 + 0.5;
-                float qxm = qx * 0.92 + 0.04;
-                float qym = qy * 0.92 + 0.04;
-                float qym3 = qy * 0.92 + 0.041;
-                // jit：三正弦积，asm 里只用作采样偏移 ±0.0017（色边抖动）
-                float jit = sin(31.0 * qym + 0.33 * arcade_time + 0.3)
-                          * cos(21.0 * qym + 0.3 * arcade_time)
-                          * sin(29.0 * qym + 0.7 * arcade_time);
-                float2 s1 = float2(qxm + 0.0017 * jit + 0.001, qym3);
-                float2 s2 = float2(0.92 * qx + 0.75 * (0.025 + 0.0017 * jit) + 0.041, qym3 - 0.015);
-                float3 c1a = SceneColAt(s1) + 0.05;
-                float3 c2a = SceneColAt(s2);
-                float3 cc = c1a + c2a * float3(0.08, 0.05, 0.08);
-                cc = saturate(cc * 0.6 + 0.4 * cc * cc);
-                // m：软边暗角，用 qx' / qy'
-                float m = pow(max(16.0 * qxm * qym * (1.0 - qxm) * (1.0 - qym), 1e-6), 0.3);
-                // sc2：扫描线，相位 1.5*qy'*屏高 + 3.5*T（asm: r1.w * cb0[3].y * 1.5 + 3.5T）
-                float scr_h = 1.0 / max(inv_h, 1e-6);
-                float sc2 = pow(max(0.35 + 0.35 * sin(1.5 * qym * scr_h + 3.5 * arcade_time), 1e-4), 1.7) * 0.7 + 0.4;
-                sc2 *= 1.0 + 0.01 * sin(110.0 * arcade_time);
-                float3 outc = cc * m * sc2 * float3(2.66, 2.94, 2.66);
-                if (qxm < 0.0 || qxm > 1.0 || qym < 0.0 || qym > 1.0) outc = float3(0.0, 0.0, 0.0);
-                col = lerp(col, outc, saturate(arcade_d));
-            }
+        // 6.601：Legacy（1.0 / 3.0）与 Advanced（2.0）分流；统一先翻到 Unity Y-up 坐标
+        float2 u_uni = float2(uv.x, 1.0 - uv.y);
+        float2 duv = (u_uni - 0.5) * 2.2;
+        float wx = duv.x * (1.0 + (0.2 * abs(duv.y)) * (0.2 * abs(duv.y)));
+        float wy = duv.y * (1.0 + (0.25 * abs(wx)) * (0.25 * abs(wx)));
+        float qx = wx * 0.5 + 0.5;
+        float qy = wy * 0.5 + 0.5;
+        float qxm = qx * 0.92 + 0.04;
+        float qym = qy * 0.92 + 0.04;
+        float scr_h = 1.0 / max(inv_h, 1e-6);
+        if (arcade_on < 1.5 || arcade_on > 2.5) {
+            // CameraFilterPackLegacy/TV_ARCADE（temp\evidence\shaders_asm\camerafilterpacklegacy_tv_arcade_1.asm）：
+            //   不读 _Distortion、结尾直接 100% 输出 CRT（oob 写黑）。
+            float qym3 = qy * 0.92 + 0.041;
+            float jit = sin(21.0 * qym + 0.3 * arcade_time)
+                      * sin(29.0 * qym + 0.7 * arcade_time)
+                      * sin(31.0 * qym + 0.33 * arcade_time + 0.3);
+            float2 s1 = float2(qxm + 0.0017 * jit + 0.001, 1.0 - qym3);
+            float2 s2 = float2(0.92 * qx + 0.75 * (0.0017 * jit + 0.025) + 0.041, 1.0 - (qym3 - 0.015));
+            float3 c1a = SceneColAt(s1) + 0.05;
+            float3 c2a = SceneColAt(s2);
+            float3 cc = c1a + c2a * float3(0.08, 0.05, 0.08);
+            cc = saturate(cc * 0.6 + 0.4 * cc * cc);
+            float m = pow(max(16.0 * qxm * qym * (1.0 - qxm) * (1.0 - qym), 1e-6), 0.3);
+            float sc2 = pow(max(0.35 + 0.35 * sin(1.5 * qym * scr_h + 3.5 * arcade_time), 1e-6), 1.7) * 0.7 + 0.4;
+            sc2 *= 1.0 + 0.01 * sin(110.0 * arcade_time);
+            float3 outc = cc * m * sc2 * float3(2.66, 2.94, 2.66);
+            if (qxm < 0.0 || qxm > 1.0 || qym < 0.0 || qym > 1.0) outc = float3(0.0, 0.0, 0.0);
+            col = outc;
+        } else {
+            // CameraFilterPack/TV_ARCADE（temp\evidence\shaders_asm\camerafilterpack_tv_arcade_1.asm）：
+            //   先按 _Distortion 混叠 UV，结尾 lerp(c0a, outc, _Distortion)。
+            float ad = saturate(arcade_d);
+            float2 auv = saturate(u_uni + ad * (float2(qxm, qym) - u_uni));
+            float jit = sin(21.0 * auv.y + 0.3 * arcade_time)
+                      * sin(29.0 * auv.y + 0.7 * arcade_time)
+                      * sin(31.0 * auv.y + 0.33 * arcade_time + 0.3);
+            float2 s1 = float2(auv.x + 0.0017 * jit + 0.001, 1.0 - (auv.y + 0.001));
+            float2 s2 = float2(auv.x + 0.75 * (0.0017 * jit + 0.025) + 0.001, 1.0 - (auv.y + 0.001 - 0.015));
+            float3 c0a = SceneColAt(float2(auv.x, 1.0 - auv.y));
+            float3 c1a = SceneColAt(s1) + 0.05;
+            float3 c2a = SceneColAt(s2);
+            float3 cc = c1a + c2a * float3(0.08, 0.05, 0.08);
+            cc = saturate(cc * 0.6 + 0.4 * cc * cc);
+            float m = pow(max(16.0 * auv.x * auv.y * (1.0 - auv.x) * (1.0 - auv.y), 1e-6), 0.3);
+            float sc2 = pow(max(0.35 + 0.35 * sin(1.5 * auv.y * scr_h + 3.5 * arcade_time), 1e-6), 1.7) * 0.7 + 0.4;
+            sc2 *= 1.0 + 0.01 * sin(110.0 * arcade_time);
+            float3 outc = cc * m * sc2 * float3(2.66, 2.94, 2.66);
+            col = lerp(c0a, outc, ad);
+        }
+    }
 
     // Glow 已在 ARCADE 之前加过（见上方 6.246）
     }  // end：6.176 第一段（滤镜→Glow→Arcade）到此为止，bloom/黑边留给第二段

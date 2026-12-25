@@ -204,6 +204,7 @@ struct ParseTemps {
     double& fp_dotc_n;
     double& fp_fly_dist;
     double& fp_fly_fade;
+    double& fp_fly_zoom;
     double& fp_zebra_value;
     double& fp_vig_size;
     double& fp_tun_val;

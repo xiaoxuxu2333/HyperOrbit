@@ -699,6 +699,7 @@ struct FilterEvent {
     uint8_t cp_hole = 0;         // 1 = CameraFilterPack_Blur_Tilt_Shift_Hole（走 btsh_2 hole 支）
     uint8_t cp_vintage = 0;      // 1 = CameraFilterPack_TV_VHS 的 vintage 变体（原 -100 哨兵）
     uint8_t pad_m[3] = {};
+    float cp_fly_zoom = 0.0f;
 };
 
 struct ScreenTileEvent {

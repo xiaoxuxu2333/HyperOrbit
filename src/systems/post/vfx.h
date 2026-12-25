@@ -448,11 +448,11 @@ float flush_time = 1.0f;
 // 6.446：FX_Dot_Circle（Value = 网格边长 px）
 bool  dotc_on = false;
 float dotc_n = 0.0f;
-// 6.447：Fly_Vision（Distortion/Fade 谱面可给；Value4 是 private，取 .ctor 的 0.4）
+// 6.447：Fly_Vision（Distortion/Fade/Zoom 谱面可给；fly_value4 复用为 Zoom）
 bool  fly_on = false;
 float fly_dist = 0.25f;
 float fly_fade = 0.4f;
-float fly_value4 = 1.0f;
+float fly_value4 = 0.25f;
 // 6.449：FX_ZebraColor（_Value .ctor 3；_TimeX 累加）
 bool  zebra_on = false;
 float zebra_value = 3.0f;

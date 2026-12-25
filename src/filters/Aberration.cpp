@@ -14,10 +14,10 @@ void apply_Aberration(FilterTemps& F) {
             // CameraFilterPack_TV_Chromatical2（EXACT，shader 反汇编见 chromatical2_p1.dxbc）
             // 字段：_Value=Aberration、Fade、ZoomFade、ZoomSpeed；浮点单位 %，运行时 /100
             out.chroma_on = fe.enabled != 0;
-            float a = fe.cp_aber / 100.0f;
-            float fa = fe.cp_fade / 100.0f;
-            float zf = fe.cp_zoomfade / 100.0f;
-            float zs = fe.cp_zoomspeed / 100.0f;
+            float a  = (fe.cp_aber      < 0.0f) ? 0.0f : (fe.cp_aber      / 100.0f);
+            float fa = (fe.cp_fade      < 0.0f) ? 0.0f : (fe.cp_fade      / 100.0f);
+            float zf = (fe.cp_zoomfade  < 0.0f) ? 0.0f : (fe.cp_zoomfade  / 100.0f);
+            float zs = (fe.cp_zoomspeed < 0.0f) ? 0.0f : (fe.cp_zoomspeed / 100.0f);
             out.chroma_a += (a - out.chroma_a) * u;
             out.chroma_fade += (fa - out.chroma_fade) * u;
             out.chroma_zoom += (zf - out.chroma_zoom) * u;

@@ -111,7 +111,9 @@ try {
     Set-Content -LiteralPath $timesCsv -Value $ts -Encoding utf8 -NoNewline
     # 两个流都收进日志：cmp14 要 stderr 的 [TilePos]，每帧的 t 在 stdout 的 Captured/snap 行
     $tRun = Get-Date
+    $prevEAP = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     & .\build\HyperOrbit_fast.exe --snap $Chart $ts $Ours *> $Log
+    $ErrorActionPreference = $prevEAP
     # 门禁（台账 6.592）：这次必须真的写出新帧。防两类静默失败——
     #   ① -Ours 落错目录（写出去了但不在这里，读的是旧帧）；② exe 中途失败但日志只写了一半。
     $written = @(Get-ChildItem $Ours -Filter 'snap_*' -ErrorAction SilentlyContinue |

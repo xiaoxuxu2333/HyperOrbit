@@ -15,6 +15,7 @@ void apply_FlyVision(FilterTemps& F) {
                 out.fly_on = true;
                 out.fly_dist = fe.cp_fly_dist;
                 out.fly_fade = fe.cp_fly_fade;
+                out.fly_value4 = fe.cp_fly_zoom;
                 out.filter_val[fe.filter_id] = 1.0f;
             } else {
                 out.fly_on = false;

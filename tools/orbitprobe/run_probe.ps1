@@ -1,4 +1,4 @@
-<#
+﻿<#
   原版取证统一入口（唯一允许的启动方式）
   用法：
     .\run_probe.ps1 -OutDir orbit_x -Shots 172.00,178.00 -Extra 'ablate=4_61','ablateexact=1'
