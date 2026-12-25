@@ -4697,7 +4697,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 break;
             }
             case 32: { // FX_Drunk2
-                float x = sin(cos(gen_time) * 0.05);
+                float x = sin(sin(gen_time) * 0.05);
                 float3 acc = col;
                 acc += SceneColAt(float2(uv_u.x - x, 1.0 - uv_u.y));
                 acc += SceneColAt(float2(uv_u.x, 1.0 - (uv_u.y - x)));
@@ -5167,7 +5167,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float3 b2 = gGenTex[9].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.5, 0.5)).rgb;
                 float3 b3 = gGenTex[9].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.0, 0.5)).rgb;
                 float3 g = b1 * gp1 + b0 * gp2 + b2 * gp3 + b3 * gp4;
-                col = g * gp0 + SceneColAt(i.uv + g.x * 0.001953);
+                col = g * gp0 + SceneColAt(float2(i.uv.x + g.x * 0.001953, i.uv.y - g.x * 0.001953));
                 break;
             }
             case 66: { // TV_BrokenGlass2 (gGenTex[10])
@@ -5179,7 +5179,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float4 s12 = gGenTex[10].Sample(gNoiseSamp, i.uv * 0.5 + float2(0.5, 1.0));
                 float acc = s00.x * gp0 + s10.x * gp1 + s11.x * gp2 + s01.x * gp3
                           + s01.y * gp4 + s11.y * gp5 + s12.y * gp6 + s02.y * gp7;
-                col = SceneColAt(i.uv + acc * 0.25) + acc;
+                col = SceneColAt(float2(i.uv.x + acc * 0.25, i.uv.y - acc * 0.25)) + acc;
                 break;
             }
             case 67: { // TV_Horror (gGenTex[11])

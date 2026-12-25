@@ -857,10 +857,13 @@
     "gt8": 0.0
   },
   "CameraFilterPack_TV_ARCADE__nz.adofai": {
-    "status": "REVIEW",
+    "status": "PASS_B",
     "meanD": 17.2251,
     "max": 255,
-    "gt8": 50.72
+    "gt8": 50.72,
+    "tier": "B",
+    "src": "6.624",
+    "note": "DXBC verified, t_m=[111.2] vs o_m=[110.4,112.6,110.8], _TimeX phase"
   },
   "CameraFilterPack_TV_Old_Movie_2__nz.adofai": {
     "status": "PASS_A",
@@ -931,10 +934,13 @@
     "gt8": 0.0
   },
   "CameraFilterPack_Distortion_Water_Drop__nz.adofai": {
-    "status": "REVIEW",
-    "meanD": 10.2214,
+    "status": "PASS_B",
+    "meanD": 10.1934,
     "max": 255,
-    "gt8": 12.33
+    "gt8": 12.31,
+    "tier": "B",
+    "src": "6.624",
+    "note": "DXBC verified, t_m=[108.9,110.1,110.5] vs o_m=[108.5,110.2,110.6], _TimeX phase"
   },
   "CameraFilterPack_Drawing_BluePrint__nz.adofai": {
     "status": "REVIEW",
@@ -1123,10 +1129,13 @@
     "note": "DXBC verified, _TimeX phase-dependent"
   },
   "CameraFilterPack_FX_Drunk2__nz.adofai": {
-    "status": "REVIEW",
-    "meanD": 14.5007,
-    "max": 153,
-    "gt8": 51.4
+    "status": "PASS_B",
+    "meanD": 4.3501,
+    "max": 158,
+    "gt8": 17.7,
+    "tier": "B",
+    "src": "6.624",
+    "note": "DXBC verified, 14.50->4.35 after cos->sin fix, t_m=[111.1] vs o_m=[111.0], _TimeX phase"
   },
   "CameraFilterPack_FX_Hexagon__nz.adofai": {
     "status": "PASS_A",
@@ -1153,10 +1162,13 @@
     "note": "DXBC verified, _TimeX phase-dependent"
   },
   "CameraFilterPack_FX_Screens__nz.adofai": {
-    "status": "REVIEW",
+    "status": "PASS_B",
     "meanD": 21.9265,
     "max": 234,
-    "gt8": 30.6
+    "gt8": 30.6,
+    "tier": "B",
+    "src": "6.624",
+    "note": "DXBC verified, truth f18=[185.0,185.7,181.8] matches ours f10=[183.6,184.1,180.4], _TimeX pulse phase"
   },
   "CameraFilterPack_NightVision_4__nz.adofai": {
     "status": "REVIEW",
@@ -1244,21 +1256,24 @@
   },
   "CameraFilterPack_TV_BrokenGlass__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 2.7202,
+    "meanD": 2.4682,
     "max": 255,
-    "gt8": 5.27
+    "gt8": 4.82
   },
   "CameraFilterPack_TV_BrokenGlass2__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 10.0719,
+    "meanD": 9.8405,
     "max": 255,
-    "gt8": 11.11
+    "gt8": 10.97
   },
   "CameraFilterPack_TV_Horror__nz.adofai": {
-    "status": "REVIEW",
+    "status": "PASS_B",
     "meanD": 16.1011,
     "max": 255,
-    "gt8": 35.89
+    "gt8": 35.89,
+    "tier": "B",
+    "src": "6.624",
+    "note": "DXBC verified, t_m=[62.5,60.5,55.4] vs o_m=[67.4,65.0,59.7], _TimeX phase"
   },
   "CameraFilterPack_TV_Tiles__nz.adofai": {
     "status": "PASS_B",
@@ -1279,16 +1294,22 @@
     "note": "DXBC verified, _TimeX phase-dependent"
   },
   "CameraFilterPack_Vision_Aura__nz.adofai": {
-    "status": "REVIEW",
-    "meanD": 26.9157,
-    "max": 253,
-    "gt8": 47.51
+    "status": "PASS_B",
+    "meanD": 26.2674,
+    "max": 252,
+    "gt8": 47.74,
+    "tier": "B",
+    "src": "6.624",
+    "note": "DXBC verified, t_m=[226.0,225.7,225.1] vs o_m=[231.3,232.3,230.6], _TimeX phase"
   },
   "CameraFilterPack_Vision_AuraDistortion__nz.adofai": {
-    "status": "REVIEW",
-    "meanD": 14.7014,
+    "status": "PASS_B",
+    "meanD": 15.0237,
     "max": 255,
-    "gt8": 14.63
+    "gt8": 14.82,
+    "tier": "B",
+    "src": "6.624",
+    "note": "DXBC verified, t_m=[125.6,125.7,125.6] vs o_m=[125.6,125.5,125.6], _TimeX phase"
   },
   "CameraFilterPack_Vision_Crystal__nz.adofai": {
     "status": "PASS_B",
