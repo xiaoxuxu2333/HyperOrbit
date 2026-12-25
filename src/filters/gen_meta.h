@@ -49,7 +49,7 @@ static constexpr GenFilterMeta kGenMeta[] = {
     // SRC: CameraFilterPack_AAA_SuperHexagon (.ctor: HexaSize=2.5, _BorderSize=1, _AlphaHexa=1, _SpotSize=2.5, Radius=0.25,
     //   _BorderColor=(0.75,0.75,1,1), _HexaColor=(0,0.5,1,1))
     //   6.533：`newobj Color @0x41A6` ⇒ 0xBFBFFFFF、`newobj Color @0x41C5` ⇒ 0x0080FFFF（原兜底白）
-    {{2.5f, 1.0f, 1.0f, 2.5f, 0.25f, 0.0f, 0.0f, 0.0f}, {0xBFBFFFFFu, 0x0080FFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    {{2.5f, 1.0f, 1.0f, 2.5f, 0.25f, 0.0f, 0.0f, 0.0f}, {0xFFBFBFFFu, 0xFF0080FFu}, GenTimeMode::LifeFrom1Wrap100, 0},
     // SRC: CameraFilterPack_Special_Bubble (.ctor: X=0.5, Y=0.5, Rate=1, Value4=1)
     {{0.5f, 0.5f, 1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
     // SRC: CameraFilterPack_Retro_Loading (.ctor: Speed=1)
@@ -104,7 +104,7 @@ static constexpr GenFilterMeta kGenMeta[] = {
     {{6.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
     // SRC: CameraFilterPack_FX_Screens (.ctor: Tiles=8, Speed=0.25, PosX=0, PosY=0, color=(0,1,1,1))
     //   6.533：`newobj Color @0x13B3B` ⇒ 0x00FFFFFF（原兜底白）
-    {{8.0f, 0.25f, 0.0f, 0.0f}, {0x00FFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    {{8.0f, 0.25f, 0.0f, 0.0f}, {0xFF00FFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
     // SRC: CameraFilterPack_FX_superDot (.ctor: TimeX=1)
     {{}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
     // SRC: CameraFilterPack_FX_8bits (.ctor: ResolutionX=160, ResolutionY=240, Brightness=0)
@@ -128,7 +128,7 @@ static constexpr GenFilterMeta kGenMeta[] = {
     // SRC: CameraFilterPack_Drawing_Manga_Flash_Color (.ctor: Size=1, Speed=5, PosX=0.5, PosY=0.5, Intensity=1,
     //   Color=(0,0.7,1,1))
     //   6.533：`newobj Color @0x10488` ⇒ 0x00B2FFFF（原兜底白）
-    {{1.0f, 5.0f, 0.5f, 0.5f, 1.0f}, {0x00B2FFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    {{1.0f, 5.0f, 0.5f, 0.5f, 1.0f}, {0xFF00B2FFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
     // SRC: CameraFilterPack_Drawing_Manga_FlashWhite (.ctor: Size=1, Speed=5, PosX=0.5, PosY=0.5, Intensity=1)
     {{1.0f, 5.0f, 0.5f, 0.5f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
     // SRC: CameraFilterPack_Drawing_Manga2 (.ctor: DotSize=4.72)

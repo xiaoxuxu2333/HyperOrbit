@@ -2042,7 +2042,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         // _MainTex_ST：组件 IL 里没有 SetTextureScale/SetTextureOffset ⇒ 恒等（APPROX：若将来有 tiling 要读材质值）
         const float2 stXy = float2(1.0, 1.0);          // cb0[5].xy
         const float2 stZw = float2(0.0, 0.0);          // cb0[5].zw
-        const float2 luv  = uv * stXy + stZw;          // L10
+        const float2 luv  = float2(uv.x, 1.0 - uv.y) * stXy + stZw;          // L10
         float lT = lwater_time * 1.3;                 // r0.x = _TimeX * 1.3
         const float S  = 0.2;                          // _Value = Speed
         const float SX = 0.2;                          // _Value2 = Speed_X
@@ -2095,7 +2095,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         } else {
             lval = lb;
         }
-        col = lval * SceneColAt(clamp(lwUv, 0.0, 1.0));
+        col = lval * SceneColAt(clamp(float2(lwUv.x, 1.0 - lwUv.y), 0.0, 1.0));
     }
 
     // 6.395：CameraFilterPackLegacy_FX_Funk —— 逐行翻译 temp\rdc\ps\funk_398.asm（ps_4_0，27-53 行）
@@ -5052,13 +5052,13 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 break;
             }
             case 56: { // AAA_WaterDrop (gGenTex[0])
-                float tx = gen_time * gp1;
+                float tx = gen_time * gp3;
                 float3 t3 = tx * float3(0.125, 0.225, 0.025);
-                float2 s = i.uv * float2(gp3, gp2);
+                float2 s = i.uv * float2(gp1, gp2);
                 float d = max(gp0, 1e-4);
                 float2 n1 = gGenTex[0].Sample(gNoiseSamp, float2(s.x * 1.15 - 0.10, s.y * 1.40 + t3.x)).xy / d;
                 float2 n2 = gGenTex[0].Sample(gNoiseSamp, float2(s.x * 1.30, s.y * 1.10 + t3.y)).xy / d;
-                float2 n3 = gGenTex[0].Sample(gNoiseSamp, float2(i.uv.x * gp3 - 0.20, i.uv.y * gp2 + t3.z)).xy / d;
+                float2 n3 = gGenTex[0].Sample(gNoiseSamp, float2(i.uv.x * gp1 - 0.20, i.uv.y * gp2 + t3.z)).xy / d;
                 float2 duv = (n2 - n1) - n3;
                 col = SceneColAt(i.uv - duv * 0.333333);
                 break;
@@ -5103,6 +5103,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                     bg = lerp(pap1.xxx, gc1_c, gp5);
                 }
                 float3 res = lerp(bg, gc0_c, mask);
+                if (gk == 59) res -= (1.0 - pap1.y) * 0.5;
                 if (gk == 60) res -= corner * 0.1;
                 col = lerp(col, res, gp6);
                 break;
@@ -5119,19 +5120,19 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 euv += float2(sin(wy) + wx, wy + cos(wx)) * 0.02;
                 float4 eye = (gk == 61) ? gGenTex[5].Sample(gNoiseSamp, euv) : gGenTex[6].Sample(gNoiseSamp, euv);
                 float sh = sin(gen_time * 0.5);
-                float th = q * (1.0 - sh * sh);
+                float th = (2.0 * q) * (1.0 - sh * sh);
                 if (gk == 61) {
                     float2 suv = i.uv + eye.xy * 0.125;
                     float3 sc = SceneColAt(suv);
                     float3 res = eye.rgb + sc + float3(0.08, 0.08, -0.03);
-                    float s1 = saturate((abs(0.5 - suv.y) - th) * -1.666667);
+                    float s1 = saturate((1.41421356 * abs(0.5 - suv.y) - th) * -1.666667);
                     float b1 = (1.0 - (3.0 - 2.0 * s1) * s1 * s1) * gp3;
                     col = res * (1.0 - b1);
                 } else {
                     float r_eye = length(0.6 - euv * 1.2) - 0.4;
                     float2 suv = i.uv + eye.xy * 0.0625;
                     float3 sc = SceneColAt(suv);
-                    float s1 = saturate((abs(0.5 - suv.y) - th) * -1.666667);
+                    float s1 = saturate((1.41421356 * abs(0.5 - suv.y) - th) * -1.666667);
                     float s2 = saturate(r_eye * 5.0);
                     float b1 = 1.0 - (3.0 - 2.0 * s1) * s1 * s1;
                     float b2 = (3.0 - 2.0 * s2) * s2 * s2 + b1;
@@ -5234,7 +5235,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float A = gp0;
                 float D = gp1;
                 float S = gp2;
-                float2 p = i.uv;
+                float2 p = uv_u;
                 float qz = (p.x - 1.2) * D - 10.0;
                 float qw = (p.y - 1.2) * D - 10.0;
                 float ax = -2.0 * T - qz;
@@ -5252,7 +5253,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 z = 1.5 - sqrt(max(z, 0.0));
                 float r1x = z * z;
                 float zoff = r1x * A * 0.285714;
-                float3 tx1 = SceneColAt(float2(p.x + zoff, p.y));
+                float3 tx1 = SceneColAt(float2(p.x + zoff, 1.0 - p.y));
                 col = tx1 + A * float3(r1x, r1x + 0.3, r1x + 0.5);
                 break;
             }

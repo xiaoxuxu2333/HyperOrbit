@@ -452,8 +452,8 @@ if (has("Blur")) return FilterType::Blur;
     //   映射 ⇒ 走 Waves 的形变，幅度只有原版 1/3）。shader 名 CameraFilterPack/Light_Water2。
     // 6.531：旧版 Light_Water（light_water_1.asm）是另一支 shader，必须先判 Light_Water2，
     //   否则 "Light_Water" 子串会把 2 一并吃掉。
-    if (has("Light_Water2") || has("LightWater2")) return FilterType::LightWater;
-    if (has("LightWater") || has("Light_Water")) return FilterType::LightWaterOld;
+    if (has("Light_Water2") || has("LightWater2") || has("LightWater")) return FilterType::LightWater;
+    if (has("Light_Water")) return FilterType::LightWaterOld;
     // 6.407：TV_Distorted 是独立 shader（tvd_01.asm），不是 Legacy Waves
     // 6.409：Distortion_Dream 独立 shader（cd_01.asm）。必须排在 has("Dream") 那行之前，
     //   否则整支被 Waves 吃掉。Dream2 形状不同（多 Speed 字段、两贴图），暂不实现 → None。

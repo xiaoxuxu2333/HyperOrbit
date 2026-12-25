@@ -1650,7 +1650,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         // _MainTex_ST：组件 IL 里没有 SetTextureScale/SetTextureOffset ⇒ 恒等（APPROX：若将来有 tiling 要读材质值）
         const float2 stXy = float2(1.0, 1.0);          // cb0[5].xy
         const float2 stZw = float2(0.0, 0.0);          // cb0[5].zw
-        const float2 luv  = uv * stXy + stZw;          // L10
+        const float2 luv  = float2(uv.x, 1.0 - uv.y) * stXy + stZw;          // L10
         float lT = lwater_time * 1.3;                 // r0.x = _TimeX * 1.3
         const float S  = 0.2;                          // _Value = Speed
         const float SX = 0.2;                          // _Value2 = Speed_X
@@ -1703,7 +1703,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         } else {
             lval = lb;
         }
-        col = lval * SceneColAt(clamp(lwUv, 0.0, 1.0));
+        col = lval * SceneColAt(clamp(float2(lwUv.x, 1.0 - lwUv.y), 0.0, 1.0));
     }
 
     // 6.395：CameraFilterPackLegacy_FX_Funk —— 逐行翻译 temp\rdc\ps\funk_398.asm（ps_4_0，27-53 行）

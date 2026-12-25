@@ -624,6 +624,17 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                             else if (adv_reset_before) out.gen[g].p[k] = kGenMeta[g].def_p[k];
                         }
                     }
+                    if (!fe.advanced) {
+                        const float fI = fe.intensity / 100.0f;
+                        if (fe.filter_id == static_cast<uint8_t>(FilterType::DrawingPaper)) {
+                            out.gen[g].p[6] = std::clamp(fI, 0.0f, 1.0f);
+                        } else if (fe.filter_id == static_cast<uint8_t>(FilterType::AAAWaterDrop)) {
+                            const float t = std::clamp(fI, 0.0f, 1.0f);
+                            out.gen[g].p[0] = 64.0f + (8.0f - 64.0f) * t;
+                        } else if (fe.filter_id == static_cast<uint8_t>(FilterType::AtmosphereSnow8bits)) {
+                            out.gen[g].p[0] = 0.9f + 0.1f * fI;
+                        }
+                    }
                     for (int k = 0; k < 2; ++k) {
                         const bool gch = (fe.gcol_mask & (1u << k)) != 0;
                         // Color 版 IL L265：`flag ? color : Color.white` ⇒ 首启未给是**白**不是 0

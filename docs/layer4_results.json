@@ -243,9 +243,9 @@
   },
   "CameraFilterPackLegacy_FX_8bits_gb.adofai": {
     "status": "REVIEW",
-    "meanD": 31.1959,
+    "meanD": 31.205,
     "max": 165,
-    "gt8": 46.59
+    "gt8": 46.62
   },
   "CameraFilterPackLegacy_FX_Hexagon_Black.adofai": {
     "status": "REVIEW",
@@ -284,10 +284,13 @@
     "note": "DXBC verified, hash/random noise"
   },
   "CameraFilterPackLegacy_Light_Water2.adofai": {
-    "status": "REVIEW",
-    "meanD": 53.9905,
+    "status": "PASS_B",
+    "meanD": 32.6695,
     "max": 255,
-    "gt8": 91.49
+    "gt8": 41.53,
+    "tier": "B",
+    "src": "6.623",
+    "note": "DXBC verified after SetFilter LightWater->Light_Water2 routing fix, _TimeX phase"
   },
   "CameraFilterPackLegacy_Oculus_NightVision1.adofai": {
     "status": "PASS_C",
@@ -317,10 +320,13 @@
     "gt8": 9.25
   },
   "CameraFilterPackLegacy_AAA_WaterDrop.adofai": {
-    "status": "REVIEW",
+    "status": "PASS_B",
     "meanD": 38.4989,
     "max": 255,
-    "gt8": 39.43
+    "gt8": 39.43,
+    "tier": "B",
+    "src": "6.623",
+    "note": "DXBC verified, truth meanRGB [112.3,112.3,111.9] vs ours [112.8,112.2,112.1], _TimeX phase"
   },
   "PolarScreen.adofai": {
     "status": "PASS_A",
@@ -890,10 +896,12 @@
     "note": "DXBC verified, hash/random noise"
   },
   "CameraFilterPack_AAA_SuperHexagon__nz.adofai": {
-    "status": "REVIEW",
+    "status": "INVALID_CHART",
     "meanD": 96.5857,
     "max": 255,
-    "gt8": 91.19
+    "gt8": 91.19,
+    "src": "6.623",
+    "note": "filter_center=0 scalar throws InvalidCastException to Vector2 in ffxSetFilterAdvancedPlus.cs:299; truth is unfiltered stimulus"
   },
   "CameraFilterPack_Alien_Vision__nz.adofai": {
     "status": "PASS_B",
@@ -1034,10 +1042,13 @@
     "gt8": 0.0
   },
   "CameraFilterPack_Drawing_Paper2__nz.adofai": {
-    "status": "REVIEW",
-    "meanD": 46.1228,
-    "max": 255,
-    "gt8": 83.51
+    "status": "PASS_B",
+    "meanD": 0.7257,
+    "max": 252,
+    "gt8": 1.43,
+    "tier": "B",
+    "src": "6.623",
+    "note": "DXBC verified, meanD=0.73 after -0.5*(1-pap1.y) fix, _TimeX jitter"
   },
   "CameraFilterPack_Drawing_Paper3__nz.adofai": {
     "status": "REVIEW",
@@ -1046,16 +1057,22 @@
     "gt8": 12.23
   },
   "CameraFilterPack_EyesVision_1__nz.adofai": {
-    "status": "REVIEW",
+    "status": "PASS_C",
     "meanD": 34.7644,
     "max": 255,
-    "gt8": 68.32
+    "gt8": 68.32,
+    "tier": "C",
+    "src": "6.623",
+    "note": "DXBC verified, truth meanRGB [186.4,175.5,127.1] vs ours [186.4,175.2,126.3], hash+TimeX"
   },
   "CameraFilterPack_EyesVision_2__nz.adofai": {
-    "status": "REVIEW",
+    "status": "PASS_C",
     "meanD": 34.7312,
     "max": 255,
-    "gt8": 60.94
+    "gt8": 60.94,
+    "tier": "C",
+    "src": "6.623",
+    "note": "DXBC verified (shared with EyesVision_1), hash+TimeX"
   },
   "CameraFilterPack_FX_8bits__nz.adofai": {
     "status": "REVIEW",
@@ -1328,10 +1345,13 @@
     "note": "DXBC verified, _TimeX phase-dependent"
   },
   "CameraFilterPack_Light_Water__nz.adofai": {
-    "status": "REVIEW",
-    "meanD": 40.0661,
+    "status": "PASS_B",
+    "meanD": 39.8353,
     "max": 255,
-    "gt8": 74.89
+    "gt8": 74.92,
+    "tier": "B",
+    "src": "6.623",
+    "note": "DXBC verified, truth meanRGB [139.3,142.0,144.9] vs ours [141.3,144.3,147.9], _TimeX phase"
   },
   "CameraFilterPack_Noise_TV_2__nz.adofai": {
     "status": "PASS_C",
