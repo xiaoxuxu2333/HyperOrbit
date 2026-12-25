@@ -36,6 +36,7 @@ void D3D12Renderer::record_world(FrameCtx& c, const Chart& chart, const CameraSt
     auto& tile_tex_h = c.tile_tex_h;
     auto& tilenone_h = c.tilenone_h;
     auto& gem_h = c.gem_h;
+    auto& hud_font_h = c.hud_font_h;
     auto& trail_begin = c.trail_begin;
     auto& world_end = c.world_end;
 
@@ -450,6 +451,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_h);
         cmd_->SetGraphicsRootDescriptorTable(6, tilenone_h);
         cmd_->SetGraphicsRootDescriptorTable(7, gem_h);
+        cmd_->SetGraphicsRootDescriptorTable(8, hud_font_h);
         {
             UINT c[4] = { 0u, 0u, 0u, 0u };
             cmd_->SetGraphicsRoot32BitConstants(5, 4, c, 0);
@@ -808,13 +810,42 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             return (x0 < x1) && (y0 < y1);
         };
 
+        bool depth_grab_ready = false;
+        int32_t depth_grab_val = 0;
+        auto capture_full_grab = [&]() {
+            ID3D12Resource* cur_rt_res = (bgsep && is_bg_pass) ? bg_rt_
+                                       : (need_post ? scene_rt_ : backbuffers_[frame_idx]);
+            D3D12_RESOURCE_BARRIER b_in[2]{};
+            b_in[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b_in[0].Transition.pResource = cur_rt_res;
+            b_in[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            b_in[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            b_in[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            b_in[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b_in[1].Transition.pResource = grab_rt_;
+            b_in[1].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            b_in[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+            b_in[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            cmd_->ResourceBarrier(2, b_in);
+            cmd_->CopyResource(grab_rt_, cur_rt_res);
+            D3D12_RESOURCE_BARRIER b_out[2]{};
+            b_out[0] = b_in[0];
+            b_out[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            b_out[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            b_out[1] = b_in[1];
+            b_out[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+            b_out[1].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            cmd_->ResourceBarrier(2, b_out);
+            if (g_prof.on) g_prof.grab_copy_cnt++;
+        };
+
         auto flush_prog_batch = [&]() {
             if (prog_batch.empty()) return;
             D3D12_CPU_DESCRIPTOR_HANDLE cur_rtv = (bgsep && is_bg_pass) ? bg_rtv : main_rtv;
             if (prog_has_mask) {
                 ensure_mask_for_depth(prog_mask_depth, prog_mask_tag, cur_rtv);
             }
-            if (prog_has_grab) {
+            if (prog_has_grab && !(depth_grab_ready && prog_batch[0].depth == depth_grab_val)) {
                 ID3D12Resource* cur_rt_res = (bgsep && is_bg_pass) ? bg_rt_
                                            : (need_post ? scene_rt_ : backbuffers_[frame_idx]);
                 D3D12_RESOURCE_BARRIER b_in[2]{};
@@ -975,7 +1006,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                     if (p_mask && prog_has_mask && ((any_depth_mask && p.depth != prog_mask_depth) || (any_tag_mask && p.tag != prog_mask_tag))) {
                         flush_prog_batch();
                     }
-                    if (need_grab && !prog_batch.empty()) {
+                    if (need_grab && !prog_batch.empty() && !(depth_grab_ready && p.depth == depth_grab_val)) {
                         bool overlap = false;
                         for (const auto& prev : prog_batch) {
                             if (!(x1 <= prev.x0 || x0 >= prev.x1 || y1 <= prev.y0 || y0 >= prev.y1)) { overlap = true; break; }
@@ -1128,7 +1159,32 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                               half_h_cam * std::abs(static_cast<double>(dfc.sin_r));
         const double cam_wy = half_w_cam * std::abs(static_cast<double>(dfc.sin_r)) +
                               half_h_cam * std::abs(static_cast<double>(dfc.cos_r));
-        for (const auto& d : list) {
+        const bool can_depth_grab = (sprite_pso_blend_ && grab_rt_ &&
+                                     (need_post || scene_format_ == DXGI_FORMAT_R8G8B8A8_UNORM));
+        for (size_t li = 0; li < list.size(); ++li) {
+            const auto& d = list[li];
+            if (li == 0 || d.depth != list[li - 1].depth) {
+                if (depth_grab_ready) {
+                    flush_deco_batch();
+                    flush_prog_batch();
+                    depth_grab_ready = false;
+                }
+                if (can_depth_grab) {
+                    bool has_b0 = false, has_bg = false;
+                    for (size_t lj = li; lj < list.size() && list[lj].depth == d.depth; ++lj) {
+                        if (list[lj].blend_mode == 0) has_b0 = true;
+                        else if (list[lj].blend_mode >= 4) has_bg = true;
+                        if (has_b0 && has_bg) break;
+                    }
+                    if (has_b0 && has_bg) {
+                        flush_deco_batch();
+                        flush_prog_batch();
+                        capture_full_grab();
+                        depth_grab_ready = true;
+                        depth_grab_val = d.depth;
+                    }
+                }
+            }
             flush_overlays_until(d.depth, d.seq, false);
             if (kBgDepBisect && is_bg_pass &&
                 (static_cast<double>(d.depth) < kBgDepLo || static_cast<double>(d.depth) > kBgDepHi)) continue;
@@ -1490,7 +1546,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                     if (need_mask && prog_has_mask && ((any_depth_mask && d.depth != prog_mask_depth) || (any_tag_mask && d.tag != prog_mask_tag))) {
                         flush_prog_batch();
                     }
-                    if (need_grab && !prog_batch.empty()) {
+                    if (need_grab && !prog_batch.empty() && !(depth_grab_ready && d.depth == depth_grab_val)) {
                         bool overlap = false;
                         for (const auto& prev : prog_batch) {
                             if (!(x1 <= prev.x0 || x0 >= prev.x1 || y1 <= prev.y0 || y0 >= prev.y1)) {
@@ -1629,6 +1685,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         flush_overlays_until(0, 0, true);
         flush_deco_batch();
         flush_prog_batch();
+        depth_grab_ready = false;
         if (stat_skipped > 0) {
             static const Chart* s_last_skip_chart = nullptr;
             static int s_skip_logs = 0;
@@ -1698,6 +1755,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_h);
                 cmd_->SetGraphicsRootDescriptorTable(6, tilenone_h);
         cmd_->SetGraphicsRootDescriptorTable(7, gem_h);
+        cmd_->SetGraphicsRootDescriptorTable(8, hud_font_h);
                 {
                     UINT c[4] = { 0u, 0u, 0u, 0u };
                     cmd_->SetGraphicsRoot32BitConstants(5, 4, c, 0);
@@ -1849,6 +1907,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_h);
         cmd_->SetGraphicsRootDescriptorTable(6, tilenone_h);
         cmd_->SetGraphicsRootDescriptorTable(7, gem_h);
+        cmd_->SetGraphicsRootDescriptorTable(8, hud_font_h);
         bind_color_lut(false, 0);
         set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         cmd_->DrawInstanced(4, static_cast<UINT>(count), 0, 0);
@@ -1864,6 +1923,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_h);
         cmd_->SetGraphicsRootDescriptorTable(6, tilenone_h);
         cmd_->SetGraphicsRootDescriptorTable(7, gem_h);
+        cmd_->SetGraphicsRootDescriptorTable(8, hud_font_h);
         set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         const UINT64 slots_base_off =
             static_cast<UINT64>(frame_idx) * tile_slots_cap_ * sizeof(uint32_t);
@@ -1909,6 +1969,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_handle(tid));
         cmd_->SetGraphicsRootDescriptorTable(6, tilenone_h);
         cmd_->SetGraphicsRootDescriptorTable(7, gem_h);
+        cmd_->SetGraphicsRootDescriptorTable(8, hud_font_h);
         // 原版 scrFloor.SetTrackStyle：自定义贴图时 _TileScale = customTextureScale
         // （默认贴图才是 10），_TextureRatio = w / h 用来修正非正方形贴图的横向重复。
         const GpuTexture& gt = track_textures_[static_cast<size_t>(tid) - 1];
