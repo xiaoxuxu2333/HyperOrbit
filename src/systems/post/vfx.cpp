@@ -1443,8 +1443,14 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         } else {
             const double pxf = d.parallax_x / 100.0;
             const double pyf = d.parallax_y / 100.0;
-            rx = cam_x * pxf + (ax + d.pos_x) * (1.0 - pxf) + d.parallax_ox;
-            ry = cam_y * pyf + (ay + d.pos_y) * (1.0 - pyf) + d.parallax_oy;
+            double p_lm = 1.0;
+            if (d.lock_scale != 0) {
+                const double ortho_orig = half_h * 1.5;
+                const double cz = (chart.settings.cam_zoom > 1.0) ? (chart.settings.cam_zoom / 100.0) : 1.0;
+                p_lm = ortho_orig * 0.2 / cz;
+            }
+            rx = cam_x * pxf + (ax + d.pos_x) * (1.0 - pxf) + d.parallax_ox * p_lm;
+            ry = cam_y * pyf + (ay + d.pos_y) * (1.0 - pyf) + d.parallax_oy * p_lm;
         }
         // 实验（T25d）：云层视差锚点语义 A/B。
         //   谱面真值：4_61 的 11 张云 position 分布在 ±600 tile、parallax 80/85/90、scale 1000–1400。

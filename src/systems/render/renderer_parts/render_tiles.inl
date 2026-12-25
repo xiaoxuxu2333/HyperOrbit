@@ -1039,7 +1039,8 @@ c.n_tiles = chart.tiles.size();
                 }
                 }
                 if (icnt > 0) {
-                    const float isc = std::max(0.1f, sc);
+                    const float isc = std::max(0.1f, std::abs(sc));
+                    const float isc_y = std::max(0.0f, std::abs(sc_y));
                     const double irad2 = (static_cast<double>(t.angle_deg) + total_drot) * (PI / 180.0);
                     const double iux = std::cos(irad2), iuy = std::sin(irad2);
                     static const bool icon_follow_tile = EngineConfig::get().raw("HYPERORBIT_ICONROT") == nullptr ||
@@ -1121,11 +1122,12 @@ c.n_tiles = chart.tiles.size();
                                 // SRC: scrFloor.cs:1069/1178 _IconScale = scale * (tex.width / ppu)
                                 // 1 砖 = 1.5 Unity 世界单位 ⇒ 半宽 = tex_w * isc / (3 * ppu)
                                 hw = static_cast<float>(gt.orig_w) * isc / (3.0f * ppu) * multi_k;
-                                hh = static_cast<float>(gt.orig_h) * isc / (3.0f * ppu) * multi_k;
+                                hh = static_cast<float>(gt.orig_h) * isc_y / (3.0f * ppu) * multi_k;
                             } else {
                                 hh = 0.5f * R;
                                 hw = hh * icon_aspect;
                                 if (hw > 0.5f * R) { const float s2 = (0.5f * R) / hw; hw *= s2; hh *= s2; }
+                                if (isc > 1e-5f) hh *= (isc_y / isc);
                             }
                             // 原版 SetIconFlipped(isCCW)：镜像在图标自己的局部 X 轴上做（再整体旋转），
                             // 等价于把半宽取负 —— sprite 通道的 local.x 直接取反就是水平镜像。
@@ -1153,7 +1155,7 @@ c.n_tiles = chart.tiles.size();
                                 if (go.res && go.orig_w > 0 && go.orig_h > 0) {
                                     const float ol_ppu = icon_sprite_ppu(BS_CHECKPOINT_OUTLINE);
                                     const float ohw = static_cast<float>(go.orig_w) * isc / (3.0f * ol_ppu) * multi_k;
-                                    const float ohh = static_cast<float>(go.orig_h) * isc / (3.0f * ol_ppu) * multi_k;
+                                    const float ohh = static_cast<float>(go.orig_h) * isc_y / (3.0f * ol_ppu) * multi_k;
                                     BuiltinSpriteDraw od{static_cast<int>(go.srv_slot), ix, iy,
                                                          ohw, ohh, k_rot,
                                                          0.10f, 0.09f, 0.09f, a, 0};
@@ -1186,7 +1188,7 @@ c.n_tiles = chart.tiles.size();
                                     const float ol_ppu = icon_sprite_ppu(ol_id);
                                     if (go.res && ol_ppu > 0.0f && go.orig_w > 0 && go.orig_h > 0) {
                                         float ohw = static_cast<float>(go.orig_w) * isc / (3.0f * ol_ppu) * multi_k;
-                                        const float ohh = static_cast<float>(go.orig_h) * isc / (3.0f * ol_ppu) * multi_k;
+                                        const float ohh = static_cast<float>(go.orig_h) * isc_y / (3.0f * ol_ppu) * multi_k;
                                         if (is_swirl && ilist[k].flip) ohw = -ohw;
                                         BuiltinSpriteDraw od{static_cast<int>(go.srv_slot), ix, iy,
                                                              ohw, ohh, k_rot,
