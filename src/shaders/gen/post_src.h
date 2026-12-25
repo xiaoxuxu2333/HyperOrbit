@@ -3498,9 +3498,9 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //     三者两两 corr≈0、mae≈0.33（独立均匀分布），即图案相位不可跨路径复现。
     //     ⇒ 保留真值公式与强度/块宽，不追求逐像素；这也是本支无法"再逼近"的物理原因。
     if (tvq_on > 0.5) {
-        float q = round(tvq_time * 20.0);
-        precise float px = round(i.uv.x * 1280.0) * 0.000781;
-        precise float py = round(i.uv.y * 720.0) * 0.001389;
+        float q = floor(tvq_time * 20.0);
+        precise float px = floor(i.uv.x * 1280.0) * 0.000781;
+        precise float py = floor(i.uv.y * 720.0) * 0.001389;
         precise float ax = q * px;
         precise float ay = q * py;
         float hn = frac(sin(dot(float2(ax, ay), float2(12.9898, 78.233))) * 43758.546875);
@@ -3529,15 +3529,15 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   out = ((D*dx + u+T + 0.11)*0.79, (D*dy + v+T + 0.11)*0.79)
     if (dfg_on > 0.5) {
         float T = dfg_time;
-        float uu = i.uv.x, vv = i.uv.y;
-        float c4 = cos((vv + T) * 4.0), c8 = cos((vv + T) * 8.0), c40 = cos((vv + T) * 40.0);
-        float c5 = cos((vv + T) * 5.0);
-        float cu10 = cos((uu + T) * 10.0), cu30 = cos((uu + T) * 30.0);
+        float uu = i.uv.x, vv = 1.0 - i.uv.y;
+        float c4 = sin((vv + T) * 4.0), c8 = sin((vv + T) * 8.0), c40 = sin((vv + T) * 40.0);
+        float c5 = sin((vv + T) * 5.0);
+        float cu10 = sin((uu + T) * 10.0), cu30 = sin((uu + T) * 30.0);
         float dy = cu10 * 0.01 + c5 * 0.05 + cu30 * 0.004;
         float yy = dfg_dist * dy + vv;
         float dx = c4 * 0.0266 + c8 * 0.003 + c40 * 0.0025;
         float xx = dfg_dist * dx + uu;
-        col = SceneColAt(float2((xx + 0.11) * 0.79, (yy + 0.11) * 0.79));
+        col = SceneColAt(clamp(float2((xx + 0.11) * 0.79, 1.0 - (yy + 0.11) * 0.79), 0.0, 1.0));
     }
 
     // CameraFilterPack_TV_VHS (EXACT: tvh_01.asm，ps_4_0)
@@ -3987,17 +3987,17 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   out = V * (g*src.r, g*src.g, g*src.r + 0.052)
     if (tvold_on > 0.5) {
         float T = tvold_time;
-        float u2 = i.uv.x, v2 = i.uv.y;
-        float r1x = round((u2 / v2) * u2 * 200.0);
-        float r1y = round(v2 * 200.0);
+        float u2 = i.uv.x, v2 = 1.0 - i.uv.y;
+        float r1x = floor((u2 / v2) * u2 * 200.0);
+        float r1y = floor(v2 * 200.0);
         float sz = min(sin(T * 5.6 + v2 * 6.0) + 1.25, 1.0);
         float hh = min(frac(sin((r1x * T * 0.001) * 12.9898 + (r1y * T * 0.001) * 78.233) * 43758.546875) + 0.5, 1.0);
         float gg = sz * 0.75 + (hh - 0.75);
         float3 s = SceneColAt(i.uv);
         float2 q2 = i.uv - 0.5;
         float dd = sqrt(dot(q2, q2));
-        float vg = 1.0 - 2.8 * exp(log(dd) * 2.1);
-        col = vg * float3(gg * s.r, gg * s.g, gg * s.r + 0.052);
+        float vg = 1.0 - 2.8 * exp2(log2(max(dd, 1e-9)) * 2.1);
+        col = vg * float3(gg * s.r, gg * s.r, gg * s.r + 0.052);
     }
 
     // 6.416：CameraFilterPack_TV_Rgb（tvrgb_01.asm，ps_4_0）
