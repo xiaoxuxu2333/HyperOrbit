@@ -816,9 +816,9 @@
   },
   "CameraFilterPack_AAA_SuperHexagon__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 135.3015,
+    "meanD": 96.5857,
     "max": 255,
-    "gt8": 90.48
+    "gt8": 91.19
   },
   "CameraFilterPack_Alien_Vision__nz.adofai": {
     "status": "REVIEW",
@@ -996,9 +996,9 @@
   },
   "CameraFilterPack_FX_Drunk__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 74.9523,
-    "max": 255,
-    "gt8": 99.96
+    "meanD": 3.4791,
+    "max": 105,
+    "gt8": 12.17
   },
   "CameraFilterPack_FX_Drunk2__nz.adofai": {
     "status": "REVIEW",
@@ -1038,7 +1038,7 @@
   },
   "CameraFilterPack_NightVisionFX__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 87.2019,
+    "meanD": 87.2112,
     "max": 255,
     "gt8": 86.29
   },
@@ -1086,9 +1086,9 @@
   },
   "CameraFilterPack_Special_Bubble__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 52.1746,
+    "meanD": 21.764,
     "max": 255,
-    "gt8": 48.72
+    "gt8": 23.16
   },
   "CameraFilterPack_TV_BrokenGlass__nz.adofai": {
     "status": "REVIEW",
@@ -1110,9 +1110,9 @@
   },
   "CameraFilterPack_TV_Tiles__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 60.2939,
-    "max": 214,
-    "gt8": 82.53
+    "meanD": 5.8673,
+    "max": 204,
+    "gt8": 24.68
   },
   "CameraFilterPack_TV_Vcr__nz.adofai": {
     "status": "REVIEW",
@@ -1140,9 +1140,9 @@
   },
   "CameraFilterPack_Vision_Drost__nz.adofai": {
     "status": "REVIEW",
-    "meanD": 58.7756,
+    "meanD": 62.6749,
     "max": 255,
-    "gt8": 61.68
+    "gt8": 64.46
   },
   "CameraFilterPack_Vision_Plasma__nz.adofai": {
     "status": "REVIEW",
