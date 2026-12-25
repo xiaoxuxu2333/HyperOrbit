@@ -255,8 +255,8 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
         //     17 ms ≈ 1 帧 @60fps —— 原版 MoveCamera 走 scrFloor onHit 的下一帧 Update 才建 DOTween。
         //   当前砖号不受影响（86.76 我方 tile=4346、原版 86.762 curFloor=4346），所以这不是全局时钟偏差，
         //   只作用在「动作生效」这一侧。
-        const int64_t t0_ns = replaying ? (ev.t_ns + kActionLatencyNs) : t_ns;
-        const int64_t end_t_ns = t0_ns + std::max<int64_t>(0, ev.duration_ns);
+        const int64_t t0_ns = ev.t_ns + kActionLatencyNs;
+        const int64_t end_t_ns = end_ns + kActionLatencyNs;
         const int64_t eval_t_ns = replaying ? t0_ns : t_ns;
 
         auto player_anchor_at_ev = [&]() -> std::pair<double, double> {
