@@ -24,6 +24,7 @@ struct ParseTemps {
     std::vector<SetSpeedEv>& setspeeds;
     std::vector<MultiPlanetEv>& multiplanets;
     std::vector<PauseEv>& pauses;
+    std::vector<PauseEv>& freeroams;
     std::vector<HoldEv>& holds;
     std::vector<PosTrackEv>& postracks;
     std::vector<ColorTrackEv>& colortracks;
@@ -121,6 +122,7 @@ struct ParseTemps {
     uint8_t& bg_lock;
     uint8_t& bg_loop;
     float& bg_scaling;
+    uint8_t& bg_smooth;
     double& fl_sop;
     double& fl_eop;
     uint8_t& fl_plane;
@@ -280,6 +282,7 @@ struct ParseTemps {
     int32_t& md_mfront;
     int32_t& md_mback;
     std::string& md_mask_target;
+    uint8_t& md_smoothing;
     uint8_t& rep_is_floor;
     uint8_t& rep_exec;
     int32_t& rep_cnt;

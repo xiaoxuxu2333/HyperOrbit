@@ -11,6 +11,32 @@
 
 namespace {
 constexpr double PI = 3.14159265358979323846;
+
+// 第三颗行星的位置（原版 scrPlanet.cs:529-550）：
+//   endingTween 常态为 0 —— 只有末砖 `nextfloor == null` 时才用 0.3 s OutSine 补到 1
+//   （scrPlanet.cs:1254 / :1457），所以正常播放走的是"枢轴偏移 + 收拢半径"那一路：
+//     num12 = cosmeticRadius / (2 sin(π/num3))
+//     num4  = θ − dir·GetInverseAnglePerBeatMultiplanet(num3)/2
+//     num13 = dir·2π·((−i − (num3−e)/2)/(num3−e)) + num4·(1−e) + θ·e      （i=2、e=0）
+//     p3    = tempTransPos + num12·(vec(num4) + vec(num13))
+//   num3 是"当前显示球数"，2↔3 过渡按砖内时间比例 num7 线性插值 ⇒ 用 t∈[0,1] 表达。
+//   收敛态 num3=3 化简为 R@(θ−60°)：三球排成边长一砖的正三角（被选球在砖心）。
+//   num4/num13 里的 dir 只决定"往前还是往后 60°"；我方 orbit_deg 恒沿运动方向增长，
+//   所以统一写成"落后角"即可，不再带符号。
+void place_planet3(AutoPlayState& ap, double t) {
+    t = std::clamp(t, 0.0, 1.0);
+    const double n3 = 2.0 + t;
+    const double R = std::max(1e-6, static_cast<double>(ap.orbit_radius));
+    const double r12 = R / (2.0 * std::sin(PI / n3));
+    const double a4 = ap.orbit_deg - 90.0 * (n3 - 2.0) / n3;
+    const double a13 = a4 - 360.0 * (2.0 / n3 + 0.5);
+    const double r4 = a4 * (PI / 180.0);
+    const double r13 = a13 * (PI / 180.0);
+    ap.p3_x = static_cast<float>(ap.orbit_cx + r12 * (std::cos(r4) + std::cos(r13)));
+    ap.p3_y = static_cast<float>(ap.orbit_cy + r12 * (std::sin(r4) + std::sin(r13)));
+    ap.planet3_t = static_cast<float>(t);
+    ap.p3_visible = (t > 1e-4);
+}
 }  // namespace
 
 // wrap360 已外提至 renderer_shared.h
@@ -42,24 +68,21 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
     // 末尾补的"终点砖"不是可玩地板：判定/停靠都只能到 playable()-1
     const size_t PLAY = chart.playable();
 
-    if (t_ns <= chart.countdown_ns) {
+    const int64_t first_land_ns = (PLAY > 1) ? tiles[1].t_ns : chart.countdown_ns;
+    if (t_ns <= first_land_ns) {
         ap.cur_tile = 0;
         ap.pivot_x = tiles[0].x;
         ap.pivot_y = tiles[0].y;
         ap.bpm = tiles[0].bpm;
         ap.planets = tiles[0].planets;
         ap.orbit_radius = tiles[0].radius_scale;
-        double rem_s = static_cast<double>(chart.countdown_ns - t_ns) / 1e9;
-        double total_s = static_cast<double>(chart.countdown_ns) / 1e9;
-        double deg_per_s = (std::abs(tiles[0].bpm) / 60.0) * 180.0;
+        const double rem_s = static_cast<double>(first_land_ns - t_ns) / 1e9;
+        const double pitch_mul = std::max(1e-4, static_cast<double>(chart.settings.song_pitch));
+        const double deg_per_s = (std::abs(tiles[0].bpm) * pitch_mul / 60.0) * 180.0;
         // 6.298：旋向与进行中分支同一套（chir 为 +1=CW / -1=CCW，取反即 y-up 世界数学角方向；不乘 bpm 符号以免抵消）
         const double dir = (tiles[0].chir >= 0) ? -1.0 : 1.0;
-        // 6.283：倒计时用**已过时间**推进（total-rem），不是剩余时间。
-        //   原来写成 `+ dir*rem_s*deg_per_s`：rem 随时间递减 ⇒ 视觉上倒着转（开局蓝球顺时针），
-        //   到 0 拍结束时又和进行中分支的 `start_deg + dir*elapsed` 接上，看上去就像凭空插了个 Twirl。
-        //   SRC: scrPlanet.cs:383 的 angle 是随 songposition 单调累加的，到第一下命中时
-        //   angle = countdown_ticks*π（0deg 谱 3 拍 ⇒ 540°≡180° = tiles[1].start_deg），与进行中分支连续。
-        ap.orbit_deg = tiles[0].angle_deg + dir * (total_s - rem_s) * deg_per_s;
+        // 倒计时结束于 tiles[1].t_ns 时精确指向 tiles[1]（tiles[0].angle_deg），反向推算任意 t_ns <= first_land_ns 的角。
+        ap.orbit_deg = tiles[0].angle_deg - dir * rem_s * deg_per_s;
         if (tiles[0].stick_to_floor) {
             const TileMoveEval m0 = eval_tile_move_at(chart, 0, t_ns);
             ap.pivot_x += m0.dx;
@@ -68,6 +91,7 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
         }
         ap.orbit_cx = ap.pivot_x;
         ap.orbit_cy = ap.pivot_y;
+        place_planet3(ap, (ap.planets == 3) ? 1.0 : 0.0);
         return ap;
     }
 
@@ -87,7 +111,8 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
 
         const double after_s = (t_ns > last.t_ns)
             ? static_cast<double>(t_ns - last.t_ns) / 1e9 : 0.0;
-        const double deg_per_s = (std::abs(last.bpm) / 60.0) * 180.0;
+        const double pitch_mul = std::max(1e-4, static_cast<double>(chart.settings.song_pitch));
+        const double deg_per_s = (std::abs(last.bpm) * pitch_mul / 60.0) * 180.0;
         const double dir = (last.chir >= 0) ? -1.0 : 1.0;
         const Tile& before_last = (PLAY >= 2) ? tiles[PLAY - 2] : last;
         const double dx = before_last.x - last.x;
@@ -104,6 +129,7 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
         }
         ap.orbit_cx = ap.pivot_x;
         ap.orbit_cy = ap.pivot_y;
+        place_planet3(ap, (ap.planets == 3) ? 1.0 : 0.0);
         return ap;
     }
 
@@ -147,6 +173,8 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
     double total_sweep = (dir_chir < 0.0) ? wrap360(start_deg - end_deg) : wrap360(end_deg - start_deg);
     if (total_sweep < 1e-3) total_sweep = 360.0;
     if (prev.hold_length > 0) total_sweep += static_cast<double>(prev.hold_length) * 360.0;
+    const double extra_deg = (prev.extra_beats > 0.0f) ? (static_cast<double>(prev.extra_beats) * 180.0) : 0.0;
+    total_sweep += extra_deg;
 
     const double u = (nxt.dt_ns > 0)
         ? std::clamp(static_cast<double>(t_ns - prev.t_ns) / static_cast<double>(nxt.dt_ns), 0.0, 1.0)
@@ -173,8 +201,14 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
             : part_deg * eval_ease(static_cast<EaseType>(prev.planet_ease), frac);
         u_eased = (part_deg * static_cast<double>(loops) + part_seg) / total_sweep;
     }
-    ap.orbit_deg = start_deg + dir_chir * total_sweep * u_eased;
+    ap.orbit_deg = (start_deg - dir_chir * extra_deg) + dir_chir * total_sweep * u_eased;
     ap.orbit_radius = prev.radius_scale + (nxt.radius_scale - prev.radius_scale) * static_cast<float>(u_eased);
+    // 显示球数 num3 是"当前砖球数 → 下一砖球数"的线性插值（scrPlanet.cs:430-442 的原版口径），
+    // 用砖内**原始**时间比例 u（不是缓动后的 u_eased）推进，和 num7 一致。
+    const double t3 = (prev.planets == 3 && nxt.planets == 3) ? 1.0
+                    : (prev.planets == 2 && nxt.planets == 3) ? u
+                    : (prev.planets == 3 && nxt.planets == 2) ? (1.0 - u)
+                                                              : 0.0;
 
     if (prev.hold_length >= 0) {
         const double exit_rad = static_cast<double>(prev.angle_deg) * (PI / 180.0);
@@ -213,5 +247,6 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
         ap.orbit_cy = ap.pivot_y;
         ap.orbit_deg += mp.drot_deg;
     }
+    place_planet3(ap, t3);
     return ap;
 }

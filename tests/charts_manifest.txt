@@ -288,9 +288,9 @@ D1C791099015A6F4977D87F22E89C1A5D603FE7A1E023BC5D3EBF93A46712CC4  charts\Midspin
 8CDEC702DDA9F5C2FF0CDF9D2CAD8E97CEC2EA695848F859F2B2A82793A99782  charts\N by 土豆(original ver.)\N by 土豆(original ver.)\level - core1dec.adofai
 CCDF391E57326B20BE914CE296C562C0EBECAB5D107E8389B399B76BDA6D6384  charts\N by 土豆(original ver.)\N by 土豆(original ver.)\level - nodeco.adofai
 B39E6EEF09B732387ABA12766580BA087C555A6D24429BEF40BD774BF5EAFB01  charts\N by 土豆(original ver.)\N by 土豆(original ver.)\level - nofx.adofai
-ABCCAB571C05AA3D352B8CB7155D6AE0774730A6FC140C1B76EAB1944B4EC93F  charts\N by 土豆(original ver.)\N by 土豆(original ver.)\level_filtered_filtered_filtered.adofai
-18B65D934A29E434C1BB357A8B022D4A069F6CD85C7FB93CCBEB505FC60B1D18  charts\N by 土豆(original ver.)\N by 土豆(original ver.)\level_filtered_filtered.adofai
-E2405F1DF8D832F7428C1ADBC42A867BC77947752C02C8C9C9F4BA19782482DE  charts\N by 土豆(original ver.)\N by 土豆(original ver.)\level_filtered.adofai
+F4EF1BF1C3980167A3432D952D264F17D472E2FB08C4FC906B59915412C69938  charts\N by 土豆(original ver.)\N by 土豆(original ver.)\level_filtered_filtered_filtered.adofai
+6871BD2367199A54FD73319B24D012376EF91C039A0C879FB586EC29C49AB862  charts\N by 土豆(original ver.)\N by 土豆(original ver.)\level_filtered_filtered.adofai
+9D88289CE96AD366CDDCBE7DA84AB46595C25E967BD924390E58C62937655A40  charts\N by 土豆(original ver.)\N by 土豆(original ver.)\level_filtered.adofai
 3AA919F256A5D133507018404FEE95E02DC16D5976D7C37AE693D52C78072DFE  charts\N by 土豆(original ver.)\N by 土豆(original ver.)\level_nodeco_nofx.adofai
 293ADB3005E0D5AEF5784C6ACD8500AD99EF20D45D141BDB584B7ED5B0D6BABF  charts\N by 土豆(original ver.)\N by 土豆(original ver.)\level_nodeco.adofai
 2DCEB3BC9A475AC9C5BF14F340E5E53EDCDAB4A6F2B7DD4B1EA7DF1B01E45A4E  charts\N by 土豆(original ver.)\N by 土豆(original ver.)\level.adofai

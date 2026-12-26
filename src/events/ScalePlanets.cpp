@@ -18,7 +18,7 @@ void ev_scale_planets(EvCtx& c) {
     for (const auto& sp : chart.scale_planet_events) {
         if (sp.t_ns > c.t_ns) break;
         float u = eval_progress(c.t_ns, sp.t_ns, sp.duration_ns, sp.ease);
-        float target = std::clamp(sp.scale, 0.05f, 8.0f);
+        float target = std::max(0.0f, sp.scale);
         if (sp.target == 0 || sp.target == 1) out.planet_scale[0] += (target - out.planet_scale[0]) * u;
         if (sp.target == 0 || sp.target == 2) out.planet_scale[1] += (target - out.planet_scale[1]) * u;
         if (sp.target == 0 || sp.target == 3) out.planet_scale[2] += (target - out.planet_scale[2]) * u;
@@ -26,7 +26,7 @@ void ev_scale_planets(EvCtx& c) {
 }
 
 void os_scale_planets(const VfxState::OneShot& o, float prog, VfxState& out) {
-    float target = std::clamp(o.f[0], 0.05f, 8.0f);
+    float target = std::max(0.0f, o.f[0]);
     if (o.i[0] == 0 || o.i[0] == 1) out.planet_scale[0] += (target - out.planet_scale[0]) * prog;
     if (o.i[0] == 0 || o.i[0] == 2) out.planet_scale[1] += (target - out.planet_scale[1]) * prog;
     if (o.i[0] == 0 || o.i[0] == 3) out.planet_scale[2] += (target - out.planet_scale[2]) * prog;

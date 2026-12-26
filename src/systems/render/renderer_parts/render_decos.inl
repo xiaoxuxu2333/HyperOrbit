@@ -417,11 +417,19 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             if (tex_bs >= 0 && builtin_sprites_[tex_bs].res) {
                 const GpuTexture& pg = builtin_sprites_[tex_bs];
                 const float hs = 0.253f * pscale;
-                const bool is_shaded = (tex_bs == BS_PLANET_RED || tex_bs == BS_PLANET_BLUE);
-                const float p_unshade = is_shaded ? (1.0f / 0.70f) : 1.0f;
-                const float pr = (tex_bs == BS_OBJ_PLANET_W) ? r : p_unshade;
-                const float pgc = (tex_bs == BS_OBJ_PLANET_W) ? g : p_unshade;
-                const float pb = (tex_bs == BS_OBJ_PLANET_W) ? b : p_unshade;
+                // 乘色口径（6.638）：原版默认红/蓝走 `sprite.color = Color.white`
+                // （PlanetRenderer.cs:252-278 `EnableDefaultFireAndIceColor`），颜色已经烘在
+                // tex_planetRed/Blue 图集里 —— 再乘基色会把高光 (255,80,42) 压成 (255,0,0)。
+                // 只有白图集（Custom 色 / 绿球）才按 r,g,b 着色。
+                const bool body_precolored = (tex_bs == BS_OBJ_PLANET_R || tex_bs == BS_OBJ_PLANET_B ||
+                                              tex_bs == BS_OBJ_PLANET_G || tex_bs == BS_PLANET_RED ||
+                                              tex_bs == BS_PLANET_BLUE);
+                // BS_PLANET_RED/BLUE 是"第 0 帧 ×0.70"的拟合变体，乘 1/0.70 还原
+                const float p_unshade = (tex_bs == BS_PLANET_RED || tex_bs == BS_PLANET_BLUE)
+                                            ? (1.0f / 0.70f) : 1.0f;
+                const float pr = body_precolored ? p_unshade : r;
+                const float pgc = body_precolored ? p_unshade : g;
+                const float pb = body_precolored ? p_unshade : b;
                 float tile_u = 1.0f, uv_ox = 0.0f;
                 if (pg.orig_w >= 512) {
                     const int pframe = static_cast<int>(std::floor(std::fmod(std::max(0.0, hud.time_sec) * 12.0, 11.0)));
@@ -485,11 +493,13 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
         const int p1 = (piv + 1) % p_count;
         px_arr[p1] = ap.orbit_cx + std::cos(rad) * p_rad;
         py_arr[p1] = ap.orbit_cy + std::sin(rad) * p_rad;
-        if (p_count == 3) {
-            const int p2 = (piv + 2) % 3;
-            const double rad3 = (orbit_deg_draw + (ap.bpm >= 0.0 ? 120.0 : -120.0)) * (PI / 180.0);
-            px_arr[p2] = ap.orbit_cx + std::cos(rad3) * p_rad;
-            py_arr[p2] = ap.orbit_cy + std::sin(rad3) * p_rad;
+        // 第三颗行星：位置在 planet.cpp 的 place_planet3 里按原版三段式算完（边长一砖的正三角），
+        // 这里只取结果，不再自己拼角度（6.638 删掉旧的 ±120° 均分写法）。
+        const bool show_p3 = ap.p3_visible;
+        if (show_p3) {
+            const int p2 = (p_count == 3) ? ((piv + 2) % 3) : 2;
+            px_arr[p2] = ap.p3_x;
+            py_arr[p2] = ap.p3_y;
         }
         const double fire_x = px_arr[0];
         const double fire_y = py_arr[0];
@@ -580,7 +590,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
 
             push_trail(0, fire_x, fire_y, hud.time_sec);
             push_trail(1, ice_x, ice_y, hud.time_sec);
-            if (ap.planets == 3) {
+            if (show_p3) {
                 push_trail(2, grn_x, grn_y, hud.time_sec);
             } else {
                 trails_[2].clear();
@@ -665,8 +675,10 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
         if (!entered_portal) {
             add_planet(fire_x, fire_y, vfx_.planet_scale[0], 1.00f, 0.00f, 0.00f, BS_OBJ_PLANET_R, 0);
             add_planet(ice_x, ice_y, vfx_.planet_scale[1], 0.00f, 0.00f, 1.00f, BS_OBJ_PLANET_B, 1);
-            if (ap.planets == 3) {
-                add_planet(grn_x, grn_y, vfx_.planet_scale[2], 0.10f, 0.90f, 0.15f, BS_OBJ_PLANET_W, 2);
+            if (show_p3) {
+                // 绿球真值色 (0.3,0.7,0)：PlanetarySystem.cs:373 `planetGreen.SetColor(new PlanetColor(new Color(0.3f,0.7f,0f,1f)))`
+                // （走 EnableCustomColor ⇒ 白图集 × 该色，环/光晕同色）
+                add_planet(grn_x, grn_y, vfx_.planet_scale[2], 0.30f, 0.70f, 0.00f, BS_OBJ_PLANET_W, 2);
             }
         }
 
@@ -996,7 +1008,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                                    (static_cast<double>(tw) / static_cast<double>(th)) *
                                    std::fabs(static_cast<double>(ti.scale_x)) * lock_mul;
             const double off = (ti.align == 1) ? -world_w * 0.5 : (ti.align == 2 ? -world_w : 0.0);
-            const float eff_rot = (ti.rel_to != 1 && ti.lock_rot != 0)
+            const float eff_rot = (ti.rel_to != 1 && ti.rel_to != 5 && ti.lock_rot != 0)
                                       ? (ti.rot_deg + static_cast<float>(cam.rot_deg))
                                       : ti.rot_deg;
             const double rr = static_cast<double>(eff_rot) * (PI / 180.0);
@@ -1216,7 +1228,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                 //   （UI y 向上 ⇒ 屏幕上 = 右 1px、下 1px）。原版一直有这层，只是黑底上看不出来。
                 //   SRC: ffxSetDefaultText.cs:112-124（改 shadow.effectColor）
                 const float sa = ((ht.shadow >> 24) & 0xFF) / 255.0f;
-                if (sa > 0.002f && (ht.shadow & 0x00FFFFFFu) != 0u) {
+                if (sa > 0.002f) {
                     double swx = 0.0, swy = 0.0;
                     px_to_world(static_cast<float>(tpx + 1.0), static_cast<float>(tpy + 1.0), swx, swy);
                     emit_text(swx, swy, std::max(12.0f, 44.0f * static_cast<float>(px_per_unit) / 108.0f),
@@ -1254,81 +1266,7 @@ c.t_hE = prof ? prof_now_ms() : 0.0;
     //   SRC scrObjectDecoration.cs:157-168 本体与光晕同 sortingOrder=-depth、同在 Bg 层 ⇒ 都在砖之上；
     //   两者都进 overlay_sprites_（overlay 批次按贴图槽分段，光晕槽与本体槽不同，
     //   批内顺序 = 槽序，实测本体压在光晕之上，与 prefab 的 Pivot 在 Glow 之后一致）。
-    if (EngineConfig::get().raw("HYPERORBIT_OBJDBG")) {
-        static bool cnt_once = false;
-        if (!cnt_once) { cnt_once = true; std::fprintf(stderr, "[ObjPlanetCnt] n=%zu\n", vfx_.obj_planets.size()); }
-    }
-    for (const auto& op : vfx_.obj_planets) {
-        if (EngineConfig::get().raw("HYPERORBIT_NOOBJPLANET")) break;   // 调试：整段跳过，用于分离「真实行星/我方装饰」
-        if (op.tail_a > 0.002f && builtin_sprites_[BS_GLOW].res) {
-            overlay_sprites_.push_back({static_cast<int>(builtin_sprites_[BS_GLOW].srv_slot),
-                                        op.x, op.y, op.glow_half * 0.85f, op.glow_half * 0.85f, 0.0f,
-                                        op.tail_r, op.tail_g, op.tail_b, op.tail_a * 0.5f, 1});
-        }
-        if (op.glow_a > 0.002f && builtin_sprites_[BS_GLOW].res) {
-            // 加色：prefab 的 Glow 子物体材质是 PlanetGlow = Mobile/Particles/Additive
-            // （m_SavedProperties _SrcBlend=1 One、_DstBlend=1 One），不是 alpha 混合。
-            // 尺寸 bottomglow_E2 220px@ppu100 = 2.2 世界单位（含父级 Planet lsc 0.9，
-            // 见 vfx.cpp 里 glow_half 的推导），color.a=0.4×画布色 a。
-            // 6.492 实测：additive 下 tint rgb 与 tint.a 都严格生效
-            // （探针 rgb=1/a=1 → 254、rgb=1/a=.5 → 127、rgb=.5/a=1 → 127）。
-            overlay_sprites_.push_back({static_cast<int>(builtin_sprites_[BS_GLOW].srv_slot),
-                                      op.x, op.y, op.glow_half, op.glow_half, 0.0f,
-                                      op.glow_r, op.glow_g, op.glow_b, op.glow_a, 1});
-        }
-        const int tex_slot = (op.tex == 1) ? static_cast<int>(BS_OBJ_PLANET_R)
-                            : (op.tex == 2) ? static_cast<int>(BS_OBJ_PLANET_B)
-                            : (op.tex == 3) ? static_cast<int>(BS_OBJ_PLANET_G)
-                                            : static_cast<int>(BS_OBJ_PLANET_W);
-        if (builtin_sprites_[tex_slot].res) {
-            const GpuTexture& pg = builtin_sprites_[tex_slot];
-            float tile_u = 1.0f, uv_ox = 0.0f;
-            if (pg.orig_w >= 512) {
-                const int pframe = static_cast<int>(std::floor(std::fmod(std::max(0.0, hud.time_sec) * 12.0, 11.0)));
-                tile_u = 93.0f / static_cast<float>(pg.orig_w);
-                uv_ox = static_cast<float>(pframe) * tile_u;
-            }
-            overlay_sprites_.push_back({static_cast<int>(pg.srv_slot),
-                                        op.x, op.y, op.body_half, op.body_half, op.rot,
-                                        op.r, op.g, op.b, op.a, 0, tile_u, uv_ox});
-        }
-        if (EngineConfig::get().raw("HYPERORBIT_OBJDBG")) {
-            std::fprintf(stderr,
-                         "[ObjPlanet] pos=(%.2f,%.2f) tex=%d body_half=%.4f glow_half=%.4f "
-                         "col=(%.3f,%.3f,%.3f,%.3f) glow=(%.3f,%.3f,%.3f,%.3f) depth=%d\n",
-                         static_cast<double>(op.x), static_cast<double>(op.y),
-                         static_cast<int>(op.tex), static_cast<double>(op.body_half),
-                         static_cast<double>(op.glow_half),
-                         static_cast<double>(op.r), static_cast<double>(op.g),
-                         static_cast<double>(op.b), static_cast<double>(op.a),
-                         static_cast<double>(op.glow_r), static_cast<double>(op.glow_g),
-                         static_cast<double>(op.glow_b), static_cast<double>(op.glow_a),
-                         static_cast<int>(op.depth));
-        }
-    }
-    // ---- AddObject-PlayerBubble 副本（合作模式复活泡泡）----
-    for (const auto& ob : vfx_.obj_bubbles) {
-        if (ob.alpha <= 0.002f || ob.scale <= 1e-4f) continue;
-        if (builtin_sprites_[BS_PLANET_RING].res) {
-            overlay_sprites_.push_back({static_cast<int>(builtin_sprites_[BS_PLANET_RING].srv_slot),
-                                        ob.x, ob.y, 0.55f * ob.scale, 0.55f * ob.scale, 0.0f,
-                                        1.0f, 1.0f, 1.0f, ob.alpha * 0.85f, 0});
-        }
-        const float r_rad = ob.spin_deg * (static_cast<float>(PI) / 180.0f);
-        const float off = 0.22f * ob.scale;
-        const float ox = std::cos(r_rad) * off;
-        const float oy = std::sin(r_rad) * off;
-        if (builtin_sprites_[BS_OBJ_PLANET_R].res) {
-            overlay_sprites_.push_back({static_cast<int>(builtin_sprites_[BS_OBJ_PLANET_R].srv_slot),
-                                        ob.x + ox, ob.y + oy, 0.14f * ob.scale, 0.14f * ob.scale, 0.0f,
-                                        1.0f, 1.0f, 1.0f, ob.alpha, 0});
-        }
-        if (builtin_sprites_[BS_OBJ_PLANET_B].res) {
-            overlay_sprites_.push_back({static_cast<int>(builtin_sprites_[BS_OBJ_PLANET_B].srv_slot),
-                                        ob.x - ox, ob.y - oy, 0.14f * ob.scale, 0.14f * ob.scale, 0.0f,
-                                        1.0f, 1.0f, 1.0f, ob.alpha, 0});
-        }
-    }
+    // AddObject-Planet 与 AddObject-PlayerBubble 已迁入 render_world.inl::draw_decos 按 (depth, seq) 混排绘制
     // ---- AddObject-Floor 副本砖（台账 6.489/6.490）----
     //   原版是 scrObjectDecoration 的 floor 副本：位置永远在世界 (0,0)（parallax==null，
     //   scrDecoration.cs:229-234），砖体走 FloorMeshRenderer，顶光是 light_white（lsc 1.28）。

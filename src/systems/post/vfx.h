@@ -33,14 +33,14 @@ struct TileRecolorActive {
     float t = 1.0f;
     float glow = 100.0f;
     uint8_t has_glow = 0;
-    uint16_t color_seg = 0;
+    uint32_t color_seg = 0;
     int32_t gap_length = 0;
 };
 
 struct DecoRenderItem {
     int32_t image_id = -1;
     int32_t depth = 0;
-    uint8_t rel_to = 0;     // 0=Tile, 1=Camera, 2=Global
+    uint8_t rel_to = 0;     // 0=Tile, 1=Camera, 2=Global, 3=RedPlanet, 4=BluePlanet, 5=CameraAspect
     uint8_t blend_mode = 0; // 0=Alpha, 1=Additive/LinearDodge, 2=Screen, 3=Multiply, 4=Difference, 5=Overlay, 6=SoftLight
     uint8_t lock_rot = 0;
     uint8_t lock_scale = 0;
@@ -59,6 +59,7 @@ struct DecoRenderItem {
     std::string_view tag; // 谱面 tag 原文（调试对拍用；指向 chart 内存，生命周期够）
     std::string_view mask_target_tag;
     int32_t deco_filter_idx = -1;
+    uint8_t image_smoothing = 1;
 };
 
 struct TextItem {
@@ -142,6 +143,7 @@ struct ObjPlanetDraw {
     float glow_r = 1.0f, glow_g = 1.0f, glow_b = 1.0f, glow_a = 0.0f;
     float tail_r = 0.0f, tail_g = 0.0f, tail_b = 0.0f, tail_a = 0.0f;
     int32_t depth = 0;
+    int32_t seq = 0;
 };
 
 // ---- AddObject 对象装饰（kind==3）· PlayerBubble（type=2）----
@@ -152,6 +154,7 @@ struct ObjBubbleDraw {
     float alpha = 1.0f;
     float spin_deg = 0.0f;
     int32_t depth = 0;
+    int32_t seq = 0;
 };
 
 struct VfxPostScalars {
@@ -164,6 +167,7 @@ struct VfxPostScalars {
     float bg_orig_w = 0.0f, bg_orig_h = 0.0f;
     uint8_t bg_img_loop = 1;     // loopBG（scrCustomBackgroundSprite.cs:91-184 的重复逻辑）
     uint8_t bg_img_smooth = 1;   // imageSmoothing（false ⇒ SetPointSamplingVariant(true)）
+    float bg_img_par_x = 100.0f, bg_img_par_y = 100.0f;  // scrParallax multiplier (%)
     // SRC: scrFloor.cs:1623-1655 —— _ShadowColor 按风格给默认（Basic/Minimal 透明、
     //   Neon/NeonLight 白 0.35、Standard 黑 0.45），谱面写了 trackShadowColor 就整色覆盖。
     //   口径 ABGR（parse_hex_color 同口径）。
@@ -697,6 +701,7 @@ struct VfxState : VfxPostScalars {
         uint8_t kind = 0;
         uint8_t text_align = 0;
         uint8_t font_id = 0;
+        uint8_t image_smoothing = 1;
         const std::string* text_ptr = nullptr;
         float font_size = 40.0f;
         float p_rate = 10.0f;
@@ -811,7 +816,7 @@ TileMoveEval eval_tile_move_vfx(const VfxState& vfx, int32_t floor,
 void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     float& scale, float& opacity, uint32_t& color, uint8_t& style,
                     float* glow_gain_io = nullptr, bool* recolored_out = nullptr,
-                    float* rot_deg_io = nullptr, uint16_t* color_seg_io = nullptr,
+                    float* rot_deg_io = nullptr, uint32_t* color_seg_io = nullptr,
                     int64_t dbg_now_ns = 0,   // 仅 HYPERORBIT_TILEPOS 打印用：本帧时刻
                     // 6.554：本砖的 MoveTrack 接管权重 —— 原版 MoveTrack 起跑时对同一 transform
                     //   的 position/rotation 挂新 tween 并 Kill(complete:true)（ffxMoveFloorPlus.cs:98-148），

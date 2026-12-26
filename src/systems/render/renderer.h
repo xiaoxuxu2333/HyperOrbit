@@ -638,7 +638,13 @@ private:
     bool hud_font_ready_ = false;
     float hud_font_cell_w_ = 10.0f;
     float hud_font_cell_h_ = 17.0f;
-    float hud_font_uv_[95][4]{};
+    static constexpr int kHudFontTiers = 5;
+    struct HudFontTier {
+        float cell_w = 10.0f;
+        float cell_h = 17.0f;
+        float uv[95][4]{};
+    };
+    HudFontTier hud_font_tiers_[kHudFontTiers]{};
     static constexpr UINT64 TEX_UP_RING_SIZE = 64ull * 1024ull * 1024ull;
     ID3D12Resource* tex_up_ring_ = nullptr;
     uint8_t* tex_up_mapped_ = nullptr;

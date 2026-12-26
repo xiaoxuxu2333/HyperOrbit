@@ -6,9 +6,9 @@ src 的注释里写了大量"可核对坐标"——台账编号、文档/工具�
 它们不会因为代码编译而失效，只会因为**文档归档**和**文件拆分**失效，而且失效后没人报错。
 本闸门把这些坐标当断言来查，查不到即 FAIL。
 
-  python tools\\comment_links_check.py          # 严格：有断链 exit 1
-  python tools\\comment_links_check.py -v       # 额外打印每处"落在 archive 的编号"明细
-  python tools\\comment_links_check.py --list   # 打印扫描到的文件
+  python tests\\comment_links_check.py          # 严格：有断链 exit 1
+  python tests\\comment_links_check.py -v       # 额外打印每处"落在 archive 的编号"明细
+  python tests\\comment_links_check.py --list   # 打印扫描到的文件
 
 判据（只查能机械判定、不靠语义的）：
   1) 台账编号 6.NNN：必须能在 docs\\原版对齐台账.md 或 docs\\archive\\*.md 里查到
@@ -21,7 +21,7 @@ src 的注释里写了大量"可核对坐标"——台账编号、文档/工具�
   4) §章节号：必须在 docs\\工程记忆.md 里有对应标题；只存在于归档的，注释必须显式写
      `归档 §NN` / `archive §NN`，否则读者会照原路径找空
 
-白名单 tools\\comment_links_allow.txt：历史欠账，**只许减不许增**（格式见该文件）
+白名单 tests\\comment_links_allow.txt：历史欠账，**只许减不许增**（格式见该文件）
 """
 
 import os
@@ -34,7 +34,7 @@ SRC = os.path.join(ROOT, "src")
 LEDGER = os.path.join(ROOT, "docs", "原版对齐台账.md")
 MEMORY = os.path.join(ROOT, "docs", "工程记忆.md")
 ARCHIVE = os.path.join(ROOT, "docs", "archive")
-ALLOW = os.path.join(ROOT, "tools", "comment_links_allow.txt")
+ALLOW = os.path.join(ROOT, "tests", "comment_links_allow.txt")
 
 SRC_EXT = (".cpp", ".h", ".inl", ".hlsl")
 CODE_EXT = SRC_EXT + (".cs", ".py", ".ps1", ".txt", ".json", ".tsv")
@@ -138,7 +138,7 @@ def main():
         return sum(1 for _ in open(p, encoding="utf-8", errors="replace"))
 
     RE_REF = re.compile(r"([A-Za-z_][\w.]*\.(?:cs|hlsl|h|inl|cpp|py|ps1|txt))[:：](\d+)(?:\s*[-–~]\s*(\d+))?")
-    RE_PATH = re.compile(r"((?:docs|tools|charts|scripts|temp)\\[^\s`）)，,、;；|]+?\.(?:md|ps1|py|cs|adofai|txt|json|tsv))")
+    RE_PATH = re.compile(r"((?:docs|tools|tests|charts|scripts|temp)\\[^\s`）)，,、;；|]+?\.(?:md|ps1|py|cs|adofai|txt|json|tsv))")
     RE_NUM = re.compile(r"(?<![\d.])6\.(\d{3})(?![\d])")
     RE_SEC = re.compile(r"(归档|archive)?\s*§\s*(\d+)")
 

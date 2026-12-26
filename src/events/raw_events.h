@@ -138,6 +138,8 @@ struct RawBgEv {
     uint8_t loop_bg = 0;
     float scaling = 1.0f;
     float orig_w = 0.0f, orig_h = 0.0f;
+    uint8_t image_smoothing = 1;
+    float parallax_x = 100.0f, parallax_y = 100.0f;
 };
 
 struct RawFpsEv {   // SetFrameRate（ffxSetFrameRatePlus.cs）
@@ -401,12 +403,13 @@ struct RawMoveDecoEv {
     double piv_x = 0.0, piv_y = 0.0;
     double crop_piv_x = 0.0, crop_piv_y = 0.0;
     double orig_w = 0.0, orig_h = 0.0;
-    uint8_t rel_to = 6;   // 0=Tile 1=Camera 2=Global 3=RedPlanet 4=BluePlanet 5=未支持 6=LastPosition
+    uint8_t rel_to = 6;   // 0=Tile 1=Camera 2=Global 3=RedPlanet 4=BluePlanet 5=CameraAspect 6=LastPosition
     uint8_t masking_type = 0;
     uint8_t use_mask_depth = 0;
     int32_t mask_front_depth = 0;
     int32_t mask_back_depth = 0;
     std::string mask_target_tag;
+    uint8_t image_smoothing = 1;
 };
 
 struct RawRepeatEv {

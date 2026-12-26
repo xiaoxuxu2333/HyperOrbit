@@ -122,15 +122,17 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                     //   即 3×3 邻格（scrCustomBackgroundSprite.cs:245-250 ToggleTiledAndLooping）
                     cells = loop ? 3 : 1;
                 } else if (mode == 2) {
-                    // Tiled：num = ceil(视口/imgSize)，向上取偶；size = num*imgSize，
-                    //   looping 时 size = 3*vector2（:64-90）
+                    // Tiled：num = ceil(视口/(imgSize*scl))，向上取偶；size = num*imgSize，
+                    //   looping 时 size = 3*vector2（scrCustomBackgroundSprite.cs:64-90）
                     auto even_up = [](float v) { int n = static_cast<int>(std::ceil(v)); if (n % 2) n++; return std::max(1, n); };
-                    const int nx = even_up(2.0f * fw / iw);
-                    const int ny = even_up(2.0f * fh / ih);
+                    const int nx = even_up(2.0f * fw / (iw * std::max(1e-4f, std::abs(scl_x))));
+                    const int ny = even_up(2.0f * fh / (ih * std::max(1e-4f, std::abs(scl_y))));
                     const float w = static_cast<float>(nx) * iw;
                     const float h = static_cast<float>(ny) * ih;
                     half_w = w * 0.5f * scl_x;
                     half_h = h * 0.5f * scl_y;
+                    ux = w * scl_x;
+                    uy = h * scl_y;
                     tile_x = static_cast<float>(nx) * (loop ? 3.0f : 1.0f);
                     tile_y = static_cast<float>(ny) * (loop ? 3.0f : 1.0f);
                     if (loop) { half_w *= 3.0f; half_h *= 3.0f; }
@@ -138,26 +140,37 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 // 循环背景的整格步进：原版 LateUpdate 里相机越过 ±num3/±num4 就把整组 sprite
                 //   平移一个重复单位（并改 parallax.posCamAtStart），视觉上等价于
                 //   「组中心 = round(cam/单位)*单位」。mode 0 图铺满视口，步进看不出差别，直接置 0。
+                // SRC: scrParallax.cs:89 + scrCustomBackgroundSprite.cs:91-194
+                //   位置跟随严格由 parallax 决定（FitToScreen 时为 1.0），与 lockRot 解耦；
+                //   loop && mode != 0 时相机越过半格即平移一个重复单位，等价于「以视差基准为中心对 (cam - base) 按单位取整」；
+                //   lockRot 仅控制旋转（true 时随相机旋转、屏幕上恒正立；false 时世界空间恒 identity）。
                 const bool lock = vfx_.bg_img_lock_rot != 0;
                 const double orot = cam.rot_deg * (PI / 180.0);
+                const double pxf = (mode == 0) ? 1.0 : static_cast<double>(vfx_.bg_img_par_x) / 100.0;
+                const double pyf = (mode == 0) ? 1.0 : static_cast<double>(vfx_.bg_img_par_y) / 100.0;
+                const double bx = cam_x * pxf;
+                const double by = cam_y * pyf;
                 const double step_x = (loop && mode != 0) ? static_cast<double>(ux) : 0.0;
                 const double step_y = (loop && mode != 0) ? static_cast<double>(uy) : 0.0;
-                const double cx0 = (step_x > 1e-9) ? std::round(cam_x / step_x) * step_x : 0.0;
-                const double cy0 = (step_y > 1e-9) ? std::round(cam_y / step_y) * step_y : 0.0;
-                sc.cam_x = lock ? 0.0f : static_cast<float>(cam_x);
-                sc.cam_y = lock ? 0.0f : static_cast<float>(cam_y);
+                const double cx0 = (step_x > 1e-9) ? (bx + std::round((cam_x - bx) / step_x) * step_x) : bx;
+                const double cy0 = (step_y > 1e-9) ? (by + std::round((cam_y - by) / step_y) * step_y) : by;
+                const double cam_c = std::cos(orot), cam_s = std::sin(orot);
+                const double sp_c = lock ? cam_c : 1.0;
+                const double sp_s = lock ? cam_s : 0.0;
+                sc.cam_x = static_cast<float>(cam_x);
+                sc.cam_y = static_cast<float>(cam_y);
                 // lockRot=true 时 sprite 是相机的子物体：世界空间里随相机转，但**屏幕空间里恒正立**。
                 // 我们是把相机旋转烘进 sp 变换的，所以这里必须取 identity，否则转相机时四角出黑边。
-                sc.cam_cos = lock ? 1.0f : static_cast<float>(std::cos(orot));
-                sc.cam_sin = lock ? 0.0f : static_cast<float>(std::sin(orot));
+                sc.cam_cos = static_cast<float>(cam_c);
+                sc.cam_sin = static_cast<float>(cam_s);
                 sc.scale_x = 1.0f / fw;
                 sc.scale_y = 1.0f / fh;
                 sc.sp_x = 0.0f;
                 sc.sp_y = 0.0f;
                 sc.half_w = half_w;
                 sc.half_h = half_h;
-                sc.sp_cos = 1.0f;
-                sc.sp_sin = 0.0f;
+                sc.sp_cos = static_cast<float>(sp_c);
+                sc.sp_sin = static_cast<float>(sp_s);
                 sc.tile_x = tile_x;
                 sc.tile_y = tile_y;
                 sc.rel_to = 0.0f;
@@ -177,9 +190,10 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 const int half_cells = cells / 2;
                 for (int j = -half_cells; j <= half_cells; ++j) {
                     for (int i = -half_cells; i <= half_cells; ++i) {
-                        double wx = cx0 + static_cast<double>(i) * ux;
-                        double wy = cy0 + static_cast<double>(j) * uy;
-                        if (lock) { wx -= cam_x; wy -= cam_y; }   // 屏幕空间：sprite 跟着相机走
+                        const double ox = static_cast<double>(i) * ux;
+                        const double oy = static_cast<double>(j) * uy;
+                        const double wx = cx0 + ox * sp_c - oy * sp_s;
+                        const double wy = cy0 + ox * sp_s + oy * sp_c;
                         sc.sp_x = static_cast<float>(wx);
                         sc.sp_y = static_cast<float>(wy);
                         cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteConstants) / 4, &sc, 0);
@@ -647,7 +661,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 mhh *= lock_mul;
             }
             double mrot = static_cast<double>(m.rot_deg);
-            if (m.rel_to != 1 && m.lock_rot != 0) mrot += cam.rot_deg;
+            if (m.rel_to != 1 && m.rel_to != 5 && m.lock_rot != 0) mrot += cam.rot_deg;
             double mdrad = mrot * (PI / 180.0);
             SpriteConstants msc{};
             msc.cam_x = dfc.cam_x;
@@ -664,7 +678,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             msc.sp_sin = static_cast<float>(std::sin(mdrad));
             msc.tile_x = m.tile_x;
             msc.tile_y = m.tile_y;
-            msc.rel_to = (m.rel_to == 1) ? 1.0f : 0.0f;
+            msc.rel_to = (m.rel_to == 1 || m.rel_to == 5) ? 1.0f : 0.0f;
             msc.premul = 0.0f;
             msc.r = 1.0f; msc.g = 1.0f; msc.b = 1.0f; msc.a = 1.0f;
             set_pso(sprite_pso_mask_write_);
@@ -695,8 +709,10 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     static const bool kDecoStat = EngineConfig::get().raw("HYPERORBIT_DECOSTAT") != nullptr;
     auto draw_decos = [&](const std::vector<DecoRenderItem>& list, const char* stat_tag,
                           size_t p_begin, size_t p_end,
-                          const std::vector<DepthSpriteDraw>& text_list) {
-        if (list.empty() && p_begin >= p_end && text_list.empty()) return;
+                          const std::vector<DepthSpriteDraw>& text_list,
+                          size_t op_begin, size_t op_end,
+                          size_t ob_begin, size_t ob_end) {
+        if (list.empty() && p_begin >= p_end && text_list.empty() && op_begin >= op_end && ob_begin >= ob_end) return;
         double stat_sum_a = 0.0, stat_sum_px = 0.0, stat_sum_a_px = 0.0;
         int stat_drawn = 0, stat_skipped = 0;
         if (EngineConfig::get().raw("HYPERORBIT_DECOLIST")) {
@@ -970,6 +986,10 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         int ov_part_tex_budget = 8;
         size_t ov_pi = p_begin;
         size_t ov_ti = 0;
+        size_t ov_opi = op_begin;
+        size_t ov_obi = ob_begin;
+        const bool skip_obj_planet = (EngineConfig::get().raw("HYPERORBIT_NOOBJPLANET") != nullptr);
+        if (skip_obj_planet) ov_opi = op_end;
         while (ov_pi < p_end && !part_need_overlay(vfx_.particles[ov_pi])) ++ov_pi;
         auto emit_part_overlay = [&](const ParticleItem& p) {
             UINT p_slot = 0;
@@ -1125,31 +1145,90 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 if (prof) { ++g_prof.c_spr_draw; ++g_prof.c_pso_set; }
             }
         };
+        auto emit_obj_planet_overlay = [&](const ObjPlanetDraw& op) {
+            if (op.tail_a > 0.002f && builtin_sprites_[BS_GLOW].res) {
+                emit_text_overlay({{static_cast<int>(builtin_sprites_[BS_GLOW].srv_slot),
+                                   op.x, op.y, op.glow_half * 0.85f, op.glow_half * 0.85f, 0.0f,
+                                   op.tail_r, op.tail_g, op.tail_b, op.tail_a * 0.5f, 1}, op.depth, op.seq});
+            }
+            if (op.glow_a > 0.002f && builtin_sprites_[BS_GLOW].res) {
+                emit_text_overlay({{static_cast<int>(builtin_sprites_[BS_GLOW].srv_slot),
+                                   op.x, op.y, op.glow_half, op.glow_half, 0.0f,
+                                   op.glow_r, op.glow_g, op.glow_b, op.glow_a, 1}, op.depth, op.seq});
+            }
+            const int tex_slot = (op.tex == 1) ? static_cast<int>(BS_OBJ_PLANET_R)
+                                : (op.tex == 2) ? static_cast<int>(BS_OBJ_PLANET_B)
+                                : (op.tex == 3) ? static_cast<int>(BS_OBJ_PLANET_G)
+                                                : static_cast<int>(BS_OBJ_PLANET_W);
+            if (builtin_sprites_[tex_slot].res) {
+                const GpuTexture& pg = builtin_sprites_[tex_slot];
+                float tile_u = 1.0f, uv_ox = 0.0f;
+                if (pg.orig_w >= 512) {
+                    const int pframe = static_cast<int>(std::floor(std::fmod(std::max(0.0, hud.time_sec) * 12.0, 11.0)));
+                    tile_u = 93.0f / static_cast<float>(pg.orig_w);
+                    uv_ox = static_cast<float>(pframe) * tile_u;
+                }
+                emit_text_overlay({{static_cast<int>(pg.srv_slot),
+                                   op.x, op.y, op.body_half, op.body_half, op.rot,
+                                   op.r, op.g, op.b, op.a, 0, tile_u, uv_ox}, op.depth, op.seq});
+            }
+        };
+        auto emit_obj_bubble_overlay = [&](const ObjBubbleDraw& ob) {
+            if (ob.alpha <= 0.002f || ob.scale <= 1e-4f) return;
+            if (builtin_sprites_[BS_PLANET_RING].res) {
+                emit_text_overlay({{static_cast<int>(builtin_sprites_[BS_PLANET_RING].srv_slot),
+                                   ob.x, ob.y, 0.55f * ob.scale, 0.55f * ob.scale, 0.0f,
+                                   1.0f, 1.0f, 1.0f, ob.alpha * 0.85f, 0}, ob.depth, ob.seq});
+            }
+            const float r_rad = ob.spin_deg * (static_cast<float>(PI) / 180.0f);
+            const float off = 0.22f * ob.scale;
+            const float ox = std::cos(r_rad) * off;
+            const float oy = std::sin(r_rad) * off;
+            if (builtin_sprites_[BS_OBJ_PLANET_R].res) {
+                emit_text_overlay({{static_cast<int>(builtin_sprites_[BS_OBJ_PLANET_R].srv_slot),
+                                   ob.x + ox, ob.y + oy, 0.14f * ob.scale, 0.14f * ob.scale, 0.0f,
+                                   1.0f, 1.0f, 1.0f, ob.alpha, 0}, ob.depth, ob.seq});
+            }
+            if (builtin_sprites_[BS_OBJ_PLANET_B].res) {
+                emit_text_overlay({{static_cast<int>(builtin_sprites_[BS_OBJ_PLANET_B].srv_slot),
+                                   ob.x - ox, ob.y - oy, 0.14f * ob.scale, 0.14f * ob.scale, 0.0f,
+                                   1.0f, 1.0f, 1.0f, ob.alpha, 0}, ob.depth, ob.seq});
+            }
+        };
         auto flush_overlays_until = [&](int32_t target_depth, int32_t target_seq, bool all_remaining) {
             auto seq_before = [&](int32_t s_a, int32_t s_b) -> bool {
                 return kPartEqRev ? (s_a > s_b) : (s_a < s_b);
             };
-            while (ov_pi < p_end || ov_ti < text_list.size()) {
-                const bool p_ok = (ov_pi < p_end) &&
-                    (all_remaining || (vfx_.particles[ov_pi].depth > target_depth) ||
-                     (vfx_.particles[ov_pi].depth == target_depth && seq_before(vfx_.particles[ov_pi].seq, target_seq)));
-                const bool t_ok = (ov_ti < text_list.size()) &&
-                    (all_remaining || (text_list[ov_ti].depth > target_depth) ||
-                     (text_list[ov_ti].depth == target_depth && seq_before(text_list[ov_ti].seq, target_seq)));
-                if (!p_ok && !t_ok) break;
-                bool pick_part = p_ok;
-                if (p_ok && t_ok) {
-                    const auto& pa = vfx_.particles[ov_pi];
-                    const auto& tb = text_list[ov_ti];
-                    pick_part = (pa.depth != tb.depth) ? (pa.depth > tb.depth) : seq_before(pa.seq, tb.seq);
-                }
-                if (pick_part) {
+            auto before_target = [&](int32_t d, int32_t s) -> bool {
+                return all_remaining || (d > target_depth) || (d == target_depth && seq_before(s, target_seq));
+            };
+            while (ov_pi < p_end || ov_ti < text_list.size() || ov_opi < op_end || ov_obi < ob_end) {
+                int best_kind = -1;
+                int32_t best_d = 0, best_s = 0;
+                auto try_cand = [&](int kind, int32_t d, int32_t s) {
+                    if (!before_target(d, s)) return;
+                    if (best_kind < 0 || d > best_d || (d == best_d && seq_before(s, best_s))) {
+                        best_kind = kind; best_d = d; best_s = s;
+                    }
+                };
+                if (ov_pi < p_end) try_cand(0, vfx_.particles[ov_pi].depth, vfx_.particles[ov_pi].seq);
+                if (ov_ti < text_list.size()) try_cand(1, text_list[ov_ti].depth, text_list[ov_ti].seq);
+                if (ov_opi < op_end) try_cand(2, vfx_.obj_planets[ov_opi].depth, vfx_.obj_planets[ov_opi].seq);
+                if (ov_obi < ob_end) try_cand(3, vfx_.obj_bubbles[ov_obi].depth, vfx_.obj_bubbles[ov_obi].seq);
+                if (best_kind < 0) break;
+                if (best_kind == 0) {
                     emit_part_overlay(vfx_.particles[ov_pi]);
                     ++ov_pi;
                     while (ov_pi < p_end && !part_need_overlay(vfx_.particles[ov_pi])) ++ov_pi;
-                } else {
+                } else if (best_kind == 1) {
                     emit_text_overlay(text_list[ov_ti]);
                     ++ov_ti;
+                } else if (best_kind == 2) {
+                    emit_obj_planet_overlay(vfx_.obj_planets[ov_opi]);
+                    ++ov_opi;
+                } else {
+                    emit_obj_bubble_overlay(vfx_.obj_bubbles[ov_obi]);
+                    ++ov_obi;
                 }
             }
         };
@@ -1294,7 +1373,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             //   而按 6.396 的「贴图px × scale/100 = 屏幕像素」口径会得到 44440 px，比原版大 2.6 倍。
             //   ⇒ relativeTo=Camera 只影响**位置**（UpdateScreenClamp 归一），**尺寸仍走世界单位**。
             //   HYPERORBIT_DECOSCR=1 可还原旧口径做 A/B。
-            if (d.rel_to == 1 && kDecoScrSize) {
+            if ((d.rel_to == 1 || d.rel_to == 5) && kDecoScrSize) {
                 const float ndc_hw = (tex_w * 0.5f * eff_sx) / (static_cast<float>(width_) * 0.5f);
                 const float ndc_hh = (tex_h * 0.5f * eff_sy) / (static_cast<float>(height_) * 0.5f);
                 hw = ndc_hw / dfc.scale_x;
@@ -1318,7 +1397,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             }
             if (d.masking_type == 0 && !kDecoList && !kDecoDbg && !kDecoStat && !kDecoScreen) {
                 const double rad = std::abs(static_cast<double>(hw)) + std::abs(static_cast<double>(hh)) + 0.25;
-                if (d.rel_to == 1) {
+                if (d.rel_to == 1 || d.rel_to == 5) {
                     if (std::abs(sp_x) > half_w_cam + rad ||
                         std::abs(sp_y) > half_h_cam + rad) continue;
                 } else {
@@ -1345,7 +1424,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 stat_sum_a_px += px * static_cast<double>(d.a);
             }
             double rot_deg = static_cast<double>(d.rot_deg);
-            if (d.rel_to != 1 && d.lock_rot != 0) {
+            if (d.rel_to != 1 && d.rel_to != 5 && d.lock_rot != 0) {
                 rot_deg += cam.rot_deg;
             }
             if (kDecoScreen) {
@@ -1363,7 +1442,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                         const double px_ = sp_x + lx * rc - ly * rs;
                         const double py_ = sp_y + lx * rs + ly * rc;
                         double csx = px_, csy = py_;
-                        if (d.rel_to != 1) {
+                        if (d.rel_to != 1 && d.rel_to != 5) {
                             const double wx = px_ - dfc.cam_x, wy = py_ - dfc.cam_y;
                             csx = wx * dfc.cos_r + wy * dfc.sin_r;
                             csy = -wx * dfc.sin_r + wy * dfc.cos_r;
@@ -1534,14 +1613,14 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 sc.sp_sin = sp_sin;
                 sc.tile_x = d.tile_x;
                 sc.tile_y = d.tile_y;
-                sc.rel_to = (d.rel_to == 1) ? 1.0f : 0.0f;
+                sc.rel_to = (d.rel_to == 1 || d.rel_to == 5) ? 1.0f : 0.0f;
                 sc.premul = static_cast<float>(d.blend_mode + (need_mask ? (static_cast<int>(d.masking_type) * 16) : 0)
                                                + ((kBMGrab && d.blend_mode >= 1) ? 64 : 0));
                 sc.r = pr; sc.g = pg; sc.b = pb; sc.a = pa;
 
                 if (kGrabOpt && !has_deco_filt) {
                     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-                    if (!calc_screen_rect(sc.sp_x, sc.sp_y, hw, hh, sp_cos, sp_sin, d.rel_to == 1, x0, y0, x1, y1)) {
+                    if (!calc_screen_rect(sc.sp_x, sc.sp_y, hw, hh, sp_cos, sp_sin, (d.rel_to == 1 || d.rel_to == 5), x0, y0, x1, y1)) {
                         continue;
                     }
                     const bool need_grab = (d.blend_mode >= 1);
@@ -1612,7 +1691,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                     cmd_->DrawInstanced(4, 1, 0, 0);
                     if (prof) { ++g_prof.c_spr_draw; ++g_prof.c_pso_set; }
                 }
-            } else if (can_batch && !has_deco_filt && sprite_i_used < sprite_i_cap_) {
+            } else if (can_batch && !has_deco_filt && d.image_smoothing != 0 && sprite_i_used < sprite_i_cap_) {
                 flush_prog_batch();
                 const bool unify = use_unify_premul && (d.blend_mode == 0 || d.blend_mode == 1);
                 const uint8_t eff_blend = unify ? 100 : d.blend_mode;
@@ -1623,7 +1702,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                     batch_blend = eff_blend;
                     batch_start = sprite_i_used;
                 }
-                uint32_t fbits = (d.rel_to == 1) ? 1u : 0u;
+                uint32_t fbits = (d.rel_to == 1 || d.rel_to == 5) ? 1u : 0u;
                 if (unify) {
                     fbits |= 2u;
                     if (d.blend_mode == 1) fbits |= 4u;
@@ -1664,11 +1743,12 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 sc.sp_sin = sp_sin;
                 sc.tile_x = d.tile_x;
                 sc.tile_y = d.tile_y;
-                sc.rel_to = (d.rel_to == 1) ? 1.0f : 0.0f;
+                sc.rel_to = (d.rel_to == 1 || d.rel_to == 5) ? 1.0f : 0.0f;
                 sc.premul = (d.blend_mode != 0) ? 1.0f : 0.0f;
                 sc.r = pr; sc.g = pg; sc.b = pb; sc.a = pa;
 
-                ID3D12PipelineState* blend_pso = sprite_pso_alpha_;
+                ID3D12PipelineState* blend_pso = (d.image_smoothing == 0 && sprite_pso_alpha_point_)
+                    ? sprite_pso_alpha_point_ : sprite_pso_alpha_;
                 if (d.blend_mode == 1) blend_pso = sprite_pso_add_;
                 else if (d.blend_mode == 2) blend_pso = sprite_pso_screen_;
                 else if (d.blend_mode == 3) blend_pso = sprite_pso_mul_;
@@ -1708,6 +1788,14 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     size_t part_fg_begin = 0;
     while (part_fg_begin < vfx_.particles.size() && vfx_.particles[part_fg_begin].depth >= 0) {
         ++part_fg_begin;
+    }
+    size_t op_fg_begin = 0;
+    while (op_fg_begin < vfx_.obj_planets.size() && vfx_.obj_planets[op_fg_begin].depth >= 0) {
+        ++op_fg_begin;
+    }
+    size_t ob_fg_begin = 0;
+    while (ob_fg_begin < vfx_.obj_bubbles.size() && vfx_.obj_bubbles[ob_fg_begin].depth >= 0) {
+        ++ob_fg_begin;
     }
 
     if (bgsep) {
@@ -1766,7 +1854,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
                 cmd_->DrawInstanced(4, static_cast<UINT>(bg_flash_end), 0, 0);
             }
-            if (!kNoBgDraw) draw_decos(vfx_.bg_decos, "bg", 0, part_fg_begin, bg_text_draws_);
+            if (!kNoBgDraw) draw_decos(vfx_.bg_decos, "bg", 0, part_fg_begin, bg_text_draws_, 0, op_fg_begin, 0, ob_fg_begin);
         }
     }
     if (bgsep) cmd_->OMSetRenderTargets(1, &main_rtv, FALSE, nullptr);
@@ -2256,7 +2344,8 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         draw_slot_range(post_slot(world_end), post_slot(fg_flash_end));
     }
 
-    draw_decos(vfx_.fg_decos, "fg", part_fg_begin, vfx_.particles.size(), fg_text_draws_);
+    draw_decos(vfx_.fg_decos, "fg", part_fg_begin, vfx_.particles.size(), fg_text_draws_,
+               op_fg_begin, vfx_.obj_planets.size(), ob_fg_begin, vfx_.obj_bubbles.size());
 
 }
 

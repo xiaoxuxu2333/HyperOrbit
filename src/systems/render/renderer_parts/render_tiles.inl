@@ -632,7 +632,7 @@ c.n_tiles = chart.tiles.size();
             float sc_y = t.scale;
             float a = t.opacity;
             uint32_t tile_col_u32 = t.track_color;
-            uint16_t tile_seg = t.color_seg;
+            uint32_t tile_seg = t.color_seg;
             uint8_t tile_style = t.track_style;
             const ColorSeg* cseg = (seg_mode && tile_seg)
                 ? &chart.color_segs[static_cast<size_t>(tile_seg - 1)] : nullptr;
@@ -653,7 +653,7 @@ c.n_tiles = chart.tiles.size();
                     auto q8 = [](float v) { return static_cast<uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
                     tile_col_u32 = (q8(sc0[0]) << 24) | (q8(sc0[1]) << 16) | (q8(sc0[2]) << 8) | q8(sc0[3]);
                 }
-                const uint16_t prev_seg = tile_seg;
+                const uint32_t prev_seg = tile_seg;
                 apply_tile_vfx(vfx_, static_cast<int32_t>(idx), tx, ty, sc, a, tile_col_u32, tile_style, &tile_glow_gain, &vfx_recolored, &move_drot, &tile_seg, anim_now_ns, &move_own_w, &sc_y);
                 if (tile_seg != prev_seg) {
                     cseg = (tile_seg > 0 && static_cast<size_t>(tile_seg) <= chart.color_segs.size())
@@ -792,8 +792,10 @@ c.n_tiles = chart.tiles.size();
                 auto tp = std::lower_bound(chart.taps.begin(), chart.taps.end(),
                                            static_cast<int32_t>(idx),
                                            [](const TapEv& e, int32_t v) { return e.floor < v; });
-                if (tp != chart.taps.end() && tp->floor == static_cast<int32_t>(idx) && tp->taps == 2) {
-                    mt2_bit = 64;
+                if (tp != chart.taps.end() && tp->floor == static_cast<int32_t>(idx)) {
+                    const bool passed_mt = (idx < ap.cur_tile) && (t.t_ns <= anim_now_ns);
+                    const int taps_left = passed_mt ? 0 : tp->taps;
+                    if (taps_left == 2) mt2_bit = 64;
                 }
             }
             // 6.284：未踩过的砖打 +32 标记（max(1000) 留给投影副本），
@@ -1561,7 +1563,7 @@ c.dbg_est = 0;
                     if (budget_blocked) break;
                 }
             } else if (saturated) {
-                // 上限硬顶时（超过 MAX_INSTANCES_HARD）按“块中心离镜头多远”由近及远铺。
+                // 块数超当前容量时按“块中心离镜头多远”由近及远铺。
                 // 排序键 d2 是非负 float，IEEE 位模式对非负数与数值同序，所以两趟 16 位计数排序
                 // 就是它的精确升序（等价 std::sort，但是 O(n)）——原来 std::sort 在这条分支上
                 // 实测 48ms，是加载/相机突变那一帧的唯一大卡顿。

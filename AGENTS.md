@@ -13,15 +13,16 @@ C++20 + D3D12 ADOFIA 播放器（LLVM-MinGW `clang++`）。接手先读 `HANDOFF
 | 用途 | 命令 |
 | --- | --- |
 | 迭代构建 | `.\build.ps1 -Fast -NoEmbed` → `build\HyperOrbit_fast.exe` |
-| 日常自检 | `.\tools\dev_check.ps1`（`-NoBuild` 跳过编译）；PASS 才有资格提交 |
+| 日常自检 | `.\tests\dev_check.ps1`（`-NoBuild` 跳过编译）；PASS 才有资格提交 |
 | 发版构建 | `.\build.ps1` → `build\HyperOrbit.exe` |
 
 ## 检查：真源是脚本，别在文档里复述
 
-`tools\dev_check.ps1` 串起全部闸门，任一项失败即中止 —— 滤镜先登记到 `docs\原版对齐台账.md` 才许写进 src（`tools\fidelity_check.ps1`，
-欠账 `tools\fidelity_allow.txt` 只许减）、`PostConstants` ↔ `post.hlsl` cbuffer（`tools\check_postcb.py`）、`src\shaders\gen\` 与
-`.hlsl` 同步（`scripts\embed_shaders.py --check`，缺 python 直接构建失败）、已存在 `.adofai` 不许改（`tools\check_charts.ps1`）、
-注释指针可落地（`tools\comment_links_check.py`，欠账 `tools\comment_links_allow.txt` 只许减）。
+`tests\dev_check.ps1` 串起全部闸门，任一项失败即中止 —— 滤镜先登记到 `docs\原版对齐台账.md` 才许写进 src（`tests\fidelity_check.ps1`，
+欠账 `tests\fidelity_allow.txt` 只许减）、`PostConstants` ↔ `post.hlsl` cbuffer（`tests\check_postcb.py`）、`src\shaders\gen\` 与
+`.hlsl` 同步（`scripts\embed_shaders.py --check`，缺 python 直接构建失败）、已存在 `.adofai` 不许改（`tests\check_charts.ps1`）、
+注释指针可落地（`tests\comment_links_check.py`，欠账 `tests\comment_links_allow.txt` 只许减）、**全系统回归门禁**（`tests\run_sys_gates.ps1`：
+`check_no_caps.py` 无硬上限静态检查 + `tests\sys_gate.cpp` 7 大系统单元测试 + 综合渲染确定性校验）。
 
 ## 归档与检索
 

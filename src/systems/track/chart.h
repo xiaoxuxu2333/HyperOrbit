@@ -386,7 +386,7 @@ struct Tile {
     uint8_t hide_icon;    // 0 or 1 from Hide.hideTileIcon
     // 0 = 用 settings 里的全局轨道颜色；k>0 = color_segs[k-1]（ChangeTrack 逐段换色）。
     // 原来这里是 pad_tile[2]，长度不变，Tile 仍是 72 字节。
-    uint16_t color_seg;
+    uint32_t color_seg;
     // HORB0050：轨道手性（= scrFloor.isCCW 的取反，Twirl 处翻转）。
     // SRC: scrFloor.cs:504 `isCCW=false` 默认；scnGame.cs:1616 `planetarySystem.isCW = !isCCW`；
     //      scrPlanet.cs:383 `angle = snappedLastAngle + (songpos-lastHit)/crotchet*PI*speed*(isCW?1:-1)`。
@@ -414,6 +414,8 @@ struct Tile {
     uint8_t stick_to_floor = 0;
     // SRC: scnGame.cs:1176-1177/1262 `floor7.radiusScale`（ScaleRadius 逐砖轨道半径倍率）
     float radius_scale = 1.0f;
+    // SRC: scnGame.cs:1152/1165 `floor7.extraBeats`（Pause + FreeRoam 额外拍数，供行星多转 extraBeats*180°）
+    float extra_beats = 0.0f;
 };
 
 struct CameraEvent {
@@ -466,6 +468,8 @@ struct BgColorEvent {
     uint8_t bg_loop = 0;
     float bg_scaling = 1.0f;       // scalingRatio / 100
     float orig_w = 0.0f, orig_h = 0.0f;
+    uint8_t bg_image_smoothing = 1;
+    float bg_parallax_x = 100.0f, bg_parallax_y = 100.0f;
 };
 
 struct BloomEvent {
@@ -551,8 +555,8 @@ struct RecolorTrackEvent {
     EaseType ease;
     float glow;
     uint8_t has_glow;
-    uint8_t pad_rc[1];
-    uint16_t color_seg = 0;
+    uint8_t pad_rc[3];
+    uint32_t color_seg = 0;
     int32_t gap_length = 0;
 };
 
@@ -1023,7 +1027,7 @@ struct Decoration {
     int32_t floor = 0;
     int32_t image_id = -1;
     std::string tag;
-    uint8_t rel_to = 0;     // 0=Tile, 1=Camera, 2=Global
+    uint8_t rel_to = 0;     // 0=Tile, 1=Camera, 2=Global, 3=RedPlanet, 4=BluePlanet, 5=CameraAspect
     uint8_t visible = 1;
     uint8_t blend_mode = 0; // 0=Alpha, 1=Additive/LinearDodge, 2=Screen, 3=Multiply, 4=Difference, 5=Overlay, 6=SoftLight
     uint8_t lock_rot = 0;
@@ -1053,8 +1057,8 @@ struct Decoration {
     // 字体：事件 font -> FontName（scrTextDecoration.cs:64-77 nameToFont 七种）
     //   0 Default(RDString.fontData) 1 Arial 2 ComicSansMS 3 CourierNew 4 Georgia 5 Impact 6 TimesNewRoman
     uint8_t font_id = 0;
-    uint8_t pad2 = 0;
-    std::string text;          // 文字内容（UTF-8，已剥富文本标签）
+    uint8_t image_smoothing = 1; // 1=双线性(默认), 0=点采样(imageSmoothing=false)
+    std::string text;          // 文字内容（UTF-8）
     // 字号 = prefab startingSize(=40) × fontData.fontScale；事件里没有字号键（scrTextDecoration.cs:50-56/64-77）
     float font_size = 40.0f;
     // SRC: scrDecoration.cs:619-645 —— AddObject 对象参数（kind==3 时有效）
@@ -1116,7 +1120,7 @@ struct MoveDecoEvent {
     int32_t depth = 0;
     uint8_t visible = 1;
     EaseType ease = EaseType::Linear;
-    uint32_t mask = 0; // bitmask: 0=vis,1=px,2=py,3=rot,4=sx,5=sy,6=col,7=opac,8=depth,9=parx,10=pary,11=parox,12=paroy,13=img,14=maskType,15=useMaskDepth,16=maskFront,17=maskBack,18=pivotX,19=pivotY,20=relTo
+    uint32_t mask = 0; // bitmask: 0=vis,1=px,2=py,3=rot,4=sx,5=sy,6=col,7=opac,8=depth,9=parx,10=pary,11=parox,12=paroy,13=img,14=maskType,15=useMaskDepth,16=maskFront,17=maskBack,18=pivotX,19=pivotY,20=relTo,21=maskTarget,22=cropPivX,23=cropPivY,24=origSize,25=imageSmoothing
     float pivot_x = 0.0f, pivot_y = 0.0f;
     float crop_pivot_x = 0.0f, crop_pivot_y = 0.0f;
     float orig_w = 0.0f, orig_h = 0.0f;
@@ -1127,6 +1131,7 @@ struct MoveDecoEvent {
     int32_t mask_front_depth = 0;
     int32_t mask_back_depth = 0;
     std::string mask_target_tag;
+    uint8_t image_smoothing = 1;
 };
 
 struct ChartSettings {
@@ -1205,6 +1210,7 @@ struct ChartSettings {
     uint8_t bg_loop_set = 1;           // loopBG，缺键 true
     uint8_t bg_lock_rot_set = 1;       // lockRot，缺键 true
     float bg_scaling_set = 1.0f;       // scalingRatio / 100
+    float bg_parallax_x = 100.0f, bg_parallax_y = 100.0f;  // LevelData.cs:280 backgroundSettings["parallax"]
     // SRC: LevelData.cs:337-338 miscSettings["defaultTextColor"/"defaultTextShadowColor"]
     //   截图真值：默认 ffffff / 00000050（阴影色带 alpha 0x50）
     uint32_t hud_text_color = 0xFFFFFFFF;

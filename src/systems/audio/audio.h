@@ -82,9 +82,8 @@ private:
 
     std::atomic<int64_t> play_frame_{0};    // write cursor in audio thread (0 = start of countdown)
     std::atomic<int64_t> audible_frame_{0}; // frame currently leaving DAC
-    std::atomic<int64_t> audible_qpc_{0};   // QPC timestamp when audible_frame_ was sampled
+    std::atomic<int64_t> audible_wall_ns_{0}; // ho::time::now_ns() when audible_frame_ was sampled
     mutable std::atomic<int64_t> last_time_ns_{0};
-    int64_t qpc_freq_ = 1;
     std::atomic<bool> paused_{false};
     std::atomic<bool> hitsound_on_{true};
     std::atomic<bool> running_{false};

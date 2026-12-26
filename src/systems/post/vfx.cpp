@@ -7,6 +7,7 @@
 #include "events/events.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -76,6 +77,9 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     out.bg_img_scaling = chart.settings.bg_scaling_set;
     out.bg_img_loop = chart.settings.bg_loop_set;
     out.bg_img_smooth = chart.settings.bg_image_smoothing;
+    // SRC: scnGame.cs:1914-1922 FitToScreen 时禁用 parallax（恒 100%）
+    out.bg_img_par_x = (chart.settings.bg_display_mode_set == 0) ? 100.0f : chart.settings.bg_parallax_x;
+    out.bg_img_par_y = (chart.settings.bg_display_mode_set == 0) ? 100.0f : chart.settings.bg_parallax_y;
     // SRC: scrFloor.cs:1623-1655 SetTrackStyle —— 先按风格定 _ShadowColor 默认：
     //   Standard/Gems 黑 0.45、Neon/NeonLight 白 0.35、Basic/Minimal 透明；谱面给了就整色覆盖。
     {
@@ -93,9 +97,9 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     ho::events::EvCtx evc{chart, t_ns, static_cast<int32_t>(vis_start), static_cast<int32_t>(vis_end), out};
 
     // SetBackground（BgColor 事件）
-    const bool had_bg_color_events = !chart.bg_color_events.empty();
+    (void)has_bg_img;
     ho::events::ev_bg_color(evc);
-    has_bg_img = had_bg_color_events ? (out.bg_img_id >= 0) : has_bg_img;
+    has_bg_img = (out.bg_img_id >= 0);
     const bool has_bg_vid = !chart.settings.bg_video.empty();
     const bool any_default_part = chart.settings.bg_default_tile || (chart.settings.bg_default_shape_type != 2);
     out.default_bg_visible = !has_bg_img && !has_bg_vid && chart.settings.bg_show_default_if_no_image && any_default_part;
@@ -410,6 +414,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             dst.kind = src.kind;
             dst.text_align = src.text_align;
             dst.font_id = src.font_id;
+            dst.image_smoothing = src.image_smoothing;
             dst.text_ptr = &src.text;
             dst.font_size = src.font_size;
             dst.p_rate = src.p_rate;
@@ -457,53 +462,65 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     }
     out.prev_eval_t_ns = t_ns;
 
-    auto apply_move_deco = [&](size_t mi, float u, std::vector<VfxState::DecoWork>& work_vec, bool track_dirty) {
+    using LastPropMap = std::unordered_map<uint32_t, std::array<size_t, 13>>;
+    auto apply_move_deco = [&](size_t mi, float u, std::vector<VfxState::DecoWork>& work_vec, bool track_dirty,
+                               const LastPropMap* last_map) {
         const auto& md = chart.move_deco_events[mi];
         for (uint32_t di : out.move_targets[mi]) {
             if (track_dirty && !out.dirty_deco_mark[di]) {
                 out.dirty_deco_mark[di] = 1;
                 out.dirty_decos.push_back(di);
             }
+            const std::array<size_t, 13>* last_arr = nullptr;
+            if (last_map) {
+                auto lit = last_map->find(di);
+                if (lit != last_map->end()) last_arr = &lit->second;
+            }
+            auto prop_u = [&](size_t k) -> float {
+                return (last_arr && mi < (*last_arr)[k]) ? 1.0f : u;
+            };
             VfxState::DecoWork& d = work_vec[di];
             const Decoration& orig = chart.decorations[d.orig_idx];
             if (md.mask & (1u << 0)) d.visible = md.visible;
             const bool rel_used = (md.mask & (1u << 20)) != 0;
             const bool rel_last = rel_used && md.rel_to == 6;
-            if (rel_used && md.rel_to <= 4) d.rel_to = md.rel_to;
-            const float pos_mul = (d.rel_to == 1) ? chart.settings.tile_size : 1.0f;
-            if (md.mask & (1u << 1)) { const float x0 = d.pos_x; const float bx = rel_last ? x0 : orig.pos_x; d.pos_x = x0 + (bx + md.pos_x * pos_mul - x0) * u; }
-            if (md.mask & (1u << 2)) { const float y0 = d.pos_y; const float by = rel_last ? y0 : orig.pos_y; d.pos_y = y0 + (by + md.pos_y * pos_mul - y0) * u; }
-            if (md.mask & (1u << 3)) { const float r0 = d.rot_deg; d.rot_deg = r0 + (orig.rot_deg + md.rot_deg - r0) * u; }
-            if (md.mask & (1u << 4)) { const float sx0 = d.scale_x; d.scale_x = sx0 + (md.scale_x - sx0) * u; }
-            if (md.mask & (1u << 5)) { const float sy0 = d.scale_y; d.scale_y = sy0 + (md.scale_y - sy0) * u; }
+            if (rel_used && md.rel_to <= 5) d.rel_to = md.rel_to;
+            const float pos_mul = (d.rel_to == 1 || d.rel_to == 5) ? chart.settings.tile_size : 1.0f;
+            if (md.mask & (1u << 1)) { const float uk = prop_u(0); const float x0 = d.pos_x; const float bx = rel_last ? x0 : orig.pos_x; d.pos_x = x0 + (bx + md.pos_x * pos_mul - x0) * uk; }
+            if (md.mask & (1u << 2)) { const float uk = prop_u(1); const float y0 = d.pos_y; const float by = rel_last ? y0 : orig.pos_y; d.pos_y = y0 + (by + md.pos_y * pos_mul - y0) * uk; }
+            if (md.mask & (1u << 3)) { const float uk = prop_u(2); const float r0 = d.rot_deg; d.rot_deg = r0 + (orig.rot_deg + md.rot_deg - r0) * uk; }
+            if (md.mask & (1u << 4)) { const float uk = prop_u(3); const float sx0 = d.scale_x; d.scale_x = sx0 + (md.scale_x - sx0) * uk; }
+            if (md.mask & (1u << 5)) { const float uk = prop_u(4); const float sy0 = d.scale_y; d.scale_y = sy0 + (md.scale_y - sy0) * uk; }
             if (md.mask & (1u << 6)) {
+                const float uk = prop_u(5);
                 float c0[4], c1[4];
                 unpack_col(d.color, c0);
                 unpack_col(md.color, c1);
                 d.color = pack_col(
-                    c0[0] + (c1[0] - c0[0]) * u,
-                    c0[1] + (c1[1] - c0[1]) * u,
-                    c0[2] + (c1[2] - c0[2]) * u,
-                    c0[3] + (c1[3] - c0[3]) * u
+                    c0[0] + (c1[0] - c0[0]) * uk,
+                    c0[1] + (c1[1] - c0[1]) * uk,
+                    c0[2] + (c1[2] - c0[2]) * uk,
+                    c0[3] + (c1[3] - c0[3]) * uk
                 );
             }
-            if (md.mask & (1u << 7)) { const float o0 = d.opacity; d.opacity = o0 + (md.opacity - o0) * u; }
+            if (md.mask & (1u << 7)) { const float uk = prop_u(6); const float o0 = d.opacity; d.opacity = o0 + (md.opacity - o0) * uk; }
             if (md.mask & (1u << 8)) d.depth = md.depth;
-            if (md.mask & (1u << 9)) { const double p0 = d.parallax_x; d.parallax_x = static_cast<float>(p0 + (md.parallax_x - p0) * u); }
-            if (md.mask & (1u << 10)) { const double p0 = d.parallax_y; d.parallax_y = static_cast<float>(p0 + (md.parallax_y - p0) * u); }
-            if (md.mask & (1u << 11)) { const double p0 = d.parallax_ox; d.parallax_ox = static_cast<float>(p0 + (md.parallax_ox - p0) * u); }
-            if (md.mask & (1u << 12)) { const double p0 = d.parallax_oy; d.parallax_oy = static_cast<float>(p0 + (md.parallax_oy - p0) * u); }
+            if (md.mask & (1u << 9)) { const float uk = prop_u(7); const double p0 = d.parallax_x; d.parallax_x = static_cast<float>(p0 + (md.parallax_x - p0) * uk); }
+            if (md.mask & (1u << 10)) { const float uk = prop_u(8); const double p0 = d.parallax_y; d.parallax_y = static_cast<float>(p0 + (md.parallax_y - p0) * uk); }
+            if (md.mask & (1u << 11)) { const float uk = prop_u(9); const double p0 = d.parallax_ox; d.parallax_ox = static_cast<float>(p0 + (md.parallax_ox - p0) * uk); }
+            if (md.mask & (1u << 12)) { const float uk = prop_u(10); const double p0 = d.parallax_oy; d.parallax_oy = static_cast<float>(p0 + (md.parallax_oy - p0) * uk); }
             if ((md.mask & (1u << 13)) && md.image_id >= 0) d.image_id = md.image_id;
             if (md.mask & (1u << 14)) d.masking_type = md.masking_type;
             if (md.mask & (1u << 15)) d.use_mask_depth = md.use_mask_depth;
             if (md.mask & (1u << 16)) d.mask_front_depth = md.mask_front_depth;
             if (md.mask & (1u << 17)) d.mask_back_depth = md.mask_back_depth;
-            if (md.mask & (1u << 18)) { const float q0 = d.pivot_x; d.pivot_x = q0 + (md.pivot_x - q0) * u; }
-            if (md.mask & (1u << 19)) { const float q0 = d.pivot_y; d.pivot_y = q0 + (md.pivot_y - q0) * u; }
+            if (md.mask & (1u << 18)) { const float uk = prop_u(11); const float q0 = d.pivot_x; d.pivot_x = q0 + (md.pivot_x - q0) * uk; }
+            if (md.mask & (1u << 19)) { const float uk = prop_u(12); const float q0 = d.pivot_y; d.pivot_y = q0 + (md.pivot_y - q0) * uk; }
             if (md.mask & (1u << 21)) d.mask_target_tag = md.mask_target_tag;
             if (md.mask & (1u << 22)) d.crop_pivot_x = md.crop_pivot_x;
             if (md.mask & (1u << 23)) d.crop_pivot_y = md.crop_pivot_y;
             if (md.mask & (1u << 24)) { d.orig_w = md.orig_w; d.orig_h = md.orig_h; }
+            if (md.mask & (1u << 25)) d.image_smoothing = md.image_smoothing;
         }
     };
 
@@ -511,7 +528,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         const auto& md = chart.move_deco_events[out.settled_move_idx];
         if (md.t_ns > t_ns || md.t_ns + std::max<int64_t>(0, md.duration_ns) > t_ns) break;
         if (md.mask & (1u << 8)) out.settled_depth_dirty = true;
-        apply_move_deco(out.settled_move_idx, 1.0f, out.settled_work_decos, false);
+        apply_move_deco(out.settled_move_idx, 1.0f, out.settled_work_decos, false, nullptr);
         for (uint32_t di : out.move_targets[out.settled_move_idx]) {
             out.work_decos[di] = out.settled_work_decos[di];
         }
@@ -529,12 +546,31 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         ++out.settled_text_idx;
     }
     bool frame_depth_dirty = out.settled_depth_dirty;
-    for (size_t mi = out.settled_move_idx; mi < chart.move_deco_events.size(); ++mi) {
-        const auto& md = chart.move_deco_events[mi];
-        if (md.t_ns > t_ns) break;
-        if (md.mask & (1u << 8)) frame_depth_dirty = true;
-        float u = eval_progress(t_ns, md.t_ns, md.duration_ns, md.ease);
-        apply_move_deco(mi, u, out.work_decos, true);
+    if (out.settled_move_idx < chart.move_deco_events.size() &&
+        chart.move_deco_events[out.settled_move_idx].t_ns <= t_ns) {
+        static constexpr uint32_t kPropBits[13] = {
+            1u << 1, 1u << 2, 1u << 3, 1u << 4, 1u << 5, 1u << 6, 1u << 7,
+            1u << 9, 1u << 10, 1u << 11, 1u << 12, 1u << 18, 1u << 19
+        };
+        LastPropMap last_map;
+        for (size_t mi = out.settled_move_idx; mi < chart.move_deco_events.size(); ++mi) {
+            const auto& md = chart.move_deco_events[mi];
+            if (md.t_ns > t_ns) break;
+            for (uint32_t di : out.move_targets[mi]) {
+                auto [it, ins] = last_map.try_emplace(di, std::array<size_t, 13>{});
+                if (ins) it->second.fill(0);
+                for (size_t k = 0; k < 13; ++k) {
+                    if (md.mask & kPropBits[k]) it->second[k] = mi;
+                }
+            }
+        }
+        for (size_t mi = out.settled_move_idx; mi < chart.move_deco_events.size(); ++mi) {
+            const auto& md = chart.move_deco_events[mi];
+            if (md.t_ns > t_ns) break;
+            if (md.mask & (1u << 8)) frame_depth_dirty = true;
+            float u = eval_progress(t_ns, md.t_ns, md.duration_ns, md.ease);
+            apply_move_deco(mi, u, out.work_decos, true, &last_map);
+        }
     }
 
     // ---- SetObject：对象装饰运行态（SRC: ffxSetObjectPlus.cs:104-236）----
@@ -778,10 +814,10 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 ay = blue_y;
             }
             double rx = 0.0, ry = 0.0;
-            if (d.rel_to == 1) {
-                // relativeTo: Camera —— 屏幕归一化定位（scrDecoration.cs:392-400、scrParallax.cs:84-89）
-                //   screenRelativePos = (pos + pivotOffset)/20 + 0.5，再 ScreenToWorldPoint
-                const double sx = (d.pos_x + d.pivot_x + d.crop_pivot_x) / 20.0 + 0.5;
+            if (d.rel_to == 1 || d.rel_to == 5) {
+                // relativeTo: Camera / CameraAspect（scrDecoration.cs:392-400、scrParallax.cs:84-89）
+                const double aspect_inv = (d.rel_to == 5 && half_w > 1e-9) ? (half_h / half_w) : 1.0;
+                const double sx = (d.pos_x + d.pivot_x + d.crop_pivot_x) * aspect_inv / 20.0 + 0.5;
                 const double sy = (d.pos_y + d.pivot_y + d.crop_pivot_y) / 20.0 + 0.5;
                 rx = cam_x + (sx - 0.5) * 2.0 * half_w + d.parallax_ox;
                 ry = cam_y + (sy - 0.5) * 2.0 * half_h + d.parallax_oy;
@@ -836,10 +872,10 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 ay = blue_y;
             }
             double rx = 0.0, ry = 0.0;
-            if (d.rel_to == 1) {
-                // relativeTo: Camera —— 屏幕归一化定位（scrDecoration.cs:392-400、scrParallax.cs:84-89）
-                //   screenRelativePos = (pos + pivotOffset)/20 + 0.5，再 ScreenToWorldPoint
-                const double sx = (d.pos_x + d.pivot_x + d.crop_pivot_x) / 20.0 + 0.5;
+            if (d.rel_to == 1 || d.rel_to == 5) {
+                // relativeTo: Camera / CameraAspect（scrDecoration.cs:392-400、scrParallax.cs:84-89）
+                const double aspect_inv = (d.rel_to == 5 && half_w > 1e-9) ? (half_h / half_w) : 1.0;
+                const double sx = (d.pos_x + d.pivot_x + d.crop_pivot_x) * aspect_inv / 20.0 + 0.5;
                 const double sy = (d.pos_y + d.pivot_y + d.crop_pivot_y) / 20.0 + 0.5;
                 rx = cam_x + (sx - 0.5) * 2.0 * half_w + d.parallax_ox;
                 ry = cam_y + (sy - 0.5) * 2.0 * half_h + d.parallax_oy;
@@ -1271,6 +1307,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 unpack_col(obj_st.tail, tc);
                 pd.tail_r = tc[0]; pd.tail_g = tc[1]; pd.tail_b = tc[2];
                 pd.tail_a = (o.planet_color_type == 4) ? tc[3] : 0.0f;
+                pd.seq = cur_seq;
                 out.obj_planets.push_back(pd);
                 continue;
             }
@@ -1304,6 +1341,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 bd.alpha = std::clamp(d.opacity / 100.0f, 0.0f, 1.0f);
                 bd.spin_deg = static_cast<float>(std::fmod(now_sec * 180.0, 360.0));
                 bd.depth = obj_depth;
+                bd.seq = cur_seq;
                 out.obj_bubbles.push_back(bd);
                 continue;
             }
@@ -1475,9 +1513,10 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         const float eff_piv_y = d.pivot_y + d.crop_pivot_y;
         double rx = 0.0, ry = 0.0;
         double p_lm = 1.0;
-        if (d.rel_to == 1) {
-            // relativeTo: Camera —— 屏幕归一化定位（scrDecoration.cs:392-400、scrParallax.cs:84-89）
-            const double sx = (d.pos_x + eff_piv_x) / 20.0 + 0.5;
+        if (d.rel_to == 1 || d.rel_to == 5) {
+            // relativeTo: Camera / CameraAspect（scrDecoration.cs:392-400、scrParallax.cs:84-89）
+            const double aspect_inv = (d.rel_to == 5 && half_w > 1e-9) ? (half_h / half_w) : 1.0;
+            const double sx = (d.pos_x + eff_piv_x) * aspect_inv / 20.0 + 0.5;
             const double sy = (d.pos_y + eff_piv_y) / 20.0 + 0.5;
             rx = (sx - 0.5) * 2.0 * half_w + d.parallax_ox;
             ry = (sy - 0.5) * 2.0 * half_h + d.parallax_oy;
@@ -1510,7 +1549,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         const float eff_rot_deg = d.rot_deg + static_cast<float>(fm.drot_deg);
         const float eff_scale_x = d.scale_x * fm.scale;
         const float eff_scale_y = d.scale_y * fm.scale;
-        if (can_early_cull && d.masking_type == 0 && d.rel_to != 1 && d.lock_scale == 0 &&
+        if (can_early_cull && d.masking_type == 0 && d.rel_to != 1 && d.rel_to != 5 && d.lock_scale == 0 &&
             static_cast<size_t>(d.image_id) < img_dims->size()) {
             const auto [ow, oh] = (*img_dims)[static_cast<size_t>(d.image_id)];
             if (ow > 0 && oh > 0) {
@@ -1644,6 +1683,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             if (nm.find("orj_onlycloud") != std::string::npos) item.a *= kCloudAlpha;
         }
         item.seq = cur_seq;
+        item.image_smoothing = d.image_smoothing;
         item.tag = d.tag;
         item.mask_target_tag = d.mask_target_tag;
 
@@ -1761,10 +1801,16 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         return a.depth > b.depth;
     });
     std::stable_sort(out.obj_planets.begin(), out.obj_planets.end(), [](const ObjPlanetDraw& a, const ObjPlanetDraw& b) {
-        return a.depth > b.depth;
+        if (a.depth != b.depth) return a.depth > b.depth;
+        if (eqdepth_rev) return a.seq > b.seq;
+        if (eqdepth_bgrev && a.depth >= 0) return a.seq > b.seq;
+        return a.seq < b.seq;
     });
     std::stable_sort(out.obj_bubbles.begin(), out.obj_bubbles.end(), [](const ObjBubbleDraw& a, const ObjBubbleDraw& b) {
-        return a.depth > b.depth;
+        if (a.depth != b.depth) return a.depth > b.depth;
+        if (eqdepth_rev) return a.seq > b.seq;
+        if (eqdepth_bgrev && a.depth >= 0) return a.seq > b.seq;
+        return a.seq < b.seq;
     });
 
     // 调试：HYPERORBIT_DECODBG=1 打印本帧“大面积不透明”的装饰，用来排查整屏泛白是哪个装饰造成的
@@ -1854,7 +1900,7 @@ TileMoveEval eval_tile_move_vfx(const VfxState& vfx, int32_t floor,
 void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     float& scale, float& opacity, uint32_t& color, uint8_t& style,
                     float* glow_gain_io, bool* recolored_out, float* rot_deg_io,
-                    uint16_t* color_seg_io, int64_t dbg_now_ns, float* move_own_w_out,
+                    uint32_t* color_seg_io, int64_t dbg_now_ns, float* move_own_w_out,
                     float* scale_y_io) {
     const bool check_mv = (floor >= vfx.move_min_floor && floor <= vfx.move_max_floor);
     const bool check_rc = (floor >= vfx.recolor_min_floor && floor <= vfx.recolor_max_floor);

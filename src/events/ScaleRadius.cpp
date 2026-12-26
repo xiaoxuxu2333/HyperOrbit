@@ -17,7 +17,7 @@ void ev_scale_radius(EvCtx& c) {
     if (!chart.scale_radius_events.empty()) {
         auto it = std::upper_bound(chart.scale_radius_events.begin(), chart.scale_radius_events.end(), c.t_ns,
                                    [](int64_t t, const auto& e) { return t < e.t_ns; });
-        if (it != chart.scale_radius_events.begin()) out.orbit_radius = std::clamp((it - 1)->scale, 0.05f, 10.0f);
+        if (it != chart.scale_radius_events.begin()) out.orbit_radius = std::max(1e-4f, (it - 1)->scale);
     }
 }
 

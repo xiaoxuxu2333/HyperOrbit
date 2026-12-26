@@ -29,6 +29,15 @@ struct AutoPlayState {
     uint8_t planets = 2;
     uint8_t pivot_parity = 0;
     float orbit_radius = 1.0f;
+    // 第三颗行星（原版 scrPlanet.cs:529-550；endingTween 常态为 0，只有末砖补到 1）：
+    //   n3 = 2 + planet3_t（2↔3 过渡按时间比例线性）、R12 = R/(2 sin(π/n3))、
+    //   a4 = orbit_deg − 90(n3−2)/n3、a13 = a4 − 360(2/n3 + 0.5)、p3 = orbit_c + R12(vec a4 + vec a13)。
+    //   收敛态 n3=3 化简成 R@(orbit_deg−60°) ⇒ 三球是**边长一砖的正三角形**，被选球在砖心；
+    //   既不是对径 180°，也不是 120° 均分（6.638 更正 6.637 的 120° 均分写法）。
+    float p3_x = 0.0f;
+    float p3_y = 0.0f;
+    float planet3_t = 0.0f;
+    bool p3_visible = false;
 };
 
 // Evaluated per frame in O(log N)

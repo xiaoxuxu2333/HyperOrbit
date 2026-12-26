@@ -1161,46 +1161,61 @@ void D3D12Renderer::ensure_hud_font(UINT frame_idx) {
     ReleaseDC(nullptr, screen);
     if (!dc) return;
 
-    const int px_height = -MulDiv(13, 96, 72);
-    HFONT font = CreateFontW(px_height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                             OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
-                             FIXED_PITCH | FF_MODERN, L"Lucida Console");
-    if (!font) {
-        font = CreateFontW(px_height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                           OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
-                           FIXED_PITCH | FF_MODERN, L"Consolas");
-    }
-    if (!font) {
-        font = CreateFontW(px_height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                           OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
-                           FIXED_PITCH | FF_MODERN, L"Courier New");
-    }
-    if (!font) {
-        DeleteDC(dc);
-        return;
-    }
+    static constexpr int kTierPx[kHudFontTiers] = {11, 14, 17, 20, 28};
+    static constexpr int kCols = 16;
+    static constexpr int kRows = 6;
+    static constexpr int kPad = 2;
 
-    HGDIOBJ old_font = SelectObject(dc, font);
-    TEXTMETRICW tm{};
-    GetTextMetricsW(dc, &tm);
-    int cell_h = std::max<int>(1, static_cast<int>(tm.tmHeight));
-    int cell_w = std::max<int>(1, static_cast<int>(tm.tmAveCharWidth));
-    for (int i = 0; i < 95; ++i) {
-        wchar_t ch = static_cast<wchar_t>(0x20 + i);
-        SIZE sz{};
-        if (GetTextExtentPoint32W(dc, &ch, 1, &sz)) {
-            cell_w = std::max(cell_w, static_cast<int>(sz.cx));
-            cell_h = std::max(cell_h, static_cast<int>(sz.cy));
+    HFONT fonts[kHudFontTiers]{};
+    int cell_w[kHudFontTiers]{};
+    int cell_h[kHudFontTiers]{};
+    int slot_w[kHudFontTiers]{};
+    int slot_h[kHudFontTiers]{};
+    int tier_y0[kHudFontTiers]{};
+    int atlas_w = 0;
+    int atlas_h = 0;
+
+    auto create_hud_font = [](int px_h) -> HFONT {
+        const wchar_t* faces[3] = {L"Lucida Console", L"Consolas", L"Courier New"};
+        for (const wchar_t* face : faces) {
+            HFONT f = CreateFontW(-px_h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                  OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                                  FIXED_PITCH | FF_MODERN, face);
+            if (f) return f;
         }
-    }
+        return nullptr;
+    };
 
-    constexpr int kCols = 16;
-    constexpr int kRows = 6;
-    constexpr int kPad = 2;
-    const int slot_w = cell_w + kPad * 2;
-    const int slot_h = cell_h + kPad * 2;
-    const int atlas_w = kCols * slot_w;
-    const int atlas_h = kRows * slot_h;
+    HGDIOBJ orig_font = nullptr;
+    for (int t = 0; t < kHudFontTiers; ++t) {
+        fonts[t] = create_hud_font(kTierPx[t]);
+        if (!fonts[t]) {
+            for (int k = 0; k < t; ++k) if (fonts[k]) DeleteObject(fonts[k]);
+            DeleteDC(dc);
+            return;
+        }
+        HGDIOBJ prev = SelectObject(dc, fonts[t]);
+        if (t == 0) orig_font = prev;
+        TEXTMETRICW tm{};
+        GetTextMetricsW(dc, &tm);
+        int cw = std::max<int>(1, static_cast<int>(tm.tmAveCharWidth));
+        int ch = std::max<int>(1, static_cast<int>(tm.tmHeight));
+        for (int i = 0; i < 95; ++i) {
+            wchar_t glyph_ch = static_cast<wchar_t>(0x20 + i);
+            SIZE sz{};
+            if (GetTextExtentPoint32W(dc, &glyph_ch, 1, &sz)) {
+                cw = std::max(cw, static_cast<int>(sz.cx));
+                ch = std::max(ch, static_cast<int>(sz.cy));
+            }
+        }
+        cell_w[t] = cw;
+        cell_h[t] = ch;
+        slot_w[t] = cw + kPad * 2;
+        slot_h[t] = ch + kPad * 2;
+        atlas_w = std::max(atlas_w, kCols * slot_w[t]);
+        tier_y0[t] = atlas_h;
+        atlas_h += kRows * slot_h[t];
+    }
 
     BITMAPINFO bi{};
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -1213,8 +1228,8 @@ void D3D12Renderer::ensure_hud_font(UINT frame_idx) {
     HBITMAP dib = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &dib_bits, nullptr, 0);
     if (!dib || !dib_bits) {
         if (dib) DeleteObject(dib);
-        SelectObject(dc, old_font);
-        DeleteObject(font);
+        if (orig_font) SelectObject(dc, orig_font);
+        for (HFONT f : fonts) if (f) DeleteObject(f);
         DeleteDC(dc);
         return;
     }
@@ -1225,41 +1240,158 @@ void D3D12Renderer::ensure_hud_font(UINT frame_idx) {
     SetTextColor(dc, RGB(255, 255, 255));
     SetTextAlign(dc, TA_LEFT | TA_TOP);
 
-    for (int i = 0; i < 95; ++i) {
-        const int col = i % kCols;
-        const int row = i / kCols;
-        const int gx = col * slot_w + kPad;
-        const int gy = row * slot_h + kPad;
-        wchar_t ch = static_cast<wchar_t>(0x20 + i);
-        TextOutW(dc, gx, gy, &ch, 1);
+    for (int t = 0; t < kHudFontTiers; ++t) {
+        hud_font_tiers_[t].cell_w = static_cast<float>(cell_w[t]);
+        hud_font_tiers_[t].cell_h = static_cast<float>(cell_h[t]);
+        if (t <= 2) SelectObject(dc, fonts[t]);
+        for (int i = 0; i < 95; ++i) {
+            const int col = i % kCols;
+            const int row = i / kCols;
+            const int gx = col * slot_w[t] + kPad;
+            const int gy = tier_y0[t] + row * slot_h[t] + kPad;
+            if (t <= 2) {
+                wchar_t glyph_ch = static_cast<wchar_t>(0x20 + i);
+                TextOutW(dc, gx, gy, &glyph_ch, 1);
+            }
 
-        hud_font_uv_[i][0] = static_cast<float>(gx) / static_cast<float>(atlas_w);
-        hud_font_uv_[i][1] = static_cast<float>(gy) / static_cast<float>(atlas_h);
-        hud_font_uv_[i][2] = static_cast<float>(gx + cell_w) / static_cast<float>(atlas_w);
-        hud_font_uv_[i][3] = static_cast<float>(gy + cell_h) / static_cast<float>(atlas_h);
+            hud_font_tiers_[t].uv[i][0] = static_cast<float>(gx) / static_cast<float>(atlas_w);
+            hud_font_tiers_[t].uv[i][1] = static_cast<float>(gy) / static_cast<float>(atlas_h);
+            hud_font_tiers_[t].uv[i][2] = static_cast<float>(gx + cell_w[t]) / static_cast<float>(atlas_w);
+            hud_font_tiers_[t].uv[i][3] = static_cast<float>(gy + cell_h[t]) / static_cast<float>(atlas_h);
+        }
     }
     GdiFlush();
 
-    std::vector<uint8_t> rgba(static_cast<size_t>(atlas_w) * atlas_h * 4);
+    std::vector<uint8_t> rgba(static_cast<size_t>(atlas_w) * atlas_h * 4, 0);
     const uint8_t* src = static_cast<const uint8_t*>(dib_bits);
-    for (int p = 0; p < atlas_w * atlas_h; ++p) {
-        const uint8_t a = std::max({src[p * 4 + 0], src[p * 4 + 1], src[p * 4 + 2]});
-        rgba[p * 4 + 0] = 255;
-        rgba[p * 4 + 1] = 255;
-        rgba[p * 4 + 2] = 255;
-        rgba[p * 4 + 3] = a;
+    static constexpr float kTierGamma[3] = {1.5f, 1.5f, 1.0f};
+    const int y_end_low = tier_y0[3];
+    int cur_t = 0;
+    for (int y = 0; y < y_end_low; ++y) {
+        while (cur_t + 1 < 3 && y >= tier_y0[cur_t + 1]) ++cur_t;
+        const float gam = kTierGamma[cur_t];
+        for (int x = 0; x < atlas_w; ++x) {
+            const int p = y * atlas_w + x;
+            uint8_t a = std::max({src[p * 4 + 0], src[p * 4 + 1], src[p * 4 + 2]});
+            if (gam != 1.0f && a > 0 && a < 255) {
+                const float norm = static_cast<float>(a) / 255.0f;
+                a = static_cast<uint8_t>(std::clamp(std::lround(std::pow(norm, gam) * 255.0f), 0L, 255L));
+            }
+            rgba[p * 4 + 0] = 255;
+            rgba[p * 4 + 1] = 255;
+            rgba[p * 4 + 2] = 255;
+            rgba[p * 4 + 3] = a;
+        }
+    }
+
+    // 4× 超采样 + 椭圆微腐蚀收细 + 4×4 降采样，使大字号保持与 13pt 一致的 1px 细笔画
+    for (int t = 3; t < kHudFontTiers; ++t) {
+        constexpr int kSS = 4;
+        const int ss_w = cell_w[t] * kSS;
+        const int ss_h = cell_h[t] * kSS;
+        HFONT ss_font = create_hud_font(kTierPx[t] * kSS);
+        if (!ss_font) continue;
+
+        BITMAPINFO sbi{};
+        sbi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        sbi.bmiHeader.biWidth = ss_w;
+        sbi.bmiHeader.biHeight = -ss_h;
+        sbi.bmiHeader.biPlanes = 1;
+        sbi.bmiHeader.biBitCount = 32;
+        sbi.bmiHeader.biCompression = BI_RGB;
+        void* ss_bits = nullptr;
+        HBITMAP ss_dib = CreateDIBSection(dc, &sbi, DIB_RGB_COLORS, &ss_bits, nullptr, 0);
+        if (!ss_dib || !ss_bits) {
+            if (ss_dib) DeleteObject(ss_dib);
+            DeleteObject(ss_font);
+            continue;
+        }
+
+        SelectObject(dc, ss_dib);
+        SelectObject(dc, ss_font);
+
+        const float rx = (t == 3) ? 1.6f : 2.8f;
+        const float ry = (t == 3) ? 1.2f : 2.2f;
+        const int irx = static_cast<int>(std::ceil(rx));
+        const int iry = static_cast<int>(std::ceil(ry));
+        struct EOff { int dx, dy; float w; };
+        std::vector<EOff> kernel;
+        for (int dy = -iry; dy <= iry; ++dy) {
+            for (int dx = -irx; dx <= irx; ++dx) {
+                const float d = std::hypot(static_cast<float>(dx) / rx, static_cast<float>(dy) / ry);
+                if (d <= 1.0f) {
+                    const float w = (d <= 0.7f) ? 1.0f : std::clamp(1.0f - (d - 0.7f) / 0.3f, 0.0f, 1.0f);
+                    kernel.push_back({dx, dy, w});
+                }
+            }
+        }
+
+        std::vector<float> cov(static_cast<size_t>(ss_w) * ss_h);
+        std::vector<float> eroded(static_cast<size_t>(ss_w) * ss_h);
+        const uint8_t* ss_src = static_cast<const uint8_t*>(ss_bits);
+
+        for (int i = 0; i < 95; ++i) {
+            std::memset(ss_bits, 0, static_cast<size_t>(ss_w) * ss_h * 4);
+            wchar_t glyph_ch = static_cast<wchar_t>(0x20 + i);
+            TextOutW(dc, 0, 0, &glyph_ch, 1);
+            GdiFlush();
+
+            for (int p = 0; p < ss_w * ss_h; ++p) {
+                const uint8_t v = std::max({ss_src[p * 4 + 0], ss_src[p * 4 + 1], ss_src[p * 4 + 2]});
+                cov[p] = (v == 0) ? 0.0f : ((v == 255) ? 1.0f : std::pow(static_cast<float>(v) / 255.0f, 2.2f));
+            }
+            for (int sy = 0; sy < ss_h; ++sy) {
+                for (int sx = 0; sx < ss_w; ++sx) {
+                    float m = cov[sy * ss_w + sx];
+                    if (m > 0.0f) {
+                        for (const auto& k : kernel) {
+                            const int nx = sx + k.dx;
+                            const int ny = sy + k.dy;
+                            const float nv = (nx >= 0 && nx < ss_w && ny >= 0 && ny < ss_h) ? cov[ny * ss_w + nx] : 0.0f;
+                            const float ev = 1.0f - k.w * (1.0f - nv);
+                            if (ev < m) m = ev;
+                        }
+                    }
+                    eroded[sy * ss_w + sx] = m;
+                }
+            }
+
+            const int col = i % kCols;
+            const int row = i / kCols;
+            const int gx = col * slot_w[t] + kPad;
+            const int gy = tier_y0[t] + row * slot_h[t] + kPad;
+            for (int dy = 0; dy < cell_h[t]; ++dy) {
+                for (int dx = 0; dx < cell_w[t]; ++dx) {
+                    float sum = 0.0f;
+                    for (int sy = 0; sy < kSS; ++sy) {
+                        for (int sx = 0; sx < kSS; ++sx) {
+                            sum += eroded[(dy * kSS + sy) * ss_w + (dx * kSS + sx)];
+                        }
+                    }
+                    const int ap = (gy + dy) * atlas_w + (gx + dx);
+                    rgba[ap * 4 + 0] = 255;
+                    rgba[ap * 4 + 1] = 255;
+                    rgba[ap * 4 + 2] = 255;
+                    rgba[ap * 4 + 3] = static_cast<uint8_t>(std::clamp(std::lround((sum / 16.0f) * 255.0f), 0L, 255L));
+                }
+            }
+        }
+
+        SelectObject(dc, dib);
+        DeleteObject(ss_dib);
+        DeleteObject(ss_font);
     }
 
     if (upload_rgba_texture(rgba.data(), static_cast<UINT>(atlas_w), static_cast<UINT>(atlas_h),
                             HUD_FONT_SRV_SLOT, frame_idx, hud_font_tex_)) {
-        hud_font_cell_w_ = static_cast<float>(cell_w);
-        hud_font_cell_h_ = static_cast<float>(cell_h);
+        hud_font_cell_w_ = hud_font_tiers_[2].cell_w;
+        hud_font_cell_h_ = hud_font_tiers_[2].cell_h;
         hud_font_ready_ = true;
     }
 
     SelectObject(dc, old_bmp);
     DeleteObject(dib);
-    SelectObject(dc, old_font);
-    DeleteObject(font);
+    if (orig_font) SelectObject(dc, orig_font);
+    for (HFONT f : fonts) if (f) DeleteObject(f);
     DeleteDC(dc);
 }

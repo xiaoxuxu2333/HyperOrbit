@@ -12,8 +12,8 @@ r"""PostConstants <-> HLSL cbuffer PostCB 静态校验（6.533 新增，防回�
 任一项不成立 ⇒ 打印带行号的差异表并 exit 1。
 
 用法：
-  python tools\check_postcb.py            # 静态检查
-  python tools\check_postcb.py -v         # 附逐字段偏移表
+  python tests\check_postcb.py            # 静态检查
+  python tests\check_postcb.py -v         # 附逐字段偏移表
 """
 
 import re

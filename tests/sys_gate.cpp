@@ -1,0 +1,401 @@
+// tests/sys_gate.cpp — 全系统离线回归门禁（无需 GPU，直接链接引擎 TU 验证 7 大核心系统真值）
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "systems/audio/audio.h"
+#include "systems/camera/camera.h"
+#include "systems/input/keyviewer.h"
+#include "systems/planet/planet.h"
+#include "systems/post/vfx.h"
+#include "systems/time/time.h"
+#include "systems/track/chart.h"
+
+namespace fs = std::filesystem;
+
+static int g_fails = 0;
+
+#define GATE_CHECK(cond, msg)                                                                  \
+    do {                                                                                       \
+        if (!(cond)) {                                                                         \
+            std::fprintf(stderr, "[GATE FAIL] %s:%d: %s\n", __FILE__, __LINE__, (msg));        \
+            ++g_fails;                                                                         \
+        }                                                                                      \
+    } while (0)
+
+#define GATE_NEAR(a, b, eps, msg)                                                              \
+    do {                                                                                       \
+        const double _va = static_cast<double>(a);                                             \
+        const double _vb = static_cast<double>(b);                                             \
+        if (!std::isfinite(_va) || std::abs(_va - _vb) > (eps)) {                              \
+            std::fprintf(stderr, "[GATE FAIL] %s:%d: %s (got=%.6f, expect=%.6f, eps=%.6g)\n",  \
+                         __FILE__, __LINE__, (msg), _va, _vb, static_cast<double>(eps));       \
+            ++g_fails;                                                                         \
+        }                                                                                      \
+    } while (0)
+
+static bool write_text_file(const fs::path& p, const std::string& content) {
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);
+    std::ofstream ofs(p, std::ios::binary);
+    if (!ofs) return false;
+    ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+    return ofs.good();
+}
+
+static void test_time_system() {
+    // 1. countdown_ns: 120 BPM (0.5s/beat) * pitch 1.0 * 4 ticks = 2.0s
+    GATE_CHECK(ho::time::countdown_ns(120.0, 1.0, 4.0) == 2000000000LL, "countdown_ns 120bpm 4ticks");
+    // 2. sweep_step_ns: 180 deg = 1 beat @ 120 BPM = 0.5s
+    GATE_CHECK(ho::time::sweep_step_ns(180.0, 120.0, 1.0, -1, 0.0) == 500000000LL, "sweep_step_ns 180deg");
+    // 3. eval_progress 边界与缓动
+    GATE_NEAR(ho::time::eval_progress(50, 100, 1000, EaseType::Linear), 0.0f, 1e-6, "eval_progress before");
+    GATE_NEAR(ho::time::eval_progress(100, 100, 0, EaseType::Linear), 0.0f, 1e-6, "eval_progress zero dur at start (t<=start -> 0)");
+    GATE_NEAR(ho::time::eval_progress(101, 100, 0, EaseType::Linear), 1.0f, 1e-6, "eval_progress zero dur after start");
+    GATE_NEAR(ho::time::eval_progress(1000, 100, 0, EaseType::Linear), 1.0f, 1e-6, "eval_progress zero dur after");
+    GATE_NEAR(ho::time::eval_progress(600, 100, 1000, EaseType::Linear), 0.5f, 1e-6, "eval_progress mid linear");
+    GATE_NEAR(ho::time::eval_progress(1100, 100, 1000, EaseType::Linear), 1.0f, 1e-6, "eval_progress end linear");
+    GATE_CHECK(ho::time::eval_progress(600, 100, 1000, EaseType::OutBack) > 1.0f, "OutBack overshoot > 1");
+    GATE_CHECK(ho::time::eval_progress(400, 100, 1000, EaseType::InBack) < 0.0f, "InBack undershoot < 0");
+}
+
+static void test_mid_tile_setspeed_and_pitch(const fs::path& tmp_dir) {
+    // 1. pitch 600% 不受旧 400% 上限截断（100 BPM * 6.0 -> 0.1s/beat，4 ticks = 0.4s）
+    const std::string pitch_json = R"({
+        "angleData": [0, 0, 0],
+        "settings": { "version": 13, "bpm": 100, "pitch": 600, "countdownTicks": 4, "separateCountdownTime": true },
+        "actions": []
+    })";
+    const fs::path p_path = tmp_dir / "pitch_gate.adofai";
+    GATE_CHECK(write_text_file(p_path, pitch_json), "write pitch_gate chart");
+    Chart cp;
+    GATE_CHECK(load_or_build_chart(p_path.string(), cp), "load pitch_gate chart");
+    GATE_NEAR(cp.settings.song_pitch, 6.0f, 1e-4, "song_pitch=6.0 (no 400% cap)");
+    GATE_CHECK(std::llabs(cp.countdown_ns - 400000000LL) <= 2000LL, "countdown_ns @ pitch 600% = 0.4s");
+
+    // 2. 同砖带 angleOffset=90 的 SetSpeed(200 BPM)：100->200 BPM @ 90°/180° -> 等效 133.3333 BPM，0.45s，下一砖继承 200 BPM
+    const std::string speed_json = R"({
+        "angleData": [0, 0, 0, 0, 0],
+        "settings": { "version": 13, "bpm": 100, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
+        "actions": [
+            { "floor": 2, "eventType": "SetSpeed", "speedType": "Bpm", "beatsPerMinute": 200, "angleOffset": 90 }
+        ]
+    })";
+    const fs::path s_path = tmp_dir / "mid_speed_gate.adofai";
+    GATE_CHECK(write_text_file(s_path, speed_json), "write mid_speed_gate chart");
+    Chart cs;
+    GATE_CHECK(load_or_build_chart(s_path.string(), cs), "load mid_speed_gate chart");
+    GATE_CHECK(cs.tiles.size() >= 5, "mid_speed_gate tiles >= 5");
+    if (cs.tiles.size() >= 5) {
+        GATE_NEAR(std::abs(cs.tiles[2].bpm), 133.3333, 1e-2, "floor 2 mid-tile SetSpeed eq BPM=133.33");
+        GATE_CHECK(std::llabs(cs.tiles[3].dt_ns - 450000000LL) <= 2000LL, "floor 3 dt_ns = 0.45s");
+        GATE_NEAR(std::abs(cs.tiles[3].bpm), 200.0, 1e-2, "floor 3 inherits final 200 BPM");
+    }
+
+    // 3. 首砖非 0 度时的 floor[1].t_ns = (countdownTicks - 1)*beat0 + sweep(floor[0])
+    const std::string f0_json = R"({
+        "angleData": [90, 0, 0],
+        "settings": { "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 4, "separateCountdownTime": true },
+        "actions": []
+    })";
+    const fs::path f0_path = tmp_dir / "first_tile_gate.adofai";
+    GATE_CHECK(write_text_file(f0_path, f0_json), "write first_tile_gate chart");
+    Chart cf0;
+    GATE_CHECK(load_or_build_chart(f0_path.string(), cf0), "load first_tile_gate chart");
+    GATE_CHECK(cf0.countdown_ns == 2000000000LL, "countdown_ns remains 2.0s (4 beats @ 120bpm)");
+    GATE_CHECK(cf0.tiles.size() >= 2 && std::llabs(cf0.tiles[1].t_ns - 1750000000LL) <= 2000LL,
+               "floor 1 entryTime @ angle[0]=90 is 1.75s (3.5 beats)");
+
+    // 4. 轨道无硬上限与 FreeRoam extraBeats 门禁：
+    //    - ScaleRadius=1500 (15.0x > 10x)
+    //    - TileDimensions length=0, width=0 (无 5% 下限)
+    //    - floor 1 FreeRoam duration=4 (ang_beats=1 -> extraBeats=3 -> 总 4 拍 @ 120 BPM = 2.0s)
+    const std::string trk_json = R"({
+        "angleData": [0, 0, 0, 0],
+        "settings": { "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
+        "actions": [
+            { "floor": 1, "eventType": "ScaleRadius", "scale": 1500 },
+            { "floor": 1, "eventType": "TileDimensions", "length": 0, "width": 0 },
+            { "floor": 1, "eventType": "FreeRoam", "duration": 4 }
+        ]
+    })";
+    const fs::path trk_path = tmp_dir / "track_gate.adofai";
+    GATE_CHECK(write_text_file(trk_path, trk_json), "write track_gate chart");
+    Chart ctrk;
+    GATE_CHECK(load_or_build_chart(trk_path.string(), ctrk), "load track_gate chart");
+    GATE_CHECK(ctrk.tiles.size() >= 3, "track_gate tiles >= 3");
+    if (ctrk.tiles.size() >= 3) {
+        GATE_NEAR(ctrk.tiles[1].radius_scale, 15.0f, 1e-3, "ScaleRadius=1500 -> 15.0 (no 10x cap)");
+        GATE_CHECK(std::llabs(ctrk.tiles[2].dt_ns - 2000000000LL) <= 2000LL, "FreeRoam duration=4 -> dt_ns=2.0s");
+    }
+    GATE_CHECK(!ctrk.dim_segs.empty() && ctrk.dim_segs[0].len == 0.0f && ctrk.dim_segs[0].wid == 0.0f,
+               "TileDimensions 0% allowed (no 0.05 floor)");
+
+    // 5. 行星系统门禁：
+    //    - Pause(2) 在 floor 1 (120 BPM, 1.5s, 540°): 中点相对起点扫过 270°、终点落 0°
+    //    - ScalePlanets: 1200% (无 800% 上限) 与 0% (无 5% 下限)
+    //    - MultiPlanet 2->3：过渡中点 |p3−中心|=0.618R；收敛态 |p3−中心|=R 且落后 p1 60°
+    //      （原版 scrPlanet.cs:529-550，三球是边长一砖的正三角，不是 120° 均分）
+    //    - 过关后 pitch=200% 转速翻倍
+    const std::string pl_json = R"({
+        "angleData": [0, 0, 0, 0],
+        "settings": { "version": 13, "bpm": 120, "pitch": 200, "countdownTicks": 0, "separateCountdownTime": true },
+        "actions": [
+            { "floor": 1, "eventType": "Pause", "duration": 2 },
+            { "floor": 1, "eventType": "ScalePlanets", "duration": 0, "scale": 1200, "targetPlanet": "All" },
+            { "floor": 2, "eventType": "ScalePlanets", "duration": 0, "scale": 0, "targetPlanet": "Red" },
+            { "floor": 3, "eventType": "MultiPlanet", "planets": "ThreePlanets" }
+        ]
+    })";
+    const fs::path pl_path = tmp_dir / "planet_gate.adofai";
+    GATE_CHECK(write_text_file(pl_path, pl_json), "write planet_gate chart");
+    Chart cpl;
+    GATE_CHECK(load_or_build_chart(pl_path.string(), cpl), "load planet_gate chart");
+    GATE_CHECK(cpl.tiles.size() >= 4, "planet_gate tiles >= 4");
+    if (cpl.tiles.size() >= 4) {
+        const int64_t t1 = cpl.tiles[1].t_ns;
+        const int64_t t2 = cpl.tiles[2].t_ns;
+        const AutoPlayState ap0 = eval_autoplay(cpl, t1 + 1);
+        const AutoPlayState ap_mid = eval_autoplay(cpl, (t1 + t2) / 2);
+        const AutoPlayState ap_end = eval_autoplay(cpl, t2 - 1);
+        GATE_NEAR(std::abs(ap_mid.orbit_deg - ap0.orbit_deg), 270.0, 1.5, "Pause(2) midpoint sweeps 270 deg");
+        GATE_NEAR(wrap360(ap_end.orbit_deg), 0.0, 1e-2, "Pause(2) ends at exit_deg 0");
+
+        const int64_t t3 = cpl.tiles[3].t_ns;
+        const AutoPlayState ap_mp = eval_autoplay(cpl, (t2 + t3) / 2);
+        GATE_NEAR(ap_mp.planet3_t, 0.5f, 0.02f, "MultiPlanet 2->3 midpoint t=0.5");
+        GATE_NEAR(std::hypot(ap_mp.p3_x - ap_mp.orbit_cx, ap_mp.p3_y - ap_mp.orbit_cy),
+                  0.618 * ap_mp.orbit_radius, 0.01, "third planet 0.618R at 2->3 midpoint");
+        const AutoPlayState ap_3 = eval_autoplay(cpl, t3 + 1);
+        GATE_CHECK(ap_3.p3_visible, "third planet visible when settled at 3");
+        GATE_NEAR(std::hypot(ap_3.p3_x - ap_3.orbit_cx, ap_3.p3_y - ap_3.orbit_cy),
+                  ap_3.orbit_radius, 0.01, "third planet at R when settled");
+        {
+            const double deg3 = std::atan2(ap_3.p3_y - ap_3.orbit_cy, ap_3.p3_x - ap_3.orbit_cx) *
+                                (180.0 / 3.14159265358979323846);
+            GATE_NEAR(wrap360(ap_3.orbit_deg - deg3), 60.0, 0.5, "third planet trails p1 by 60 deg");
+        }
+
+        VfxState vpl1, vpl2;
+        eval_vfx(cpl, t1 + 100000LL, 0, 4, 0.0, 0.0, 16.0, 9.0, vpl1);
+        eval_vfx(cpl, t2 + 100000LL, 0, 4, 0.0, 0.0, 16.0, 9.0, vpl2);
+        GATE_NEAR(vpl1.planet_scale[0], 12.0f, 1e-3, "ScalePlanets=1200 -> 12.0 (no 8x cap)");
+        GATE_NEAR(vpl2.planet_scale[0], 0.0f, 1e-3, "ScalePlanets=0 -> 0.0 (no 0.05 floor)");
+
+        const int64_t t_last = cpl.tiles[cpl.playable() - 1].t_ns;
+        const AutoPlayState ap_p0 = eval_autoplay(cpl, t_last);
+        const AutoPlayState ap_p1 = eval_autoplay(cpl, t_last + 250000000LL); // 0.25s @ 120bpm*2.0 = 180 deg
+        GATE_NEAR(std::abs(ap_p1.orbit_deg - ap_p0.orbit_deg), 180.0, 0.5, "post-clear rotation scales with pitch=2.0");
+    }
+}
+
+static void test_all_systems(const fs::path& tmp_dir) {
+    // 构造覆盖轨道/事件/行星/相机/装饰/粒子/对象/滤镜的综合谱面（120 BPM -> 0.5s/beat）
+    const std::string chart_json = R"({
+        "angleData": [0, 0, 0, 0, 0, 0, 999, 0, 0, 0, 0, 0],
+        "settings": {
+            "version": 13,
+            "bpm": 120,
+            "pitch": 100,
+            "countdownTicks": 0,
+            "separateCountdownTime": true,
+            "tileColor": "ffffff",
+            "trackColor": "ffffff",
+            "backgroundColor": "000000",
+            "bgImage": "bg0.png",
+            "bgDisplayMode": "Unscaled",
+            "parallax": [50, 25],
+            "showDefaultBGIfNoImage": true,
+            "zoom": 100
+        },
+        "actions": [
+            { "floor": 1, "eventType": "SetSpeed", "speedType": "Multiplier", "bpmMultiplier": 2.0 },
+            { "floor": 2, "eventType": "CustomBackground", "bgImage": "bg1.png", "bgDisplayMode": "Tiled", "parallax": [20, 80], "imageSmoothing": false, "lockRot": true, "scalingRatio": 200 },
+            { "floor": 4, "eventType": "CustomBackground", "bgImage": "", "color": "112233" },
+            { "floor": 2, "eventType": "Twirl" },
+            { "floor": 3, "eventType": "ScaleRadius", "scale": 200 },
+            { "floor": 4, "eventType": "Hold", "duration": 1, "distanceMultiplier": 100, "landingAnimation": false },
+            { "floor": 5, "eventType": "Pause", "duration": 1.0, "countdownTicks": 0, "angleCorrectionDir": -1 },
+            { "floor": 1, "eventType": "MoveTrack", "startTile": [8, "ThisTile"], "endTile": [8, "ThisTile"], "duration": 0, "scale": [200, 0], "angleOffset": 0 },
+            { "floor": 1, "eventType": "MoveCamera", "duration": 2, "relativeTo": "Global", "position": [10, -4], "rotation": 45, "zoom": 200, "angleOffset": 0, "ease": "Linear" },
+            { "floor": 1, "eventType": "MoveDecorations", "duration": 4, "tag": "ov", "positionOffset": [10, 0], "opacity": 20, "angleOffset": 0, "ease": "Linear" },
+            { "floor": 1, "eventType": "MoveDecorations", "duration": 4, "tag": "ov", "positionOffset": [20, 0], "angleOffset": 360, "ease": "Linear", "imageSmoothing": false },
+            { "floor": 1, "eventType": "EmitParticle", "tag": "ptc", "count": 4500, "angleOffset": 0 },
+            { "floor": 1, "eventType": "SetFilter", "filter": "Invert", "enabled": true, "intensity": 100, "angleOffset": 0 },
+            { "floor": 2, "eventType": "SetFilterAdvanced", "filter": "CameraFilterPack/TV_Chromatical2", "enabled": true, "filterProperties": "\"Aberration\": 10, \"Fade\": 100", "angleOffset": 0 }
+        ],
+        "decorations": [
+            { "floor": 1, "eventType": "AddDecoration", "decorationImage": "a.png", "tag": "ov", "relativeTo": "Global", "position": [0, 0], "scale": [100, 100], "opacity": 100, "depth": -5, "imageSmoothing": true },
+            { "floor": 1, "eventType": "AddDecoration", "decorationImage": "b.png", "tag": "ca", "relativeTo": "CameraAspect", "position": [10, 2], "scale": [100, 100], "opacity": 100, "depth": -4, "imageSmoothing": false },
+            { "floor": 1, "eventType": "AddDecoration", "decorationImage": "m.png", "tag": "mk", "maskingType": "Mask", "maskingTarget": "grp1", "depth": 0 },
+            { "floor": 1, "eventType": "AddDecoration", "decorationImage": "c.png", "tag": "inmk", "maskingType": "VisibleInsideMask", "maskingTarget": "grp1", "depth": -2 },
+            { "floor": 1, "eventType": "AddParticle", "tag": "ptc", "autoPlay": true, "maxParticles": 5000, "lifeTime": [5, 5], "emissionRate": 1000, "size": [10, 10], "color": ["ffffffff", "ffffffff"], "depth": -3 },
+            { "floor": 1, "eventType": "AddObject", "objectType": "Floor", "trackColorType": "Volume", "trackColor": "000000", "secondaryTrackColor": "ffffff", "depth": -1 },
+            { "floor": 2, "eventType": "AddObject", "objectType": "Planet", "planetColorType": "DefaultRed", "depth": 5 },
+            { "floor": 3, "eventType": "AddObject", "objectType": "PlayerBubble", "appearStartOffset": 1, "disappearOffset": 2, "depth": -6 }
+        ]
+    })";
+
+    const fs::path chart_path = tmp_dir / "sys_gate.adofai";
+    GATE_CHECK(write_text_file(chart_path, chart_json), "write temp chart");
+
+    Chart chart;
+    GATE_CHECK(load_or_build_chart(chart_path.string(), chart), "load_or_build_chart");
+    GATE_CHECK(chart.tiles.size() >= 12, "parsed tile count >= 12");
+
+    // 1. 轨道与事件解析门禁
+    for (size_t i = 1; i < chart.tiles.size(); ++i) {
+        GATE_CHECK(chart.tiles[i].t_ns >= chart.tiles[i - 1].t_ns, "tile timestamps monotonic");
+    }
+    // ScaleRadius(200%) 在 floor 3 起半径翻倍 -> floor 3..4 间距 = 2.0
+    const double step3 = std::hypot(chart.tiles[4].x - chart.tiles[3].x, chart.tiles[4].y - chart.tiles[3].y);
+    GATE_NEAR(step3, 2.0, 1e-3, "floor 3 ScaleRadius step = 2.0");
+    // MoveTrack 保留 2D scale_y == 0
+    bool found_2d_mt = false;
+    for (const auto& mt : chart.move_track_events) {
+        if (mt.has_scale && mt.has_scale_y && std::abs(mt.scale - 2.0f) < 1e-3f && std::abs(mt.scale_y) < 1e-4f) {
+            found_2d_mt = true;
+        }
+    }
+    GATE_CHECK(found_2d_mt, "MoveTrack preserves 2D scale [200, 0]");
+    GATE_CHECK(chart.decorations.size() == 8, "8 decorations parsed");
+    GATE_CHECK(chart.decorations[0].image_smoothing == 1, "deco[0] imageSmoothing=true");
+    GATE_CHECK(chart.decorations[1].rel_to == 5, "deco[1] CameraAspect rel_to=5");
+    GATE_CHECK(chart.decorations[1].image_smoothing == 0, "deco[1] imageSmoothing=false");
+    GATE_CHECK(chart.decorations[2].masking_type == 1 && chart.decorations[2].mask_target_tag == "grp1", "Mask targetTag parsed");
+
+    // 2. 行星系统门禁
+    size_t prev_tile = 0;
+    for (int step = 0; step <= 20; ++step) {
+        const int64_t t_ns = static_cast<int64_t>(step) * 200000000LL;
+        AutoPlayState ap = eval_autoplay(chart, t_ns);
+        GATE_CHECK(ap.cur_tile >= prev_tile, "autoplay cur_tile monotonic");
+        prev_tile = ap.cur_tile;
+        GATE_CHECK(std::isfinite(ap.pivot_x) && std::isfinite(ap.pivot_y) && std::isfinite(ap.orbit_deg), "autoplay finite");
+    }
+
+    // 3. 相机系统门禁 (floor 1 在 t=0.5s, 240 BPM 后 2 beats = 0.5s, t=1.1s 必已到达目标)
+    CameraController cam;
+    cam.init(chart);
+    for (int f = 0; f <= 30; ++f) {
+        const int64_t t_ns = static_cast<int64_t>(f) * 50000000LL;
+        AutoPlayState ap = eval_autoplay(chart, t_ns);
+        cam.update(chart, t_ns, 0.05, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
+    }
+    const CameraState cs = cam.state();
+    GATE_NEAR(cs.world_x, 10.0, 0.05, "MoveCamera Global X -> 10");
+    GATE_NEAR(cs.world_y, -4.0, 0.05, "MoveCamera Global Y -> -4");
+    GATE_NEAR(cs.rot_deg, 45.0, 0.05, "MoveCamera rot -> 45");
+    GATE_NEAR(cs.zoom, 200.0, 1.0, "MoveCamera zoom -> 200");
+
+    // 4. 装饰 / 粒子 / 对象 / 滤镜门禁
+    // floor 1 后 SetSpeed 2x -> 240 BPM (0.25s/beat)
+    // MoveDecorations A: dur=4 beats @240bpm = 1.0s, pos=[10,0], opacity=20
+    // MoveDecorations B: ao=360 (2 beats @240bpm = 0.5s), dur=1.0s, pos=[20,0], imageSmoothing=false
+    // 在 t = tiles[1].t_ns + 0.75s:
+    //   A 的 X 被 B Kill(complete:true) -> 10.0；B 进度 u=0.25 -> pos_x = 10 + (20-10)*0.25 = 12.5
+    //   A 的 opacity 未被 B 覆盖 -> u_A=0.75 -> opacity = 100 + (20-100)*0.75 = 40 -> a = 0.40
+    const int64_t t_vfx = chart.tiles[1].t_ns + 750000000LL;
+    VfxState vfx;
+    vfx.volume_tracker = 0.25f;
+    eval_vfx(chart, t_vfx, 0, chart.tiles.size(), 0.0, 0.0, 16.0, 9.0, vfx);
+
+    const DecoRenderItem* ov_item = nullptr;
+    const DecoRenderItem* ca_item = nullptr;
+    for (const auto& it : vfx.fg_decos) {
+        if (it.tag == "ov") ov_item = &it;
+        if (it.tag == "ca") ca_item = &it;
+    }
+    GATE_CHECK(ov_item != nullptr, "ov deco emitted in fg_decos");
+    if (ov_item) {
+        GATE_NEAR(ov_item->x, 12.5, 1e-3, "MoveDecorations Kill(complete:true) X=12.5");
+        GATE_NEAR(ov_item->a, 0.40f, 1e-3, "MoveDecorations non-overridden opacity a=0.40");
+        GATE_CHECK(ov_item->image_smoothing == 0, "MoveDecorations imageSmoothing=false applied");
+    }
+    GATE_CHECK(ca_item != nullptr, "CameraAspect deco emitted");
+    if (ca_item) {
+        const double expect_x = ((10.0 * (9.0 / 16.0)) / 20.0) * 2.0 * 16.0;
+        GATE_NEAR(ca_item->x, expect_x, 1e-3, "CameraAspect X scaled by half_h/half_w");
+        GATE_CHECK(ca_item->image_smoothing == 0, "AddDecoration imageSmoothing=false preserved");
+    }
+
+    // Volume 变色门禁
+    GATE_CHECK(vfx.obj_floors.size() == 1, "AddObject Floor emitted");
+    if (!vfx.obj_floors.empty()) {
+        GATE_NEAR(vfx.obj_floors[0].r, 0.25f, 1e-3, "AddObject Floor Volume r=0.25");
+        GATE_NEAR(vfx.obj_floors[0].g, 0.25f, 1e-3, "AddObject Floor Volume g=0.25");
+        GATE_NEAR(vfx.obj_floors[0].b, 0.25f, 1e-3, "AddObject Floor Volume b=0.25");
+    }
+    // Planet seq 门禁
+    GATE_CHECK(vfx.obj_planets.size() == 1 && vfx.obj_planets[0].depth == 5, "AddObject Planet depth=5 emitted");
+    // PlayerBubble 未开 COOP 时隐藏
+    GATE_CHECK(vfx.obj_bubbles.empty(), "PlayerBubble hidden without HYPERORBIT_COOP");
+    // 粒子无 3000 硬上限门禁（EmitParticle 4500 + emissionRate）
+    GATE_CHECK(vfx.particles.size() >= 4500, "particles.size() >= 4500 (no 3000 hard cap)");
+    // 滤镜求值门禁
+    GATE_CHECK(vfx.filter_val[static_cast<size_t>(FilterType::Invert)] > 0.99f, "SetFilter Invert active");
+    GATE_CHECK(vfx.chroma_on, "SetFilterAdvanced TV_Chromatical2 active");
+
+    // 4.5 背景系统门禁（settings.parallax + CustomBackground 切换/点采样 + 空 bgImage 清空）
+    {
+        VfxState vbg0;
+        eval_vfx(chart, chart.tiles[0].t_ns, 0, 12, 0.0, 0.0, 16.0, 9.0, vbg0);
+        GATE_CHECK(vbg0.bg_img_id >= 0, "settings.bgImage active at t=0");
+        GATE_NEAR(vbg0.bg_img_par_x, 50.0f, 1e-3, "settings bg_img_par_x=50");
+        GATE_NEAR(vbg0.bg_img_par_y, 25.0f, 1e-3, "settings bg_img_par_y=25");
+        GATE_CHECK(vbg0.bg_img_smooth == 1, "settings bg_img_smooth=1");
+        GATE_CHECK(!vbg0.default_bg_visible, "default_bg_visible=false when bgImage set");
+
+        VfxState vbg2;
+        eval_vfx(chart, chart.tiles[2].t_ns, 0, 12, 0.0, 0.0, 16.0, 9.0, vbg2);
+        GATE_CHECK(vbg2.bg_img_id >= 0 && vbg2.bg_img_id != vbg0.bg_img_id, "floor 2 CustomBackground switched image");
+        GATE_CHECK(vbg2.bg_img_mode == 2, "floor 2 CustomBackground Tiled mode=2");
+        GATE_NEAR(vbg2.bg_img_par_x, 20.0f, 1e-3, "floor 2 CustomBackground par_x=20");
+        GATE_NEAR(vbg2.bg_img_par_y, 80.0f, 1e-3, "floor 2 CustomBackground par_y=80");
+        GATE_CHECK(vbg2.bg_img_smooth == 0, "floor 2 CustomBackground imageSmoothing=false");
+        GATE_CHECK(vbg2.bg_img_lock_rot == 1, "floor 2 CustomBackground lockRot=true");
+        GATE_NEAR(vbg2.bg_img_scaling, 2.0f, 1e-3, "floor 2 CustomBackground scaling=2.0");
+
+        VfxState vbg4;
+        eval_vfx(chart, chart.tiles[4].t_ns + 1000LL, 0, 12, 0.0, 0.0, 16.0, 9.0, vbg4);
+        GATE_CHECK(vbg4.bg_img_id == -1, "floor 4 CustomBackground empty bgImage clears bg_img_id");
+        GATE_CHECK(vbg4.default_bg_visible, "floor 4 CustomBackground restores default_bg_visible");
+        GATE_NEAR(vbg4.bg_color[0], 0x11 / 255.0f, 1e-3, "floor 4 bg_color R=0x11");
+        GATE_NEAR(vbg4.bg_color[1], 0x22 / 255.0f, 1e-3, "floor 4 bg_color G=0x22");
+        GATE_NEAR(vbg4.bg_color[2], 0x33 / 255.0f, 1e-3, "floor 4 bg_color B=0x33");
+    }
+
+    // 5. 输入 / KeyViewer 门禁
+    AutoPlayKeyViewer kv;
+    kv.init(chart);
+    GATE_CHECK(kv.active_keys() >= 2, "KeyViewer active_keys >= 2");
+    for (int f = 0; f <= 10; ++f) {
+        const int64_t t_ns = static_cast<int64_t>(f) * 100000000LL;
+        AutoPlayState ap = eval_autoplay(chart, t_ns);
+        kv.update(chart, ap.cur_tile, t_ns, 0.1, ap.bpm);
+    }
+
+    // 6. 音频系统门禁
+    AudioEngine audio;
+    const float vt = audio.sample_volume_tracker(0.5);
+    GATE_NEAR(vt, 1.0f, 1e-6, "AudioEngine::sample_volume_tracker default=1.0");
+}
+
+int main() {
+    test_time_system();
+    const fs::path tmp_dir = fs::path("temp") / "sys_gate";
+    test_mid_tile_setspeed_and_pitch(tmp_dir);
+    test_all_systems(tmp_dir);
+    std::error_code ec;
+    fs::remove_all(tmp_dir, ec);
+    if (g_fails > 0) {
+        std::fprintf(stderr, "SYS_GATE FAIL: %d failure(s)\n", g_fails);
+        return 1;
+    }
+    std::printf("SYS_GATE PASS (8 systems verified)\n");
+    return 0;
+}

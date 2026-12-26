@@ -8,10 +8,10 @@
 ```
 python scripts\embed_shaders.py      # 期望「重写 0 个」= post.hlsl 与生成物已同步
 .\build.ps1 -Fast -NoEmbed          # 期望 Built successfully: build\HyperOrbit_fast.exe
-.\tools\dev_check.ps1               # 期望 DEV_CHECK PASS（约 22s）
+.\tests\dev_check.ps1               # 期望 DEV_CHECK PASS（约 22s）
 ```
 
-`dev_check.ps1` 串起全部闸门：滤镜登记、`PostConstants` ↔ `post.hlsl` cbuffer、shader 生成物同步、已存在 `.adofai` 未改、注释指针可落地。
+`tests\dev_check.ps1` 串起全部闸门：滤镜登记、`PostConstants` ↔ `post.hlsl` cbuffer、shader 生成物同步、已存在 `.adofai` 未改、注释指针可落地、全系统回归门禁。
 **它输出 PASS 才有资格提交**，比任何人的主观判断可靠。`check.ps1` / `verify4.ps1` 已停用，`temp\baselines*` 只作历史。
 
 ## 1. 代码在哪（实测计数）

@@ -2,6 +2,7 @@
 
 #include "assets.h"
 #include "config.h"
+#include "systems/time/time.h"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -412,20 +413,16 @@ bool AudioEngine::init(const Chart& chart) {
     load_or_synth_sfx();
     build_hit_frames(chart);
     song_gain_ = 0.85f * std::clamp(chart.settings.song_volume, 0.0f, 2.0f);
-    song_pitch_ = std::clamp(chart.settings.song_pitch, 0.1f, 4.0f);
+    song_pitch_ = std::max(1e-4f, chart.settings.song_pitch);
 
     if (!chart.settings.song_filename.empty()) {
         std::string song_path = chart.settings.chart_dir + "\\" + chart.settings.song_filename;
         decode_song_ffmpeg(song_path);
     }
 
-    LARGE_INTEGER fq{};
-    QueryPerformanceFrequency(&fq);
-    qpc_freq_ = (fq.QuadPart > 0) ? fq.QuadPart : 1;
-
     play_frame_.store(0, std::memory_order_relaxed);
     audible_frame_.store(0, std::memory_order_relaxed);
-    audible_qpc_.store(0, std::memory_order_relaxed);
+    audible_wall_ns_.store(0, std::memory_order_relaxed);
     last_time_ns_.store(0, std::memory_order_relaxed);
     paused_.store(false, std::memory_order_relaxed);
     running_.store(true, std::memory_order_relaxed);
@@ -448,7 +445,7 @@ void AudioEngine::toggle_pause() { paused_.store(!paused_.load(std::memory_order
 void AudioEngine::restart() {
     play_frame_.store(0, std::memory_order_relaxed);
     audible_frame_.store(0, std::memory_order_relaxed);
-    audible_qpc_.store(0, std::memory_order_relaxed);
+    audible_wall_ns_.store(0, std::memory_order_relaxed);
     last_time_ns_.store(0, std::memory_order_relaxed);
     seek_epoch_.fetch_add(1, std::memory_order_relaxed);
 }
@@ -460,9 +457,7 @@ void AudioEngine::seek_delta_sec(double delta_sec) {
     play_frame_.store(nxt, std::memory_order_relaxed);
     audible_frame_.store(nxt, std::memory_order_relaxed);
     last_time_ns_.store((nxt * 1000000000LL) / SAMPLE_RATE, std::memory_order_relaxed);
-    LARGE_INTEGER now{};
-    QueryPerformanceCounter(&now);
-    audible_qpc_.store(now.QuadPart, std::memory_order_relaxed);
+    audible_wall_ns_.store(ho::time::now_ns(), std::memory_order_relaxed);
     seek_epoch_.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -471,13 +466,10 @@ int64_t AudioEngine::get_time_ns() const {
     int64_t base_ns = (base_f * 1000000000LL) / SAMPLE_RATE;
     int64_t ns = base_ns;
     if (!paused_.load(std::memory_order_relaxed)) {
-        int64_t q0 = audible_qpc_.load(std::memory_order_acquire);
-        if (q0 > 0) {
-            LARGE_INTEGER now{};
-            QueryPerformanceCounter(&now);
-            double dt_s = static_cast<double>(now.QuadPart - q0) / static_cast<double>(qpc_freq_);
-            dt_s = std::clamp(dt_s, 0.0, 0.04);
-            ns = base_ns + static_cast<int64_t>(dt_s * 1e9);
+        int64_t t0 = audible_wall_ns_.load(std::memory_order_acquire);
+        if (t0 > 0) {
+            int64_t dt_ns = std::clamp<int64_t>(ho::time::now_ns() - t0, 0LL, 40000000LL);
+            ns = base_ns + dt_ns;
         }
     }
     int64_t prev = last_time_ns_.load(std::memory_order_relaxed);
@@ -753,9 +745,7 @@ void AudioEngine::audio_thread_func() {
         if (seek_epoch_.load(std::memory_order_acquire) == block_seek_ep) {
             play_frame_.store(next_f, std::memory_order_relaxed);
             int64_t dac_f = std::max<int64_t>(0, next_f - static_cast<int64_t>(buf_frames));
-            LARGE_INTEGER qpc_now{};
-            QueryPerformanceCounter(&qpc_now);
-            audible_qpc_.store(qpc_now.QuadPart, std::memory_order_release);
+            audible_wall_ns_.store(ho::time::now_ns(), std::memory_order_release);
             audible_frame_.store(dac_f, std::memory_order_release);
             last_seen_frame = next_f;
         } else {

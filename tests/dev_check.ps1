@@ -1,7 +1,7 @@
 ﻿# HyperOrbit 一键开发自检（构建 + 滤镜门禁 + PostCB + shader 同步 + 谱面守卫 + 注释指针 + --snap 烟测）
-#   .\tools\dev_check.ps1            Fast -NoEmbed 快速自检
-#   .\tools\dev_check.ps1 -Release   Release 完整嵌入包自检
-#   .\tools\dev_check.ps1 -NoBuild   跳过编译直接复测
+#   .\tests\dev_check.ps1            Fast -NoEmbed 快速自检
+#   .\tests\dev_check.ps1 -Release   Release 完整嵌入包自检
+#   .\tests\dev_check.ps1 -NoBuild   跳过编译直接复测
 param(
     [switch]$Release,
     [switch]$NoBuild
@@ -21,11 +21,11 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'build failed' }
     }
 
-    & '.\tools\fidelity_check.ps1'
+    & '.\tests\fidelity_check.ps1'
     if ($LASTEXITCODE -ne 0) { throw 'fidelity_check failed' }
 
     # 6.533：PostConstants <-> post.hlsl cbuffer PostCB 静态校验（字段名/顺序/宽度/偏移/字节数）
-    python tools\check_postcb.py
+    python tests\check_postcb.py
     if ($LASTEXITCODE -ne 0) { throw 'check_postcb failed' }
 
     # 2026-12-24：生成物同步守卫。build 会重生成 gen\，但 -NoBuild 时看不出来，--check 才判过期。
@@ -33,13 +33,21 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'embed_shaders --check failed: src\shaders\gen\ 与 .hlsl 不同步' }
 
     # 2026-12-24：谱面守卫。charts/ 未被 git 跟踪，靠内容哈希清单兜住"手改 .adofai"。
-    & '.\tools\check_charts.ps1'
+    & '.\tests\check_charts.ps1'
     if ($LASTEXITCODE -ne 0) { throw 'check_charts failed: 已存在谱面被改动' }
 
     # 2026-12-24：注释指针闸门。注释里的台账编号/文档路径/文件行号/§章节必须是能落地的坐标，
-    # 否则文档一归档、文件一拆分，读者就照着空指针找。（白名单 tools\comment_links_allow.txt，只许减不许增）
-    python tools\comment_links_check.py
+    # 否则文档一归档、文件一拆分，读者就照着空指针找。（白名单 tests\comment_links_allow.txt，只许减不许增）
+    python tests\comment_links_check.py
     if ($LASTEXITCODE -ne 0) { throw 'comment_links_check failed: 注释里有指向不存在对象的地方' }
+
+    # 2026-12-26：全系统回归门禁（无硬上限静态扫描 + 7大系统单元测试 + 综合渲染确定性）
+    if ($Release) {
+        & '.\tests\run_sys_gates.ps1' -Release
+    } else {
+        & '.\tests\run_sys_gates.ps1'
+    }
+    if ($LASTEXITCODE -ne 0) { throw 'run_sys_gates failed' }
 
     $exe = if ($Release) { 'build\HyperOrbit.exe' } else { 'build\HyperOrbit_fast.exe' }
     if (-not (Test-Path $exe)) { throw "missing exe: $exe" }

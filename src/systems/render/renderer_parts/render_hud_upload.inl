@@ -79,29 +79,53 @@ c.hud_inst_begin = instances_.size();
                              float r, float g, float b, float a, bool centered = false) {
             if (!s || !*s) return;
             size_t len = std::strlen(s);
-            const bool native_13pt = hud_font_ready_ && (std::abs(ch - hud_font_cell_h_) < 0.5f);
-            const bool snap_px = native_13pt || (cw < 12.0f);
-            float qcw = native_13pt ? cw : (snap_px ? std::max(2.0f, std::floor(cw + 0.5f)) : cw);
-            float pitch = native_13pt ? sx : (snap_px ? std::max(qcw + 1.0f, std::floor(sx + 0.5f)) : sx);
+            int best_tier = 2;
+            if (hud_font_ready_) {
+                float min_diff = 1e9f;
+                int close_tier = -1;
+                for (int t = 0; t < kHudFontTiers; ++t) {
+                    const float d = std::abs(ch - hud_font_tiers_[t].cell_h);
+                    if (d <= 1.25f && d < min_diff) {
+                        min_diff = d;
+                        close_tier = t;
+                    }
+                }
+                if (close_tier >= 0) {
+                    best_tier = close_tier;
+                } else {
+                    int up_tier = kHudFontTiers - 1;
+                    for (int t = 0; t < kHudFontTiers; ++t) {
+                        if (hud_font_tiers_[t].cell_h >= ch) { up_tier = t; break; }
+                    }
+                    best_tier = up_tier;
+                }
+            }
+            const HudFontTier& tier = hud_font_tiers_[best_tier];
+            const bool native_tier = hud_font_ready_ && (std::abs(ch - tier.cell_h) <= 1.25f) && (std::abs(cw - tier.cell_w) <= 1.25f);
+            const bool snap_px = native_tier || (cw < 12.0f);
+            float qcw = native_tier ? tier.cell_w : (snap_px ? std::max(2.0f, std::floor(cw + 0.5f)) : cw);
+            float qch = native_tier ? tier.cell_h : ch;
+            float pitch = native_tier ? ((std::abs(sx - cw) < 0.25f) ? tier.cell_w : std::max(qcw, std::floor(sx + 0.5f)))
+                                      : (snap_px ? std::max(qcw + 1.0f, std::floor(sx + 0.5f)) : sx);
             float total_w = (len > 0) ? ((len - 1) * pitch + qcw) : 0.0f;
             float start_x = centered ? std::floor(x - total_w * 0.5f + 0.5f)
                                      : (snap_px ? std::floor(x + 0.5f) : x);
             float snap_y = snap_px ? std::floor(y + 0.5f) : y;
-            float cy = snap_y + ch * 0.5f;
-            float sh_off = native_13pt ? 1.0f : std::clamp(qcw * 0.2f, 0.5f, 1.6f);
-            if (!native_13pt && snap_px) sh_off = std::floor(sh_off + 0.5f);
+            float cy = snap_y + qch * 0.5f;
+            float sh_off = native_tier ? 1.0f : std::clamp(qcw * 0.2f, 0.5f, 1.6f);
+            if (!native_tier && snap_px) sh_off = std::floor(sh_off + 0.5f);
             for (size_t ci = 0; ci < len && instances_.size() + tile_span + 2 < inst_cap_; ++ci) {
                 if (s[ci] == ' ') continue;
                 float gx = start_x + static_cast<float>(ci) * pitch + qcw * 0.5f;
                 if (hud_font_ready_) {
                     const uint8_t idx = (s[ci] >= 0x20 && s[ci] <= 0x7E) ? static_cast<uint8_t>(s[ci] - 0x20) : 0;
-                    const float* uv = hud_font_uv_[idx];
+                    const float* uv = tier.uv[idx];
 
                     InstanceData sh{};
                     sh.x = gx + sh_off;
                     sh.y = cy + sh_off;
                     sh.half_w = qcw * 0.5f;
-                    sh.half_h = ch * 0.5f;
+                    sh.half_h = qch * 0.5f;
                     sh.shape_type = 7.0f;
                     sh.r = 0.0f; sh.g = 0.0f; sh.b = 0.0f; sh.a = 0.85f * a;
                     sh.br = uv[0]; sh.bg = uv[1]; sh.bb = uv[2]; sh.ba = uv[3];
@@ -111,7 +135,7 @@ c.hud_inst_begin = instances_.size();
                     g_inst.x = gx;
                     g_inst.y = cy;
                     g_inst.half_w = qcw * 0.5f;
-                    g_inst.half_h = ch * 0.5f;
+                    g_inst.half_h = qch * 0.5f;
                     g_inst.shape_type = 7.0f;
                     g_inst.r = r; g_inst.g = g; g_inst.b = b; g_inst.a = a;
                     g_inst.br = uv[0]; g_inst.bg = uv[1]; g_inst.bb = uv[2]; g_inst.ba = uv[3];
@@ -245,7 +269,7 @@ c.hud_inst_begin = instances_.size();
                     const float gx = start_x + static_cast<float>(ci) * pitch + qcw * 0.5f;
                     if (hud_font_ready_) {
                         const uint8_t idx = (s[ci] >= 0x20 && s[ci] <= 0x7E) ? static_cast<uint8_t>(s[ci] - 0x20) : 0;
-                        const float* uv = hud_font_uv_[idx];
+                        const float* uv = hud_font_tiers_[2].uv[idx];
 
                         InstanceData sh{};
                         sh.x = gx + sh_off;
@@ -477,8 +501,8 @@ c.hud_inst_begin = instances_.size();
                                                      {1.00f, 0.78f, 0.45f},
                                                      {1.00f, 0.48f, 0.48f}};
             const uint8_t lgr = (last_grade_ <= 4) ? last_grade_ : 0;
-            const float grade_cw = hud_w * 1.15f;
-            const float grade_ch = hud_h * 1.15f;
+            const float grade_cw = hud_font_ready_ ? hud_font_tiers_[3].cell_w : (hud_w * 1.15f);
+            const float grade_ch = hud_font_ready_ ? hud_font_tiers_[3].cell_h : (hud_h * 1.15f);
             draw_text(W * 0.5f, 32.0f, kTopGradeText[lgr], grade_cw, grade_ch, grade_cw,
                       kTopGradeCol[lgr][0], kTopGradeCol[lgr][1], kTopGradeCol[lgr][2], 0.98f, true);
 
@@ -487,8 +511,8 @@ c.hud_inst_begin = instances_.size();
             std::snprintf(combo_str, sizeof(combo_str), "%llu", static_cast<unsigned long long>(combo));
             double since_hit = hud.kv ? std::max(0.0, hud.time_sec - hud.kv->last_hit_sec()) : 1.0;
             float pop = (since_hit < 0.06) ? (1.0f + 0.14f * static_cast<float>(1.0 - since_hit / 0.06)) : 1.0f;
-            const float combo_ch = 28.0f * pop;
-            const float combo_cw = combo_ch * (hud_w / std::max(1.0f, hud_h));
+            const float combo_ch = (hud_font_ready_ ? hud_font_tiers_[4].cell_h : 28.0f) * pop;
+            const float combo_cw = (hud_font_ready_ ? (hud_font_tiers_[4].cell_w * pop) : (combo_ch * (hud_w / std::max(1.0f, hud_h))));
             draw_text(W * 0.5f, 32.0f + grade_ch + 6.0f, combo_str, combo_cw, combo_ch, combo_cw,
                       0.78f, 0.62f, 1.00f, 1.0f, true);
         }
@@ -579,8 +603,8 @@ c.hud_inst_begin = instances_.size();
             // 现在 9 个都来自同一个 dt 直方图，按"离中心越远越差"排成一行（左早右晚）。
             // 排版按各自宽度依次摆放，数字变长（3→5 位）不会互相压住。
             {
-                const float m_ch = std::min(14.0f, hud_h);
-                const float m_cw = m_ch * (hud_w / std::max(1.0f, hud_h));
+                const float m_ch = hud_font_ready_ ? hud_font_tiers_[1].cell_h : std::min(14.0f, hud_h);
+                const float m_cw = hud_font_ready_ ? hud_font_tiers_[1].cell_w : (m_ch * (hud_w / std::max(1.0f, hud_h)));
                 const float pitch = m_cw, gap = 8.0f;
                 char sbuf[9][24];
                 float sw[9];
@@ -670,20 +694,37 @@ c.hud_inst_begin = instances_.size();
 
                 const float aspect_w = hud_font_ready_ ? (hud_w / std::max(1.0f, hud_h)) : (5.0f / 7.0f);
                 const float avail = std::max(8.0f, w - 6.0f);
-                const size_t lbl_len = std::strlen(lbl);
-                float lbl_ch = std::min(hud_h, h * 0.40f);
-                float lbl_cw = lbl_ch * aspect_w;
-                float lbl_sx = lbl_cw;
-                if (lbl_len > 0) {
-                    float tw = static_cast<float>(lbl_len) * lbl_cw;
-                    if (tw > avail) {
-                        const float k = avail / tw;
-                        lbl_cw *= k;
-                        lbl_ch *= k;
-                        lbl_sx = lbl_cw;
+                auto pick_kv_size = [&](float max_h, size_t str_len, float& out_cw, float& out_ch) {
+                    if (hud_font_ready_) {
+                        for (int t = 1; t >= 0; --t) {
+                            const float tw_t = hud_font_tiers_[t].cell_w;
+                            const float th_t = hud_font_tiers_[t].cell_h;
+                            if (th_t <= max_h + 0.5f && static_cast<float>(str_len) * tw_t <= avail + 0.5f) {
+                                out_cw = tw_t;
+                                out_ch = th_t;
+                                return;
+                            }
+                        }
+                        out_ch = std::min(hud_font_tiers_[0].cell_h, max_h);
+                        out_cw = out_ch * aspect_w;
+                    } else {
+                        out_ch = std::min(hud_h, max_h);
+                        out_cw = out_ch * aspect_w;
                     }
-                }
-                draw_text(x + w * 0.5f, y + 4.0f, lbl, lbl_cw, lbl_ch, lbl_sx,
+                    if (str_len > 0) {
+                        const float tw = static_cast<float>(str_len) * out_cw;
+                        if (tw > avail && tw > 0.0f) {
+                            const float k = avail / tw;
+                            out_cw *= k;
+                            out_ch *= k;
+                        }
+                    }
+                };
+
+                const size_t lbl_len = std::strlen(lbl);
+                float lbl_cw = 0.0f, lbl_ch = 0.0f;
+                pick_kv_size(h * 0.40f, lbl_len, lbl_cw, lbl_ch);
+                draw_text(x + w * 0.5f, y + 4.0f, lbl, lbl_cw, lbl_ch, lbl_cw,
                           1.0f, 1.0f, 1.0f, 1.0f, true);
 
                 char cbuf[24];
@@ -691,22 +732,15 @@ c.hud_inst_begin = instances_.size();
                     const size_t n = std::strlen(t);
                     return n ? (static_cast<float>(n - 1) * s + c) : 0.0f;
                 };
-                float cnt_ch = std::min(hud_h, h * 0.38f);
-                float cnt_cw = cnt_ch * aspect_w;
-                float cnt_sx = cnt_cw;
                 fmt_compact_cnt(cnt, w < 28.0f, cbuf, sizeof(cbuf));
-                if (text_w(cbuf, cnt_cw, cnt_sx) > avail && cnt >= 1000ULL) {
+                float cnt_cw = 0.0f, cnt_ch = 0.0f;
+                pick_kv_size(h * 0.38f, std::strlen(cbuf), cnt_cw, cnt_ch);
+                if (text_w(cbuf, cnt_cw, cnt_cw) > avail && cnt >= 1000ULL) {
                     fmt_compact_cnt(cnt, true, cbuf, sizeof(cbuf));
+                    pick_kv_size(h * 0.38f, std::strlen(cbuf), cnt_cw, cnt_ch);
                 }
-                const float tw = text_w(cbuf, cnt_cw, cnt_sx);
-                if (tw > avail && tw > 0.0f) {
-                    const float k = avail / tw;
-                    cnt_cw *= k;
-                    cnt_ch *= k;
-                    cnt_sx = cnt_cw;
-                }
-                if (cnt_ch >= 7.0f && text_w(cbuf, cnt_cw, cnt_sx) <= avail) {
-                    draw_text(x + w * 0.5f, y + h - cnt_ch - 3.0f, cbuf, cnt_cw, cnt_ch, cnt_sx,
+                if (cnt_ch >= 7.0f && text_w(cbuf, cnt_cw, cnt_cw) <= avail) {
+                    draw_text(x + w * 0.5f, y + h - cnt_ch - 3.0f, cbuf, cnt_cw, cnt_ch, cnt_cw,
                               pressed ? 1.0f : 0.82f, pressed ? 1.0f : 0.85f, 0.96f, 0.95f, true);
                 }
             };

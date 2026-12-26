@@ -422,11 +422,12 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
     const int p1 = (piv + 1) % p_count;
     px_arr[p1] = ap.orbit_cx + p_rad * std::cos(orb_rad);
     py_arr[p1] = ap.orbit_cy + p_rad * std::sin(orb_rad);
-    if (p_count == 3) {
-        const int p2 = (piv + 2) % 3;
-        const double rad3 = (ap.orbit_deg + (ap.bpm >= 0.0 ? 120.0 : -120.0)) * (PI / 180.0);
-        px_arr[p2] = ap.orbit_cx + p_rad * std::cos(rad3);
-        py_arr[p2] = ap.orbit_cy + p_rad * std::sin(rad3);
+    // 第三颗行星的位置只由 planet.cpp 的 place_planet3 给出（原版三段式正三角）；
+    // 这里不再自己按固定角度拼（6.638 删掉写死的 ±120°）。
+    if (ap.p3_visible) {
+        const int p2 = (p_count == 3) ? ((piv + 2) % 3) : 2;
+        px_arr[p2] = ap.p3_x;
+        py_arr[p2] = ap.p3_y;
     }
     const double rx_p = px_arr[0];
     const double ry_p = py_arr[0];

@@ -1097,6 +1097,7 @@ bool load_or_build_chart(const std::string& adofai_path, Chart& out) {
     std::vector<SetSpeedEv> setspeeds;
     std::vector<MultiPlanetEv> multiplanets;
     std::vector<PauseEv> pauses;
+    std::vector<PauseEv> freeroams;
 std::vector<HoldEv> holds;
     std::vector<PosTrackEv> postracks;
     std::vector<ColorTrackEv> colortracks;
@@ -1195,7 +1196,7 @@ std::vector<HoldEv> holds;
 
                     if (key == "songFilename") sc.read_string(out.settings.song_filename);
                     else if (key == "volume") out.settings.song_volume = static_cast<float>(std::clamp(sc.read_number(), 0.0, 200.0) * 0.01);
-                    else if (key == "pitch") out.settings.song_pitch = static_cast<float>(std::clamp(sc.read_number(), 10.0, 400.0) * 0.01);
+                    else if (key == "pitch") out.settings.song_pitch = static_cast<float>(std::max(1e-4, sc.read_number()) * 0.01);
                     else if (key == "hitsoundVolume") out.settings.hitsound_volume = static_cast<float>(std::clamp(sc.read_number(), 0.0, 200.0) * 0.01);
                     else if (key == "separateCountdownTime") out.settings.separate_countdown_time = sc.read_bool();
                     else if (key == "bpm") out.settings.bpm = sc.read_number();
@@ -1283,10 +1284,10 @@ std::vector<HoldEv> holds;
                         sc.read_string(val_str);
                         if (!val_str.empty()) {
                             auto it = std::find(out.track_textures.begin(), out.track_textures.end(), val_str);
-                            if (it == out.track_textures.end() && out.track_textures.size() < 60) {
+                            if (it == out.track_textures.end()) {
                                 out.track_textures.push_back(val_str);
                                 out.settings.track_tex_index = static_cast<int32_t>(out.track_textures.size());
-                            } else if (it != out.track_textures.end()) {
+                            } else {
                                 out.settings.track_tex_index =
                                     static_cast<int32_t>(it - out.track_textures.begin()) + 1;
                             }
@@ -1319,6 +1320,12 @@ std::vector<HoldEv> holds;
                     else if (key == "lockRot") out.settings.bg_lock_rot_set = sc.read_bool() ? 1 : 0;
                     else if (key == "imageSmoothing") out.settings.bg_image_smoothing = sc.read_bool() ? 1 : 0;
                     else if (key == "scalingRatio") out.settings.bg_scaling_set = static_cast<float>(sc.read_number() / 100.0);
+                    else if (key == "parallax") {
+                        double px = 100.0, py = 100.0; uint8_t hx = 0, hy = 0;
+                        sc.read_nullable_vec2(px, py, hx, hy);
+                        if (hx) out.settings.bg_parallax_x = static_cast<float>(px);
+                        if (hy) out.settings.bg_parallax_y = static_cast<float>(py);
+                    }
                     else if (key == "showDefaultBGIfNoImage") out.settings.bg_show_default_if_no_image = sc.read_bool();
                     else if (key == "showDefaultBGTile") out.settings.bg_default_tile = sc.read_bool();
                     else if (key == "defaultBGTileColor") { sc.read_string(val_str); out.settings.bg_default_tile_color = parse_hex_color(val_str.data(), val_str.size(), out.settings.bg_default_tile_color); }
@@ -1369,7 +1376,7 @@ std::vector<HoldEv> holds;
                     // 6.315：CustomBackground 的图像参数（默认值取 LevelEvent 字段缺省）
                     std::string bg_img_name;
                     uint32_t bg_img_col = 0xFFFFFFFF;
-                    uint8_t bg_mode = 0, bg_lock = 0, bg_loop = 0;
+                    uint8_t bg_mode = 0, bg_lock = 0, bg_loop = 0, bg_smooth = 1;
                     float bg_scaling = 1.0f;
                     double fl_sop = 100.0, fl_eop = 0.0;
                     uint8_t fl_plane = 1, sh_fade = 1, bl_en = 1, sp_target = 0;
@@ -1489,6 +1496,7 @@ std::vector<HoldEv> holds;
                     uint8_t md_mask_type = 0, md_use_mdepth = 0;
                     int32_t md_mfront = 0, md_mback = 0;
                     std::string md_mask_target;
+                    uint8_t md_smoothing = 1;
                     uint8_t rep_is_floor = 0, rep_exec = 1;
                     int32_t rep_cnt = 0, rep_fcount = 0;
                     double rep_interval = 1.0;
@@ -1681,7 +1689,7 @@ std::vector<HoldEv> holds;
                     };
 
                     ho::events::ParseTemps T{
-                        out, img_map, twirl_floors, setspeeds, multiplanets, pauses,
+                        out, img_map, twirl_floors, setspeeds, multiplanets, pauses, freeroams,
                         holds, postracks, colortracks, hides, raw_cams, raw_flashes,
                         raw_shakes, raw_bgs, raw_setparticles, raw_emitparticles, raw_blooms, raw_fps,
                         raw_scale_planets, raw_scale_radii, raw_moves, raw_recolors, raw_filters, raw_screen_tiles,
@@ -1697,7 +1705,7 @@ std::vector<HoldEv> holds;
                         h_icon, h_judge, cam_rel, cam_min_vfx, cam_ease, has_pos, has_rot,
                         has_zoom, cam_x, cam_y, cam_rot, cam_zoom, st_off,
                         en_off, st_rel, en_rel, fl_scol, fl_ecol, ev_col,
-                        bg_img_name, bg_img_col, bg_mode, bg_lock, bg_loop, bg_scaling,
+                        bg_img_name, bg_img_col, bg_mode, bg_lock, bg_loop, bg_scaling, bg_smooth,
                         fl_sop, fl_eop, fl_plane, sh_fade, bl_en, sp_target,
                         fps_en, fps_val, sh_str, ev_int, bl_thresh, has_ev_int,
                         f_type, f_dis_others, f_tilt_shift_hole, f_vintage, f_target_type, f_deco_tag,
@@ -1723,7 +1731,7 @@ std::vector<HoldEv> holds;
                         deco_tag, deco_img, ev_target_mode, d_sx, d_sy, d_has_sx,
                         d_has_sy, d_vis, par_x, par_y, par_ox, par_oy,
                         d_depth, md_mask, mpiv_x, mpiv_y, mcrop_x, mcrop_y, morig_w, morig_h, mrel, md_mask_type,
-                        md_use_mdepth, md_mfront, md_mback, md_mask_target, rep_is_floor, rep_exec,
+                        md_use_mdepth, md_mfront, md_mback, md_mask_target, md_smoothing, rep_is_floor, rep_exec,
                         rep_cnt, rep_fcount, rep_interval, an_has_ap, an_ap, an_has_dp,
                         an_dp, an_ba, an_bb, dis_ap, dis_dp, cs_has_c2,
                         cs_has_type, cs_has_pulse, cs_has_dur, cs_has_plen, cs_c2, cs_type,
@@ -1854,6 +1862,11 @@ std::vector<HoldEv> holds;
                         else if (key == "maskingFrontDepth") { md_mfront = static_cast<int32_t>(sc.read_int()); md_mask |= (1u << 16); }
                         else if (key == "maskingBackDepth") { md_mback = static_cast<int32_t>(sc.read_int()); md_mask |= (1u << 17); }
                         else if (key == "maskingTarget") { sc.read_string(md_mask_target); md_mask |= (1u << 21); }
+                        else if (key == "imageSmoothing") {
+                            const uint8_t sm = sc.read_bool() ? 1 : 0;
+                            bg_smooth = sm;
+                            if (et == "MoveDecorations") { md_smoothing = sm; md_mask |= (1u << 25); }
+                        }
                         else if (key == "repeatType") { sc.read_string(val_str); rep_is_floor = (val_str == "Floor") ? 1 : 0; }
                         else if (key == "repetitions") rep_cnt = static_cast<int32_t>(sc.read_int());
                         else if (key == "floorCount") rep_fcount = static_cast<int32_t>(sc.read_int());
@@ -3002,9 +3015,11 @@ std::vector<HoldEv> holds;
                                 else if (val_str == "Global") d.rel_to = 2;
                                 else if (val_str == "RedPlanet") d.rel_to = 3;
                                 else if (val_str == "BluePlanet") d.rel_to = 4;
+                                else if (val_str == "CameraAspect") d.rel_to = 5;
                                 else d.rel_to = 0;
                             } else sc.skip_value();
                         }
+                        else if (key == "imageSmoothing") d.image_smoothing = sc.read_bool() ? 1 : 0;
                         else if (key == "blendMode") {
                             if (sc.peek() == '"') {
                                 sc.read_string(val_str);
@@ -3314,13 +3329,14 @@ std::vector<HoldEv> holds;
     if (!std::is_sorted(setspeeds.begin(), setspeeds.end(), cmp_floor)) std::stable_sort(setspeeds.begin(), setspeeds.end(), cmp_floor);
     if (!std::is_sorted(multiplanets.begin(), multiplanets.end(), cmp_floor)) std::stable_sort(multiplanets.begin(), multiplanets.end(), cmp_floor);
     if (!std::is_sorted(pauses.begin(), pauses.end(), cmp_floor)) std::stable_sort(pauses.begin(), pauses.end(), cmp_floor);
+    if (!std::is_sorted(freeroams.begin(), freeroams.end(), cmp_floor)) std::stable_sort(freeroams.begin(), freeroams.end(), cmp_floor);
     if (!std::is_sorted(postracks.begin(), postracks.end(), cmp_floor)) std::stable_sort(postracks.begin(), postracks.end(), cmp_floor);
     if (!std::is_sorted(colortracks.begin(), colortracks.end(), cmp_floor)) std::stable_sort(colortracks.begin(), colortracks.end(), cmp_floor);
     if (!std::is_sorted(raw_colors.begin(), raw_colors.end(), cmp_floor)) std::stable_sort(raw_colors.begin(), raw_colors.end(), cmp_floor);
     if (!std::is_sorted(hides.begin(), hides.end(), cmp_floor)) std::stable_sort(hides.begin(), hides.end(), cmp_floor);
     if (!std::is_sorted(raw_cams.begin(), raw_cams.end(), cmp_floor)) std::stable_sort(raw_cams.begin(), raw_cams.end(), cmp_floor);
 
-    const double pitch_mul = std::max(0.1, static_cast<double>(out.settings.song_pitch));
+    const double pitch_mul = std::max(1e-4, static_cast<double>(out.settings.song_pitch));
     // 6.561：倒计时长度归时间系统（systems\time\time.cpp），算式与原来逐位一致
     out.countdown_ns = ho::time::countdown_ns(static_cast<double>(out.settings.bpm), pitch_mul,
                                               static_cast<double>(out.settings.countdown_ticks));
@@ -3348,7 +3364,7 @@ std::vector<HoldEv> holds;
     int32_t cc_tex = out.settings.track_tex_index;
     float cc_tscale = out.settings.track_tex_scale;
     float cc_glow = static_cast<float>(out.settings.track_glow_intensity);
-    uint16_t cur_seg = 0;
+    uint32_t cur_seg = 0;
     uint8_t cur_hide_icon = 0;
     int64_t cur_t_ns = 0;
     uint8_t plist[3] = {0, 1, 2};
@@ -3386,7 +3402,7 @@ std::vector<HoldEv> holds;
     float cur_radius_scale = 1.0f;
     // 6.573：ScaleRadius 的累积回退偏移（对照 scnGame.cs:639 的 zero）
     double scale_off_x = 0.0, scale_off_y = 0.0;
-    size_t sp_i = 0, mp_i = 0, pa_i = 0, pt_i = 0, ct_i = 0, hd_i = 0, rc_i = 0, hl_i = 0;
+    size_t sp_i = 0, mp_i = 0, pa_i = 0, fr_i = 0, pt_i = 0, ct_i = 0, hd_i = 0, rc_i = 0, hl_i = 0;
     for (size_t i = 0; i <= N; ++i) {
         int32_t fl = static_cast<int32_t>(i);
         double entry_deg = 180.0;
@@ -3402,8 +3418,19 @@ std::vector<HoldEv> holds;
             entry_deg = wrap360_pos(prev_exit_deg + 180.0);
 
             if (i == 1) {
-                cur_t_ns = out.countdown_ns;
-                dt_ns = out.countdown_ns;
+                // SRC: scrLevelMaker.cs:617-621 —— floor[1].entryTime = (countdownTicks - 1)*beat0 + sweep_time(floor[0])
+                double deg0 = (prev_sign == 1)
+                    ? wrap360_pos(prev_start_deg - prev_exit_deg)
+                    : wrap360_pos(prev_exit_deg - prev_start_deg);
+                if (deg0 <= 1e-4) deg0 = 360.0;
+                const int64_t cd_pre_ns = ho::time::countdown_ns(
+                    static_cast<double>(out.settings.bpm), pitch_mul,
+                    static_cast<double>(out.settings.countdown_ticks) - 1.0);
+                const int64_t f0_step_ns = prev_is_mid
+                    ? 0
+                    : ho::time::sweep_step_ns(deg0, prev_bpm, pitch_mul, prev_hold_length, prev_pause_beats);
+                dt_ns = std::max<int64_t>(0, cd_pre_ns + f0_step_ns);
+                cur_t_ns = dt_ns;
             } else if (prev_is_mid) {
                 dt_ns = 0;
             } else {
@@ -3427,29 +3454,10 @@ std::vector<HoldEv> holds;
             icons |= ICON_TWIRL;
         }
 
-        double old_bpm = bpm;
-        bool had_speed = false;
         while (sp_i < setspeeds.size() && setspeeds[sp_i].floor < fl) sp_i++;
-        while (sp_i < setspeeds.size() && setspeeds[sp_i].floor == fl) {
-            if (setspeeds[sp_i].is_mult) bpm *= setspeeds[sp_i].val;
-            else if (setspeeds[sp_i].val > 1e-6) bpm = setspeeds[sp_i].val;
-            bpm = std::max(1e-6, bpm);
-            had_speed = true;
-            sp_i++;
-        }
-        if (had_speed && old_bpm > 1e-6) {
-            const double rel = (bpm - old_bpm) / old_bpm;
-            const double abs_rel = std::fabs(rel);
-            if (abs_rel > 0.05) {
-                if (rel > 0.0) {
-                    icons |= ICON_SPEED_UP;
-                    if (abs_rel >= 1.05) icons |= ICON_SPEED_DOUBLE;
-                } else {
-                    icons |= ICON_SPEED_DOWN;
-                    if (1.0 - abs_rel <= 0.45) icons |= ICON_SPEED_DOUBLE;
-                }
-            }
-        }
+        const size_t sp_begin = sp_i;
+        while (sp_i < setspeeds.size() && setspeeds[sp_i].floor == fl) sp_i++;
+        const size_t sp_end = sp_i;
         while (mp_i < multiplanets.size() && multiplanets[mp_i].floor < fl) mp_i++;
         while (mp_i < multiplanets.size() && multiplanets[mp_i].floor == fl) {
             planets = multiplanets[mp_i].planets;
@@ -3487,7 +3495,7 @@ std::vector<HoldEv> holds;
             sm_i++;
         }
         while (sr_i < raw_scale_radii.size() && raw_scale_radii[sr_i].floor == fl) {
-            cur_radius_scale = std::clamp(static_cast<float>(raw_scale_radii[sr_i].scale / 100.0), 0.05f, 10.0f);
+            cur_radius_scale = std::max(1e-4f, static_cast<float>(raw_scale_radii[sr_i].scale / 100.0));
             sr_i++;
         }
 
@@ -3534,7 +3542,7 @@ std::vector<HoldEv> holds;
             }
             ct_i++;
         }
-        uint16_t tile_seg = cur_seg;
+        uint32_t tile_seg = cur_seg;
         while (rc_i < raw_colors.size() && raw_colors[rc_i].floor < fl) rc_i++;
         while (rc_i < raw_colors.size() && raw_colors[rc_i].floor == fl) {
             const auto& rc = raw_colors[rc_i];
@@ -3544,10 +3552,8 @@ std::vector<HoldEv> holds;
                 if (!rc.tex.empty()) {
                     auto it = std::find(out.track_textures.begin(), out.track_textures.end(), rc.tex);
                     if (it == out.track_textures.end()) {
-                        if (out.track_textures.size() < 60) {
-                            out.track_textures.push_back(rc.tex);
-                            id = static_cast<int32_t>(out.track_textures.size());
-                        }
+                        out.track_textures.push_back(rc.tex);
+                        id = static_cast<int32_t>(out.track_textures.size());
                     } else {
                         id = static_cast<int32_t>(it - out.track_textures.begin()) + 1;
                     }
@@ -3567,7 +3573,7 @@ std::vector<HoldEv> holds;
                 if (rc.has_tex && id != cc_tex) { cc_tex = id; changed = true; }
                 if (rc.has_tex_scale && rc.tex_scale > 0.0f) { cc_tscale = rc.tex_scale; changed = true; }
                 if (rc.has_glow) { cc_glow = rc.glow; changed = true; }
-                if (changed && out.color_segs.size() < 65534) {
+                if (changed) {
                     ColorSeg seg{};
                     seg.first = fl;
                     seg.start_of_change = fl;
@@ -3582,7 +3588,7 @@ std::vector<HoldEv> holds;
                     seg.tex_scale = cc_tscale;
                     seg.glow = cc_glow;
                     out.color_segs.push_back(seg);
-                    cur_seg = static_cast<uint16_t>(out.color_segs.size());
+                    cur_seg = static_cast<uint32_t>(out.color_segs.size());
                     tile_seg = cur_seg;
                 }
             } else {
@@ -3603,7 +3609,7 @@ std::vector<HoldEv> holds;
                 if (rc.has_tex && id != tc_tex) { tc_tex = id; changed = true; }
                 if (rc.has_tex_scale && rc.tex_scale > 0.0f) { tc_tscale = rc.tex_scale; changed = true; }
                 if (rc.has_glow) { tc_glow = rc.glow; changed = true; }
-                if (changed && out.color_segs.size() < 65534) {
+                if (changed) {
                     ColorSeg seg{};
                     seg.first = fl;
                     seg.start_of_change = fl;
@@ -3618,7 +3624,7 @@ std::vector<HoldEv> holds;
                     seg.tex_scale = tc_tscale;
                     seg.glow = tc_glow;
                     out.color_segs.push_back(seg);
-                    tile_seg = static_cast<uint16_t>(out.color_segs.size());
+                    tile_seg = static_cast<uint32_t>(out.color_segs.size());
                 }
             }
             rc_i++;
@@ -3649,10 +3655,104 @@ std::vector<HoldEv> holds;
             ? wrap360_pos(entry_deg + (sign == 1 ? -60.0 : 60.0))
             : entry_deg;
 
+        // SRC: scnGame.cs:1161-1166 —— FreeRoam 额外拍数 = max(ang_beats, duration - ang_beats)
+        while (fr_i < freeroams.size() && freeroams[fr_i].floor < fl) fr_i++;
+        while (fr_i < freeroams.size() && freeroams[fr_i].floor == fl) {
+            const double d = freeroams[fr_i].duration_beats;
+            if (i < N && !is_mid && d >= 2.0) {
+                double deg_fr = (sign == 1)
+                    ? wrap360_pos(cur_start_deg - exit_deg)
+                    : wrap360_pos(exit_deg - cur_start_deg);
+                if (deg_fr <= 1e-4) deg_fr = 360.0;
+                const double ang_beats = deg_fr / 180.0;
+                pause_beats += std::max(ang_beats, d - ang_beats);
+            }
+            fr_i++;
+        }
+
+        const double old_bpm = bpm;
+        double tile_bpm = bpm;
+        if (sp_begin < sp_end) {
+            bool has_nonzero_ao = false;
+            for (size_t k = sp_begin; k < sp_end; ++k) {
+                if (std::abs(setspeeds[k].angle_offset) > 1e-6) { has_nonzero_ao = true; break; }
+            }
+            if (!has_nonzero_ao) {
+                for (size_t k = sp_begin; k < sp_end; ++k) {
+                    if (setspeeds[k].is_mult) bpm *= setspeeds[k].val;
+                    else if (setspeeds[k].val > 1e-6) bpm = setspeeds[k].val;
+                    bpm = std::max(1e-6, bpm);
+                }
+                tile_bpm = bpm;
+            } else {
+                // SRC: scnGame.cs:1211-1267 —— 同砖带 angleOffset 的分段变速求等效 BPM
+                double deg_this = (sign == 1)
+                    ? wrap360_pos(cur_start_deg - exit_deg)
+                    : wrap360_pos(exit_deg - cur_start_deg);
+                if (deg_this <= 1e-4) deg_this = 360.0;
+                std::vector<double> aos;
+                aos.reserve(sp_end - sp_begin);
+                for (size_t k = sp_begin; k < sp_end; ++k) aos.push_back(setspeeds[k].angle_offset);
+                std::sort(aos.begin(), aos.end());
+                aos.erase(std::unique(aos.begin(), aos.end(), [](double a, double b) { return std::abs(a - b) <= 1e-6; }), aos.end());
+
+                double total_s = (aos[0] / 180.0) * (60.0 / std::max(1e-6, bpm));
+                double run_bpm = bpm;
+                bool has_mid_ao = false;
+                for (size_t idx = 0; idx < aos.size(); ++idx) {
+                    const double ao = aos[idx];
+                    const double next_ao = (idx + 1 < aos.size()) ? aos[idx + 1] : deg_this;
+                    double seg_bpm = run_bpm;
+                    bool last_is_bpm = false;
+                    double last_bpm_val = seg_bpm;
+                    for (size_t k = sp_begin; k < sp_end; ++k) {
+                        if (std::abs(setspeeds[k].angle_offset - ao) <= 1e-6) {
+                            last_is_bpm = (setspeeds[k].is_mult == 0);
+                            if (last_is_bpm) last_bpm_val = setspeeds[k].val;
+                        }
+                    }
+                    if (last_is_bpm && last_bpm_val > 1e-6) {
+                        seg_bpm = last_bpm_val;
+                    } else {
+                        for (size_t k = sp_begin; k < sp_end; ++k) {
+                            if (std::abs(setspeeds[k].angle_offset - ao) <= 1e-6) {
+                                if (setspeeds[k].is_mult == 0) {
+                                    if (setspeeds[k].val > 1e-6) seg_bpm = setspeeds[k].val;
+                                } else {
+                                    seg_bpm *= setspeeds[k].val;
+                                }
+                            }
+                        }
+                    }
+                    seg_bpm = std::max(1e-6, seg_bpm);
+                    total_s += ((next_ao - ao) / 180.0) * (60.0 / seg_bpm);
+                    if (ao > 0.0 && ao <= deg_this) has_mid_ao = true;
+                    run_bpm = seg_bpm;
+                }
+                bpm = run_bpm;
+                tile_bpm = (has_mid_ao && total_s > 1e-9)
+                    ? std::max(1e-6, (60.0 / total_s) * (deg_this / 180.0))
+                    : bpm;
+            }
+            if (old_bpm > 1e-6) {
+                const double rel = (tile_bpm - old_bpm) / old_bpm;
+                const double abs_rel = std::fabs(rel);
+                if (abs_rel > 0.05) {
+                    if (rel > 0.0) {
+                        icons |= ICON_SPEED_UP;
+                        if (abs_rel >= 1.05) icons |= ICON_SPEED_DOUBLE;
+                    } else {
+                        icons |= ICON_SPEED_DOWN;
+                        if (1.0 - abs_rel <= 0.45) icons |= ICON_SPEED_DOUBLE;
+                    }
+                }
+            }
+        }
+
         Tile& t = out.tiles[i];
         t.x = cur_x + scale_off_x + just_dx;
         t.y = cur_y + scale_off_y + just_dy;
-        t.bpm = sign * bpm;
+        t.bpm = sign * tile_bpm;
         t.t_ns = cur_t_ns;
         t.dt_ns = dt_ns;
         t.angle_deg = static_cast<float>(exit_deg);
@@ -3697,11 +3797,12 @@ std::vector<HoldEv> holds;
         t.margin_scale = static_cast<float>(cur_margin_scale);
         t.stick_to_floor = tile_stick;
         t.radius_scale = cur_radius_scale;
+        t.extra_beats = static_cast<float>(pause_beats);
 
         prev_exit_deg = exit_deg;
         prev_start_deg = cur_start_deg;
         prev_is_mid = is_mid;
-        prev_bpm = bpm;
+        prev_bpm = tile_bpm;
         prev_sign = sign;
         prev_planets = planets;
         prev_hold_length = cur_hold_length;
@@ -3890,7 +3991,7 @@ std::vector<HoldEv> holds;
     // 限制：duration>0 的过渡目前按终值处理（本谱 t=16 段的两条都是 duration=0）。
     const size_t n_tiles = out.tiles.size();
     static const bool no_recolor_apply = EngineConfig::get().norc;   // 诊断：关掉 RecolorTrack 区间覆盖（含 ColorSeg）
-    std::vector<uint16_t> rc_color_segs(raw_recolors.size(), 0);
+    std::vector<uint32_t> rc_color_segs(raw_recolors.size(), 0);
     for (size_t rc_idx = 0; rc_idx < raw_recolors.size(); ++rc_idx) {
         if (no_recolor_apply) break;
         const auto& rc = raw_recolors[rc_idx];
@@ -3905,8 +4006,8 @@ std::vector<HoldEv> holds;
         if (s > e) std::swap(s, e);
 
         const bool need_seg = rc.has_type || rc.has_color2;
-        uint16_t seg_idx = 0;
-        if (need_seg && out.color_segs.size() < 65534) {
+        uint32_t seg_idx = 0;
+        if (need_seg) {
             ColorSeg g{};
             g.first = s;
             g.start_of_change = rc.floor;
@@ -3923,7 +4024,7 @@ std::vector<HoldEv> holds;
             g.tex_scale = 1.0f;
             g.glow = rc.has_glow ? rc.glow : 100.0f;
             out.color_segs.push_back(g);
-            seg_idx = static_cast<uint16_t>(out.color_segs.size());
+            seg_idx = static_cast<uint32_t>(out.color_segs.size());
         }
         rc_color_segs[rc_idx] = seg_idx;
 
@@ -4038,7 +4139,8 @@ std::vector<HoldEv> holds;
         floor_time_info(rb.floor, rb.angle_offset, 0.0, t_ns, dur_ns, fl);
         out.bg_color_events.push_back({t_ns, rb.color, rb.has_image ? 1u : 0u,
                                        rb.image_id, rb.image_color, rb.display_mode, rb.lock_rot,
-                                       rb.loop_bg, rb.scaling, rb.orig_w, rb.orig_h});
+                                       rb.loop_bg, rb.scaling, rb.orig_w, rb.orig_h,
+                                       rb.image_smoothing, rb.parallax_x, rb.parallax_y});
     }
     if (!std::is_sorted(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t)) std::stable_sort(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t);
 
@@ -4257,7 +4359,7 @@ std::vector<HoldEv> holds;
         int32_t s_fl = resolve_tile_ref(fl, rc.start_off, rc.start_rel);
         int32_t e_fl = resolve_tile_ref(fl, rc.end_off, rc.end_rel);
         if (s_fl > e_fl) std::swap(s_fl, e_fl);
-        out.recolor_track_events.push_back({t_ns, dur_ns, s_fl, e_fl, rc.color, rc.style, rc.has_color, rc.has_style, rc.ease, rc.glow, rc.has_glow, {0}, rc_color_segs[rc_idx], rc.gap_length});
+        out.recolor_track_events.push_back({t_ns, dur_ns, s_fl, e_fl, rc.color, rc.style, rc.has_color, rc.has_style, rc.ease, rc.glow, rc.has_glow, {0, 0, 0}, rc_color_segs[rc_idx], rc.gap_length});
     }
     if (!std::is_sorted(out.recolor_track_events.begin(), out.recolor_track_events.end(), cmp_t)) std::stable_sort(out.recolor_track_events.begin(), out.recolor_track_events.end(), cmp_t);
 
@@ -4412,7 +4514,8 @@ std::vector<HoldEv> holds;
             static_cast<float>(md.crop_piv_y / (100.0 * std::max(0.1f, out.settings.tile_size))),
             static_cast<float>(md.orig_w), static_cast<float>(md.orig_h),
             md.rel_to,
-            md.masking_type, md.use_mask_depth, md.mask_front_depth, md.mask_back_depth, md.mask_target_tag
+            md.masking_type, md.use_mask_depth, md.mask_front_depth, md.mask_back_depth, md.mask_target_tag,
+            md.image_smoothing
         });
     }
     if (!std::is_sorted(out.move_deco_events.begin(), out.move_deco_events.end(), cmp_t)) std::stable_sort(out.move_deco_events.begin(), out.move_deco_events.end(), cmp_t);
@@ -4569,8 +4672,8 @@ std::vector<HoldEv> holds;
             DimSeg s{};
             s.first = raw_dims[i].floor;
             s.last = (i + 1 < raw_dims.size()) ? (raw_dims[i + 1].floor - 1) : static_cast<int32_t>(N);
-            s.len = static_cast<float>(std::max(0.05, raw_dims[i].len / 100.0));
-            s.wid = static_cast<float>(std::max(0.05, raw_dims[i].wid / 100.0));
+            s.len = static_cast<float>(std::max(0.0, raw_dims[i].len / 100.0));
+            s.wid = static_cast<float>(std::max(0.0, raw_dims[i].wid / 100.0));
             out.dim_segs.push_back(s);
         }
     }
@@ -4696,7 +4799,7 @@ std::vector<HoldEv> holds;
     }
     for (const auto& rb : raw_bgs) {
         if (rb.event_tag.empty()) continue;
-        TaggedAction ta{}; ta.tag = rb.event_tag; ta.kind = TFX_BGCOLOR; ta.color = rb.color; ta.i[0] = rb.has_image;
+        TaggedAction ta{}; ta.tag = rb.event_tag; ta.kind = TFX_BGCOLOR; ta.color = rb.color; ta.i[0] = (rb.image_id >= 0) ? 1 : 0;
         out.tagged_actions.push_back(std::move(ta));
     }
     for (const auto& rh : raw_halls) {

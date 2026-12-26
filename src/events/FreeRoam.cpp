@@ -8,7 +8,8 @@
 namespace ho::events {
 
 void store_freeroam(ParseTemps& T) {
-    (void)T;  // 未实装（欠账见文件头）
+    // SRC: scnGame.cs:1161-1166 —— FreeRoam extraBeats 在建砖循环按 floor 角度补齐
+    T.freeroams.push_back({T.floor, T.dur_val});
 }
 
 }  // namespace ho::events
