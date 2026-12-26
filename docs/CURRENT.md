@@ -4,7 +4,7 @@
 
 ## 当前状态（最新五步，行末为台账锚点）
 - **6.668–6.671 全量结构门禁（2026-12-27）**：`tests\check_total.py` 14 条纯静态检查（T01–T14：include / `$srcs`↔磁盘 / 文件头 / 编码卫生 / 台账编号 /
-  TODO 欠账 / shader 包含图 / 事件 TU / 目录非空 / 总表自洽 / 警告棘轮 / 死概念哨兵 / 空 Mods 哨兵 / 调试产物哨兵）已挂进 `dev_check`；`--snap`、`--render` 兜底都改落 `temp\`。
+  TODO 欠账 / shader 包含图 / 事件 TU / 目录非空 / 总表自洽 / 警告棘轮 / 死概念哨兵 / 空 Mods 哨兵 / 调试产物哨兵）已挂进 `dev_check`；`--snap`/`--render`/bloom 回读/overview 烘焙产物统一落 `temp\`。
 - **6.665–6.667 结构拆分（2026-12-27）**：`chart.cpp` 5077 → 3481 行，拆出 `chart_util`（工具）/ `chart_filter_map`（滤镜名）/
   `chart_events`（原始事件 → 运行时结构，30 个 `std::vector&` 的 `ChartRawEvents` 视图接线）；`main.cpp` 1331 → 709 行，
   拆出 `input\win32_window.cpp`（窗口过程）与 `flow\app_state.h` / `app_render.cpp` / `app_bench.cpp`。三步各自过门禁、`SHA256` 不变；

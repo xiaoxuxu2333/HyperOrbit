@@ -301,6 +301,7 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
         uint8_t* bmapped = nullptr;
         D3D12_RANGE brr{0, static_cast<SIZE_T>(bloom_rb_pitch_) * bloom_rb_h_};
         if (SUCCEEDED(bloom_readback_->Map(0, &brr, reinterpret_cast<void**>(&bmapped)))) {
+            CreateDirectoryA("temp", nullptr);   // 产物统一落 temp\（台账 6.673）；已存在时返回 0，无害
             if (FILE* bf = std::fopen("temp\\bloom_rt.ppm", "wb")) {
                 std::fprintf(bf, "P6\n%u %u\n255\n", bloom_rb_w_, bloom_rb_h_);
                 std::vector<uint8_t> row(static_cast<size_t>(bloom_rb_w_) * 3);

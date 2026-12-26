@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstdlib>
+#include <filesystem>
 #include <cmath>
 #include <cstdio>
 #include <sstream>
@@ -611,6 +612,9 @@ int main() {
                 const bool okc = renderer.render_and_capture(chart, cam.state(), cam.user_zoom(), ap, hud2, rgba, &cam.prev_state());
                 const char* d = EngineConfig::get().raw("HYPERORBIT_SNAPDIR");
                 if (okc && d) {
+                    // 调用方给的目录自己建（可能多级）；产物一律进 temp\ 的约定见台账 6.673
+                    std::error_code ec;
+                    std::filesystem::create_directories(std::filesystem::path(d), ec);
                     char p[512];
                     std::snprintf(p, sizeof(p), "%s\\snap_0.ppm", d);
                     if (FILE* f = std::fopen(p, "wb")) {

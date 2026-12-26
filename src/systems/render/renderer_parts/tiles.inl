@@ -136,7 +136,8 @@ void D3D12Renderer::ensure_overview(const Chart& chart) {
     }
 
     if (EngineConfig::get().raw("HYPERORBIT_DUMPOV")) {
-        if (FILE* f = std::fopen("D:\\snap_ov\\bake.ppm", "wb")) {
+        CreateDirectoryA("temp", nullptr);   // 产物统一落 temp\（台账 6.673）；已存在时返回 0，无害
+        if (FILE* f = std::fopen("temp\\bake.ppm", "wb")) {
             std::fprintf(f, "P6\n%u %u\n255\n", RESX, RESY);
             std::vector<uint8_t> rgb(static_cast<size_t>(RESX) * RESY * 3);
             for (size_t p = 0; p < static_cast<size_t>(RESX) * RESY; ++p) {
@@ -149,7 +150,7 @@ void D3D12Renderer::ensure_overview(const Chart& chart) {
             }
             std::fwrite(rgb.data(), 1, rgb.size(), f);
             std::fclose(f);
-            std::fprintf(stderr, "[Overview] 已导出烘焙贴图 D:\\snap_ov\\bake.ppm\n");
+            std::fprintf(stderr, "[Overview] 已导出烘焙贴图 temp\\bake.ppm\n");
         }
     }
 
