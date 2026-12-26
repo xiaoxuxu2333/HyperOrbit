@@ -11,7 +11,7 @@
 基于 **C++20 + Direct3D 12（三重缓冲 DXGI Flip-Discard + Root Constants + 持久上传 StructuredBuffer）+ Windows WASAPI** 编写的高性能 ADOFAI（《冰与火之舞》）谱面播放器与离线渲染引擎。
 
 ## 核心特性
-- **零等待流式解析 + `.horb` 二进制缓存**：支持多行与单行压缩 `.adofai` 谱面（包括数百万砖块超大型谱面），解析后自动写入紧凑二进制 `.horb` 缓存，二次加载毫秒级完成。
+- **零等待流式解析**：支持多行与单行压缩 `.adofai` 谱面（包括数百万砖块超大型谱面），一趟流式解析到位，**不向磁盘写任何缓存文件**（10 MB / 约 100 万砖的谱解析约 260 ms）。
 - **Direct3D 12 实例化渲染器**：支持轨道砖块、双星与轨道光环、中旋（Midspin）砖块、长按（Hold）、装饰系统（Decorations）及后处理特效（`Bloom`、`Flash`、`Blur_Movie`、`Blur_Radial_Fast`、`Fisheye`、`Chromatical2`、`Noise_TV_3`、`WideScreen`、`HallOfMirrors`、`ScreenTile` 等）。
 - **ADOFAI 运镜与 VFX 系统**：完整支持 `MoveCamera` 缓动（`Player` / `Tile` / `Global` / `LastPosition`）、`MoveTrack`、`RecolorTrack`、`AnimateTrack`、`MoveDecorations` 以及标准 ADOFAI 缓动曲线。
 - **原生 WASAPI 实时音频与离线渲染**：通过 `ffmpeg` 直接将 `.ogg`/`.mp3`/`.wav` 解码至内存，实时混音倒计时与 27 种原版击打音效，并支持 `--render`（MP4 音画合成）、`--snap`（指定时间点截图）与 `--bench`（性能基准）。

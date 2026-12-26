@@ -11,7 +11,7 @@
 High-performance ADOFAI chart player & offline renderer written in **C++20 + Direct3D 12 (Triple-Buffered DXGI Flip-Discard + Persistent Upload StructuredBuffer) + Windows WASAPI**.
 
 ## Features
-- **Zero-Wait Streaming Parser + `.horb` Binary Cache**: Parses multi-line or single-line `.adofai` charts (including multi-million-tile charts) and caches them into a compact binary `.horb` file for sub-100ms reloads.
+- **Zero-Wait Streaming Parser**: Parses multi-line or single-line `.adofai` charts (including multi-million-tile charts) in one streaming pass — no intermediate cache file is ever written to disk (a 10 MB / ~1M-tile chart parses in ~260 ms).
 - **Direct3D 12 Instanced Renderer**: Renders track tiles, planets/orbits, midspin tiles, holds, decorations, and post-processing VFX (`Bloom`, `Flash`, `Blur_Movie`, `Blur_Radial_Fast`, `Fisheye`, `Chromatical2`, `Noise_TV_3`, `WideScreen`, `HallOfMirrors`, `ScreenTile`, etc.).
 - **ADOFAI Camera & VFX System**: Supports `MoveCamera` tweens (`Player` / `Tile` / `Global` / `LastPosition`), `MoveTrack`, `RecolorTrack`, `AnimateTrack`, `MoveDecorations`, and standard ADOFAI easing functions.
 - **Native WASAPI Real-Time Audio & Offline Render**: Decodes `.ogg`/`.mp3`/`.wav` via `ffmpeg` directly into memory, mixes countdown + 27 hitsounds in real time, and supports `--render` (MP4), `--snap`, and `--bench`.

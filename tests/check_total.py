@@ -14,6 +14,12 @@
   T08 事件 TU 三向一致   src\\events\\*.cpp 定义的 ev_xxx 必须：① 在 events.h 有声明 ② 被 events 外的代码调用
   T09 systems 目录非空   src\\systems\\* 每个目录都要有被构建覆盖的 .cpp（防空壳目录/孤儿目录）
   T10 门禁总表自洽       docs\\门禁总表.md ↔ tests\\ 下的每个脚本 ↔ dev_check.ps1 的调用，三向不漏
+  T11 构建警告棘轮       build\\obj\\*\\log\\*.err.log 里每条 warning 都要在 total_allow.txt 登记（只许减不许增）
+  T12 死概念哨兵         已废弃机制（`.horb` 缓存 / chart_cache.cpp / 缓存 magic）不许再出现在文档与注释里
+
+T12 的背景：`.horb` 缓存 2026-12-19 就整体移除了，但 AGENTS.md 里那条「改 .horb 结构必须升 magic」留到 12-27 还在，
+README 还在对外宣称「二进制缓存、二次加载 <100 ms」，于是后来接手的人（含 AI）照着文档讲了一堆不存在的东西。
+判别不了「这句话是不是在讲历史」，所以给历史句留一个显式行标记 `DEADTERM-OK`，其余一律红。
 
 用法：
   python tests\\check_total.py            # 严格：任一 FAIL 即 exit 1
@@ -337,10 +343,10 @@ def t10_gate_doc(allow, verbose):
             continue
         if f not in harness:
             bad.append(f"tests\\{f} 既没被 dev_check.ps1 / run_sys_gates.ps1 调用，也没在总表里说明为什么不挂")
-    for i in range(1, 12):
-        if f"T{i:02d}" not in doc:
-            bad.append(f"门禁总表缺 T{i:02d} 一行")
-    return bad, f"总表覆盖 {len(scripts)} 个测试脚本 + T01–T11"
+    for gid, _ in CHECKS:
+        if gid.startswith("T") and gid not in doc:
+            bad.append(f"门禁总表缺 {gid} 一行")
+    return bad, f"总表覆盖 {len(scripts)} 个测试脚本 + T01–T{len(CHECKS):02d}"
 
 
 # ---------------- T11 ----------------
@@ -380,6 +386,55 @@ def t11_warnings(allow, verbose):
     return bad, f"{logs} 份编译日志里 {n} 条警告，全部已登记"
 
 
+# ---------------- T12 ----------------
+# (正则, 说明)。只收「已经确认死透、但文档里还在教人用」的机制；不收还在活的东西。
+DEAD_TERMS = [
+    (r"\.horb", "`.horb` 谱面缓存（2026-12-19 整体移除，磁盘零缓存）"),
+    (r"horb_cache", "缓存读写函数（`save/load_horb_cache` 已删）"),
+    (r"chart_cache\.cpp", "不存在的 TU（缓存拆分方案 B 已作废）"),
+    (r"(缓存\s*magic|magic\s*升|升\s*magic|升\s*HORB)", "谱面缓存 magic 纪律（缓存没了，magic 也就不存在）"),
+]
+DEAD_MARK = "DEADTERM-OK"   # 行级豁免：写明「这句是历史」的行
+DEAD_SCAN_MD = ("AGENTS.md", "HANDOFF.md", "README.md", "README.zh-CN.md")
+
+
+def t12_dead_terms(allow, verbose):
+    """死概念哨兵：已废弃机制不许在现行文档/注释里复活。
+
+    扫描范围：根目录的 4 个对外/协作 md + `docs\\**\\*.md`（除 `docs\\archive\\`）+ `src` 下代码 + `tools\\*.py`。
+    `docs\\archive\\` 是历史档案，整目录豁免；台账里的历史段用行标记 `DEADTERM-OK` 豁免。
+    """
+    pats = [(re.compile(rx), why) for rx, why in DEAD_TERMS]
+    targets = [os.path.join(ROOT, f) for f in DEAD_SCAN_MD]
+    for dp, dns, fns in os.walk(os.path.join(ROOT, "docs")):
+        if os.path.basename(dp) == "archive" or os.sep + "archive" + os.sep in dp + os.sep:
+            dns[:] = []
+            continue
+        targets += [os.path.join(dp, f) for f in fns if f.endswith(".md")]
+    targets += walk_src(CODE_EXT)
+    targets += [os.path.join(ROOT, "tools", f) for f in os.listdir(os.path.join(ROOT, "tools")) if f.endswith(".py")]
+    bad, kept = [], 0
+    for p in sorted(set(targets)):
+        if not os.path.exists(p):
+            continue
+        if rel(p) == os.path.join("docs", "目录索引.md"):
+            continue  # 脚本生成的索引，内容抄自各文档；手改会被 make_doc_index.py 冲掉
+        for i, line in enumerate(read(p).splitlines(), 1):
+            if DEAD_MARK in line:
+                continue
+            for rx, why in pats:
+                m = rx.search(line)
+                if not m:
+                    continue
+                key = f"{rel(p)}:{i}"
+                if allowed(allow, "T12", key) or allowed(allow, "T12", rel(p)):
+                    kept += 1
+                    break
+                bad.append(f"{key}: 出现「{m.group(0)}」——{why}；历史句请加行标记 {DEAD_MARK}，其余改写")
+                break
+    return bad, f"扫 {len(set(targets))} 个文件，白名单放行 {kept} 处，其余 0"
+
+
 CHECKS = [
     ("T01", t01_includes),
     ("T02", t02_tus),
@@ -392,6 +447,7 @@ CHECKS = [
     ("T09", t09_system_dirs),
     ("T10", t10_gate_doc),
     ("T11", t11_warnings),
+    ("T12", t12_dead_terms),
 ]
 
 
@@ -416,7 +472,7 @@ def main():
     if fails:
         print(f"\nFAIL: 全量结构门禁 {fails} 处不通过（修代码，不要往 total_allow.txt 里加行）")
         return 1
-    print("\nOK: 全量结构门禁通过（T01–T11）")
+    print("\nOK: 全量结构门禁通过（T01–T12）")
     return 0
 
 

@@ -63,7 +63,7 @@ src\
    加四项门禁（`check_postcb` / `embed_shaders --check` / `fidelity_check` / `comment_links_check`）。
 4. include 一律**从 `src` 根寻址**（`-I src`）：`#include "systems/track/chart.h"`、`#include "filters/Blur.h"`。不要写 `../`。
    `events\` 与 `filters\` 直接挂 `src\` 根（用户 6.562 指定），它们不归 `systems\`。
-5. 新增 TU 只改 `build.ps1` 的 `$srcs` / 目录通配；不动 `FrameConstants` CB 的字节布局、不动 `.horb` magic。
+5. 新增 TU 只改 `build.ps1` 的 `$srcs` / 目录通配；不动 `FrameConstants` CB 的字节布局；exe 不落磁盘缓存。
 6. 还差的拆分：`chart.cpp`（5077 行）里的建砖循环 ——
    时间 / 轨道 / 行星三者的状态更新写在**同一个循环体**里交错执行，要真拆得重写建砖流程，单独立项再动。
    `main.cpp` 的窗口过程同理（拆去 `input`）。
