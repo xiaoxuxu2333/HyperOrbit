@@ -17,6 +17,7 @@
   T11 构建警告棘轮       build\\obj\\*\\log\\*.err.log 里每条 warning 都要在 total_allow.txt 登记（只许减不许增）
   T12 死概念哨兵         已废弃机制（`.horb` 缓存 / chart_cache.cpp / 缓存 magic）不许再出现在文档与注释里
   T13 空 Mods 哨兵       仓库里不许出现 `Mods` 目录；启动游戏的脚本必须钉住工作目录（UMM 按 CWD 找 Mods）
+  T14 调试产物哨兵       根目录与受管目录里不许有 PPM/PGM/out.mp4；`--snap` 的默认输出目录不许是 "."
 
 T13 的背景：桌面上那个空 `Mods\` 是 UnityModManager 在**当前工作目录**下建的。只要有一次是「以仓库根为 CWD」启动
 ADOFAI（手敲 `Start-Process ...\A Dance of Fire and Ice.exe`、或在仓库根直接 `& .\A Dance...exe`），UMM 就在仓库根
@@ -492,6 +493,43 @@ def t13_mods(allow, verbose):
     return bad, "仓库内 0 个 Mods 目录；启动游戏的脚本都钉住了工作目录"
 
 
+# ---------------- T14 ----------------
+# 调试产物：--snap 出 PPM（1280×720 一张 2.7 MB）、--render 出 out.mp4。它们一旦落到受管目录就会进 git 视野。
+ARTIFACT_EXT = (".ppm", ".pgm")
+ARTIFACT_ROOT_FILES = ("out.mp4",)
+ARTIFACT_DIRS = ("src", "tools", "tests", "scripts", "docs")
+
+
+def t14_artifacts(allow, verbose):
+    """调试产物哨兵：根目录与受管目录不许出现 PPM/PGM/out.mp4；`--snap` 默认目录不许是 "."。
+
+    2026-12-27 发现根目录躺着 `snap_0.ppm` / `snap_1.ppm`（各 2.7 MB）：`--snap` 只给谱面、不给输出目录时
+    main.cpp 把 out_dir 兜底成 "."，于是产物落在**调用者的当前工作目录**——从仓库根跑一次就堆在根目录。
+    已把兜底改成 `temp\\snap`（多级建目录）；这条门禁盯两件事：**已存在的产物** + **兜底不许回退成 "."**。
+    """
+    bad = []
+    for f in sorted(os.listdir(ROOT)):
+        p = os.path.join(ROOT, f)
+        if os.path.isfile(p) and (f.lower().endswith(ARTIFACT_EXT) or f.lower() in ARTIFACT_ROOT_FILES):
+            bad.append(f"{f}: 调试产物落在仓库根（--snap 从根目录跑留下的）；删掉，输出目录请给 temp\\ 下的路径")
+    for base in ARTIFACT_DIRS:
+        root_dir = os.path.join(ROOT, base)
+        if not os.path.isdir(root_dir):
+            continue
+        for dp, dns, fns in os.walk(root_dir):
+            dns[:] = [d for d in dns if d not in SKIP_DIRS_TREE]
+            for f in fns:
+                if f.lower().endswith(ARTIFACT_EXT) or f.lower() in ARTIFACT_ROOT_FILES:
+                    bad.append(f"{rel(os.path.join(dp, f))}: 调试产物不许进受管目录（统一落 temp\\）")
+    # 兜底不许回退
+    main_cpp = os.path.join(SRC, "systems", "flow", "main.cpp")
+    if os.path.exists(main_cpp):
+        for i, line in enumerate(read(main_cpp).splitlines(), 1):
+            if "run_snap(chart_path" in line and '? "."' in line:
+                bad.append(f"src\\systems\\flow\\main.cpp:{i}: --snap 的默认输出目录又变回 \".\"（会在 CWD 堆 PPM）")
+    return bad, "根目录与受管目录 0 个 PPM/PGM/out.mp4；--snap 默认输出仍是 temp\\snap"
+
+
 CHECKS = [
     ("T01", t01_includes),
     ("T02", t02_tus),
@@ -506,6 +544,7 @@ CHECKS = [
     ("T11", t11_warnings),
     ("T12", t12_dead_terms),
     ("T13", t13_mods),
+    ("T14", t14_artifacts),
 ]
 
 
@@ -530,7 +569,7 @@ def main():
     if fails:
         print(f"\nFAIL: 全量结构门禁 {fails} 处不通过（修代码，不要往 total_allow.txt 里加行）")
         return 1
-    print("\nOK: 全量结构门禁通过（T01–T13）")
+    print("\nOK: 全量结构门禁通过（T01–T14）")
     return 0
 
 

@@ -137,7 +137,9 @@ int main() {
         return run_bench(chart_path);
     }
     if (snap_mode) {
-        return run_snap(chart_path, arg2.empty() ? "15,38,65,105,140,185" : arg2, arg3.empty() ? "." : arg3);
+        // 默认输出目录是 temp\snap，不是 "."：以 "." 为默认会在「当前工作目录」落 snap_*.ppm，
+        // 从仓库根跑一次就在根目录堆一堆 2.7 MB 的 PPM（台账 6.671）。temp\ 是本项目约定的临时区。
+        return run_snap(chart_path, arg2.empty() ? "15,38,65,105,140,185" : arg2, arg3.empty() ? "temp\\snap" : arg3);
     }
     if (render_mode) {
         return run_render(chart_path, arg2.empty() ? "out.mp4" : arg2, arg3.empty() ? 0.0 : std::atof(arg3.c_str()));

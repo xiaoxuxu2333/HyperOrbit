@@ -1,10 +1,12 @@
 // systems/flow/app_render.cpp — 离线快照与录屏（6.666 从 main.cpp 搬出）
 //
-//   run_snap：按 times.csv 逐帧出 PNG；run_render：离屏渲染 + ffmpeg 编码 MP4；
+//   run_snap：按 times.csv 逐帧出 PPM（P6，8 位）；run_render：离屏渲染 + ffmpeg 编码 MP4；
 //   create_offscreen_wnd：不建可见窗口的渲染目标宿主。三者都只吃 Chart + Renderer，不碰主循环。
 #include "systems/flow/app_state.h"
 
 #include <commdlg.h>
+
+#include <filesystem>
 
 #include <algorithm>
 #include <chrono>
@@ -57,13 +59,19 @@ HWND create_offscreen_wnd(int w, int h) {
                            0, 0, w, h, nullptr, nullptr, wc.hInstance, nullptr);
 }
 
+// 建输出目录（多级）：--snap 的默认目录是 temp\snap，调用方也可能传 a\b\c，CreateDirectoryA 建不了父级。
+static void ensure_dir(const std::string& dir) {
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(dir), ec);   // 已存在/空串都不算错
+}
+
 int run_snap(const std::string& chart_path, const std::string& times_csv, const std::string& out_dir) {
     Chart chart;
     if (!load_or_build_chart(chart_path, chart)) {
         std::fprintf(stderr, "Failed to load chart: %s\n", chart_path.c_str());
         return 1;
     }
-    CreateDirectoryA(out_dir.c_str(), nullptr);
+    ensure_dir(out_dir);
 
     // 6.304：音频调度表自检（不碰声卡）：倒计时/hi-hat/每一下击打音/音乐起点都按引擎同一口径算。
     if (EngineConfig::get().raw("HYPERORBIT_SCHEDDBG")) {
