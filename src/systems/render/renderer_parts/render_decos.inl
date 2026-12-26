@@ -395,10 +395,14 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     const GpuTexture& rg = builtin_sprites_[BS_PLANET_RING];
                     // 贴图里头 dash 环半径 217 / 半幅 223，故 ×(223/217) 后屏幕半径 = orbit_radius（实测原版 162 px、砖距 163 px）。
                     const float rh = ap.orbit_radius * pct * (223.0f / 217.0f);
+                    // alpha 口径（6.639）：PlanetRenderer.cs:295 `ringComp.color = color.WithAlpha(color.a * 0.4f)`
+                    //   ⇒ 环 alpha = 0.4（原来写的 0.34 是拍的）。
+                    //   残留：原版 LineRenderer 还有一条 colorGradient（key0 a=1 → key1 a=0.4902），
+                    //   沿一圈把 alpha 从 0.4 压到 0.196；我方是一张整环 sprite，只能取起始值。
                     world_sprites_.push_back({
                         static_cast<int>(rg.srv_slot),
                         static_cast<float>(px), static_cast<float>(py),
-                        rh, rh, static_cast<float>(-ring_rot_deg_ * (PI / 180.0)), r, g, b, 0.34f, 0
+                        rh, rh, static_cast<float>(-ring_rot_deg_ * (PI / 180.0)), r, g, b, 0.40f, 0
                     });
                 }
             }
@@ -407,10 +411,13 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             if (builtin_sprites_[BS_PLANET_GLOW].res) {
                 const GpuTexture& gg = builtin_sprites_[BS_PLANET_GLOW];
                 const float gh = 0.6600f * pscale;   // 2.2 * 0.5 * 0.9 / 1.5 = 0.6600（与 Planet 预制体 / AddObject-Planet 同口径）
+                // alpha 口径（6.639）：预制体 Pivot/Glow 的 SpriteRenderer.m_Color = (1,1,1,0.4)，
+                //   SetCoreColor 里 `glow.color = color.WithAlpha(glow.color.a * color.a)` ⇒ 0.4 × 1 = 0.4
+                //   （原来写的 0.45 是拍的）。
                 world_sprites_.push_back({
                     static_cast<int>(gg.srv_slot),
                     static_cast<float>(px), static_cast<float>(py),
-                    gh, gh, 0.0f, r, g, b, 0.45f, 1
+                    gh, gh, 0.0f, r, g, b, 0.40f, 1
                 });
             }
             // 本体：原版 11 帧横排图集（PlanetSprite.cs:84 `_Frame = unscaledTime * 12 % 11`）
@@ -452,6 +459,100 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             p.corner_r = body_r;
             p.r = r; p.g = g; p.b = b; p.a = 1.0f;
             instances_.push_back(p);
+        };
+
+        // ---- 6.639 行星粒子：原版 Pivot 预制体的 Core / Sparks ----
+        // 真值（game 的 resources.assets：GameObject「Pivot」→ Core / Sparks 的 ParticleSystem 序列化字段）：
+        //   Core  : rateOverTime 500/s、startLifetime 0.94、startSize 0.14(world)、Sphere radius 0.27
+        //           radiusThickness 1（球体内均匀发射）、startSpeed 0、SizeModule 1→0 @生命比 0.5039、
+        //           maxNumParticles 10000；只有**被选球** emit（scrPlanet.cs:263 `emission.enabled = isChosen`）。
+        //   Sparks: rateOverTime 10/s、startLifetime 0.53、startSize 0.10、startSpeed 1.84、
+        //           Sphere radius 0.25 radiusThickness 0（表面发射）、同一条 SizeModule 曲线、
+        //           colorOverLifetime (1,0.82,0.68,a=1) → (0.61,0,0,a=0)；两颗球都 emit。
+        // 颜色：PlanetRenderer.SetCoreColor → SetParticleSystemColor 把 core 的 startColor 设成行星色，
+        //   colorOverLifetime 换成两条渐变（a 0.4→0 的 baseColor、a 0.6→0 的 baseColor 压黑 0.4 倍），
+        //   每条粒子随机取一条 ⇒ 最终 rgb = 行星色 × 渐变 rgb（颜色乘了两次）。
+        // 尺寸换算：预制体本体半径 0.3867 world，本方本体半径 0.253·pscale 砖 ⇒ w2t = br/0.3867，
+        //   核心/火花的 radius/size/speed 全部乘 w2t（自动带上行星 transform 的 0.9×planetScale）。
+        // 着色器 = Legacy Shaders/Particles/Alpha Blended Premultiply（Material「Default-Particle」），
+        //   预乘 alpha 等价于标准 alpha 混合（rgb 已乘 a）⇒ blend 0；贴图 BS_PLANET_PARTICLE（64² 软点）。
+        // 位置是 t 的纯函数（不积累帧间状态）：暂停/拖进度条都不会漂移，随机数取发射序号的哈希 ⇒ 逐次运行一致。
+        auto hash_u32 = [](uint32_t x) -> uint32_t {
+            x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+            return x;
+        };
+        auto hash01 = [&](int64_t k, uint32_t salt) -> double {
+            const uint64_t m = static_cast<uint64_t>(k) * 0x9E3779B97F4A7C15ull + salt * 0xBF58476D1CE4E5B9ull;
+            const uint32_t h = hash_u32(static_cast<uint32_t>(m >> 32) ^ static_cast<uint32_t>(m));
+            return static_cast<double>(h & 0xFFFFFFu) / 16777216.0;
+        };
+        // 预制体 SizeModule 单曲线：1 → 0（拐点 0.5039），拐点之后保持 0
+        auto size_curve = [](double u) { return (u < 0.503937) ? (1.0 - u / 0.503937) : 0.0; };
+        auto planet_particles = [&](double cxp, double cyp, float pscale, float cr, float cg, float cb, bool chosen) {
+            if (no_planet || !builtin_sprites_[BS_PLANET_PARTICLE].res) return;
+            const int pslot = static_cast<int>(builtin_sprites_[BS_PLANET_PARTICLE].srv_slot);
+            const double tnow = hud.time_sec;
+            const double br = 0.253 * static_cast<double>(pscale);
+            const double w2t = br / 0.3867;
+            auto emit_dot = [&](double x, double y, double halfw, float r, float g, float b, float a) {
+                if (halfw <= 0.0004 || a <= 0.002f) return;
+                planet_fx_sprites_.push_back({pslot, static_cast<float>(x), static_cast<float>(y),
+                                              static_cast<float>(halfw), static_cast<float>(halfw), 0.0f,
+                                              r, g, b, a, 0});
+            };
+            if (chosen) {   // ---- Core ----
+                constexpr double kLife = 0.94, kRate = 500.0;
+                const double r_spawn = 0.27 * w2t;
+                const double half0 = 0.5 * 0.14 * w2t;
+                const int64_t k_end = static_cast<int64_t>(std::floor(tnow * kRate));
+                // k 允许为负：预制体里 Core 是 `prewarm=true`，倒计时阶段（t<0）本来就有一整簇
+                //   已经铺开的粒子，按"负龄"发射即可复现（循环次数用 life*rate 上界卡住）。
+                for (int64_t k = k_end, guard = 0; guard < 600; --k, ++guard) {
+                    const double age = tnow - static_cast<double>(k) / kRate;
+                    if (age < 0.0) continue;
+                    if (age > kLife) break;
+                    const double u = age / kLife;
+                    const double hw = half0 * size_curve(u);
+                    if (hw <= 0.0) continue;
+                    // 球体内均匀点（丢弃 z，只取 2D 投影）
+                    const double z = 2.0 * hash01(k, 1) - 1.0;
+                    const double phi = 6.283185307179586 * hash01(k, 2);
+                    const double rr = r_spawn * std::cbrt(hash01(k, 3));
+                    const double sr = std::sqrt(std::max(0.0, 1.0 - z * z));
+                    const bool second = hash01(k, 4) >= 0.5;
+                    const double shade = (second ? 0.6 : 1.0) * (1.0 - 0.4 * u);
+                    emit_dot(cxp + rr * sr * std::cos(phi), cyp + rr * sr * std::sin(phi), hw,
+                             static_cast<float>(static_cast<double>(cr) * cr * shade),
+                             static_cast<float>(static_cast<double>(cg) * cg * shade),
+                             static_cast<float>(static_cast<double>(cb) * cb * shade),
+                             static_cast<float>((second ? 0.6 : 0.4) * (1.0 - u)));
+                }
+            }
+            {   // ---- Sparks ----
+                constexpr double kLife = 0.53, kRate = 10.0;
+                const double r_spawn = 0.25 * w2t;
+                const double half0 = 0.5 * 0.10 * w2t;
+                const double spd = 1.84 * w2t;
+                const int64_t k_end = static_cast<int64_t>(std::floor(tnow * kRate));
+                for (int64_t k = k_end, guard = 0; guard < 24; --k, ++guard) {
+                    const double age = tnow - static_cast<double>(k) / kRate;
+                    if (age < 0.0) continue;
+                    if (age > kLife) break;
+                    const double u = age / kLife;
+                    const double hw = half0 * size_curve(u);
+                    if (hw <= 0.0) continue;
+                    const double z = 2.0 * hash01(k, 11) - 1.0;
+                    const double phi = 6.283185307179586 * hash01(k, 12);
+                    const double sr = std::sqrt(std::max(0.0, 1.0 - z * z));
+                    const double dx = sr * std::cos(phi), dy = sr * std::sin(phi);
+                    const double travel = spd * age;
+                    emit_dot(cxp + dx * (r_spawn + travel), cyp + dy * (r_spawn + travel), hw,
+                             static_cast<float>(1.0 + (0.6117 - 1.0) * u),
+                             static_cast<float>(0.8196 - 0.8196 * u),
+                             static_cast<float>(0.6823 - 0.6823 * u),
+                             static_cast<float>(1.0 - u));
+                }
+            }
         };
 
         const bool seek_frame = (hud.seek_epoch != last_seek_epoch_);
@@ -679,6 +780,12 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                 // 绿球真值色 (0.3,0.7,0)：PlanetarySystem.cs:373 `planetGreen.SetColor(new PlanetColor(new Color(0.3f,0.7f,0f,1f)))`
                 // （走 EnableCustomColor ⇒ 白图集 × 该色，环/光晕同色）
                 add_planet(grn_x, grn_y, vfx_.planet_scale[2], 0.30f, 0.70f, 0.00f, BS_OBJ_PLANET_W, 2);
+            }
+            // 粒子：Core 只给被选球（站在砖上的那颗 = 下标 piv），Sparks 两颗都给（6.639 真值口径）
+            planet_particles(fire_x, fire_y, vfx_.planet_scale[0], 1.00f, 0.00f, 0.00f, piv == 0);
+            planet_particles(ice_x, ice_y, vfx_.planet_scale[1], 0.00f, 0.00f, 1.00f, piv == 1);
+            if (show_p3) {
+                planet_particles(grn_x, grn_y, vfx_.planet_scale[2], 0.30f, 0.70f, 0.00f, piv == 2);
             }
         }
 

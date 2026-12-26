@@ -575,7 +575,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         const size_t est_sprite_insts =
             (vfx_.bg_decos.size() + bg_text_draws_.size()) * static_cast<size_t>(bg_iters_est) +
             vfx_.particles.size() + world_sprites_.size() +
-            overlay_sprites_.size() + vfx_.fg_decos.size() + fg_text_draws_.size() +
+            overlay_sprites_.size() + planet_fx_sprites_.size() + vfx_.fg_decos.size() + fg_text_draws_.size() +
             icon_draws_.size() + layer_sprites_.size();
         ensure_sprite_inst_capacity(est_sprite_insts);
     }
@@ -2333,6 +2333,8 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     draw_sprite_batch(world_sprites_);
     draw_inst_range(trail_mid, world_end);
     draw_sprite_batch(overlay_sprites_);
+    // 6.639：行星 Core/Sparks 粒子画在最上（原版同 sortingOrder，注册顺序在本体之后）
+    draw_sprite_batch(planet_fx_sprites_);
 
     // 6.167：原版 FG Flash 的 sortingLayer 是 "FgFlash"，在 "Default" 之下——
     //   88.5 s 整屏灰罩（Default/50 的 tiled 云层）盖住了黑色 Flash，Invert 之后才得到 179 而不是纯白。

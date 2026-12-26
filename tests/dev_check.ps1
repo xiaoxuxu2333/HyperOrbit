@@ -62,7 +62,7 @@ try {
         throw "snap failed (exit $snapExit)"
     }
     $text = ($snapOut | Out-String)
-    foreach ($needle in @('Loaded 64/64 original ADOFAI sprites', 'VHS texture loaded', 'Captured')) {
+    foreach ($needle in @('Loaded 65/65 original ADOFAI sprites', 'VHS texture loaded', 'Captured')) {
         if ($text -notmatch [regex]::Escape($needle)) {
             $snapOut | ForEach-Object { Write-Host $_ }
             throw "snap output missing expected marker: $needle"

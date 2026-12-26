@@ -196,6 +196,10 @@ private:
         BS_SPEED_DOWN_DBL_1_OUTLINE,
         BS_SPEED_DOWN_DBL_GRAY,
         BS_PORTAL_PARTICLE,
+        // 6.639：原版行星 Core/Sparks 粒子用的 Default-Particle 贴图（64² 白色径向软点，
+        //   从 resources.assets 的 Material「Default-Particle」取出；着色器是
+        //   Legacy Shaders/Particles/Alpha Blended Premultiply）
+        BS_PLANET_PARTICLE,
         BS_COUNT
     };
 
@@ -519,6 +523,9 @@ private:
     GpuTexture gen_tex_[GEN_TEX_COUNT]{}; // 批量 Group B 滤镜贴图（GEN_TEX_SRV_BASE..+11，post 的 t14[0..11]）
     bool builtin_sprites_loaded_ = false;
     std::vector<BuiltinSpriteDraw> world_sprites_;    std::vector<BuiltinSpriteDraw> overlay_sprites_;   // 行星本体：画在拖尾之上
+    // 6.639：行星粒子（Core/Sparks）。原版 Core/Sparks 的 sortingOrder 与本体同为 0，
+    //   按 renderer 注册顺序画在本体之上 ⇒ 用一份"最后画"的列表，避开 overlay 的贴图槽排序。
+    std::vector<BuiltinSpriteDraw> planet_fx_sprites_;
     struct DepthSpriteDraw {
         BuiltinSpriteDraw d;
         int32_t depth = 0;

@@ -223,6 +223,7 @@ c.t_c1 = prof ? prof_now_ms() : 0.0;
     // 本帧砖实例流是否带 sortingOrder（顺序发射路径）。为 false 时飘层退回 world_sprites_。
     order_stream_ok_ = false;
     overlay_sprites_.clear();
+    planet_fx_sprites_.clear();
     hold_verts_.clear();
     hold_draws_.clear();
     // 6.302：砖体发光（topGlow）延后到"所有砖都发射完之后"再入队。
