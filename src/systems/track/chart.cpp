@@ -4000,7 +4000,8 @@ std::vector<HoldEv> holds;
     for (size_t rc_idx = 0; rc_idx < raw_recolors.size(); ++rc_idx) {
         if (no_recolor_apply) break;
         const auto& rc = raw_recolors[rc_idx];
-        if (!rc.has_color && !rc.has_style && !rc.has_color2 && !rc.has_type) continue;
+        if (!rc.has_color && !rc.has_style && !rc.has_color2 && !rc.has_type &&
+            !rc.has_pulse && !rc.has_anim_dur && !rc.has_pulse_len) continue;
         auto ref = [&](int32_t off, uint8_t rel) -> int32_t {
             if (rel == 0) return rc.floor + off;
             if (rel == 1) return off;
@@ -4066,6 +4067,12 @@ std::vector<HoldEv> holds;
         uint8_t type = 0;
         uint8_t style = 0;
         int32_t start = 0;   // specialColorTypeStart（Stripes 奇偶基准）
+        // 6.645：scrFloor 的 specialColorPulse / specialAnimDuration / specialPulseLength。
+        //   原版 ColorFloor 无条件整组覆盖（L1799-1805），缺键时取这些既有值 —— 所以
+        //   type≥2 的逐砖展开必须连波形参数一起继承，否则 Glow 会退化成"一帧到位"。
+        uint8_t pulse = 0;
+        float anim_dur = 1.0f;
+        float pulse_len = 1.0f;
     };
     std::vector<TileColorState> rc_state(n_tiles);
     for (size_t i = 0; i < n_tiles; ++i) {
@@ -4075,6 +4082,9 @@ std::vector<HoldEv> holds;
         st.type = out.settings.track_color_type;
         st.style = out.tiles[i].track_style;
         st.start = static_cast<int32_t>(i);
+        st.pulse = out.settings.track_pulse_type;
+        st.anim_dur = static_cast<float>(out.settings.track_anim_dur);
+        st.pulse_len = static_cast<float>(out.settings.track_pulse_len);
         const uint32_t segi = out.tiles[i].color_seg;
         if (segi > 0 && segi <= out.color_segs.size()) {
             const ColorSeg& g = out.color_segs[segi - 1];
@@ -4083,6 +4093,9 @@ std::vector<HoldEv> holds;
             st.type = g.type;
             st.style = g.style;
             st.start = g.start_of_change;
+            st.pulse = g.pulse;
+            st.anim_dur = g.anim_dur;
+            st.pulse_len = g.pulse_len;
         }
     }
 
@@ -4414,8 +4427,13 @@ std::vector<HoldEv> holds;
         // 6.644：缺 color / 缺 trackColorType 的事件要**逐砖**取该砖当时的状态（见上面 rc_state 注释）。
         //   Stripes 的奇偶基准是 specialColorTypeStart（段起点）而不是事件起点，所以这种展开必须
         //   先按砖把该得的那一侧算成单色，再落成 Single —— 否则把 start_floor 改成砖号会把奇偶拍平。
-        //   其它 type（Glow/Blink/Switch/Rainbow/Volume）走段色烘焙，缺键时仍按谱面默认，记为已知小差。
-        const bool per_tile = (!rc.has_color || !rc.has_type) && type_eff <= 1;
+        // 6.645：type≥2（Glow/Blink/Switch/Rainbow/Volume）同样必须逐砖展开 —— 原版 ColorFloor
+        //   L1826-1849 对它们也是「写砖」：SetColor(white) + 直接赋 color1，**不入 TweenColor**
+        //   （duration 参数被忽略），之后由 scrFloor.Update L1244-1288 用
+        //   `Time.time + specialTimeOffset` 每帧重算。缺 color 时 color1 取 target.specialColor1
+        //   ⇒ 颜色不变但**动画会起来**，所以这一类哪怕一个颜色都没给也要带 has_color=1，
+        //   否则渲染端会当成"无事发生"、保留段色（旧行为，台账 6.644 的已知小差）。
+        const bool per_tile = (!rc.has_color || !rc.has_type);
         if (per_tile) {
             const int32_t step = 1 + std::max(0, rc.gap_length);
             const int32_t lim = static_cast<int32_t>(n_tiles) - 1;
@@ -4429,6 +4447,27 @@ std::vector<HoldEv> holds;
                     col = c1_side ? col : col2;
                 }
                 const uint8_t sty = rc.has_style ? rc.style : st.style;
+                // ColorFloor L1799-1805 是**无条件**整组覆盖 special*，缺键取砖上既有值 ⇒
+                //   波形参数在两条分支之后都要落进 st（否则下一次缺键回落会拿到旧值）。
+                const uint8_t pls = rc.has_pulse ? rc.pulse : st.pulse;
+                const float ad = rc.has_anim_dur ? rc.anim_dur : st.anim_dur;
+                const float pln = rc.has_pulse_len ? rc.pulse_len : st.pulse_len;
+                st.pulse = pls;
+                st.anim_dur = ad;
+                st.pulse_len = pln;
+                if (ty >= 2) {
+                    out.recolor_track_events.push_back({t_ns, dur_ns, k, k, col, sty, 1, 1, rc.ease,
+                                                        rc.glow, rc.has_glow, {0, 0, 0}, 0u, 0,
+                                                        col2, 1u, ty, pls, {0, 0, 0}, ad, pln});
+                    st.c1 = col;
+                    st.c2 = col2;
+                    st.type = ty;
+                    st.style = sty;
+                    // usedColorType=true ⇒ startOfColorChange = 事件起点；缺 type 时为
+                    //   target.specialColorTypeStart（不动）。只有 Stripes 的奇偶会读它。
+                    if (rc.has_type) st.start = s_fl;
+                    continue;
+                }
                 // 只有事件真的给了颜色才改色：原版即使缺 color 也会拿 specialColor1/2 重放一次
                 //   TweenColor，但目标 == 当前，视觉上等价于不改；这里直接 has_color=0，
                 //   让渲染端保留砖的段色（否则会露出 tile.track_color 的未初始化哨兵）。
@@ -4458,6 +4497,10 @@ std::vector<HoldEv> holds;
                 if (rc.has_color2) st.c2 = rc.color2;
                 if (rc.has_type) st.type = rc.type;
                 if (rc.has_style) st.style = rc.style;
+                // ColorFloor L1799-1805 无条件覆盖整组 special*，缺键保持砖上旧值（6.645）
+                if (rc.has_pulse) st.pulse = rc.pulse;
+                if (rc.has_anim_dur) st.anim_dur = rc.anim_dur;
+                if (rc.has_pulse_len) st.pulse_len = rc.pulse_len;
                 if (rc.has_color || rc.has_type) st.start = s_fl;
             }
         }

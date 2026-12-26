@@ -29,7 +29,7 @@ void ev_recolor_track(EvCtx& c) {
         float u = eval_progress(t_ns, rc.t_ns, rc.duration_ns, rc.ease);
         out.active_recolors.push_back({
             rc.start_floor, rc.end_floor, rc.color, rc.style, rc.has_color, rc.has_style, u, rc.glow, rc.has_glow, rc.color_seg, rc.gap_length,
-            rc.color2, rc.has_color2, rc.type
+            rc.color2, rc.has_color2, rc.type, rc.pulse, rc.anim_dur, rc.pulse_len
         });
     }
     out.recolor_min_floor = INT32_MAX;
@@ -43,7 +43,7 @@ void ev_recolor_track(EvCtx& c) {
 // SetConditionalEvents 的 TFX_RECOLOR 一次性版本（prog 由 ev_one_shots 按 t0/t1 算好）。
 void os_recolor_track(const VfxState::OneShot& o, float prog, int32_t vis_start, int32_t vis_end, VfxState& out) {
     if (o.b >= vis_start && o.a < vis_end) {
-        out.active_recolors.push_back({o.a, o.b, o.color, o.i[2], o.i[0], o.i[1], prog, 100.0f, 0, 0, o.gap_length, o.color, 0, 0});
+        out.active_recolors.push_back({o.a, o.b, o.color, o.i[2], o.i[0], o.i[1], prog, 100.0f, 0, 0, o.gap_length, o.color, 0, 0, 0, 1.0f, 1.0f});
     }
 }
 

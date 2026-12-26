@@ -41,6 +41,12 @@ struct TileRecolorActive {
     uint32_t color2 = 0xFFFFFFFF;
     uint8_t has_color2 = 0;
     uint8_t type = 0;        // 生效的 TrackColorType（has_type ? 事件值 : 谱面默认）
+    // 6.645：type≥2 的动画参数（scrFloor.ColorFloor L1799-1805 写入砖、Update L1244-1288 驱动）。
+    //   这一类**不走** TweenColor：原版到位即 `floorRenderer.color = color1`，之后每帧按
+    //   `Time.time + specialTimeOffset` 重算，所以这里也用同一套而不是 rc.t 插值。
+    uint8_t pulse = 0;
+    float anim_dur = 1.0f;
+    float pulse_len = 1.0f;
 };
 
 struct DecoRenderItem {

@@ -499,17 +499,23 @@ c.n_tiles = chart.tiles.size();
         // 只是参数从 settings 换成段里的值。没有 ChangeTrack 的谱 color_segs 是空的，
         // 这里全部走不进去，画面逐字节不变。
         const bool seg_mode = !chart.color_segs.empty();
-        auto hsv_to_rgb = [](double h, double v, float out[3]) {
+        // 6.646：签名补了饱和度 s。原版 Rainbow 走 Color.HSVToRGB(hue, S, V)，S/V 来自
+        //   floorRenderer.color（= ColorFloor 设进去的 color1，见 scrFloor.cs:1260-1261），
+        //   所以灰阶 color1 的 Rainbow 应当是"灰到白"而不是满饱和彩虹。
+        auto hsv_to_rgb = [](double h, double s, double v, float out[3]) {
             const double hh = (h - std::floor(h)) * 6.0;
             const int i = static_cast<int>(hh) % 6;
             const double f = hh - std::floor(hh);
+            const double p = v * (1.0 - s);
+            const double q = v * (1.0 - s * f);
+            const double t = v * (1.0 - s * (1.0 - f));
             switch (i) {
-                case 0: out[0] = static_cast<float>(v); out[1] = static_cast<float>(v * f); out[2] = 0.0f; break;
-                case 1: out[0] = static_cast<float>(v * (1.0 - f)); out[1] = static_cast<float>(v); out[2] = 0.0f; break;
-                case 2: out[0] = 0.0f; out[1] = static_cast<float>(v); out[2] = static_cast<float>(v * f); break;
-                case 3: out[0] = 0.0f; out[1] = static_cast<float>(v * (1.0 - f)); out[2] = static_cast<float>(v); break;
-                case 4: out[0] = static_cast<float>(v * f); out[1] = 0.0f; out[2] = static_cast<float>(v); break;
-                default: out[0] = static_cast<float>(v); out[1] = 0.0f; out[2] = static_cast<float>(v * (1.0 - f)); break;
+                case 0: out[0] = static_cast<float>(v); out[1] = static_cast<float>(t); out[2] = static_cast<float>(p); break;
+                case 1: out[0] = static_cast<float>(q); out[1] = static_cast<float>(v); out[2] = static_cast<float>(p); break;
+                case 2: out[0] = static_cast<float>(p); out[1] = static_cast<float>(v); out[2] = static_cast<float>(t); break;
+                case 3: out[0] = static_cast<float>(p); out[1] = static_cast<float>(q); out[2] = static_cast<float>(v); break;
+                case 4: out[0] = static_cast<float>(t); out[1] = static_cast<float>(p); out[2] = static_cast<float>(v); break;
+                default: out[0] = static_cast<float>(v); out[1] = static_cast<float>(p); out[2] = static_cast<float>(q); break;
             }
         };
         auto seg_color = [&](const ColorSeg& g, size_t idx, float out[4]) {
@@ -523,12 +529,21 @@ c.n_tiles = chart.tiles.size();
                 out[0] = src[0]; out[1] = src[1]; out[2] = src[2]; out[3] = src[3];
                 return;
             }
-            if (ty == 5) {          // Rainbow：原版 SetColor(white) 后由 HSL 循环着色
+            if (ty == 5) {          // Rainbow：原版 scrFloor.cs:1257-1262 —— hue = (t+off)/ad % 1，S/V 取 color1
                 const double ad = (g.anim_dur > 1e-4f) ? g.anim_dur : 1.0;
                 const double pl = (g.pulse_len >= 1.0f) ? g.pulse_len : 1.0;
-                const double h = static_cast<double>(idx) / pl + hud.time_sec / ad;
+                const double seq = std::fmod(static_cast<double>(idx), pl);
+                double off = 0.0;
+                if (g.pulse == 1)      off = (1.0 - seq / pl) * ad;
+                else if (g.pulse == 2) off = (seq / pl) * ad;
+                // 6.646：原来这里写的是 `idx/pl + time/ad`，既多加了 idx/pl，也漏了 pulse 相位，
+                //   原版只有 `num/num2 % 1`，且 num = Time.time + specialTimeOffset。
+                const double h = std::fmod((hud.time_sec + off) / ad, 1.0);
+                const float mx = std::max(c1[0], std::max(c1[1], c1[2]));
+                const float mn = std::min(c1[0], std::min(c1[1], c1[2]));
+                const double sat = (mx > 1e-6f) ? static_cast<double>((mx - mn) / mx) : 0.0;
                 float rgb[3]{};
-                hsv_to_rgb(h, 1.0, rgb);
+                hsv_to_rgb(h, sat, static_cast<double>(mx), rgb);
                 out[0] = rgb[0]; out[1] = rgb[1]; out[2] = rgb[2]; out[3] = c1[3];
                 return;
             }
@@ -552,7 +567,10 @@ c.n_tiles = chart.tiles.size();
                 out[3] = c1[3];
                 return;
             }
-            if (ty == 5) {   // Volume（scrFloor.cs:1273-1286：vTrackerFloat.output 插值）
+            if (ty == 6) {   // Volume（scrFloor.cs:1273-1286：vTrackerFloat.output 插值）
+                // 6.646：这里原来写的是 `ty == 5`，和上面的 Rainbow 撞号，Volume 永远不可达、
+                //   一路落到 Solid 拿纯 color1。枚举见 TrackColorType.cs：Single0/Stripes1/Glow2/
+                //   Blink3/Switch4/Rainbow5/Volume6。
                 const float fv = std::clamp(vfx_.volume_tracker, 0.0f, 1.0f);
                 auto q = [](float v) { return static_cast<uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
                 out[0] = kByteToUnit.v[q(c1[0] + (c2[0] - c1[0]) * fv)];

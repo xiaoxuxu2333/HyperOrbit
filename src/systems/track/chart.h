@@ -562,6 +562,14 @@ struct RecolorTrackEvent {
     uint32_t color2 = 0xFFFFFFFF;
     uint8_t has_color2 = 0;
     uint8_t type = 0;
+    // 6.645：type≥2（Glow/Blink/Switch/Rainbow/Volume）不是"补间到一个固定色"，原版
+    //   scrFloor.ColorFloor L1806-1849 把整组 specialColor* 写进**砖**，再由 scrFloor.Update
+    //   L1244-1288 用 `Time.time + specialTimeOffset` 每帧重算 → 必须把 animDuration /
+    //   pulse / pulseLength 一起带下去，渲染端才能复现同一条波形。
+    uint8_t pulse = 0;              // TrackColorPulse（0 None / 1 Forward / 2 Backward）
+    uint8_t pad_rc2[3] = {0};
+    float anim_dur = 1.0f;          // trackColorAnimDuration（秒，已除 pitch）
+    float pulse_len = 1.0f;         // trackPulseLength（砖数，>=1）
 };
 
 struct FilterEvent {

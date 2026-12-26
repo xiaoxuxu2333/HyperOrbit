@@ -1926,7 +1926,22 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     float* scale_y_io) {
     const bool check_mv = (floor >= vfx.move_min_floor && floor <= vfx.move_max_floor);
     const bool check_rc = (floor >= vfx.recolor_min_floor && floor <= vfx.recolor_max_floor);
-    if (!check_mv && !check_rc) return;
+    if (!check_mv && !check_rc) {
+        // 6.647：无事件的砖也要能被诊断打印，否则真实谱（事件稀疏）抽到的帧里几乎每块砖都走这道
+        //   早退，`HYPERORBIT_TILEPOS` 一条都出不来，全链路对拍无从配对。只在显式开环境变量时打，
+        //   且打的是**未施加任何 vfx** 的基线值（这正是真值里"没被动过的砖"该有的值）。
+        if (const char* s = std::getenv("HYPERORBIT_TILEPOS")) {
+            int lo = 0, hi = -1;
+            std::sscanf(s, "%d,%d", &lo, &hi);
+            if (hi >= 0 && floor >= lo && floor <= hi) {
+                std::fprintf(stderr, "[TilePos] %d %.4f %.4f rot=%.2f sc=%.3f a=%.3f t=%.4f\n",
+                             floor, x, y, rot_deg_io ? static_cast<double>(*rot_deg_io) : 0.0,
+                             static_cast<double>(scale), static_cast<double>(opacity),
+                             static_cast<double>(dbg_now_ns) * 1e-9);
+            }
+        }
+        return;
+    }
 
     if (check_mv) {
         // SRC: ffxMoveFloorPlus.cs:98-148 —— 目标 = startPos + targetPosV3（绝对量），每 key 一个 DOTween；
@@ -1975,6 +1990,59 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
         if (rc.color_seg != 0 && color_seg_io) {
             *color_seg_io = rc.color_seg;
             if (recolored_out) *recolored_out = false;
+        } else if (rc.type >= 2) {
+            // 6.645：Glow/Blink/Switch/Rainbow/Volume（SRC: scrFloor.cs:1826-1849 置色、
+            //   L1244-1288 每帧驱动）。这一类**不用** rc.t：原版不进 TweenColor，
+            //   ColorFloor 到位即 `floorRenderer.color = color1`（duration 被忽略），
+            //   之后按 `Time.time + specialTimeOffset` 重算（offset 见 L1851-1862）。
+            //   走向这里的都是逐砖展开事件（整段的走上面 color_seg 分支）。
+            if (color_seg_io) *color_seg_io = 0;
+            float c1[4], c2[4], cur[4];
+            unpack_col(color, cur);
+            unpack_col(rc.has_color ? rc.color : color, c1);
+            unpack_col(rc.has_color2 ? rc.color2 : (rc.has_color ? rc.color : color), c2);
+            const double ad = (rc.anim_dur > 1e-4f) ? static_cast<double>(rc.anim_dur) : 1.0;
+            const double pl = (rc.pulse_len >= 1.0f) ? static_cast<double>(rc.pulse_len) : 1.0;
+            const double seq = std::fmod(static_cast<double>(floor), pl);
+            double off = 0.0;
+            if (rc.pulse == 1)      off = (1.0 - seq / pl) * ad;   // Forward
+            else if (rc.pulse == 2) off = (seq / pl) * ad;         // Backward
+            const double num = static_cast<double>(dbg_now_ns) * 1e-9 + off;
+            float o[4] = {c1[0], c1[1], c1[2], c1[3]};
+            switch (rc.type) {
+                case 2: {   // Glow：余弦往返
+                    const double k = (1.0 - std::cos(2.0 * 3.14159265358979323846 * (num / ad))) * 0.5;
+                    for (int i = 0; i < 3; ++i) o[i] = static_cast<float>(c1[i] + (c2[i] - c1[i]) * k);
+                    break;
+                }
+                case 3: {   // Blink：线性锯齿
+                    const double k = std::fmod(num, ad) / ad;
+                    for (int i = 0; i < 3; ++i) o[i] = static_cast<float>(c1[i] + (c2[i] - c1[i]) * k);
+                    break;
+                }
+                case 4: {   // Switch：前半 color1 / 后半 color2
+                    const bool second = std::fmod(num, ad) >= ad * 0.5;
+                    for (int i = 0; i < 3; ++i) o[i] = second ? c2[i] : c1[i];
+                    break;
+                }
+                case 5: {   // Rainbow：只循环色相；S/V 取 color1，alpha 取当前色
+                    float hh = 0.0f, ss = 0.0f, vv = 0.0f;
+                    float base[3] = {c1[0], c1[1], c1[2]};
+                    rgb_to_hsv(base, hh, ss, vv);
+                    float rgb[3] = {o[0], o[1], o[2]};
+                    hsv_to_rgb(static_cast<float>(std::fmod(num / ad, 1.0)), ss, vv, rgb);
+                    o[0] = rgb[0]; o[1] = rgb[1]; o[2] = rgb[2];
+                    o[3] = cur[3];
+                    break;
+                }
+                default: {  // 6 Volume：vTrackerFloat.output（scrFloor.cs:1273-1286）
+                    const float v = std::clamp(vfx.volume_tracker, 0.0f, 1.0f);
+                    for (int i = 0; i < 3; ++i) o[i] = c1[i] + (c2[i] - c1[i]) * v;
+                    break;
+                }
+            }
+            color = pack_col(o[0], o[1], o[2], o[3]);
+            if (recolored_out) *recolored_out = true;
         } else if (rc_use_color) {
             if (color_seg_io) *color_seg_io = 0;
             uint32_t tgt = rc.color;
@@ -2028,7 +2096,9 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
     }
 
     // HYPERORBIT_TILEPOS=lo,hi：打印本帧每块砖**最终施加后**的位置（砖单位）/旋转/缩放，
-    //   用于拿 temp\N_core_data\data_full\tiles.csv（真值 world÷1.5）逐砖对拍 MoveTrack。
+    //   用于拿真值 tiles.csv（world÷1.5）逐砖对拍。6.645 起不再要求本帧有 MoveTrack 活跃
+    //   （原来 `check_mv` 这个附加条件让散开/聚集/Extend 这类动画通道整段没有输出，
+    //   探针在本砖既无 MoveTrack 又无 RecolorTrack 时仍会早退，所以只放宽这一道）。
     {
         struct TpRange { int lo = 0, hi = -1; };
         static const TpRange tp = [] {
@@ -2036,7 +2106,7 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
             if (const char* s = std::getenv("HYPERORBIT_TILEPOS")) std::sscanf(s, "%d,%d", &r.lo, &r.hi);
             return r;
         }();
-        if (tp.hi >= 0 && check_mv && floor >= tp.lo && floor <= tp.hi) {
+        if (tp.hi >= 0 && floor >= tp.lo && floor <= tp.hi) {
             std::fprintf(stderr, "[TilePos] %d %.4f %.4f rot=%.2f sc=%.3f a=%.3f t=%.4f\n",
                          floor, x, y, rot_deg_io ? static_cast<double>(*rot_deg_io) : 0.0,
                          static_cast<double>(scale), static_cast<double>(opacity),
