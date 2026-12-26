@@ -16,6 +16,13 @@
   T10 门禁总表自洽       docs\\门禁总表.md ↔ tests\\ 下的每个脚本 ↔ dev_check.ps1 的调用，三向不漏
   T11 构建警告棘轮       build\\obj\\*\\log\\*.err.log 里每条 warning 都要在 total_allow.txt 登记（只许减不许增）
   T12 死概念哨兵         已废弃机制（`.horb` 缓存 / chart_cache.cpp / 缓存 magic）不许再出现在文档与注释里
+  T13 空 Mods 哨兵       仓库里不许出现 `Mods` 目录；启动游戏的脚本必须钉住工作目录（UMM 按 CWD 找 Mods）
+
+T13 的背景：桌面上那个空 `Mods\` 是 UnityModManager 在**当前工作目录**下建的。只要有一次是「以仓库根为 CWD」启动
+ADOFAI（手敲 `Start-Process ...\A Dance of Fire and Ice.exe`、或在仓库根直接 `& .\A Dance...exe`），UMM 就在仓库根
+建一个空 `Mods`；它被 `.gitignore` 遮住、且 git 不跟踪空目录，于是谁也不报，就一直躺着。2026-12-15 更早还发生过一次
+（`tools\orbitprobe\Mods`，当时是 `Start-Process` 漏了 `-WorkingDirectory` → `0/0 MODS`，OrbitProbe 根本没加载）。
+所以这条门禁管两件事：**症状（目录不许存在）** + **病根（启动必须钉 CWD）**。
 
 T12 的背景：`.horb` 缓存 2026-12-19 就整体移除了，但 AGENTS.md 里那条「改 .horb 结构必须升 magic」留到 12-27 还在，
 README 还在对外宣称「二进制缓存、二次加载 <100 ms」，于是后来接手的人（含 AI）照着文档讲了一堆不存在的东西。
@@ -435,6 +442,56 @@ def t12_dead_terms(allow, verbose):
     return bad, f"扫 {len(set(targets))} 个文件，白名单放行 {kept} 处，其余 0"
 
 
+# ---------------- T13 ----------------
+GAME_EXE_HINT = re.compile(r"A Dance of Fire and Ice\.exe|GAME_EXE", re.I)
+SKIP_DIRS_TREE = {".git", "build", "temp", "__pycache__"}
+
+
+def _walk_files(exts, roots=None):
+    out = []
+    for base in (roots or [ROOT]):
+        for dp, dns, fns in os.walk(base):
+            dns[:] = [d for d in dns if d not in SKIP_DIRS_TREE]
+            for f in fns:
+                if f.endswith(tuple(exts)):
+                    out.append(os.path.join(dp, f))
+    return sorted(set(out))
+
+
+def t13_mods(allow, verbose):
+    """空 Mods 哨兵：症状（仓库里不许有 Mods 目录）+ 病根（启动游戏必须钉住工作目录）。
+
+    UMM 按当前工作目录解析 `Mods\\`：以仓库根为 CWD 启动一次 ADOFAI，就会在仓库根留下空 `Mods`，
+    而且因为被 .gitignore 遮住 + git 不跟踪空目录，永远不会有人报错。见台账 6.670 / 10201 段。
+    """
+    bad = []
+    # (a) 症状：任何名为 Mods 的目录（大小写不敏感）
+    for dp, dns, _ in os.walk(ROOT):
+        keep = []
+        for d in dns:
+            if d in SKIP_DIRS_TREE:
+                continue
+            if d.lower() == "mods":
+                bad.append(f"{rel(os.path.join(dp, d))}\\: 出现 Mods 目录 —— 说明有进程以仓库为工作目录启动过 ADOFAI"
+                           f"（UMM 按 CWD 建 Mods）；删掉并改用带 -WorkingDirectory 的启动脚本")
+                continue
+            keep.append(d)
+        dns[:] = keep
+    # (b) 病根：凡启动游戏的脚本，必须钉住工作目录
+    for p in _walk_files((".ps1", ".py")):
+        text = read(p)
+        if not GAME_EXE_HINT.search(text):
+            continue
+        r = rel(p)
+        if p.endswith(".ps1"):
+            if "Start-Process" in text and "-WorkingDirectory" not in text:
+                bad.append(f"{r}: 有 Start-Process 启动但没写 -WorkingDirectory（会以调用者的 CWD 启动游戏 → 生成空 Mods）")
+        else:
+            if "subprocess" in text and "cwd=" not in text:
+                bad.append(f"{r}: 用 subprocess 启动但没传 cwd=（同上，CWD 会被继承成仓库根）")
+    return bad, "仓库内 0 个 Mods 目录；启动游戏的脚本都钉住了工作目录"
+
+
 CHECKS = [
     ("T01", t01_includes),
     ("T02", t02_tus),
@@ -448,6 +505,7 @@ CHECKS = [
     ("T10", t10_gate_doc),
     ("T11", t11_warnings),
     ("T12", t12_dead_terms),
+    ("T13", t13_mods),
 ]
 
 
@@ -472,7 +530,7 @@ def main():
     if fails:
         print(f"\nFAIL: 全量结构门禁 {fails} 处不通过（修代码，不要往 total_allow.txt 里加行）")
         return 1
-    print("\nOK: 全量结构门禁通过（T01–T12）")
+    print("\nOK: 全量结构门禁通过（T01–T13）")
     return 0
 
 
