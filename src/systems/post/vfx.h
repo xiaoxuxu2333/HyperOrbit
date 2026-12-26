@@ -35,6 +35,12 @@ struct TileRecolorActive {
     uint8_t has_glow = 0;
     uint32_t color_seg = 0;
     int32_t gap_length = 0;
+    // Stripes（TrackColorType=1）要按「(startOfColorChange - seqID) 奇偶」逐砖选 color1/color2，
+    //   再各自从当前色补间（scrFloor.ColorFloor L1806-1824 → TweenColor）。段色里没有时间，
+    //   所以这一类不走 ColorSeg，改由这里带目标双色下来，与 Single 共用线性 u。
+    uint32_t color2 = 0xFFFFFFFF;
+    uint8_t has_color2 = 0;
+    uint8_t type = 0;        // 生效的 TrackColorType（has_type ? 事件值 : 谱面默认）
 };
 
 struct DecoRenderItem {

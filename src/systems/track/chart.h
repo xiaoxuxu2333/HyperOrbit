@@ -558,6 +558,10 @@ struct RecolorTrackEvent {
     uint8_t pad_rc[3];
     uint32_t color_seg = 0;
     int32_t gap_length = 0;
+    // Stripes 用：目标双色 + 生效的 TrackColorType（见 post\vfx.h TileRecolorActive 同名字段）
+    uint32_t color2 = 0xFFFFFFFF;
+    uint8_t has_color2 = 0;
+    uint8_t type = 0;
 };
 
 struct FilterEvent {

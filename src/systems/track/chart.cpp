@@ -4010,7 +4010,14 @@ std::vector<HoldEv> holds;
         int32_t e = std::clamp(ref(rc.end_off, rc.end_rel), 0, static_cast<int32_t>(n_tiles - 1));
         if (s > e) std::swap(s, e);
 
-        const bool need_seg = rc.has_type || rc.has_color2;
+        // 只有真需要「色波」时才建 ColorSeg。Single(0)/Stripes(1) 若也建段，渲染端会整段按段的静态
+        //   色上色，`active_recolors` 的 u 只被用来插 glow ⇒ duration>0 的换色会**立刻跳到终值**
+        //   （track_recolor_probe 实测：真值 1 s 内 G 从 235 渐降到 153，我方在事件时刻当帧就变红）。
+        //   原版 scrFloor.ColorFloor 是「先切 type/style，再起一条从当前色到目标的 DOTween」
+        //   （ffxRecolorFloorPlus.cs:112-119：Single/Stripes 才 TweenColor，Glow/Blink/Switch/Rainbow/Volume
+        //   是 SetColor(white) + 直接赋色 = 瞬间）⇒ 段只留给后五类，Single/Stripes 走运行时的线性 u。
+        const uint8_t type_eff = rc.has_type ? rc.type : out.settings.track_color_type;
+        const bool need_seg = ((rc.has_color2 || rc.has_type) && type_eff != 0 && type_eff != 1);
         uint32_t seg_idx = 0;
         if (need_seg) {
             ColorSeg g{};
@@ -4033,7 +4040,9 @@ std::vector<HoldEv> holds;
         }
         rc_color_segs[rc_idx] = seg_idx;
 
-        if (rc.floor == 0 && rc.angle_offset <= 0.0 && rc.duration_beats <= 0.0) {
+        // Stripes 的双色交替逐砖取决于 seqID，静态烘焙只能写单色 ⇒ 只给 Single 用；
+        //   其余类型交给运行时（u=1 时立刻生效，dur=0 与原来等价）。
+        if (type_eff == 0 && rc.floor == 0 && rc.angle_offset <= 0.0 && rc.duration_beats <= 0.0) {
             const int32_t step = 1 + std::max(0, rc.gap_length);
             for (int32_t k = s; k <= e; k += step) {
                 auto& tk = out.tiles[static_cast<size_t>(k)];
@@ -4041,6 +4050,39 @@ std::vector<HoldEv> holds;
                 if (rc.has_style) tk.track_style = rc.style;
                 if (seg_idx) tk.color_seg = seg_idx;
             }
+        }
+    }
+
+    // ---- 6.644：RecolorTrack 的「逐砖状态回落」----
+    // 原版 ffxRecolorFloorPlus.Decode 用 `usedX = !evnt.disabled[X]`（LevelEvent.Decode 里
+    //   `disabled[key] = !dict.ContainsKey(key)`），StartEffect 对**每块砖**缺键字段取
+    //   `target.specialColorType / specialColor1 / specialColor2 / specialAnimDuration / specialPulseType`
+    //   （ffxRecolorFloorPlus.cs:112-119）。这些 special* 是 scrFloor 上一次 ColorFloor 写进去的值
+    //   ⇒ 缺键不是「回落到谱面 settings 默认」，而是「这块砖此刻是什么就保持什么」。
+    //   这里按砖维护这份状态（初始 = 段色 / ChangeTrack 烘焙结果），供下面建事件时逐砖回落。
+    struct TileColorState {
+        uint32_t c1 = 0xFFFFFFFFu;
+        uint32_t c2 = 0xFFFFFFFFu;
+        uint8_t type = 0;
+        uint8_t style = 0;
+        int32_t start = 0;   // specialColorTypeStart（Stripes 奇偶基准）
+    };
+    std::vector<TileColorState> rc_state(n_tiles);
+    for (size_t i = 0; i < n_tiles; ++i) {
+        TileColorState& st = rc_state[i];
+        st.c1 = out.tiles[i].track_color;
+        st.c2 = out.settings.sec_track_color;
+        st.type = out.settings.track_color_type;
+        st.style = out.tiles[i].track_style;
+        st.start = static_cast<int32_t>(i);
+        const uint32_t segi = out.tiles[i].color_seg;
+        if (segi > 0 && segi <= out.color_segs.size()) {
+            const ColorSeg& g = out.color_segs[segi - 1];
+            st.c1 = g.color1;
+            st.c2 = g.color2;
+            st.type = g.type;
+            st.style = g.style;
+            st.start = g.start_of_change;
         }
     }
 
@@ -4366,7 +4408,59 @@ std::vector<HoldEv> holds;
         int32_t s_fl = resolve_tile_ref(fl, rc.start_off, rc.start_rel);
         int32_t e_fl = resolve_tile_ref(fl, rc.end_off, rc.end_rel);
         if (s_fl > e_fl) std::swap(s_fl, e_fl);
-        out.recolor_track_events.push_back({t_ns, dur_ns, s_fl, e_fl, rc.color, rc.style, rc.has_color, rc.has_style, rc.ease, rc.glow, rc.has_glow, {0, 0, 0}, rc_color_segs[rc_idx], rc.gap_length});
+        const uint8_t type_eff = rc.has_type ? rc.type : out.settings.track_color_type;
+        const uint32_t c2v = rc.has_color2 ? rc.color2 : out.settings.sec_track_color;
+        const uint8_t hc2 = (rc.has_color2 || type_eff == 1) ? 1 : 0;
+        // 6.644：缺 color / 缺 trackColorType 的事件要**逐砖**取该砖当时的状态（见上面 rc_state 注释）。
+        //   Stripes 的奇偶基准是 specialColorTypeStart（段起点）而不是事件起点，所以这种展开必须
+        //   先按砖把该得的那一侧算成单色，再落成 Single —— 否则把 start_floor 改成砖号会把奇偶拍平。
+        //   其它 type（Glow/Blink/Switch/Rainbow/Volume）走段色烘焙，缺键时仍按谱面默认，记为已知小差。
+        const bool per_tile = (!rc.has_color || !rc.has_type) && type_eff <= 1;
+        if (per_tile) {
+            const int32_t step = 1 + std::max(0, rc.gap_length);
+            const int32_t lim = static_cast<int32_t>(n_tiles) - 1;
+            for (int32_t k = s_fl; k <= e_fl && k <= lim; k += step) {
+                TileColorState& st = rc_state[static_cast<size_t>(k)];
+                uint32_t col = rc.has_color ? rc.color : st.c1;
+                const uint32_t col2 = rc.has_color2 ? rc.color2 : st.c2;
+                const uint8_t ty = rc.has_type ? rc.type : st.type;
+                if (ty == 1) {
+                    const bool c1_side = (((st.start - k) % 2) == 0);
+                    col = c1_side ? col : col2;
+                }
+                const uint8_t sty = rc.has_style ? rc.style : st.style;
+                // 只有事件真的给了颜色才改色：原版即使缺 color 也会拿 specialColor1/2 重放一次
+                //   TweenColor，但目标 == 当前，视觉上等价于不改；这里直接 has_color=0，
+                //   让渲染端保留砖的段色（否则会露出 tile.track_color 的未初始化哨兵）。
+                const bool need_color = rc.has_color || rc.has_color2;
+                if (need_color) {
+                    out.recolor_track_events.push_back({t_ns, dur_ns, k, k, col, sty, 1, 1, rc.ease,
+                                                        rc.glow, rc.has_glow, {0, 0, 0}, 0u, 0,
+                                                        0xFFFFFFFFu, 0u, 0u});
+                } else {
+                    out.recolor_track_events.push_back({t_ns, dur_ns, k, k, 0xFFFFFFFFu, sty, 0, 1,
+                                                        rc.ease, rc.glow, rc.has_glow, {0, 0, 0}, 0u, 0,
+                                                        0xFFFFFFFFu, 0u, 0u});
+                }
+                st.c1 = col;
+                st.c2 = col2;
+                st.type = 0;   // 该砖此后是单色态
+                st.style = sty;
+                st.start = k;
+            }
+        } else {
+            out.recolor_track_events.push_back({t_ns, dur_ns, s_fl, e_fl, rc.color, rc.style, rc.has_color, rc.has_style, rc.ease, rc.glow, rc.has_glow, {0, 0, 0}, rc_color_segs[rc_idx], rc.gap_length, c2v, hc2, type_eff});
+            const int32_t step = 1 + std::max(0, rc.gap_length);
+            const int32_t lim = static_cast<int32_t>(n_tiles) - 1;
+            for (int32_t k = s_fl; k <= e_fl && k <= lim; k += step) {
+                TileColorState& st = rc_state[static_cast<size_t>(k)];
+                if (rc.has_color) st.c1 = rc.color;
+                if (rc.has_color2) st.c2 = rc.color2;
+                if (rc.has_type) st.type = rc.type;
+                if (rc.has_style) st.style = rc.style;
+                if (rc.has_color || rc.has_type) st.start = s_fl;
+            }
+        }
     }
     if (!std::is_sorted(out.recolor_track_events.begin(), out.recolor_track_events.end(), cmp_t)) std::stable_sort(out.recolor_track_events.begin(), out.recolor_track_events.end(), cmp_t);
 

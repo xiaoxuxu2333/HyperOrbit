@@ -178,6 +178,12 @@ def main(argv):
 
     if not rows:
         raise SystemExit("没有可配对的帧（查 r_index.txt / frames.csv / 日志时间轴）")
+    # 位置/角度逐帧全为 0 时 mx/mrot 的初值 (0.0, None) 不会被刷新（直线谱实测），
+    #   这里补一个占位，免得打印 max 时下标 None 崩掉。
+    if mx[1] is None:
+        mx = (0.0, (rows[0][0], rows[0][1]))
+    if mrot[1] is None:
+        mrot = (0.0, (rows[0][0], rows[0][1]))
     print("配对帧 %d（缺真值 %d、配不上 %d）  砖号 %d..%d"
           % (len(rows), missing, unpaired, lo, hi))
     print("max|dp|=%.4f 砖 @f%d t=%.3f   mean|dp|=%.4f   超 %.2f 砖的帧 %d/%d"

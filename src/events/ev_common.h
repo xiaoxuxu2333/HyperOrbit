@@ -13,12 +13,15 @@ namespace ho::events {
 //   80 个事件 TU 仍按 eval_progress(...) 调用，这里只做名字传递，不另写实现。
 using ho::time::eval_progress;
 
-// 6.547：MoveTrack 的 DOTween 不是从 startTime 那一帧就开跑——原版在 startTime 之后的第一个
-//   Update 才 ApplyEvent（平均晚 0.5 帧），DOTween 又从再下一帧起才第一次 tick（再晚 1 帧），
-//   合计 ≈ +1.5 帧 = 0.025 s @60fps。反解证据（tiles.csv 的 scale 曲线，InCubic，dur=0.6316）：
-//   1483~1487 五块砖同一帧的 u 比我们慢 0.021/0.030/0.021/0.033/0.029 s（mean 0.027）。
-//   只作用于 MoveTrack；其它轨道效果（Recolor 等）是否同样延迟未验（台账 6.547 §5）。
-inline constexpr int64_t kMoveStartLatencyNs = 25000000;
+// 6.644：事件补间起算点 = 事件时刻本身，**没有延迟**（此前 6.547 的 +25 ms 已撤销）。
+//   6.547 的反解证据取自 InCubic（dur=0.6316）的 scale 曲线：InCubic 在 u<0.1 段值 <1e-3，
+//   与真值 dump 的量化噪声同量级，反解出的 t0 系统性偏晚 → 误判出 27 ms 延迟。
+//   6.644 改用 Linear 的 rotation 曲线（temp\rotp_truth2，60fps，斜率 360°/s，信噪比高）：
+//   t0=2.0000（事件帧）时 t≥2.1 段残差恒 0.00°（21 帧全中）、整段 max 6.00°；
+//   t0=2.0250（旧常量）时 t≥2.1 段 max 9.00°、mean 2.40°。
+//   换色通道同理（temp\rec_truth4）：t=2.5000 事件帧 sr_g=1.0000 → 2.5167=0.9830 → 2.5333=0.9670，t0=2.5000±1 ms。
+//   保留常量名与结构以便回退；值为 0 即「当帧起算」。
+inline constexpr int64_t kMoveStartLatencyNs = 0;
 
 // ADOFAI 谱面 / 事件的颜色都是 ABGR（低字节 R）；渲染侧到处要用，唯一实现在这里。
 inline void unpack_col(uint32_t abgr, float out[4]) {

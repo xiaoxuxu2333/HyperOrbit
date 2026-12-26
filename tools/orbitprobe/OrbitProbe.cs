@@ -2166,10 +2166,11 @@ public class Probe : MonoBehaviour
                         }
 
                         writtenRows++;
-                        if ((writtenRows % 300) == 0)
-                        {
-                            fdFrames.Flush(); fdTiles.Flush(); fdDecos.Flush(); fdFilters.Flush();
-                        }
+                        // 6.644：每帧都 flush。原来 300 行才刷一次，短窗口（几十帧）跑完被
+                        //   kill 时缓冲区整块丢掉 —— tiles.csv / frames.csv 变成 0 字节，
+                        //   而 r_index.txt 是逐帧 autoFlush 的，于是"有帧号没砖表"。四个 writer
+                        //   一次刷几十 KB，代价可忽略。
+                        fdFrames.Flush(); fdTiles.Flush(); fdDecos.Flush(); fdFilters.Flush();
                         if (dumpPool.Count < 24) dumpPool.Enqueue(pkt);
                     }
                     else if (!dumpStop)
@@ -2309,9 +2310,10 @@ public class Probe : MonoBehaviour
                 fdTileTrs = new System.Collections.Generic.List<Transform>(fl.Count);
                 for (int i = 0; i < fl.Count; i++)
                 {
-                    SpriteRenderer s = null;
-                    try { s = fl[i].GetComponentInChildren<SpriteRenderer>(); } catch { }
-                    fdTileSrs.Add(s);
+                    // 不在开场一次性缓存：原版 scrFloor 的砖面 SpriteRenderer 是 SetSpriteFromChar
+                    //   时才挂上去的，开场缓存只有前几块砖拿得到 ⇒ tile 1..5 的 sr_*/so/en 恒 -1/-9999
+                    //   （6.643 的探针盲区）。改成逐帧对 null 的砖懒取（含 inactive 子物体）。
+                    fdTileSrs.Add(null);
                     fdTileTrs.Add(fl[i].transform);
                 }
             }
@@ -2326,12 +2328,45 @@ public class Probe : MonoBehaviour
                     Transform tr = fdTileTrs[i];
                     Vector3 p = tr.position, ls = tr.lossyScale;
                     SpriteRenderer sr = fdTileSrs[i];
-                    TileSnap ts = new TileSnap { idx = i, x = p.x, y = p.y, rz = tr.eulerAngles.z, sx = ls.x, sy = ls.y, r = -1f, g = -1f, b = -1f, a = -1f, so = -9999, en = -1 };
-                    if (sr != null)
+                    if (sr == null)
                     {
-                        Color col = sr.color;
-                        ts.r = col.r; ts.g = col.g; ts.b = col.b; ts.a = col.a;
-                        ts.so = sr.sortingOrder; ts.en = sr.enabled ? 1 : 0;
+                        // 懒取（见上面缓存处的说明）：含 inactive 子物体，取到就记住
+                        try { sr = fl[i].GetComponentInChildren<SpriteRenderer>(true); } catch { }
+                        fdTileSrs[i] = sr;
+                    }
+                    TileSnap ts = new TileSnap { idx = i, x = p.x, y = p.y, rz = tr.eulerAngles.z, sx = ls.x, sy = ls.y, r = -1f, g = -1f, b = -1f, a = -1f, so = -9999, en = -1 };
+                    // 颜色真源 = scrFloor.floorRenderer.color —— 那正是 ColorFloor/TweenColor（换色事件）
+                    // 与 SetTrackStyle 写的那个属性（FloorRenderer.cs:18 抽象 color；scrFloor.cs:30 公开字段）。
+                    // 旧实现取 GetComponentInChildren<SpriteRenderer>()，拿到的是子物体上另一张 SR（恒 1,1,1,0.8），
+                    // 所以换色在 tiles.csv 里完全看不见（6.643 的探针盲区）。
+                    bool gotColor = false;
+                    try
+                    {
+                        FloorRenderer fr = fl[i].floorRenderer;
+                        if (fr != null)
+                        {
+                            Color col = fr.color;
+                            ts.r = col.r; ts.g = col.g; ts.b = col.b; ts.a = col.a;
+                            ts.so = fr.sortingOrder;
+                            try { ts.en = fr.renderer != null && fr.renderer.enabled ? 1 : 0; } catch { ts.en = 1; }
+                            gotColor = true;
+                        }
+                    }
+                    catch { }
+                    if (!gotColor)
+                    {
+                        if (sr == null)
+                        {
+                            // 兜底：含 inactive 子物体（见上面缓存处的说明）
+                            try { sr = fl[i].GetComponentInChildren<SpriteRenderer>(true); } catch { }
+                            fdTileSrs[i] = sr;
+                        }
+                        if (sr != null)
+                        {
+                            Color col = sr.color;
+                            ts.r = col.r; ts.g = col.g; ts.b = col.b; ts.a = col.a;
+                            ts.so = sr.sortingOrder; ts.en = sr.enabled ? 1 : 0;
+                        }
                     }
                     pkt.tiles[k++] = ts;
                 }

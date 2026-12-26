@@ -46,7 +46,9 @@ void ev_move_track(EvCtx& c) {
         const int32_t n_fl = static_cast<int32_t>(out.settled_tile_moves.size());
         while (out.settled_move_track_idx < chart.move_track_events.size()) {
             const auto& mv = chart.move_track_events[out.settled_move_track_idx];
-            if (mv.t_ns > t_ns || mv.t_ns + std::max<int64_t>(0, mv.duration_ns) > t_ns) break;
+            // 结算时刻必须带上 kMoveStartLatencyNs：补间实际在 t_ns+dur+25 ms 才走到终点，
+            //   只按 t_ns+dur 判会让砖提前 1.5 帧跳到目标值（rotation 探针实测 18°/540°s ≈ 33 ms）。
+            if (mv.t_ns > t_ns || mv.t_ns + std::max<int64_t>(0, mv.duration_ns) + kMoveStartLatencyNs > t_ns) break;
             const int32_t f0 = (std::max<int32_t>)(0, mv.start_floor);
             const int32_t f1 = (std::min<int32_t>)(n_fl - 1, mv.end_floor);
             if (f0 <= f1) {

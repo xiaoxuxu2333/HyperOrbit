@@ -1847,25 +1847,50 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     }
 }
 
+namespace {
+// 一条 MoveTrack tween 的公共合成核（SRC: ffxMoveFloorPlus.cs:98-129）。
+//   覆盖语义：同砖后起的那条 Kill(complete:true) 掉前一条，新 tween 的**起点是上一条的目标值**，
+//   不是当时的动画值 ⇒ 位移/旋转/缩放都不累加。三处调用（eval_tile_move_at / eval_tile_move_vfx /
+//   apply_tile_vfx）共用这一份算术 —— 以前同一段 lerp 抄了三遍，改一处漏两处就会"实现不一致"。
+struct TileMoveAcc {
+    double tdx = 0.0, tdy = 0.0, trot = 0.0;         // 上一条的目标值（下一条的合成起点）
+    float  tsx = 1.0f, tsy = 1.0f, top = 1.0f;
+    double  dx = 0.0,  dy = 0.0,  rot = 0.0;         // 当前值
+    float   sx = 1.0f,  sy = 1.0f,  op = 1.0f;
+
+    void base(double bdx, double bdy, double brot, float bsx, float bsy, float bop) {
+        dx = tdx = bdx; dy = tdy = bdy; rot = trot = brot;
+        sx = tsx = bsx; sy = tsy = bsy; op = top = bop;
+    }
+    void step(float u, uint8_t hdx, uint8_t hdy, uint8_t hrot, uint8_t hsx, uint8_t hsy, uint8_t hop,
+              double vdx, double vdy, double vrot, float vsx, float vsy, float vop) {
+        if (hdx) { dx = tdx + (vdx - tdx) * u; tdx = vdx; }
+        if (hdy) { dy = tdy + (vdy - tdy) * u; tdy = vdy; }
+        if (hrot) { rot = trot + (vrot - trot) * u; trot = vrot; }
+        if (hsx) { sx = tsx + (vsx - tsx) * u; tsx = vsx; }
+        if (hsy) { sy = tsy + (vsy - tsy) * u; tsy = vsy; }
+        if (hop) { op = top + (vop - top) * u; top = vop; }
+    }
+};
+}  // namespace
+
 TileMoveEval eval_tile_move_at(const Chart& chart, int32_t floor, int64_t t_ns,
                                float init_scale, float init_opacity) {
     TileMoveEval res{0.0, 0.0, 0.0, init_scale, init_opacity, init_scale};
     // SRC: ffxMoveFloorPlus.cs:98-129 —— 目标 = `target.startPos + offset`（**绝对量**，基准永远是路径原位），
-    //   每 key 一个 DOTween；后开始的事件先 `Kill(complete: true)` 掉前一个 ⇒ 任一时刻只有"最晚开始"那条在动，
-    //   而它的起点是上一条的**目标值**（Kill 先把数值补到终点），不是上一条当时的动画值 ⇒ 位移不累积。
-    double tgt_dx = 0.0, tgt_dy = 0.0, tgt_rot = 0.0;
-    float tgt_scale = init_scale, tgt_scale_y = init_scale, tgt_op = init_opacity;
+    //   每 key 一个 DOTween；后开始的事件先 `Kill(complete: true)` 掉前一个 ⇒ 任一时刻只有"最晚开始"那条在动。
+    TileMoveAcc acc;
+    acc.base(0.0, 0.0, 0.0, init_scale, init_scale, init_opacity);
     for (const auto& mv : chart.move_track_events) {
         if (mv.t_ns > t_ns) break;
         if (!move_hits_floor(floor, mv.start_floor, mv.end_floor, mv.gap_length)) continue;
         const float t = eval_progress(t_ns - kMoveStartLatencyNs, mv.t_ns, mv.duration_ns, mv.ease);
-        if (mv.has_dx) { res.dx = tgt_dx + (static_cast<double>(mv.dx) - tgt_dx) * t; tgt_dx = mv.dx; }
-        if (mv.has_dy) { res.dy = tgt_dy + (static_cast<double>(mv.dy) - tgt_dy) * t; tgt_dy = mv.dy; }
-        if (mv.has_rot) { res.drot_deg = tgt_rot + (static_cast<double>(mv.rot_deg) - tgt_rot) * t; tgt_rot = mv.rot_deg; }
-        if (mv.has_scale) { res.scale = tgt_scale + (mv.scale - tgt_scale) * t; tgt_scale = mv.scale; }
-        if (mv.has_scale_y) { res.scale_y = tgt_scale_y + (mv.scale_y - tgt_scale_y) * t; tgt_scale_y = mv.scale_y; }
-        if (mv.has_opacity) { res.opacity = tgt_op + (mv.opacity - tgt_op) * t; tgt_op = mv.opacity; }
+        acc.step(t, mv.has_dx, mv.has_dy, mv.has_rot, mv.has_scale, mv.has_scale_y, mv.has_opacity,
+                 static_cast<double>(mv.dx), static_cast<double>(mv.dy), static_cast<double>(mv.rot_deg),
+                 mv.scale, mv.scale_y, mv.opacity);
     }
+    res.dx = acc.dx; res.dy = acc.dy; res.drot_deg = acc.rot;
+    res.scale = acc.sx; res.scale_y = acc.sy; res.opacity = acc.op;
     return res;
 }
 
@@ -1874,26 +1899,23 @@ TileMoveEval eval_tile_move_vfx(const VfxState& vfx, int32_t floor,
     TileMoveEval res{0.0, 0.0, 0.0, init_scale, init_opacity, init_scale};
     if (floor < vfx.move_min_floor || floor > vfx.move_max_floor) return res;
     // settled = 已收尾那批事件的**目标值**（等价于 DOTween Kill(complete:true) 后的落点）
-    double tgt_dx = 0.0, tgt_dy = 0.0, tgt_rot = 0.0;
-    float tgt_scale = init_scale, tgt_scale_y = init_scale, tgt_op = init_opacity;
+    TileMoveAcc acc;
+    acc.base(0.0, 0.0, 0.0, init_scale, init_scale, init_opacity);
     if (vfx.has_settled_tile_moves && floor >= 0 && static_cast<size_t>(floor) < vfx.settled_tile_moves.size()) {
         const auto& s = vfx.settled_tile_moves[static_cast<size_t>(floor)];
-        tgt_dx = s.dx; tgt_dy = s.dy; tgt_rot = s.drot_deg;
-        if (s.has_scale) tgt_scale = s.scale;
-        if (s.has_scale_y) tgt_scale_y = s.scale_y;
-        if (s.has_opacity) tgt_op = s.opacity;
+        acc.base(s.dx, s.dy, s.drot_deg,
+                 s.has_scale ? s.scale : init_scale,
+                 s.has_scale_y ? s.scale_y : init_scale,
+                 s.has_opacity ? s.opacity : init_opacity);
     }
-    res.dx = tgt_dx; res.dy = tgt_dy; res.drot_deg = tgt_rot;
-    res.scale = tgt_scale; res.scale_y = tgt_scale_y; res.opacity = tgt_op;
     for (const auto& mv : vfx.active_moves) {
         if (!move_hits_floor(floor, mv.start_floor, mv.end_floor, mv.gap_length)) continue;
-        if (mv.has_dx) { res.dx = tgt_dx + (static_cast<double>(mv.dx) - tgt_dx) * mv.t; tgt_dx = mv.dx; }
-        if (mv.has_dy) { res.dy = tgt_dy + (static_cast<double>(mv.dy) - tgt_dy) * mv.t; tgt_dy = mv.dy; }
-        if (mv.has_rot) { res.drot_deg = tgt_rot + (static_cast<double>(mv.rot_deg) - tgt_rot) * mv.t; tgt_rot = mv.rot_deg; }
-        if (mv.has_scale) { res.scale = tgt_scale + (mv.scale - tgt_scale) * mv.t; tgt_scale = mv.scale; }
-        if (mv.has_scale_y) { res.scale_y = tgt_scale_y + (mv.scale_y - tgt_scale_y) * mv.t; tgt_scale_y = mv.scale_y; }
-        if (mv.has_opacity) { res.opacity = tgt_op + (mv.opacity - tgt_op) * mv.t; tgt_op = mv.opacity; }
+        acc.step(mv.t, mv.has_dx, mv.has_dy, mv.has_rot, mv.has_scale, mv.has_scale_y, mv.has_opacity,
+                 static_cast<double>(mv.dx), static_cast<double>(mv.dy), static_cast<double>(mv.rot_deg),
+                 mv.scale, mv.scale_y, mv.opacity);
     }
+    res.dx = acc.dx; res.dy = acc.dy; res.drot_deg = acc.rot;
+    res.scale = acc.sx; res.scale_y = acc.sy; res.opacity = acc.op;
     return res;
 }
 
@@ -1910,33 +1932,27 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
         // SRC: ffxMoveFloorPlus.cs:98-148 —— 目标 = startPos + targetPosV3（绝对量），每 key 一个 DOTween；
         //   后来者 `Kill(complete:true)` 掉前一个，新 tween 的起点是上一条的**目标值**（Kill 先补到终点），
         //   不是当时的动画值 ⇒ 同砖多条事件不累加，任一时刻只有最晚开始那条在动。
-        double tgt_dx = 0.0, tgt_dy = 0.0, tgt_rot = 0.0;
-        float tgt_scale = scale, tgt_scale_y = scale_y_io ? *scale_y_io : scale, tgt_op = opacity;
+        //   合成算术与 eval_tile_move_at / eval_tile_move_vfx 共用 TileMoveAcc（见本文件上方）。
+        TileMoveAcc acc;
+        acc.base(0.0, 0.0, 0.0, scale, scale_y_io ? *scale_y_io : scale, opacity);
         if (vfx.has_settled_tile_moves && floor >= 0 && static_cast<size_t>(floor) < vfx.settled_tile_moves.size()) {
             const auto& s = vfx.settled_tile_moves[static_cast<size_t>(floor)];
-            tgt_dx = s.dx;
-            tgt_dy = s.dy;
-            tgt_rot = s.drot_deg;
-            if (s.has_scale) tgt_scale = s.scale;
-            if (s.has_scale_y) tgt_scale_y = s.scale_y;
-            if (s.has_opacity) tgt_op = s.opacity;
+            acc.base(s.dx, s.dy, s.drot_deg,
+                     s.has_scale ? s.scale : scale,
+                     s.has_scale_y ? s.scale_y : (scale_y_io ? *scale_y_io : scale),
+                     s.has_opacity ? s.opacity : opacity);
         }
-        scale = tgt_scale;
-        float sc_y = tgt_scale_y;
-        opacity = tgt_op;
-        double dx = tgt_dx, dy = tgt_dy, drot = tgt_rot;
         float own_w = -1.0f;   // 6.554：最晚一条落在本砖上的 MoveTrack ⇒ 1-u
         for (const auto& mv : vfx.active_moves) {
             if (!move_hits_floor(floor, mv.start_floor, mv.end_floor, mv.gap_length)) continue;
-            if (mv.has_dx) { dx = tgt_dx + (static_cast<double>(mv.dx) - tgt_dx) * mv.t; tgt_dx = mv.dx; }
-            if (mv.has_dy) { dy = tgt_dy + (static_cast<double>(mv.dy) - tgt_dy) * mv.t; tgt_dy = mv.dy; }
-            if (mv.has_rot) { drot = tgt_rot + (static_cast<double>(mv.rot_deg) - tgt_rot) * mv.t; tgt_rot = mv.rot_deg; }
-            if (mv.has_scale) { scale = tgt_scale + (mv.scale - tgt_scale) * mv.t; tgt_scale = mv.scale; }
-            if (mv.has_scale_y) { sc_y = tgt_scale_y + (mv.scale_y - tgt_scale_y) * mv.t; tgt_scale_y = mv.scale_y; }
-            if (mv.has_opacity) { opacity = tgt_op + (mv.opacity - tgt_op) * mv.t; tgt_op = mv.opacity; }
+            acc.step(mv.t, mv.has_dx, mv.has_dy, mv.has_rot, mv.has_scale, mv.has_scale_y, mv.has_opacity,
+                     static_cast<double>(mv.dx), static_cast<double>(mv.dy), static_cast<double>(mv.rot_deg),
+                     mv.scale, mv.scale_y, mv.opacity);
             own_w = 1.0f - mv.t;
         }
-        if (scale_y_io) *scale_y_io = sc_y;
+        scale = acc.sx;
+        if (scale_y_io) *scale_y_io = acc.sy;
+        opacity = acc.op;
         if (own_w < 0.0f) {
             // 没有在飞的 MoveTrack：若这块砖的移动已结算（跑完且位置就是绝对目标），动画位移同样不该再叠上去
             const bool settled_here = vfx.has_settled_tile_moves && floor >= 0 &&
@@ -1945,21 +1961,30 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
             own_w = settled_here ? 0.0f : -1.0f;
         }
         if (move_own_w_out) *move_own_w_out = own_w;
-        x += dx;
-        y += dy;
-        if (rot_deg_io) *rot_deg_io += static_cast<float>(drot);
+        x += acc.dx;
+        y += acc.dy;
+        if (rot_deg_io) *rot_deg_io += static_cast<float>(acc.rot);
     }
 
     if (check_rc) for (const auto& rc : vfx.active_recolors) {
         if (!move_hits_floor(floor, rc.start_floor, rc.end_floor, rc.gap_length)) continue;
+        // Stripes（TrackColorType=1）目标色逐砖不同：原版 `flag = (startOfColorChange - seqID) % 2 == 0`，
+        //   flag ? color1 : color2，然后 TweenColor 各自从当前色补间（scrFloor.ColorFloor L1806-1824）。
+        const bool rc_stripes = (rc.type == 1);
+        const bool rc_use_color = rc.has_color || (rc_stripes && rc.has_color2);
         if (rc.color_seg != 0 && color_seg_io) {
             *color_seg_io = rc.color_seg;
             if (recolored_out) *recolored_out = false;
-        } else if (rc.has_color) {
+        } else if (rc_use_color) {
             if (color_seg_io) *color_seg_io = 0;
+            uint32_t tgt = rc.color;
+            if (rc_stripes) {
+                const bool c1_side = (((rc.start_floor - floor) % 2) == 0);
+                tgt = c1_side ? rc.color : (rc.has_color2 ? rc.color2 : rc.color);
+            }
             float c0[4], c1[4];
             unpack_col(color, c0);
-            unpack_col(rc.color, c1);
+            unpack_col(tgt, c1);
             color = pack_col(
                 c0[0] + (c1[0] - c0[0]) * rc.t,
                 c0[1] + (c1[1] - c0[1]) * rc.t,
@@ -1974,6 +1999,31 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
         if (rc.has_glow && glow_gain_io) {
             float tg = (std::max)(0.0f, rc.glow / 100.0f);
             *glow_gain_io = *glow_gain_io + (tg - *glow_gain_io) * rc.t;
+        }
+    }
+
+    // HYPERORBIT_TILECOL=lo,hi：打印本帧每块砖**施加后**的颜色（8 bit RGB），用于和真值
+    //   tiles.csv 的 sr_r/sr_g/sr_b 逐帧对拍 RecolorTrack 的起跑相位（[TilePos] 只带位置/旋转/缩放）。
+    if (const char* tcs = std::getenv("HYPERORBIT_TILECOL")) {
+        struct TcRange { int lo = 0; int hi = -1; };
+        static const TcRange tc = [tcs] {
+            TcRange r{};
+            std::sscanf(tcs, "%d,%d", &r.lo, &r.hi);
+            return r;
+        }();
+        if (tc.hi >= 0 && check_rc && floor >= tc.lo && floor <= tc.hi) {
+            float c[4];
+            unpack_col(color, c);
+            float ru = -1.0f; int rhc = -1, rhsty = -1, rseg = -1;
+            for (const auto& rc : vfx.active_recolors) {
+                if (!move_hits_floor(floor, rc.start_floor, rc.end_floor, rc.gap_length)) continue;
+                ru = rc.t; rhc = rc.has_color; rhsty = rc.has_style; rseg = rc.color_seg;
+            }
+            std::fprintf(stderr, "[TileCol] %d %d %d %d t=%.4f u=%.4f hc=%d hsty=%d seg=%d\n", floor,
+                         static_cast<int>(c[0] * 255.0f + 0.5f), static_cast<int>(c[1] * 255.0f + 0.5f),
+                         static_cast<int>(c[2] * 255.0f + 0.5f),
+                         static_cast<double>(dbg_now_ns) * 1e-9,
+                         static_cast<double>(ru), rhc, rhsty, rseg);
         }
     }
 
