@@ -81,7 +81,7 @@ void store_set_particle(ParseTemps& T) {
                         sp.rotot_lo = spc_rotot_lo; sp.rotot_hi = spc_rotot_hi;
                         sp.active = ev_active;   // scnGame.cs:1015
                         raw_setparticles.push_back(std::move(sp));
-                    
+
 }
 
 }  // namespace ho::events

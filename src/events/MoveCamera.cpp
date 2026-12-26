@@ -35,7 +35,7 @@ void store_move_camera(ParseTemps& T) {
     auto& ev_tag = T.ev_tag;
                         if (cam_min_vfx != 0) return;  // SRC: ffxCameraPlus.cs:71-78,286 Full VFX 下跳过 minVfxOnly
                         raw_cams.push_back({floor, cam_rel, cam_ease, has_pos, has_rot, has_zoom, cam_x, cam_y, cam_rot, cam_zoom, dur_val, ao_val, ev_tag});
-                    
+
 }
 
 }  // namespace ho::events

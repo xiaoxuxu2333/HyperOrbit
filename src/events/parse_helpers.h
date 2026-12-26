@@ -497,5 +497,3 @@ inline std::string canon_event_type(const std::string& s) {
 }
 
 }  // namespace ho::parse
-
-

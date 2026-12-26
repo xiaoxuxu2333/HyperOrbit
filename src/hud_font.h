@@ -1,3 +1,4 @@
+// hud_font.h — 内置 5x7 点阵字模：HUD 文字与判定数字的唯一样式来源。
 #pragma once
 
 #include <cstdint>

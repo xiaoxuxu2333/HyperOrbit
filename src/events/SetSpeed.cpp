@@ -15,7 +15,7 @@ void store_set_speed(ParseTemps& T) {
     auto& ao_val = T.ao_val;
                         if (!has_speed_type && has_mult && !has_bpm_val) is_mult = 1;
                         setspeeds.push_back({floor, is_mult, is_mult ? mult_val : bpm_val, ao_val});
-                    
+
 }
 
 }  // namespace ho::events

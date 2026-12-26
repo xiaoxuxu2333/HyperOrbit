@@ -319,7 +319,7 @@ void store_set_filter(ParseTemps& T) {
                         if (f_type >= FilterType::GenFirst) {
                             parse_gen_filter_props(f_type, fp_raw, raw_filters.back());
                         }
-                    
+
 }
 
 }  // namespace ho::events

@@ -1,3 +1,4 @@
+// systems/input/keyviewer.cpp — 按键可视化（KPS/按键轨道绘制），只读不改判定。
 #include "systems/input/keyviewer.h"
 
 #include <algorithm>

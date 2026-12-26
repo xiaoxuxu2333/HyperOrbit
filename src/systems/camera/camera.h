@@ -1,3 +1,4 @@
+// systems/camera/camera.h — 相机状态与解算接口。
 #pragma once
 
 #include <algorithm>

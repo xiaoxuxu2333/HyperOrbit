@@ -21,7 +21,7 @@ void store_position_track(ParseTemps& T) {
                         if (!pedit) {
                             postracks.push_back({floor, px, py, prot, pscale, popac, pjust, pedit, phas_scale, phas_opac, phas_rot, pstick, phas_stick});
                         }
-                    
+
 }
 
 }  // namespace ho::events

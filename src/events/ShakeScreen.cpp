@@ -105,7 +105,7 @@ void store_shake_screen(ParseTemps& T) {
     auto& ev_int = T.ev_int;
     auto& ev_tag = T.ev_tag;
                         raw_shakes.push_back({floor, dur_val, ao_val, sh_str, ev_int, sh_fade, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
-                    
+
 }
 
 }  // namespace ho::events

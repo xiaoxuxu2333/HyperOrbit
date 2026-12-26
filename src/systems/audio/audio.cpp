@@ -1,3 +1,4 @@
+// systems/audio/audio.cpp — 音乐解码播放 + 打击音 + 混音总线（DSP 时钟来源）。
 #include "systems/audio/audio.h"
 
 #include "assets.h"

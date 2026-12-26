@@ -37,7 +37,7 @@ void store_screen_tile(ParseTemps& T) {
     auto& st_y = T.st_y;
     auto& ev_tag = T.ev_tag;
                         raw_screen_tiles.push_back({floor, dur_val, ao_val, st_x, st_y, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
-                    
+
 }
 
 }  // namespace ho::events

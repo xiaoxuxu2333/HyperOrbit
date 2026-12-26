@@ -1,3 +1,4 @@
+// systems/render/renderer.h — 渲染器总接口（3 个 TU 共享的类声明与常量）。
 #pragma once
 
 #ifndef WIN32_LEAN_AND_MEAN

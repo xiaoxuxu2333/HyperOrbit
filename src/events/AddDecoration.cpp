@@ -13,7 +13,7 @@ void store_add_decoration(DecoTemps& T) {
                         (void)is_mask_deco;
                         d.image_id = intern_image(out.image_names, img_map, img_fn);
                         out.decorations.push_back(std::move(d));
-                    
+
 }
 
 }  // namespace ho::events

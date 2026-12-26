@@ -506,4 +506,3 @@ void store_freeroam_twirl(ParseTemps&);
 void store_freeroam_remove(ParseTemps&);
 
 }  // namespace ho::events
-

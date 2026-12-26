@@ -32,7 +32,7 @@ void store_add_object(DecoTemps& T) {
                         // 砖面颜色毫无变化（temp\orb\obj_floor_cmp.png、obj_floor_cmp2.png 左图）；
                         // scrObjectDecoration.cs:11-17 里 Floor 对象是 floorObject/floor 的**独立副本装饰**，
                         // 不是改写 listFloors 里的那块砖。渲染端要按"另画一块砖"实现，不能污染 Tile。
-                    
+
 }
 
 }  // namespace ho::events

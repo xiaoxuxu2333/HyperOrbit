@@ -33,7 +33,7 @@ void store_checkpoint(ParseTemps& T) {
     auto& chk_off = T.chk_off;
                         raw_icons.push_back({floor, FI_CHECKPOINT, 0, 0, 0.0f});
                         raw_checks.push_back({floor, ao_val, chk_off});
-                    
+
 }
 
 }  // namespace ho::events

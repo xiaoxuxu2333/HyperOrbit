@@ -14,7 +14,7 @@ void store_set_hitsound(ParseTemps& T) {
                                               static_cast<float>(snd_vol / 100.0), 1.0f, 0.0, 0.0, 0, 0, ev_tag});
                         // GameSound.Midspin：只换"中旋专用击打音"，不动常规击打音（scrConductor.cs:469-475）
                         raw_sounds.back().game_sound = T.snd_game_sound;
-                    
+
 }
 
 }  // namespace ho::events

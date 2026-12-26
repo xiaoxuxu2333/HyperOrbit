@@ -1,3 +1,4 @@
+// systems/post/vfx.h — VfxState（滤镜链/one-shot 状态）与后处理解算接口。
 #pragma once
 
 #include <cstdint>

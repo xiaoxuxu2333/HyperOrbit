@@ -26,7 +26,7 @@ void store_scale_radius(ParseTemps& T) {
     auto& floor = T.floor;
     auto& pscale = T.pscale;
                         raw_scale_radii.push_back({floor, pscale});
-                    
+
 }
 
 }  // namespace ho::events

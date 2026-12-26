@@ -15,7 +15,7 @@ void store_add_text(DecoTemps& T) {
                         // 显示文本 = GetStringLocalized("decText")；Unity RichTag（<b>/<i>/<size>/<color>）
                         //   交由 ensure_text_texture 在渲染端解析，读谱侧保留原样。
                         out.decorations.push_back(std::move(d));
-                    
+
 }
 
 }  // namespace ho::events

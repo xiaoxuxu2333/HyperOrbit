@@ -11,7 +11,7 @@ void store_set_frame_rate(ParseTemps& T) {
     auto& fps_val = T.fps_val;
                         // SRC: ffxSetFrameRatePlus.cs:15-19 + scrCamera.cs:587-616
                         raw_fps.push_back({floor, ao_val, fps_en, static_cast<float>(fps_val)});
-                    
+
 }
 
 }  // namespace ho::events

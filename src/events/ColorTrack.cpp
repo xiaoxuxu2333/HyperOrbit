@@ -47,7 +47,7 @@ void store_color_track(ParseTemps& T) {
                         ce.glow = static_cast<float>(cs_glow);      ce.has_glow = cs_has_glow;
                         ce.just_this_tile = pjust;
                         raw_colors.push_back(ce);
-                    
+
 }
 
 }  // namespace ho::events

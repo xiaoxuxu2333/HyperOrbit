@@ -11,7 +11,7 @@ void store_set_floor_icon(ParseTemps& T) {
     auto& fi_gray = T.fi_gray;
     auto& fi_angle = T.fi_angle;
                         raw_icons.push_back({floor, fi_icon, fi_flip, fi_gray, static_cast<float>(fi_angle)});
-                    
+
 }
 
 }  // namespace ho::events

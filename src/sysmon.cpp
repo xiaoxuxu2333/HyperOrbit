@@ -1,3 +1,4 @@
+// sysmon.cpp — Windows 性能计数器采样（CPU/GPU 占用），只给 HUD 诊断用。
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif

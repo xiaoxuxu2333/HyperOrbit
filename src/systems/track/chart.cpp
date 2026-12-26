@@ -3476,12 +3476,3 @@ hides, raw_cams, raw_flashes, raw_shakes, raw_bgs, raw_setparticles, raw_emitpar
     dump_tile_times(out);
     return true;
 }
-
-
-
-
-
-
-
-
-

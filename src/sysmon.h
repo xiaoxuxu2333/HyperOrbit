@@ -1,3 +1,4 @@
+// sysmon.h — 性能采样的对外接口（后台线程 + 最近一次快照）。
 #pragma once
 
 #include <atomic>

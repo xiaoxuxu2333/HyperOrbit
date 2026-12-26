@@ -8,7 +8,7 @@ void store_multitap(ParseTemps& T) {
     auto& floor = T.floor;
     auto& tap_cnt = T.tap_cnt;
                         raw_taps.push_back({floor, tap_cnt});
-                    
+
 }
 
 }  // namespace ho::events

@@ -1,3 +1,4 @@
+// assets.cpp — 贴图/命中音采样/ffmpeg 嵌入资源的加载入口（assets.h 的实现侧）。
 #include "assets.h"
 
 #define WIN32_LEAN_AND_MEAN

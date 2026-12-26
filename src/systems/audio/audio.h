@@ -1,3 +1,4 @@
+// systems/audio/audio.h — 音频系统对外接口：播放控制、采样加载、DSP 位置查询。
 #pragma once
 
 #include <atomic>

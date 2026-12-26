@@ -12,7 +12,7 @@ void store_tile_dimensions(ParseTemps& T) {
     auto& dim_has_wid = T.dim_has_wid;
                         raw_dims.push_back({floor, dim_has_len > 0.0 ? dim_len : 100.0,
                                             dim_has_wid > 0.0 ? dim_wid : 100.0});
-                    
+
 }
 
 }  // namespace ho::events

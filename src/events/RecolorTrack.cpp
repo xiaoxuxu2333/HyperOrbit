@@ -80,7 +80,7 @@ void store_recolor_track(ParseTemps& T) {
                                                 cs_c2, cs_has_c2, cs_type, cs_has_type, cs_pulse, cs_has_pulse,
                                                 static_cast<float>(cs_dur), static_cast<float>(cs_plen), cs_has_dur, cs_has_plen,
                                                 static_cast<float>(cs_glow), cs_has_glow, mgap_len});
-                    
+
 }
 
 }  // namespace ho::events

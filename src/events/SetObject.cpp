@@ -80,7 +80,7 @@ void store_set_object(ParseTemps& T) {
                         so.track_icon_outlines = so_outline; so.has_track_icon_outlines = so_has_outline;
                         so.sync_floor_depth = so_sync_depth; so.has_sync_floor_depth = so_has_sync_depth;
                         raw_set_objects.push_back({floor, ao_val, so, dur_val});
-                    
+
 }
 
 }  // namespace ho::events

@@ -1,3 +1,4 @@
+// config.h — 环境变量/命令行开关的唯一读取点（EngineConfig：dump 开关、NOFILTER 之类）。
 #pragma once
 
 #include <algorithm>

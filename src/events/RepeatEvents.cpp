@@ -14,7 +14,7 @@ void store_repeat_events(ParseTemps& T) {
     auto& rep_fcount = T.rep_fcount;
     auto& rep_interval = T.rep_interval;
                         raw_repeats.push_back({floor, rep_is_floor, rep_cnt, rep_fcount, rep_interval, rep_exec, deco_tag, mgap_len});
-                    
+
 }
 
 }  // namespace ho::events

@@ -1,7 +1,7 @@
 # HANDOFF — 接手 HyperOrbit 的第一小时
 
 状态真源是 `docs\CURRENT.md`（46 行，最长单行 129 字符，**超 50 行就该往下沉**）。本文件只解决两件事：入口不丢关键信息、有一组「跑得通 = 环境对」的自检。
-历史在 `docs\原版对齐台账.md`：5896 行 / 42.1 万字符 / 137 个 `6.xxx` 小节（6.5xx 69 个、6.6xx 60 个），**读不完，只能按编号 grep**（锚点见 §6）。
+历史在 `docs\原版对齐台账.md`：5930 行 / 42.3 万字符 / 138 个 `6.xxx` 小节（6.5xx 69 个、6.6xx 61 个），**读不完，只能按编号 grep**（锚点见 §6）。
 
 ## 0. 五分钟自检（三条，任一条失败就别往下走）
 
@@ -11,7 +11,7 @@ python scripts\embed_shaders.py      # 期望「重写 0 个」= post.hlsl 与�
 .\tests\dev_check.ps1               # 期望 DEV_CHECK PASS（约 20–40s）
 ```
 
-`tests\dev_check.ps1` 串起全部闸门：滤镜登记、`PostConstants` ↔ `post.hlsl` cbuffer、shader 生成物同步、已存在 `.adofai` 未改、注释指针可落地、全系统回归门禁。
+`tests\dev_check.ps1` 串起全部闸门：**全量结构门禁（`check_total.py` T01–T10：include 可解析 / TU 登记双向 / 文件头 / 编码卫生 / 台账编号 / 欠账登记 / shader include 图 / 事件 TU 三向一致 / systems 目录 / 门禁总表自洽）**、滤镜登记、`PostConstants` ↔ `post.hlsl` cbuffer、shader 生成物同步、已存在 `.adofai` 未改、注释指针可落地、全系统回归门禁。每条管什么、管不到什么见 `docs\门禁总表.md`（加新门禁必须同时登记那张表，否则 T10 会红）。
 **它输出 PASS 才有资格提交**，比任何人的主观判断可靠。`check.ps1` / `verify4.ps1` 已停用，`temp\baselines*` 只作历史。
 
 ## 1. 代码在哪（实测计数）

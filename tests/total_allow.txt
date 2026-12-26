@@ -1,0 +1,19 @@
+# 全量结构门禁白名单（tests\check_total.py）
+#
+# 格式: `Txx 相对路径` 或 `Txx 相对路径:行号`，行尾 `#` 后可写原因。
+# 规矩: 只许减不许增 —— 每加一行都要在 PR/commit 里说明为什么不能修。
+#
+# 现有唯一欠账：
+T06 src\shaders\post.hlsl:2218  # TODO(6.535)：HANDOFF 明令禁止在 post.hlsl 原位改行，只能留账
+T09 src\systems\judge  # header-only：judge.h 里全是 constexpr/inline 纯算术，无 TU（6.659）
+
+# T11 构建警告棘轮：以下 9 条是历史欠账（2026-12-27 基数），只许减不许增。
+# T11 构建警告棘轮：按「文件 [警告种类]」记账（行号会漂，种类不会）。这 8 条是 2026-12-27 基数，只许减不许增。
+T11 src\systems\flow\flow.cpp [-Wunused-but-set-variable]        # mp_heavy 只算不用：疑似 multipress 重档未接线，待复核
+T11 src\events\FreeRoam.cpp [-Wmissing-field-initializers]        # 聚合初始化缺 countdown_ticks：字段语义未核对
+T11 src\sysmon.cpp [-Wsign-compare]                               # PDH_STATUS(long) 与 unsigned long 比大小，行为等价
+T11 src\systems\render\renderer_parts\diagnostics.inl [-Wsign-compare]       # 仅诊断路径
+T11 src\systems\render\renderer_parts\render_tiles.inl [-Wunused-variable]   # aspect
+T11 src\systems\render\renderer_parts\render_decos.inl [-Wunused-variable]   # popup_cull0 / popup_body
+T11 src\systems\render\renderer_parts\render_present.inl [-Wunused-variable] # inst_slot_a
+T11 src\systems\post\vfx.cpp [-Wunused-variable]                  # deco_seq

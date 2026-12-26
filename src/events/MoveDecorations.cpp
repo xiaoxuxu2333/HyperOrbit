@@ -43,7 +43,7 @@ void store_move_decorations(ParseTemps& T) {
     auto& md_smoothing = T.md_smoothing;
                         int32_t img_id = intern_image(out.image_names, img_map, deco_img);
                         raw_move_decos.push_back({floor, dur_val, ao_val, deco_tag, ev_tag, img_id, px, py, prot, d_sx, d_sy, popac, par_x, par_y, par_ox, par_oy, ev_col, d_depth, d_vis, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, md_mask, mpiv_x, mpiv_y, mcrop_x, mcrop_y, morig_w, morig_h, mrel, md_mask_type, md_use_mdepth, md_mfront, md_mback, md_mask_target, md_smoothing});
-                    
+
 }
 
 }  // namespace ho::events

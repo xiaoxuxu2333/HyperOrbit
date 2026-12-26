@@ -1,3 +1,4 @@
+// systems/track/chart.h — Chart 数据结构真源（砖/事件段/装饰/文字）+ 加载接口。
 #pragma once
 
 #include <cstdint>

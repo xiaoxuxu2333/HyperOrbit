@@ -26,7 +26,7 @@ void store_set_planet_rotation(ParseTemps& T) {
                                                     cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease,
                                                     std::clamp(static_cast<int32_t>(std::llround(pr_parts)), 1, 128),
                                                     pr_behavior});
-                    
+
 }
 
 }  // namespace ho::events

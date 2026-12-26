@@ -41,6 +41,11 @@ try {
     python tests\comment_links_check.py
     if ($LASTEXITCODE -ne 0) { throw 'comment_links_check failed: 注释里有指向不存在对象的地方' }
 
+    # 2026-12-27：全量结构门禁（include 可解析 / TU 登记 / 文件头 / 编码卫生 / 台账编号 /
+    # 欠账登记 / shader include 图 / 事件 TU 三向一致 / systems 目录 / 门禁总表自洽，T01–T10）
+    python tests\check_total.py
+    if ($LASTEXITCODE -ne 0) { throw 'check_total failed: 结构上有一处对不上（见 docs\门禁总表.md）' }
+
     # 2026-12-26：全系统回归门禁（无硬上限静态扫描 + 9大系统单元测试 + 综合渲染确定性）
     if ($Release) {
         & '.\tests\run_sys_gates.ps1' -Release

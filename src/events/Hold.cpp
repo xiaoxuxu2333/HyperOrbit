@@ -16,7 +16,7 @@ void store_hold(ParseTemps& T) {
                             const double dm = (dm_val > 0.0) ? (dm_val / 100.0) : 1.0;
                             holds.push_back({floor, hdur, dm, hold_landing_anim});
                         }
-                    
+
 }
 
 }  // namespace ho::events

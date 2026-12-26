@@ -75,7 +75,7 @@ void store_custom_background(ParseTemps& T) {
                                            bg_loop, bg_scaling,
                                            static_cast<float>(morig_w), static_cast<float>(morig_h),
                                            bg_smooth, bg_px, bg_py});
-                    
+
 }
 
 }  // namespace ho::events

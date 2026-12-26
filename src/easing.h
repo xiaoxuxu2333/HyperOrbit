@@ -1,3 +1,4 @@
+// easing.h — 缓动曲线（OutExpo/OutQuad…）+ 名字解析，全工程唯一实现。
 #pragma once
 
 #include <cmath>

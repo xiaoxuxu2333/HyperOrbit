@@ -27,7 +27,7 @@ void store_set_hold_sound(ParseTemps& T) {
                         rhs.mid_delay_beats = static_cast<float>(hold_mid_delay);
                         rhs.volume      = static_cast<float>(hold_vol / 100.0);
                         raw_holdsounds.push_back(rhs);
-                    
+
 }
 
 }  // namespace ho::events

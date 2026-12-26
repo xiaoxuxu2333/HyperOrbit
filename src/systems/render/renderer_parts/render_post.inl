@@ -1,3 +1,4 @@
+// render_post.inl — 后处理各趟（PostPS）的录制。
 void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
     auto& bgsep = c.bgsep;
     auto& cur_pso = c.cur_pso;

@@ -58,7 +58,7 @@ void store_screen_scroll(ParseTemps& T) {
     auto& sc_has_x = T.sc_has_x;
     auto& sc_has_y = T.sc_has_y;
                         raw_scrolls.push_back({floor, ao_val, sc_has_x ? sc_x : 0.0, sc_has_y ? sc_y : 0.0, ev_tag});
-                    
+
 }
 
 }  // namespace ho::events

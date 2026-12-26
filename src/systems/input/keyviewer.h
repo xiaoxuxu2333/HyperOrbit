@@ -1,3 +1,4 @@
+// systems/input/keyviewer.h — 按键可视化的状态与绘制入口。
 #pragma once
 
 #include <array>

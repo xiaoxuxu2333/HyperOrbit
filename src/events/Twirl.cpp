@@ -7,7 +7,7 @@ void store_twirl(ParseTemps& T) {
     auto& twirl_floors = T.twirl_floors;
     auto& floor = T.floor;
                         twirl_floors.push_back(floor);
-                    
+
 }
 
 }  // namespace ho::events

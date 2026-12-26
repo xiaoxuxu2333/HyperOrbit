@@ -1,3 +1,4 @@
+// render_tiles.inl — 轨道砖面几何与实例录制的落地点。
 void D3D12Renderer::build_tiles(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
     auto& BLK_SUB = c.BLK_SUB;
     auto& BLK_SZ = c.BLK_SZ;

@@ -32,8 +32,9 @@
 - `judge\` 窗口公式纯算术（6.659）；`flow\`、`input\` 零 GPU/窗口/音频依赖，`sys_gate` 直接单测。
 
 ## 验收口径与门禁
-- 目检刺激图 + 参数真值（`docs\工程记忆.md` §59）。门禁真源 `tests\dev_check.ps1`：滤镜登记 / `PostConstants`↔`post.hlsl` cbuffer /
-  shader 生成物 / 已存在 `.adofai` 不可改 / 注释指针可落地 / 全系统回归（`check.ps1`、`verify4.ps1` 已停用）。
+- 目检刺激图 + 参数真值（`docs\工程记忆.md` §59）。门禁总表 `docs\门禁总表.md`；`tests\dev_check.ps1` 串起：全量结构门禁 T01–T11
+  （include/TU/文件头/卫生/台账编号/欠账/shader 图/事件 TU/目录/总表/警告棘轮）+ 滤镜登记 + `PostConstants`↔`post.hlsl` + 生成物 +
+  谱面不可改 + 注释指针 + 全系统回归（`check.ps1`、`verify4.ps1` 已停用）。
 - 对拍三档：A 确定性算术（meanΔ≤2 且 >8% 列 0）/ B 锁 `_TimeX` 再比 / C hash·Random·粒子只比类型与统计量。
   现状 `PASS_A:109 / PASS_B:63 / PASS_C:37 / REVIEW:1 / INVALID_CHART:4`。
 

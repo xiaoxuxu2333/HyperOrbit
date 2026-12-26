@@ -24,7 +24,7 @@ void store_set_default_text(ParseTemps& T) {
                                                 hud_has_title, hud_has_col, hud_has_pos, hud_px, hud_py,
                                                 cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease,
                                                 hud_shadow, hud_has_shadow, hud_congrats, hud_perfect});
-                    
+
 }
 
 }  // namespace ho::events

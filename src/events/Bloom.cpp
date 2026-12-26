@@ -65,7 +65,7 @@ void store_bloom(ParseTemps& T) {
     auto& bl_thresh = T.bl_thresh;
     auto& ev_tag = T.ev_tag;
                         raw_blooms.push_back({floor, dur_val, ao_val, bl_thresh, ev_int, ev_col, bl_en, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
-                    
+
 }
 
 }  // namespace ho::events

@@ -12,7 +12,7 @@ void store_set_input_event(ParseTemps& T) {
     auto& in_state = T.in_state;
     auto& in_ignore = T.in_ignore;
                         raw_inputs.push_back({floor, ao_val, in_target, in_state, in_ignore, in_tag});
-                    
+
 }
 
 }  // namespace ho::events

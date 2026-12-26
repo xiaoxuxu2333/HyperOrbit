@@ -42,7 +42,7 @@ void store_scale_planets(ParseTemps& T) {
     auto& sp_target = T.sp_target;
     auto& ev_tag = T.ev_tag;
                         raw_scale_planets.push_back({floor, dur_val, ao_val, pscale, sp_target, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
-                    
+
 }
 
 }  // namespace ho::events

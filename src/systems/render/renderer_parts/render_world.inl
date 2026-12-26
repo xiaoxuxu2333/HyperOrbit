@@ -1,3 +1,4 @@
+// render_world.inl — 行星/拖尾/世界的录制。
 void D3D12Renderer::record_world(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
     auto& aspect = c.aspect;
     auto& bg_flash_end = c.bg_flash_end;

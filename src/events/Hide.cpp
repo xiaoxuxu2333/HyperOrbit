@@ -10,7 +10,7 @@ void store_hide(ParseTemps& T) {
     auto& h_icon = T.h_icon;
     auto& h_judge = T.h_judge;
                         hides.push_back({floor, h_has_icon, h_icon, h_judge});
-                    
+
 }
 
 }  // namespace ho::events

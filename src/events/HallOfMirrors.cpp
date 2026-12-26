@@ -32,7 +32,7 @@ void store_hall_of_mirrors(ParseTemps& T) {
     auto& bl_en = T.bl_en;
     auto& ev_tag = T.ev_tag;
                         raw_halls.push_back({floor, ao_val, bl_en, ev_tag});
-                    
+
 }
 
 }  // namespace ho::events

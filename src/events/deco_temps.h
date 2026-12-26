@@ -23,4 +23,3 @@ void store_add_particle(DecoTemps&);
 void store_add_object(DecoTemps&);
 
 }  // namespace ho::events
-

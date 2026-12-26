@@ -1,3 +1,4 @@
+// systems/post/vfx.cpp — 后处理链装配：按事件表算出每趟滤镜参数与 PostPS 常量。
 #include "systems/post/vfx.h"
 #include "config.h"
 

@@ -31,7 +31,7 @@ void store_add_particle(DecoTemps& T) {
                             d.color = (d.color & 0x00FFFFFFu) | (aa << 24);
                         }
                         out.decorations.push_back(std::move(d));
-                    
+
 }
 
 }  // namespace ho::events

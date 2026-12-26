@@ -8,7 +8,7 @@ void store_multi_planet(ParseTemps& T) {
     auto& floor = T.floor;
     auto& pl_val = T.pl_val;
                         multiplanets.push_back({floor, pl_val});
-                    
+
 }
 
 }  // namespace ho::events

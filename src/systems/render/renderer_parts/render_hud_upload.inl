@@ -1,3 +1,4 @@
+// render_hud_upload.inl — HUD 文字贴图上传与排版句柄。
 void D3D12Renderer::build_hud_insts(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
     auto& prof = c.prof;
     auto& t_hE = c.t_hE;
@@ -1021,4 +1022,3 @@ c.hud_font_h = srv_heap_->GetGPUDescriptorHandleForHeapStart();
     }
 
 }
-

@@ -20,7 +20,7 @@ void store_animate_track(ParseTemps& T) {
                                              dis_dp ? static_cast<uint8_t>(0) : an_has_dp,
                                              dis_dp ? static_cast<uint8_t>(0) : an_dp,
                                              static_cast<float>(an_ba), static_cast<float>(an_bb)});
-                    
+
 }
 
 }  // namespace ho::events

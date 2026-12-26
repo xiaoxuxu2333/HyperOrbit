@@ -16,7 +16,7 @@ void store_play_sound(ParseTemps& T) {
                         raw_sounds.push_back({floor, ao_val, 0.0, snd_hitsound, -1,
                                               static_cast<float>(snd_vol / 100.0), static_cast<float>(snd_pitch / 100.0),
                                               snd_off, snd_dur, 0, 1, ev_tag});
-                    
+
 }
 
 }  // namespace ho::events

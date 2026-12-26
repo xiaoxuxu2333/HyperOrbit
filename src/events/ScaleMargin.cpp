@@ -9,7 +9,7 @@ void store_scale_margin(ParseTemps& T) {
     auto& pscale = T.pscale;
                         // HORB0077：原版 scnGame.cs:595 `num8 = scale/100f`（默认 100%）
                         raw_scale_margins.push_back({floor, static_cast<float>(pscale)});
-                    
+
 }
 
 }  // namespace ho::events

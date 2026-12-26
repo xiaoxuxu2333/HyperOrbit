@@ -70,7 +70,7 @@ void store_flash(ParseTemps& T) {
     auto& fl_plane = T.fl_plane;
     auto& ev_tag = T.ev_tag;
                         raw_flashes.push_back({floor, dur_val, ao_val, fl_scol, fl_ecol, fl_sop, fl_eop, fl_plane, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag});
-                    
+
 }
 
 }  // namespace ho::events

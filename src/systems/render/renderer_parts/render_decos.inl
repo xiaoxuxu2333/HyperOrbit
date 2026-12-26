@@ -1,3 +1,4 @@
+// render_decos.inl — 装饰物（图片/裁剪/遮罩）的录制。
 void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
     auto& N = c.N;
     auto& blocks_ok = c.blocks_ok;

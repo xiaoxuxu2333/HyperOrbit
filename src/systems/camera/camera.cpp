@@ -1,3 +1,4 @@
+// systems/camera/camera.cpp — 每帧相机解算：跟拍/事件偏移/缩放，产出 feed 给渲染端的矩阵。
 #include "systems/camera/camera.h"
 
 #include "config.h"

@@ -1,3 +1,4 @@
+// render_present.inl — 交换链呈现与帧统计。
 void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
     auto& barrier = c.barrier;
     auto& cache_pending = c.cache_pending;

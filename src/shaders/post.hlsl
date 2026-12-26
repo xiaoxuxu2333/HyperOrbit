@@ -2707,7 +2707,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             float2 wuv = float2(wx, wy) * 0.5 + 0.5;
             wuv = wuv * 0.92 + 0.04;
             float2 auv = saturate(uv + (wuv - uv) * saturate(arcade_d));
-            
+
             float m = ArcMaskRect(auv, float2(inv_w, inv_h));
             float sc = cos(arcade_time * 3.5) * 0.35 + 0.35;
             sc = pow(max(sc, 1e-4), 1.7) * 0.7 + 0.4;
