@@ -475,6 +475,7 @@ struct RawInputEv {
     int32_t floor = 0;
     double angle_offset = 0.0;
     uint8_t target = 0, state = 0;
+    bool ignore_input = false;   // ffxSetInputEventPlus.ignoreInput：Down 事件吞掉这次击打
     std::string tag;
 };
 

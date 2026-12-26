@@ -1,5 +1,5 @@
 // 6.559：滤镜求值的驱动 —— 从 vfx.cpp 的 eval_filters_from_list 整段搬出（原 2086-4403）。
-//   79 个滤镜的块体已经切到 src\filters\<FilterType>.cpp，这里只剩：
+//   84 个滤镜的块体已经切到 src\filters\<FilterType>.cpp，这里只剩：
 //     ① 初始化（filter_val 归中位、blur/radial 缺省、各 _TimeX 累加器清零）
 //     ② 事件循环骨架（外圈 disableOthers / filter_rank / fdbg，内圈「轮到谁就调谁」）
 //     ③ 收尾（Waves / LightWater 的关断结算、gen 槽的时间口径、hue / tvnoise…）
@@ -188,6 +188,17 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         if (fe.filter_id > 0 && fe.filter_id < static_cast<uint8_t>(FilterType::Count) &&
             out.filter_rank[fe.filter_id] == 0) {
             out.filter_rank[fe.filter_id] = static_cast<uint16_t>(++out.filter_rank_next);
+        }
+        // 6.6xx：动态段（加载期 AddComponent）只认 advanced；legacy SetFilter 不装组件，不能占序。
+        if (fe.advanced && fe.filter_id > 0 && fe.filter_id < static_cast<uint8_t>(FilterType::Count) &&
+            out.filter_rank_adv[fe.filter_id] == 0) {
+            out.filter_rank_adv[fe.filter_id] = static_cast<uint16_t>(++out.filter_rank_adv_next);
+        }
+        // 6.658：背景层组件链自己一份首现序（两条链互不插序，见 vfx.h 注释）。
+        if (fe.advanced && fe.plane == 0 && fe.filter_id > 0 &&
+            fe.filter_id < static_cast<uint8_t>(FilterType::Count) &&
+            out.filter_rank_adv_bg[fe.filter_id] == 0) {
+            out.filter_rank_adv_bg[fe.filter_id] = static_cast<uint16_t>(++out.filter_rank_adv_bg_next);
         }
         if (fe.disable_others && (target_plane >= 0 || fe.plane == 1)) {
             for (size_t i = 0; i < static_cast<size_t>(FilterType::Count); ++i) {

@@ -207,46 +207,60 @@ c.hud_inst_begin = instances_.size();
 
             std::snprintf(l1, sizeof(l1), "Progress | %.2f%%", hud.progress_pct);
             std::snprintf(l2, sizeof(l2), "Tiles | %s / %s", s_step, s_tot);
-            // XAccuracy 用原版 HitMarginHelper.cs 的权重（PlayerHitMarginWeights）：
-            // XPerfect/Perfect = 1.0、Early/LatePerfect(我们记为 GREAT) = 0.75、VeryEarly/Late(GOOD) = 0.4、Miss = 0。
+            // XAccuracy 权重直接取 systems/judge/judge.h（HitMarginHelper.PlayerHitMarginWeights）：
+            // XPerfect/PerfectMinus/Plus = 1.0、Early/LatePerfect(GREAT) = 0.75、
+            // VeryEarly/Late(GOOD) = 0.4、TooEarly/Late(MISS) = 0.2 —— 最后一档不是 0（6.659）。
             // 60fps 下全是"完美" ⇒ 100.00%，帧率掉下来才会跟着降。
-            static const double kAccW[5] = {1.0, 1.0, 0.75, 0.4, 0.0};
+            // 玩家模式（--play）改读 flow 统计：分母含死亡未打的砖（RegisterDeadTiles），
+            // 和结算页同一个 percentXAcc（scrMarginTracker.cs:215-223），不再用旁观路径的 5 档近似。
+            uint64_t jc[5] = {judge_count_[0], judge_count_[1], judge_count_[2], judge_count_[3], judge_count_[4]};
             uint64_t jc_total = 0;
             double jc_wsum = 0.0;
             for (int gi = 0; gi < 5; ++gi) {
-                jc_total += judge_count_[gi];
-                jc_wsum += kAccW[gi] * static_cast<double>(judge_count_[gi]);
+                jc_total += jc[gi];
+                jc_wsum += ho::judge::xacc_weight(gi) * static_cast<double>(jc[gi]);
             }
-            const double acc = (jc_total > 0) ? (100.0 * jc_wsum / static_cast<double>(jc_total)) : 100.0;
+            double acc = (jc_total > 0) ? (100.0 * jc_wsum / static_cast<double>(jc_total)) : 100.0;
+            if (hud.flow_play) {
+                // 9 档 → 5 档聚合：XP=4、P=3+5、Gr=2+6、Gd=1+7、M=0+8
+                jc[0] = hud.flow_margins[4];
+                jc[1] = hud.flow_margins[3] + hud.flow_margins[5];
+                jc[2] = hud.flow_margins[2] + hud.flow_margins[6];
+                jc[3] = hud.flow_margins[1] + hud.flow_margins[7];
+                jc[4] = hud.flow_margins[0] + hud.flow_margins[8];
+                acc = 100.0 * hud.flow_xacc;
+                if (acc > 100.0) acc = 100.0;
+                if (acc < 0.0) acc = 0.0;
+            }
             if (EngineConfig::get().raw("HYPERORBIT_JDGB")) {   // 调试：判定统计逐 30 帧打印一次
                 static int dbg_n = 0;
                 if ((++dbg_n % 30) == 0) {
                     std::fprintf(stderr, "[Judge] t=%.2f acc=%.2f XP=%llu P=%llu Gr=%llu Gd=%llu M=%llu | m9=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
                                  hud.time_sec, acc,
-                                 static_cast<unsigned long long>(judge_count_[0]),
-                                 static_cast<unsigned long long>(judge_count_[1]),
-                                 static_cast<unsigned long long>(judge_count_[2]),
-                                 static_cast<unsigned long long>(judge_count_[3]),
-                                 static_cast<unsigned long long>(judge_count_[4]),
-                                 static_cast<unsigned long long>(margin_count_[0]),
-                                 static_cast<unsigned long long>(margin_count_[1]),
-                                 static_cast<unsigned long long>(margin_count_[2]),
-                                 static_cast<unsigned long long>(margin_count_[3]),
-                                 static_cast<unsigned long long>(margin_count_[4]),
-                                 static_cast<unsigned long long>(margin_count_[5]),
-                                 static_cast<unsigned long long>(margin_count_[6]),
-                                 static_cast<unsigned long long>(margin_count_[7]),
-                                 static_cast<unsigned long long>(margin_count_[8]));
+                                 static_cast<unsigned long long>(jc[0]),
+                                 static_cast<unsigned long long>(jc[1]),
+                                 static_cast<unsigned long long>(jc[2]),
+                                 static_cast<unsigned long long>(jc[3]),
+                                 static_cast<unsigned long long>(jc[4]),
+                                 static_cast<unsigned long long>(hud.flow_play ? hud.flow_margins[0] : margin_count_[0]),
+                                 static_cast<unsigned long long>(hud.flow_play ? hud.flow_margins[1] : margin_count_[1]),
+                                 static_cast<unsigned long long>(hud.flow_play ? hud.flow_margins[2] : margin_count_[2]),
+                                 static_cast<unsigned long long>(hud.flow_play ? hud.flow_margins[3] : margin_count_[3]),
+                                 static_cast<unsigned long long>(hud.flow_play ? hud.flow_margins[4] : margin_count_[4]),
+                                 static_cast<unsigned long long>(hud.flow_play ? hud.flow_margins[5] : margin_count_[5]),
+                                 static_cast<unsigned long long>(hud.flow_play ? hud.flow_margins[6] : margin_count_[6]),
+                                 static_cast<unsigned long long>(hud.flow_play ? hud.flow_margins[7] : margin_count_[7]),
+                                 static_cast<unsigned long long>(hud.flow_play ? hud.flow_margins[8] : margin_count_[8]));
                 }
             }
             std::snprintf(l3, sizeof(l3), "XAccuracy | %.2f%%", acc);
             char l3b[112];
             std::snprintf(l3b, sizeof(l3b), "Judge | XP %llu / P %llu / Gr %llu / Gd %llu / M %llu",
-                          static_cast<unsigned long long>(judge_count_[0]),
-                          static_cast<unsigned long long>(judge_count_[1]),
-                          static_cast<unsigned long long>(judge_count_[2]),
-                          static_cast<unsigned long long>(judge_count_[3]),
-                          static_cast<unsigned long long>(judge_count_[4]));
+                          static_cast<unsigned long long>(jc[0]),
+                          static_cast<unsigned long long>(jc[1]),
+                          static_cast<unsigned long long>(jc[2]),
+                          static_cast<unsigned long long>(jc[3]),
+                          static_cast<unsigned long long>(jc[4]));
             std::snprintf(l4, sizeof(l4), "Time | %s~%s", t_cur, t_tot);
 
             auto pack_cached_text = [&](std::vector<InstanceData>& dst, float x, float y, const char* s,
@@ -506,10 +520,13 @@ c.hud_inst_begin = instances_.size();
             draw_text(W * 0.5f, 32.0f, kTopGradeText[lgr], grade_cw, grade_ch, grade_cw,
                       kTopGradeCol[lgr][0], kTopGradeCol[lgr][1], kTopGradeCol[lgr][2], 0.98f, true);
 
-            uint64_t combo = hud.kv ? hud.kv->total_hits() : hud.cur_tile;
+            uint64_t combo = hud.flow_play ? static_cast<uint64_t>(std::max(0, hud.flow_combo))
+                                           : (hud.kv ? hud.kv->total_hits() : hud.cur_tile);
             char combo_str[32];
             std::snprintf(combo_str, sizeof(combo_str), "%llu", static_cast<unsigned long long>(combo));
-            double since_hit = hud.kv ? std::max(0.0, hud.time_sec - hud.kv->last_hit_sec()) : 1.0;
+            double since_hit = hud.flow_play
+                                   ? std::max(0.0, hud.time_sec - hud.flow_last_hit_sec)
+                                   : (hud.kv ? std::max(0.0, hud.time_sec - hud.kv->last_hit_sec()) : 1.0);
             float pop = (since_hit < 0.06) ? (1.0f + 0.14f * static_cast<float>(1.0 - since_hit / 0.06)) : 1.0f;
             const float combo_ch = (hud_font_ready_ ? hud_font_tiers_[4].cell_h : 28.0f) * pop;
             const float combo_cw = (hud_font_ready_ ? (hud_font_tiers_[4].cell_w * pop) : (combo_ch * (hud_w / std::max(1.0f, hud_h))));
@@ -528,11 +545,12 @@ c.hud_inst_begin = instances_.size();
 
             double m_total = 0.0, m_wsum = 0.0;
             {
-                static const double kMW[5] = {1.0, 1.0, 0.75, 0.4, 0.0};
+                // 9 档权重同源：TooEarly/TooLate 是 0.2，不是 0（HitMarginHelper.cs:39-45，6.659）
+                // 6.660：玩家模式下这张直方图来自 flow 的命中记录（hud.flow_margins）
                 for (int i = 0; i < 9; ++i) {
-                    const int d = (i > 4) ? (i - 4) : (4 - i);
-                    m_total += static_cast<double>(margin_count_[i]);
-                    m_wsum += kMW[d] * static_cast<double>(margin_count_[i]);
+                    const std::uint64_t mc = hud.flow_play ? hud.flow_margins[i] : margin_count_[i];
+                    m_total += static_cast<double>(mc);
+                    m_wsum += ho::judge::margin_weight(i) * static_cast<double>(mc);
                 }
             }
             const double t_acc = (m_total > 0.0) ? (100.0 * m_wsum / m_total) : 100.0;
@@ -610,8 +628,9 @@ c.hud_inst_begin = instances_.size();
                 float sw[9];
                 float total_w = gap * 8.0f;
                 for (int i = 0; i < 9; ++i) {
+                    const std::uint64_t mc = hud.flow_play ? hud.flow_margins[i] : margin_count_[i];
                     std::snprintf(sbuf[i], sizeof(sbuf[i]), "%llu",
-                                  static_cast<unsigned long long>(margin_count_[i]));
+                                  static_cast<unsigned long long>(mc));
                     const float len = static_cast<float>(std::strlen(sbuf[i]));
                     sw[i] = (len > 0.0f) ? ((len - 1.0f) * pitch + m_cw) : 0.0f;
                     total_w += sw[i];
@@ -762,6 +781,63 @@ c.hud_inst_begin = instances_.size();
                              instances_.size(), tile_span, inst_cap_, nkeys,
                              static_cast<unsigned long long>(hud.kv->total_hits()),
                              tile_base, tile_extra, tile_phys_end, tile_direct ? 1 : 0);
+        }
+
+        // 6.660 流程结算叠加层：只在 --play 且进入 Fail/Fail2/Won 时画。
+        // 原版是 scnGame 的失败页/通关页（scrController.cs:598-654 FailAction 的 txtTryCalibrating、
+        // :656-679 Fail2Action 的 txtPercent；:555-570 Won）。这里用同一批数字压成两页：
+        //   Fail/Fail2：完成度 + 死亡数
+        //   Won：准确率（percentAcc）/ XAcc（percentXAcc）/ 最大连击 / 9 档直方图
+        // 自动播放路径 flow_play=false、flow_state=0 ⇒ 这段整块不执行，逐字节不变。
+        if (hud.flow_play && (hud.flow_state == 5 || hud.flow_state == 6 || hud.flow_state == 7)) {
+            const bool won = (hud.flow_state == 7);
+            draw_rect(0.0f, 0.0f, W, H, 0.0f, 0.02f, 0.02f, 0.04f, 0.62f,
+                      0.02f, 0.02f, 0.04f, 0.62f);
+            const float t4_ch = hud_font_ready_ ? hud_font_tiers_[4].cell_h : 28.0f;
+            const float t4_cw = hud_font_ready_ ? hud_font_tiers_[4].cell_w : (t4_ch * (hud_w / std::max(1.0f, hud_h)));
+            const float t2_ch = hud_font_ready_ ? hud_font_tiers_[2].cell_h : 18.0f;
+            const float t2_cw = hud_font_ready_ ? hud_font_tiers_[2].cell_w : (t2_ch * (hud_w / std::max(1.0f, hud_h)));
+            float y = H * 0.28f;
+            if (won) {
+                const char* title = hud.flow_all_pure ? "ALL PURE PERFECT" : "CLEARED";
+                draw_text(W * 0.5f, y, title, t4_cw * 1.25f, t4_ch * 1.25f, t4_cw * 1.25f,
+                          0.62f, 1.00f, 0.72f, 1.0f, true);
+                y += t4_ch * 1.25f + 22.0f;
+                char line[192];
+                std::snprintf(line, sizeof(line), "Accuracy %.2f%%   XAcc %.2f%%",
+                              100.0 * std::min(1.0, hud.flow_acc), 100.0 * std::min(1.0, hud.flow_xacc));
+                draw_text(W * 0.5f, y, line, t2_cw, t2_ch, t2_cw, 0.96f, 0.97f, 1.00f, 0.98f, true);
+                y += t2_ch + 10.0f;
+                std::snprintf(line, sizeof(line), "Max Combo %d   Deaths %d",
+                              hud.flow_max_combo, hud.flow_deaths);
+                draw_text(W * 0.5f, y, line, t2_cw, t2_ch, t2_cw, 0.88f, 0.92f, 0.96f, 0.95f, true);
+                y += t2_ch + 16.0f;
+                static const char* kShort[9] = {"TE", "VE", "EP", "PM", "XP", "PP", "LP", "VL", "TL"};
+                char mline[256];
+                int off = 0;
+                for (int i = 0; i < 9 && off < static_cast<int>(sizeof(mline)); ++i) {
+                    off += std::snprintf(mline + off, sizeof(mline) - static_cast<size_t>(off), "%s%s %llu",
+                                         (i == 0) ? "" : "  ", kShort[i],
+                                         static_cast<unsigned long long>(hud.flow_margins[i]));
+                }
+                draw_text(W * 0.5f, y, mline, t2_cw * 0.9f, t2_ch * 0.9f, t2_cw * 0.9f,
+                          0.82f, 0.86f, 0.92f, 0.92f, true);
+                y += t2_ch + 26.0f;
+                draw_text(W * 0.5f, y, "Press any key to retry", t2_cw, t2_ch, t2_cw,
+                          0.72f, 0.76f, 0.82f, 0.85f, true);
+            } else {
+                draw_text(W * 0.5f, y, "FAILED", t4_cw * 1.35f, t4_ch * 1.35f, t4_cw * 1.35f,
+                          1.00f, 0.42f, 0.40f, 1.0f, true);
+                y += t4_ch * 1.35f + 24.0f;
+                char line[160];
+                std::snprintf(line, sizeof(line), "Progress %.1f%%   Deaths %d",
+                              100.0 * hud.flow_pct, hud.flow_deaths);
+                draw_text(W * 0.5f, y, line, t2_cw * 1.1f, t2_ch * 1.1f, t2_cw * 1.1f,
+                          0.96f, 0.97f, 1.00f, 0.98f, true);
+                y += t2_ch * 1.1f + 26.0f;
+                draw_text(W * 0.5f, y, "Press any key to retry", t2_cw, t2_ch, t2_cw,
+                          0.72f, 0.76f, 0.82f, 0.85f, true);
+            }
         }
     }
 }

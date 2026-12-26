@@ -381,36 +381,42 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
     // 按块铺的时候视口里可能是谱面任意一段，VFX 事件就不能只收“进度窗口”里的，否则那些圈不会跟着动
     dispatch_cond_events(chart, static_cast<int64_t>(hud.time_sec * 1e9), vfx_);
     // SetInputEvent：按原版语义派发——inputEventFfx[state][target] 存"当前生效"的那条，
-    // 键按下/抬起时依次处理 Any → Action1 → Confirm（本播放器只有空格一个键），
-    // 每条事件里的 targetEventTag 可以是空格分隔的多个 tag。
+    // 键按下/抬起时按 target 顺序 Any → Action1 → Action2 → Confirm → Up → Down → Left → Right
+    // 处理（scrPlayer.cs:647-675）；哪个 target 真的命中由调用端的 mask 决定（systems/input/keymap.h），
+    // 同帧同 target 只派发一次（原版 lastHitFrame）。每条事件里的 targetEventTag 可以是空格分隔的多个 tag。
+    // 6.661：Down 只认第一个命中事件的 target（scrPlayer.cs:746 handleAll:false），Up 全放（:435 默认 true）。
     for (int st = 0; st < 2; ++st) {
-        if (pending_input_[st] <= 0) continue;
+        const std::uint8_t mask = pending_input_[st];
+        const bool any = pending_input_any_[st];
         pending_input_[st] = 0;
-        if (chart.input_events.empty()) continue;
+        pending_input_any_[st] = false;
+        if (!any || mask == 0 || chart.input_events.empty()) continue;
         const int64_t now_ns = static_cast<int64_t>(hud.time_sec * 1e9);
-        static const int kTargets[3] = {0, 1, 3};   // Any, Action1, Confirm
         std::string fired;
-        for (int ti = 0; ti < 3; ++ti) {
+        for (int ti = 0; ti < ho::input::kTargetCount; ++ti) {
+            if ((mask & ho::input::bit(ti)) == 0) continue;
             const InputEv* latest = nullptr;
             for (const auto& ie : chart.input_events) {
                 if (ie.t_ns > now_ns) break;
-                if (ie.state == st && ie.target == kTargets[ti]) latest = &ie;
+                if (ie.state == st && ie.target == ti) latest = &ie;
             }
-            if (!latest || latest->tag.empty()) continue;
-            size_t p = 0;
-            while (p <= latest->tag.size()) {
-                size_t sp = latest->tag.find(' ', p);
-                if (sp == std::string::npos) sp = latest->tag.size();
-                if (sp > p) {
-                    const std::string one = latest->tag.substr(p, sp - p);
-                    if (fired.find(one) == std::string::npos) {   // 同帧多 target 命中同一 tag 只触发一次
-                        trigger_tag(chart, one, now_ns, vfx_);
-                        fired += one;
-                        fired += '\x1f';
+            if (!latest) continue;
+            if (!latest->tag.empty()) {
+                size_t p = 0;
+                while (p <= latest->tag.size()) {
+                    size_t sp = latest->tag.find(' ', p);
+                    if (sp == std::string::npos) sp = latest->tag.size();
+                    if (sp > p) {
+                        const std::string one = latest->tag.substr(p, sp - p);
+                        if (fired.find(one) == std::string::npos) {   // 同帧多 target 命中同一 tag 只触发一次
+                            trigger_tag(chart, one, now_ns, vfx_);
+                            fired += one;
+                            fired += '\x1f';
+                        }
                     }
+                    if (sp == latest->tag.size()) break;
+                    p = sp + 1;
                 }
-                if (sp == latest->tag.size()) break;
-                p = sp + 1;
             }
         }
     }

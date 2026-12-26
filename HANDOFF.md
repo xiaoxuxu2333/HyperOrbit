@@ -1,14 +1,14 @@
 # HANDOFF — 接手 HyperOrbit 的第一小时
 
-状态真源是 `docs\CURRENT.md`（≤ 50 行，压缩过，最长单行 1109 字符）。本文件只解决两件事：入口不丢关键信息、有一组「跑得通 = 环境对」的自检。
-历史在 `docs\原版对齐台账.md`：4451 行 / 30.1 万字符 / 69 个 `6.5xx` 小节，**读不完，只能按编号 grep**（锚点见 §6）。
+状态真源是 `docs\CURRENT.md`（46 行，最长单行 129 字符，**超 50 行就该往下沉**）。本文件只解决两件事：入口不丢关键信息、有一组「跑得通 = 环境对」的自检。
+历史在 `docs\原版对齐台账.md`：5806 行 / 41.6 万字符 / 134 个 `6.xxx` 小节（6.5xx 69 个、6.6xx 57 个），**读不完，只能按编号 grep**（锚点见 §6）。
 
 ## 0. 五分钟自检（三条，任一条失败就别往下走）
 
 ```
 python scripts\embed_shaders.py      # 期望「重写 0 个」= post.hlsl 与生成物已同步
 .\build.ps1 -Fast -NoEmbed          # 期望 Built successfully: build\HyperOrbit_fast.exe
-.\tests\dev_check.ps1               # 期望 DEV_CHECK PASS（约 22s）
+.\tests\dev_check.ps1               # 期望 DEV_CHECK PASS（约 20–40s）
 ```
 
 `tests\dev_check.ps1` 串起全部闸门：滤镜登记、`PostConstants` ↔ `post.hlsl` cbuffer、shader 生成物同步、已存在 `.adofai` 未改、注释指针可落地、全系统回归门禁。
@@ -21,15 +21,15 @@ python scripts\embed_shaders.py      # 期望「重写 0 个」= post.hlsl 与�
 | `src\filters\*.cpp` | CPU 求值，一 `FilterType` 一 TU | 85 个 |
 | `src\filters\*.hlsl` | GPU 代码块，按渲染块切 | 66 个 |
 | `src\events\*.cpp` | 一事件一 TU | 54（53 事件 + `one_shots.cpp` 调度器） |
-| `src\systems\` | audio camera flow input planet post render time track | 9 个目录 |
-| `src\shaders\post.hlsl` | 3273 行，66 条 `#include "../filters/*.hlsl"`（4 空格缩进） | |
+| `src\systems\` | audio camera flow input judge planet post render time track | 10 个目录 |
+| `src\shaders\post.hlsl` | 3279 行，66 条 `#include "../filters/*.hlsl"`（4 空格缩进） | |
 
 **两个最容易搞错的点**
 
 - `.cpp` 和 `.hlsl` **不是一一对应**：42 个 `.hlsl` 没有同名 `.cpp`。`Gen.hlsl` 一个文件顶 `gen_kind` 整个生成式大类；`Mirror` / `Fisheye` 这类纯变换的 CPU 侧不在同名文件里。查 GPU 代码 → `src\filters\<名>.hlsl`；查参数求值 → 同名 `.cpp`，没有就 grep `filter_temps.h`。
 - `chart.cpp` 不在 `src\` 根，在 `src\systems\track\chart.cpp`（6.560 系统分层搬过去的）。本文件里所有指针都是搬完之后的位置。
 
-## 2. 当前三件未闭环
+## 2. 三件曾经卡住的（现已全部闭环，结论别推翻）
 
 1. **Arcade（6.601，已闭环，B 类锁 `_TimeX` 通过）** — 查清真值 `CameraFilterPackLegacy_TV_ARCADE` 三处实错：无 `_Distortion` `lerp`（100% CRT 输出）、`jit` 中 `21*qym` 误写 `cos`、Unity Y-up 与 D3D Y-down 未翻转。已在 `render_pc.inl`（`arcade_on=1/2/3`）+ `post.hlsl` 分流 Legacy/Advanced，锁相 `-0.23434` 实机 37 帧平均 **`meanΔ 0.0910` / >8% 均值 `0.00%`**（f01–f36 全 0.00%，f00 0.01%）。`ArcadeWarp()`（`post.hlsl` L851）与两段模式段（`copy_mode > 5.5`）暂保留。
 2. **探针谱参数整串丢（6.607 已闭环）** — `tools\make_filter_charts.py` 已硬化为将 `filterProperties` 字典序列化为 `"k": v` 字符串并支持 `--suffix`；全量审计 `charts\filters\one\*.adofai` 为 `dict=2 / str=94 / str_empty=21`（旧谱不动，新建 3 个 `*__nz.adofai` 探针谱）。
@@ -63,13 +63,13 @@ python temp\pixdiff2.py temp\<name>_truth temp\<name>_ours
 - `SetFilter` → 查 `src\filter_order.h:121` 的 `kLegacyMap`（40 条）
 - `SetFilterAdvanced` → 直接用事件 `filter` 字段，`/` 换 `__`
 - 多份加 `__<原名>`；原文件名本来就等于组件名加 `__std`；组合谱用 `+` 连接；零 filter 事件的关闭基线用 `NoFilter__<原名>`
-- 映射表 `docs\滤镜单谱清单.md`（165 条映射）；`backup.adofai` 是原版编辑器自动产物，不动也不进守卫
+- 映射表 `docs\滤镜单谱清单.md`（165 条映射）；`charts\filters\one\` 现有 273 个谱（含后续 `__nz` 探针）；`backup.adofai` 是原版编辑器自动产物，不动也不进守卫
 
 **为什么必须这样**：`CameraFilterPackLegacy_TV_ARCADE` 与 `CameraFilterPack/TV_ARCADE` 是两支不同 shader（3272 B vs 3269 B，前者不做 UV 变形）。谱名用简写时无法区分真值跑的是哪支，6.601 就是这么撞进去的。
 
 ## 6. 台账锚点（只查这几个，别通读）
 
-`6.586` 探针谱 raw 矩阵整体作废 / `6.592` Pixelate 的 floor+ceil 与 `-Ours` 前缀坑 / `6.596` Glitch 归因被推翻 / `6.600` 滤镜代码拆分与构建链三处改动 / `6.601` Arcade Legacy 变体 / `6.602` 谱名统一。
+`6.586` 探针谱 raw 矩阵整体作废 / `6.592` Pixelate 的 floor+ceil 与 `-Ours` 前缀坑 / `6.596` Glitch 归因被推翻 / `6.600` 滤镜代码拆分与构建链三处改动 / `6.601` Arcade Legacy 变体 / `6.602` 谱名统一 / `6.640` 拍长唯一式 / `6.648` 事件审计 / `6.650` 音频总线与采样 / `6.660` 流程八态 / `6.663` 输入收尾。
 查别的：`grep -n "^## 6\." docs\原版对齐台账.md` 看清单，或读 `docs\目录索引.md`。
 
 ## 7. 并行提示

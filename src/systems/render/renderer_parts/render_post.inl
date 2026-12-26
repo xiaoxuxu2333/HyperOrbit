@@ -624,110 +624,8 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         //   filter_val 驱动的那批 neutral=0；布尔开关驱动的那批 gate 指向各自的 *_on。
         //   cls 只用来查原版组件 slot（静态段 4..51 在 filter_order.h）；空串 = 高级滤镜（动态段），
         //   顺序改用 vfx_.filter_rank（= 谱面里第一次出现的先后，等价 AddComponent 顺序）。
-        struct SeqDef { size_t id; const char* cls; bool VfxPostScalars::* gate; };
-        static const SeqDef kSeqDefs[] = {
-            // ---- 静态段（预制体组件，slot 固定）----
-            {static_cast<size_t>(FilterType::Funk),        "CameraFilterPackLegacy_FX_Funk", &VfxState::funk_on},
-            {static_cast<size_t>(FilterType::LED),         "CameraFilterPackLegacy_TV_LED", &VfxState::led_on},
-            {static_cast<size_t>(FilterType::Static),      "CameraFilterPackLegacy_Noise_TV", &VfxState::static_on},
-            {static_cast<size_t>(FilterType::VHS),         "CameraFilterPackLegacy_Real_VHS", &VfxState::vhs_on},
-            {static_cast<size_t>(FilterType::Fisheye),     "CameraFilterPackLegacy_Distortion_FishEye", nullptr},
-            {static_cast<size_t>(FilterType::EightiesTV),  "CameraFilterPackLegacy_TV_80", &VfxState::e80_on},
-            {static_cast<size_t>(FilterType::Compression), "CameraFilterPackLegacy_TV_CompressionFX", &VfxState::comp_on},
-            {static_cast<size_t>(FilterType::Glitch),      "CameraFilterPackLegacy_FX_Glitch1", &VfxState::glitch_on},
-            {static_cast<size_t>(FilterType::Waves),       "CameraFilterPackLegacy_Distortion_Wave_Horizontal", nullptr},
-            {static_cast<size_t>(FilterType::Pixelate),    "CameraFilterPackLegacy_Pixel_Pixelisation", nullptr},
-            {static_cast<size_t>(FilterType::Sepia),       "CameraFilterPackLegacy_Color_Sepia", nullptr},
-            {static_cast<size_t>(FilterType::Grayscale),   "CameraFilterPackLegacy_Color_GrayScale", nullptr},
-            {static_cast<size_t>(FilterType::Rain),        "CameraFilterPackLegacy_Atmosphere_Rain", &VfxState::rain_on},
-            {static_cast<size_t>(FilterType::Invert),      "CameraFilterPackLegacy_Color_Invert", nullptr},
-            {static_cast<size_t>(FilterType::Blizzard),    "CameraFilterPackLegacy_Blizzard", &VfxState::bliz_on},
-            {static_cast<size_t>(FilterType::MotionBlur),  "CameraMotionBlur", nullptr},
-            {static_cast<size_t>(FilterType::Neon),        "CameraFilterPackLegacy_Edge_Neon", &VfxState::neon_on},
-            {static_cast<size_t>(FilterType::FX8bitsGb),   "CameraFilterPackLegacy_FX_8bits_gb", &VfxState::gb_on},
-            {static_cast<size_t>(FilterType::Grain),       "CameraFilterPackLegacy_Film_Grain", nullptr},
-            {static_cast<size_t>(FilterType::Aberration),  "CameraFilterPackLegacy_Color_Chromatic_Aberration", nullptr},
-            {static_cast<size_t>(FilterType::Posterize),   "CameraFilterPackLegacy_TV_Posterize", nullptr},
-            {static_cast<size_t>(FilterType::Blur),        "CameraFilterPackLegacy_Blur_Blurry", nullptr},
-            {static_cast<size_t>(FilterType::BlurFocus),   "CameraFilterPackLegacy_Blur_Focus", nullptr},
-            {static_cast<size_t>(FilterType::Sharpen),     "CameraFilterPackLegacy_Sharpen_Sharpen", &VfxState::sharpen_on},
-            {static_cast<size_t>(FilterType::Contrast),    "CameraFilterPackLegacy_Color_Contrast", nullptr},
-            {static_cast<size_t>(FilterType::LightWater),  "CameraFilterPackLegacy_Light_Water2", &VfxState::lw_on},
-            {static_cast<size_t>(FilterType::BlurGaussian),"CameraFilterPackLegacy_Blur_GaussianBlur", nullptr},
-            // ---- 高级滤镜（动态段，按 filter_rank 首现序排列）----
-            {static_cast<size_t>(FilterType::HueRotate),             "", nullptr},
-            {static_cast<size_t>(FilterType::BrightContrastSat),     "", &VfxState::bcs_on},
-            {static_cast<size_t>(FilterType::ColorsBrightness),      "", &VfxState::cbright_on},
-            {static_cast<size_t>(FilterType::BleachBypass),          "", &VfxState::cbleach_on},
-            {static_cast<size_t>(FilterType::GradTherma),            "", &VfxState::gtherma_on},
-            {static_cast<size_t>(FilterType::GradNeon),              "", &VfxState::gneon_on},
-            {static_cast<size_t>(FilterType::ElectricGradient),      "", &VfxState::eg_on},
-            {static_cast<size_t>(FilterType::ColorNoise),            "", &VfxState::cnoise_on},
-            {static_cast<size_t>(FilterType::BlurDither2x2),         "", &VfxState::cdith_on},
-            {static_cast<size_t>(FilterType::BlurNoise),             "", &VfxState::bnoise_on},
-            {static_cast<size_t>(FilterType::TVArtefact),            "", &VfxState::tar_on},
-            {static_cast<size_t>(FilterType::TVChromatical),         "", &VfxState::ctv_on},
-            {static_cast<size_t>(FilterType::TVDistorted),           "", &VfxState::tvd_on},
-            {static_cast<size_t>(FilterType::TVNoise),               "", &VfxState::tvq_on},
-            {static_cast<size_t>(FilterType::DistortionDream),       "", &VfxState::dd_on},
-            {static_cast<size_t>(FilterType::DistortionFlag),        "", &VfxState::dfg_on},
-            {static_cast<size_t>(FilterType::Dissipation),           "", &VfxState::diss_on},
-            {static_cast<size_t>(FilterType::BlurHole),              "", &VfxState::bh_on},
-            {static_cast<size_t>(FilterType::OldMovie2),             "", &VfxState::om2_on},
-            {static_cast<size_t>(FilterType::PlanetMars),            "", &VfxState::mars_on},
-            {static_cast<size_t>(FilterType::TVOld),                 "", &VfxState::tvold_on},
-            {static_cast<size_t>(FilterType::TVRgb),                 "", &VfxState::tvrgb_on},
-            {static_cast<size_t>(FilterType::DrawingToon),           "", &VfxState::toon_on},
-            {static_cast<size_t>(FilterType::DrawingComics),         "", &VfxState::comics_on},
-            {static_cast<size_t>(FilterType::DrawingLines),          "", &VfxState::dlines_on},
-            {static_cast<size_t>(FilterType::FXGrid),                "", &VfxState::fxgrid_on},
-            {static_cast<size_t>(FilterType::FXScan),                "", &VfxState::fxscan_on},
-            {static_cast<size_t>(FilterType::VisionTunnel),          "", &VfxState::tun_on},
-            {static_cast<size_t>(FilterType::Arcade),                "", &VfxState::arcade_on},
-            {static_cast<size_t>(FilterType::TVVhs),                 "", &VfxState::tvh_on},
-            {static_cast<size_t>(FilterType::ColorsRgbClamp),        "", &VfxState::rgbc_on},
-            {static_cast<size_t>(FilterType::ColorSwitching),        "", &VfxState::cs_on},
-            {static_cast<size_t>(FilterType::EdgeEdge),              "", &VfxState::edge_edge_on},
-            {static_cast<size_t>(FilterType::FullColors),            "", &VfxState::fc_on},
-            {static_cast<size_t>(FilterType::ColorsThreshold),       "", &VfxState::thr_on},
-            {static_cast<size_t>(FilterType::ColorsNewPosterize),    "", &VfxState::np_on},
-            {static_cast<size_t>(FilterType::ColorsAdjustColorRGB),  "", &VfxState::cargb_on},
-            {static_cast<size_t>(FilterType::ColorRGBMul),           "", &VfxState::rgbmul_on},
-            {static_cast<size_t>(FilterType::ColorsDarkColor),       "", &VfxState::dc_on},
-            {static_cast<size_t>(FilterType::ColorYUV),              "", &VfxState::yuv_on},
-            {static_cast<size_t>(FilterType::ColorsHSV),             "", &VfxState::hsv_on},
-            {static_cast<size_t>(FilterType::FXMirrorFlag),          "", &VfxState::mirror_on},
-            {static_cast<size_t>(FilterType::DistortionHeat),        "", &VfxState::heat_on},
-            {static_cast<size_t>(FilterType::FilmColorPerfection),   "", &VfxState::fcp_on},
-            {static_cast<size_t>(FilterType::DistortionBigFace),     "", &VfxState::bf_on},
-            {static_cast<size_t>(FilterType::DistortionLens),        "", &VfxState::lens_on},
-            {static_cast<size_t>(FilterType::FXSpot),                "", &VfxState::spot_on},
-            {static_cast<size_t>(FilterType::TVVideoflip),           "", &VfxState::tvflip_on},
-            {static_cast<size_t>(FilterType::DistortionFlush),       "", &VfxState::flush_on},
-            {static_cast<size_t>(FilterType::FXDotCircle),           "", &VfxState::dotc_on},
-            {static_cast<size_t>(FilterType::FlyVision),             "", &VfxState::fly_on},
-            {static_cast<size_t>(FilterType::FXZebraColor),          "", &VfxState::zebra_on},
-            {static_cast<size_t>(FilterType::EarthQuake),            "", &VfxState::eq_on},
-            {static_cast<size_t>(FilterType::FXGlitch2),             "", &VfxState::gl2_on},
-            {static_cast<size_t>(FilterType::DistortionDream2),      "", &VfxState::dd2_on},
-            {static_cast<size_t>(FilterType::NoiseTV3),              "", &VfxState::tvnoise_on},
-            {static_cast<size_t>(FilterType::Glow),                  "", &VfxState::glow_on},
-            {static_cast<size_t>(FilterType::GlowColor),             "", &VfxState::glow_color_on},
-            {static_cast<size_t>(FilterType::RadialBlur),            "", nullptr},
-            {static_cast<size_t>(FilterType::RadialBlur16),          "", nullptr},
-            {static_cast<size_t>(FilterType::SuperComputer),         "", &VfxState::sc_on},
-            {static_cast<size_t>(FilterType::DrawingLaplacian),      "", &VfxState::lap_on},
-            {static_cast<size_t>(FilterType::GradAnsi),              "", nullptr},
-            {static_cast<size_t>(FilterType::GradDesert),            "", nullptr},
-            {static_cast<size_t>(FilterType::GradFire),              "", nullptr},
-            {static_cast<size_t>(FilterType::GradHue),               "", nullptr},
-            {static_cast<size_t>(FilterType::GradStripe),            "", nullptr},
-            {static_cast<size_t>(FilterType::GradTech),              "", nullptr},
-            {static_cast<size_t>(FilterType::EdgeBlackLine),         "", nullptr},
-            {static_cast<size_t>(FilterType::EdgeGolden),            "", nullptr},
-            {static_cast<size_t>(FilterType::EdgeSobel),             "", nullptr},
-            {static_cast<size_t>(FilterType::EdgeSigmoid),           "", nullptr},
-        };
+        // 6.658：pass 表搬到 post_seq_table.h，背景链（render_world.inl）共用同一张，避免两份顺序表漂移。
+        const auto& kSeqDefs = kPostSeqDefs;
         auto seq_cls = [](size_t id) -> const char* {
             for (const auto& d : kSeqDefs) if (d.id == id) return d.cls;
             return nullptr;
@@ -768,8 +666,8 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
 // 布尔开关：已经在 pass 表里的（seq_gated 命中）不算"表外滤镜"，其余仍然一票回退旧路径
 #define SEQ_ANYB(n) if (!seq_gated(&VfxState::n) && vfx_.n) { if (EngineConfig::get().raw("HYPERORBIT_SEQDBG")) std::fprintf(stderr, "[Seq] on=%s\n", #n); others = true; }
 #define SEQ_ANYON(x) if (vfx_.x) { if (EngineConfig::get().raw("HYPERORBIT_SEQDBG")) std::fprintf(stderr, "[Seq] on=%s\n", #x); others = true; }
-            // chroma_on / dd2_on 已进链（回采型单趟，E043），不再是表外滤镜；Arcade 仍回退
-            SEQ_ANYB(arcade_on)
+            // chroma_on / dd2_on 已进链（回采型单趟，E043）；Arcade 的 legacy/advanced 两支现在
+            //   都在链上（legacy 走伪 id、advanced 走 pass 表），所以不能再拿 combined arcade_on 一票回退。
             SEQ_ANYB(glow_on) SEQ_ANYB(mars_on)
             SEQ_ANYB(bh_on) SEQ_ANYB(om2_on) SEQ_ANYB(gtherma_on) SEQ_ANYB(gneon_on)
             SEQ_ANYB(sharpen_on) SEQ_ANYB(static_on) SEQ_ANYB(comp_on)
@@ -821,7 +719,11 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             // Blur_Movie（CameraFilterPack_Blur_Movie）在 vfx 里是 blur_movie 浮点开关 + radius/factor/fast，
             //   没有 FilterType 可查 slot；同样给伪 id（真值顺序见谱面组件序：Dream2 → Blur_Movie → Chromatical2）。
             const size_t kBlurMovieId = static_cast<size_t>(FilterType::Count) + 2;
-            const size_t kScreenTileScrollId = static_cast<size_t>(FilterType::Count) + 3;
+            const size_t kScreenTileId = static_cast<size_t>(FilterType::Count) + 3;
+            const size_t kScreenScrollId = static_cast<size_t>(FilterType::Count) + 4;
+            // 6.6xx：legacy Arcade（CameraFilterPackLegacy_TV_ARCADE，真值 slot 15）不是 FilterType 的
+            //   动态支；给伪 id 单独进链，才能和 advanced Arcade（加载期追加）各占各的位置。
+            const size_t kArcadeLegId = static_cast<size_t>(FilterType::Count) + 5;
             auto g2_kind_of = [](size_t id) -> int {
                 if (id == static_cast<size_t>(FilterType::GradAnsi)) return 1;
                 if (id == static_cast<size_t>(FilterType::GradDesert)) return 2;
@@ -867,26 +769,37 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                 chain.emplace_back(kBlurMovieId, vfx_.blur_radius);
             if (vfx_.bloom_intensity > 0.02f && bloom_rt_ != nullptr && bloom_tw_ > 1 && bloom_th_ > 1)
                 chain.emplace_back(kBloomId, vfx_.bloom_intensity);
-            if (vfx_.screen_tile_x != 1.0f || vfx_.screen_tile_y != 1.0f ||
-                vfx_.scroll_x != 0.0f || vfx_.scroll_y != 0.0f) {
-                chain.emplace_back(kScreenTileScrollId, 1.0f);
+            if (vfx_.screen_tile_x != 1.0f || vfx_.screen_tile_y != 1.0f) {
+                chain.emplace_back(kScreenTileId, 1.0f);
             }
+            if (vfx_.scroll_x != 0.0f || vfx_.scroll_y != 0.0f) {
+                chain.emplace_back(kScreenScrollId, 1.0f);
+            }
+            // legacy Arcade = 预制体 slot 15 的组件，必须从第一趟就参与（Bloom 要吃它抬亮后的输出）
+            if (vfx_.arcade_on_leg) chain.emplace_back(kArcadeLegId, 1.0f);
             // 顺序 = 原版组件顺序：静态段查 filter_order 的 slot；高级滤镜用 filter_rank（谱面首现序）
             std::stable_sort(chain.begin(), chain.end(), [&](const auto& a, const auto& b) {
                 auto key = [&](size_t id) -> int {
                     if (id == static_cast<size_t>(FilterType::Count)) return 32;   // VideoBloom
-                    if (id == kScreenTileScrollId) return 90000;
+                    // 6.6xx：ScreenTile / ScreenScroll 是预制体槽 34/35 的组件，不是"末段"。
+                    //   原先写 90000 会让它们在所有动态滤镜之后执行，与 Aberration→Tile→Dream2/Movie 的真值反了。
+                    if (id == kScreenTileId) return 34;
+                    if (id == kScreenScrollId) return 35;
+                    if (id == kArcadeLegId) {
+                        return filter_order::slot_of(filter_order::kPlaneFg, "CameraFilterPackLegacy_TV_ARCADE");
+                    }
+                    // 动态段用 advanced 专属首现序（legacy 事件不装组件，不能占位）
                     if (id == kBlurMovieId)  // Blur_Movie 与 legacy Blur_Blurry 共用 FilterType::Blur ⇒ 共用首现序
-                        return 5000 + static_cast<int>(vfx_.filter_rank[static_cast<size_t>(FilterType::Blur)]);
+                        return 5000 + static_cast<int>(vfx_.filter_rank_adv[static_cast<size_t>(FilterType::Blur)]);
                     if (id == kChroma2Id)   // chroma2 与 legacy Aberration 共用 filter_id ⇒ 共用首现序
                         return 5000 + static_cast<int>(
-                            vfx_.filter_rank[static_cast<size_t>(FilterType::Aberration)]);
+                            vfx_.filter_rank_adv[static_cast<size_t>(FilterType::Aberration)]);
                     const char* c = seq_cls(id);
                     if (c != nullptr && c[0] != '\0') {
                         const int slot = filter_order::slot_of(filter_order::kPlaneFg, c);
                         if (slot > 0) return slot;
                     }
-                    return 5000 + static_cast<int>(vfx_.filter_rank[id]);
+                    return 5000 + static_cast<int>(vfx_.filter_rank_adv[id]);
                 };
                 return key(a.first) < key(b.first);
             });
@@ -898,6 +811,9 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                     if (it.first == kBloomId) std::fprintf(stderr, " bloom(%.2f)", static_cast<double>(it.second));
                     else if (it.first == kChroma2Id) std::fprintf(stderr, " chroma2(%.3f)", static_cast<double>(it.second));
                     else if (it.first == kBlurMovieId) std::fprintf(stderr, " blurmovie(%.4f)", static_cast<double>(it.second));
+                    else if (it.first == kScreenTileId) std::fprintf(stderr, " tile(%.3f)", static_cast<double>(it.second));
+                    else if (it.first == kScreenScrollId) std::fprintf(stderr, " scroll(%.3f)", static_cast<double>(it.second));
+                    else if (it.first == kArcadeLegId) std::fprintf(stderr, " arcadeL(%.3f)", static_cast<double>(it.second));
                     else std::fprintf(stderr, " %zu(%.3f)", it.first, static_cast<double>(it.second));
                 }
                 std::fprintf(stderr, "\n");
@@ -959,18 +875,32 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                         one.filter_val[d.id] = seq_neutral(d.id);
                         if (d.gate != nullptr) one.*(d.gate) = false;
                     }
+                    // Arcade 的两支都不在"逐条 gate 归零"的覆盖范围里（legacy 是伪 id；
+                    //   advanced 的 gate 只清 adv 自己，combined arcade_on 没人清）⇒ 每趟先全清。
+                    one.arcade_on = false;
+                    one.arcade_on_leg = false;
+                    one.arcade_on_adv = false;
                     for (size_t g = 0; g < VfxState::kGenFilterCap; ++g) {
                         if (it.first != static_cast<size_t>(FilterType::GenFirst) + g) {
                             one.gen[g].on = false;
                         }
                     }
-                    if (it.first == kScreenTileScrollId) {
+                    if (it.first == kScreenTileId) {
                         VfxPostScalars st = neutral_vfx();
                         st.screen_tile_x = vfx_.screen_tile_x;
                         st.screen_tile_y = vfx_.screen_tile_y;
+                        one = st;
+                    } else if (it.first == kScreenScrollId) {
+                        // 原版是 slot 34 ScreenTile → slot 35 ScreenScroll 两次 Blit；拆成两趟，
+                        //   趟序与真值一致，shader 里各自只做 tile 或只做 scroll。
+                        VfxPostScalars st = neutral_vfx();
                         st.scroll_x = vfx_.scroll_x;
                         st.scroll_y = vfx_.scroll_y;
                         one = st;
+                    } else if (it.first == kArcadeLegId) {
+                        // legacy Arcade：只开 legacy 那一支（pc.arcade_on = 1）
+                        one.arcade_on = true;
+                        one.arcade_on_leg = true;
                     } else if (it.first == kBlurMovieId) {
                         // 只开 Blur_Movie 这一趟：其余全中性（半径/Factor/FastFilter 原样带过去）
                         VfxPostScalars m = neutral_vfx();
@@ -991,6 +921,11 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                         one = c;
                     } else {
                         one.filter_val[it.first] = it.second;
+                        if (it.first == static_cast<size_t>(FilterType::Arcade)) {
+                            // advanced Arcade：只开 advanced 那支（pc.arcade_on = 2）
+                            one.arcade_on = true;
+                            one.arcade_on_adv = true;
+                        }
                     }
                     // 其它各趟都不许跑 chroma2 / Blur_Movie（它们不在归零循环里，vfx_ 原值会漏进来）
                     if (it.first != kChroma2Id) one.chroma_on = false;
@@ -1007,7 +942,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                     if (it.first != static_cast<size_t>(FilterType::RadialBlur16)) one.radial16_blur = 0.0f;
                     if (g2_kind_of(it.first) == 0) { one.g2_on = false; one.g2_fade = 0.0f; }
                     if (edge_kind_of(it.first) == 0) { one.edge_on = false; one.edge_fade = 0.0f; }
-                    if (it.first != kScreenTileScrollId) {
+                    if (it.first != kScreenTileId && it.first != kScreenScrollId) {
                         one.screen_tile_x = 1.0f;
                         one.screen_tile_y = 1.0f;
                         one.scroll_x = 0.0f;
@@ -1109,7 +1044,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                         else if (it.first == static_cast<size_t>(FilterType::Invert)) single_op = 6u;
                         else if (it.first == static_cast<size_t>(FilterType::ColorsBrightness)) single_op = 7u;
                         else if (it.first == static_cast<size_t>(FilterType::BleachBypass)) single_op = 8u;
-                        else if (it.first == kScreenTileScrollId) single_op = 9u;
+                        else if (it.first == kScreenTileId || it.first == kScreenScrollId) single_op = 9u;
                         if (single_op != 0u) chosen_pso = post_single_pso_;
                     }
                 }

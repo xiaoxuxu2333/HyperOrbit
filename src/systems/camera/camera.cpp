@@ -228,7 +228,13 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
 
     // Trigger any camera events whose start time <= t_ns
     const auto& evs = chart.camera_events;
-    constexpr int64_t kActionLatencyNs = 16666667;   // 1 帧 @60fps
+    // 6.655：原版是「事件帧之后那一帧 Update 才建 DOTween」⇒ 延迟整整一帧，不是固定 16.67 ms
+    //   （6.237 的 +17 ms 是 60 fps 网格下的实测值）。离线复现固定 60 Hz，dt=1/60 ⇒ 与旧常量逐位相同；
+    //   实时播放按实际帧长走（144 Hz 就是 +6.9 ms），不再与帧率解耦。
+    const int64_t kActionLatencyNs =
+        (std::isfinite(dt_sec) && dt_sec > 1e-6 && dt_sec < 0.25)
+            ? static_cast<int64_t>(std::llround(dt_sec * 1e9))
+            : 16666667LL;
     while (next_ev_idx_ < evs.size() && evs[next_ev_idx_].t_ns + kActionLatencyNs <= t_ns) {
         const CameraEvent& ev = evs[next_ev_idx_++];
         auto is_last_pos = [](CamRelativeTo r) {
@@ -373,7 +379,9 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
                 current_.rot_deg = rot_tween_.to_a;
                 rot_tween_.active = false;
             }
-            // SRC: ffxCameraPlus.cs:190-235 —— `LastPosition` 加当前角；`LastPositionNoRotation` 取绝对角
+            // SRC: ffxCameraPlus.cs:116-120,189-195,230-235 —— `LastPosition` 加当前角；`LastPositionNoRotation` 取绝对角。
+            //   legacyRelativeTo 分支（:140）根本进不到 :156-196 的 switch，`num` 恒 0 ⇒ legacy 下一律绝对角，
+            //   所以这里用 !legacy_rel 排除它是**对齐**而不是漏项（6.655 复核）。
             const double base_rot = (!legacy_rel && rel == CamRelativeTo::LastPosition) ? current_.rot_deg : 0.0;
             const double rot_to = base_rot + (ev.has_rot ? ev.rot : 0.0);
             if (end_ns <= ev.t_ns) {

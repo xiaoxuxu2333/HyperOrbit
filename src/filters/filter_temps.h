@@ -1,7 +1,7 @@
 #pragma once
 // src\filters\filter_temps.h —— 滤镜求值的接线表（6.559）
 //
-// 背景：vfx.cpp 的 eval_filters_from_list 原是 2318 行单体函数，里面 79 个滤镜各占
+// 背景：vfx.cpp 的 eval_filters_from_list 原是 2318 行单体函数，里面 79 个滤镜（现 84 个）各占
 //   一个 `if (fe.filter_id == FilterType::X) { ... continue; }` 块。6.559 把每个块体整段搬到
 //   src\filters\<FilterType>.cpp（块体一字未改），只剩骨架留在 eval.cpp。
 //

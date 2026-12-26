@@ -2,6 +2,9 @@
 //
 //   ev_shake_screen   时间轴版本：正弦/余弦双轴、频率由 intensity 推、强度按 strength/100*0.45；
 //   os_shake          SetConditionalEvents 的 TFX_SHAKE 一次性版本。
+//   幅度包络按 ffxShakeScreenPlus.cs:26-58 精确复刻（ease 家族 multiplier × fadeOut 线性淡出）；
+//   波形仍是确定性 sin 近似（原版是 DOTween.Shake 的随机航点，逐帧不可复现，C 类），
+//   幅度系数 0.45 是按峰值/有效值校准的拟合值，不是源码常量（6.655 记录）。
 #include "events.h"
 #include "parse_temps.h"
 
@@ -11,6 +14,46 @@
 #include <cmath>
 
 namespace ho::events {
+
+namespace {
+
+// SRC: ffxShakeScreenPlus.cs:26-58 —— 幅度包络是两段相乘：
+//   ① multiplier：由 ease 家族定形状（Linear 恒 1；InOut* 走 DOTween 0→2 的三角 0→1→0；
+//      Out* 是 1→0；其它 In* 是 0→1）
+//   ② DOTween.Shake(..., fadeOut) 自带的线性淡出 (1-u)
+// 旧写法把两段混成 `fade_out ? (1-ease) : 1`：fadeOut=false 时整套 ease 被丢掉，
+//   In*/InOut* 也被当成 Out*。6.655 按上面两段重写（波形本身仍是确定性近似，属 C 类）。
+enum class EaseFam : uint8_t { Linear = 0, In, Out, InOut };
+
+inline EaseFam ease_family(EaseType e) {
+    const int v = static_cast<int>(e);
+    if (v <= 0 || e == EaseType::Unset) return EaseFam::Linear;
+    switch ((v - 1) % 3) {   // easing.h 的枚举按 In/Out/InOut 三连排
+        case 1: return EaseFam::Out;
+        case 2: return EaseFam::InOut;
+        default: return EaseFam::In;
+    }
+}
+
+inline double shake_multiplier(EaseFam fam, EaseType e, double u) {
+    switch (fam) {
+        case EaseFam::Linear: return 1.0;
+        case EaseFam::InOut: {
+            const double v = 2.0 * eval_ease(e, u);   // DOTween.To(() => 0f, x => …, 2f).SetEase(ease)
+            return v > 1.0 ? 2.0 - v : v;
+        }
+        case EaseFam::Out: return 1.0 - eval_ease(e, u);
+        case EaseFam::In:
+        default: return eval_ease(e, u);
+    }
+}
+
+inline double shake_env(EaseType e, double u, bool fade_out) {
+    const double m = shake_multiplier(ease_family(e), e, u);
+    return fade_out ? m * (1.0 - u) : m;
+}
+
+}  // namespace
 
 void ev_shake_screen(EvCtx& c) {
     const Chart& chart = c.chart;
@@ -30,7 +73,7 @@ void ev_shake_screen(EvCtx& c) {
         if (sh.t_ns > c.t_ns) break;
         if (sh.duration_ns <= 0 || c.t_ns > sh.t_ns + sh.duration_ns) continue;
         double u = std::clamp(static_cast<double>(c.t_ns - sh.t_ns) / static_cast<double>(sh.duration_ns), 0.0, 1.0);
-        double env = sh.fade_out ? (1.0 - eval_ease(sh.ease, u)) : 1.0;
+        double env = shake_env(sh.ease, u, sh.fade_out != 0);
         double amp = (sh.strength / 100.0) * 0.45 * env;
         double freq = 45.0 + std::clamp(static_cast<double>(sh.intensity), 0.0, 200.0) * 0.6;
         out.shake_dx += std::sin(sec * freq * 6.2831853 + 0.7) * amp;
@@ -43,7 +86,7 @@ void os_shake(const VfxState::OneShot& o, float prog, int64_t t_ns, VfxState& ou
     if (o.t1 > o.t0 && t_ns <= o.t1) {
         double sec = static_cast<double>(t_ns) / 1e9;
         double raw_u = std::clamp(static_cast<double>(t_ns - o.t0) / static_cast<double>(o.t1 - o.t0), 0.0, 1.0);
-        double env = o.i[0] ? (1.0 - eval_ease(o.ease, raw_u)) : 1.0;
+        double env = shake_env(o.ease, raw_u, o.i[0] != 0);
         double amp = (o.f[0] / 100.0) * 0.45 * env;
         double freq = 45.0 + std::clamp(static_cast<double>(o.f[1]), 0.0, 200.0) * 0.6;
         out.shake_dx += std::sin(sec * freq * 6.2831853 + 0.7) * amp;

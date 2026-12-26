@@ -15,9 +15,15 @@
 constexpr double kUserZoomMin = 1e-4;
 constexpr double kUserZoomMax = 1e4;
 
-// 投影半高基值（世界单位 @ eff_zoom=100）：
-// 原版 scrCamera.cs:102 size=5、ADOBase tileSize=1.5，我方 1 单位 = 1 砖，所以是 5/1.5。
-// HYPERORBIT_ORTHO 可覆盖：5 = 源码直读，其它数值 = 直接取。渲染与相机取景必须同一个值。
+// 投影半高基值（世界单位 @ eff_zoom=100）。两个真源互相差 1.82%，这里取"屏幕像素"那一口径：
+//   · 相机参数值：scrCamera.cs:102 size=5、ADOBase tileSize=1.5 ⇒ 5/1.5 = 3.3333（1080p 下 162 px/砖）。
+//     真值帧里 ortho/zoomSize 恒等于 5.0000（temp\supermix_nofx_truth\frames.csv，例 11.706/2.341）。
+//   · 屏幕像素：同一帧里原版砖周期实测 **165 px @1080p / 110 px @720p**（6.497 背景图轮次的同帧实测，
+//     两套独立录制一致），反推 1080/(2*165) = 3.2727 = 36/11。
+//   ⇒ 原版这台机器的"参数 5.0"落到屏上是 165 px/砖，差 1.82%（相机读值与录制画面之间还有一层
+//     未查明的缩放，成因未知）。像素对拍是验收口径，故默认取 36/11；这是既定选择，不是凑数。
+//   HYPERORBIT_ORTHO 可覆盖：以 '5' 开头 = 源码直读 5.0，其它数值 = 直接取
+//   （参数口径对照传 3.33333）。渲染与相机取景必须同一个值。
 inline double ortho_c_base() {
     static const double v = [] {
         const char* s = EngineConfig::get().raw("HYPERORBIT_ORTHO");

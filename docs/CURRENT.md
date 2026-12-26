@@ -1,89 +1,46 @@
 # HyperOrbit 当前基线（交接入口，≤ 50 行）
-> 开工读完本文件即开干；收工只更新本文件，细历史在 `docs\原版对齐台账.md`。**接手动作、自检命令、三档判据、禁止事项见根 `HANDOFF.md`。**
+> 开工读完本文件即开干；收工只更新本文件。细节一律在 `docs\原版对齐台账.md`（按 `6.xxx` grep，禁整读）。
+> 接手动作、自检命令、三档判据、五条禁止见根 `HANDOFF.md`；文档地图见 `docs\目录索引.md`。
 
-## 当前状态
-- **基线 6.567**：MoveTrack 四条语义一致化（6.547）+ RepeatEvents 步长修正（6.548）+ 7 砖闭环几何全等（6.549）+ **逐帧 60 fps 对拍 143/143 帧、max|dp| 0.0184 砖**（6.550/6.552；帧数每轮抖 2 帧，别写死）。复跑 `tools\repro_60fps.ps1`。
-- **6.641 旋转通道首测（补掉 6.550「rot 空验证」）**：新谱 `charts\track_rot_probe.adofai`（7 砖，`rotationOffset:180` 再 `-90` 覆盖 + `positionOffset:[1,-1]`）。原版键名是 **`rotationOffset`**，写 `rotation` 会被静默忽略（真值 127 帧 rotz 恒 0）；顺带修 `MoveTrack` 结算漏 `kMoveStartLatencyNs`（每条补间末 1.5 帧提前钉终值，18°@540°/s）。修后 101 帧配对：**max|drot| 4.5°、中位 3.0°、max|dp| 0.0236 砖**，两者同为 8.3 ms 相位（≤½ 帧）。
-- **6.642 换色通道补间（新谱 `charts\track_recolor_probe.adofai`）**：RecolorTrack 的 `duration>0` 原来**当帧跳到终值**——解析把换色预烘焙成 ColorSeg，渲染端只吃段色，`u` 只用来插 glow。原版 `scrFloor.ColorFloor:case Single → TweenColor` 是 1 s 线性补间。修法 `need_seg = has_color2 || (has_type && type != 0)`（Single 不建段，回到线性 `u` 路径）。`[TileCol]` 实测砖 4：2.500 白 → 2.5333 起跑（25 ms）→ 3.550 `u=1` 纯红，`seg=0` 全程。**残留均已闭**：`startOfColorChange==-1` 早退经查**不可达**（每砖 `specialColorTypeStart` 初始化为 0，`-1` 只走关卡初始化那次）⇒ 不必复刻；「缺 type 取该砖当前 type」在 6.644 已按逐砖回落实装（那 25 ms 也在 6.644 撤成 0）。
-- **6.643 Stripes 双色交替补齐**：`charts\track_stripes_probe.adofai`（砖 2–5、1 s、color1 ff0000 / color2 0000ff）。原版 `flag=(startOfColorChange−seqID)%2==0 → TweenColor(flag?color1:color2)`；我方原来用段色（无时间）⇒ 瞬间。现 `need_seg` 只给 type≥2（Glow/Blink/Switch/Rainbow/Volume 原版就是瞬间），Single/Stripes 走运行时线性 u。`[TileCol]`：2/4 红、3/5 蓝、`seg=0`、u 2.5333→3.5333 线性；真值目检同序同色、中间态为淡粉/淡紫，砖 2 稳态 G 双方均 157。
-- **6.644 轨道四项收口（推翻 6.547 的 25 ms）**：真值 Linear 旋转曲线（`temp\rotp_truth2`）在 `t0=2.0000`（事件帧）时 t≥2.1 段 21 帧残差**恒 0.00°**，旧常量 `t0=2.0250` 时 max 9.00° ⇒ `kMoveStartLatencyNs` **25 ms → 0**（`ev_common.h`，`RecolorTrack.cpp`/`MoveTrack.cpp` 同步）。改后 `temp\compare2.py`：**max|dp| 0.0000 砖、mean 0.0000、max|dsc| 0.000**，`max|drot|` 6.00° 仅 f25–f30（真值 dump 自身滞后一帧）；换色 260 配对 **max|dg| 0.0020**（=0.5/255 量化）。探针 `sr_*` 通道改读 `floorRenderer.color/sortingOrder/renderer.enabled` 后真正通了（`temp\rec_truth4`：G 2.5333→3.5333 线性归零），另把 framedump 改成**每帧 flush**（原来 300 行才刷，短窗口被 kill 时 `tiles.csv` 整块丢成 0 字节）。缺 `trackColorType`/`trackColor` 的事件改**逐砖回落**（`chart.cpp` `rc_state[]`，Stripes 先按 `(start−seq)%2` 选一侧再落成 Single），真值 `temp\tf_truth` 砖3..6=`蓝黄蓝黄` 与我方 `[TileCol]` 同序同色。散开随机**判不可复刻**：原版 `UnityEngine.Random` 无种子，同谱连跑两次 tile1 终点 `(0.89,−0.90)/299°` vs `(3.62,−0.50)/43.8°`（均落在 ±2.667 砖 / ±75° 内）⇒ 只保证同区间同时序。`DEV_CHECK PASS`，`SHA256=5E187F5A66C1` 不变。
-- **6.645–6.647 `RecolorTrack` 的 type≥2 补齐 + 段色两处既有 bug + 聚集类定性**：原版 `scrFloor.Update L1244-1288` 的五类（Glow 余弦 / Blink 锯齿 / Switch 方波 / Rainbow 色相循环 / Volume 音量）现**逐砖展开**，`num = 关卡时钟 + off`（`off` 用全局砖号 `fmod(floor,pl)`，与原版 `seqID` 同）；缺 `trackColor` 时 c1/c2/pulse/pulseLength/animDuration 全部回落砖自身状态 —— 真值 `temp\gm2_truth`（蓝↔红余弦、0.2 s 周期、相邻砖反相）、`temp\sw2_truth`（Switch 方波 0.1 s 半周期）⇒ 6.644 里「type≥2 记为已知小差」作废。**但瞬时颜色不可逐值对拍**：`num` 的基是 `Time.time`（Unity 进程启动累计），同谱连跑两次初相差 0.033 s（周期/幅度/波形/砖间相位差全同）⇒ 原版自身不确定，我方用关卡时钟当基（确定性、可复现）。段色路径两个既有 bug 同批修：`seg_color` 里 `ty==5` 撞号使 **Volume 永不可达**、Rainbow 的 hue 多加了 `idx/pl` 且漏 pulse 相位；`hsv_to_rgb` 补饱和度（原版 S/V 取 color1）。`Assemble/Assemble_Far` 与 Scatter 逐项等价、唯一差别仍是随机源。**真实谱全链路对拍仍空着**：`--snap` 在真实谱上报零砖发射（只 `force_gen` 末砖、`time_sec=0`），阻塞点不在轨道公式。
-- **动画层与 MoveTrack 一致（6.554/6.555，画面级）**：散开曾是**叠加层**、`beatsBehind:-100` 把 `startD` 推到极过去 ⇒ 整层永存；
-  现在砖被 MoveTrack 起跑后按 `own_w=1-u` 递减吃掉、结算归零，`startD+dur<=0` 的窗口整段不施加（`render_tiles.inl` `type_disp`）。
-  遗留画面差（另立）：行星 + 蓝/红环比真值大一个 `tileSize`。
-- **`[TilePos]` 探针（6.645 起放宽）**：不再要求本帧有 MoveTrack，但仍受 `--snap` 的零砖发射限制（真实谱上只打得出 `force_gen` 的末砖、`time_sec=0`），所以真实谱全链路对拍要靠像素或实时抓 stderr；散开用 `anim_hash1` 仿 `Random.Range` ⇒ mid-flight 不可逐值对拍，且 6.644 双跑实证**原版自身两次运行也不同**（`UnityEngine.Random` 无种子），所以这一条按「同区间同分布同时序」收口、不再作为残差追。
-- **事件代码在 `src\events\<事件>.cpp`，一事件一 TU（6.558 起 53 个）**：`events.h` 只放 `EvCtx` + 运行侧入口，
-  读谱落库在 `parse_temps.h` 的 `store_<事件>()` + `deco_temps.h` 的 `store_add_*()`；读谱产物在 `raw_events.h`，共用小工具在
-  `parse_helpers.h`。目录 54 个 cpp = 53 事件 + `one_shots.cpp`（调度器）；`chart.cpp` 两落库链每分支只剩一行调用（4630 行）。
-  缺口：FreeRoam 三件未实装，Bookmark/EditorComment/AutoPlayTiles 原版无播放侧效果。全量地图见台账 6.557/6.558。
-- **6.648 事件审计 + Pause 三量**：443 份谱实测 51 种 `eventType` 全部落分支（仅 mod 的 `KeyLimiter` 静默跳过）；`PauseEv` 补 `countdownTicks`/`angleCorrectionDir`，建砖按 `nextfloor && !midSpin` 门控（midspin 上的 Pause 不再多算拍），音频补暂停末尾倒数击打（`scrConductor.cs:442-455`）。`SetFilterAdvanced` 死分支删除；`CallMethod`/`AddComponent` 改为显式打日志。**FreeRoam 三件与 KillPlayer 按用户要求仍搁置**；`angleCorrectionDir` 只落库（连续式行星模型没有那一跳可补）。细节台账 6.648。6.649 补上 `angleCorrectionDir` 的收口：**不是不做，是恒等式**——我方砖长 `= extraBeats + (180°−转向)/180` 拍、扫角 `= (180°−转向) + 180°·extraBeats`，二者恒等 ⇒ 原版换锚差 `num2−num6 ≡ 0`、cosmetic tween 无输入，Backward/Forward/None 三值不可区分；`sys_gate` 5c 用 90°/45° 转向的暂停砖把"每拍恒 180°、入口连续"钉死，改砖长分配时会立刻报警。
-- **滤镜求值在 `src\filters\`，一滤镜一 TU（6.559 起 79 个）**：文件名 = `FilterType` 枚举名；骨架 `eval.cpp`，
-  接线表 `filter_temps.h`（`FilterTemps` 39 个成员），元数据 `gen_meta.h`。切法见 6.559。**shader 侧代码块也在同目录（6.600）**：66 个 `<滤镜>.hlsl` 由 `tools\split_post.py` 按大括号平衡原样切出，`post.hlsl` 5533 → 3273 行、原位 `#include`（说明注释留在 post.hlsl）；`embed_shaders.py` 展开 include 后再包 raw string、fxc 带 `/I src\shaders /I src\filters`、dxbc hash 改按展开正文 ⇒ **逐字节等价**（7 谱 259 帧 MD5 全同）。**6.602 单滤镜谱统一改名**：`charts\filters\one\` 165 谱改成组件全名（`SetFilter` 走 `filter_order.h` 的 `kLegacyMap`、`SetFilterAdvanced` 直用 `filter` 字段、`/`→`__`；13 组多份加 `__<原名>`、原文件名即组件名的加 `__std`），`backup.adofai` 不动；`make_filter_charts.py` 模板名 + `slug()` 同步，清单 `-Freeze` 319 条。映射表 `docs\滤镜单谱清单.md`。
-- **滤镜源码自动导出（6.563/6.564）**：`tools\dxbc2asm.py`（`D3DDisassemble`）把 `.dxbc` 反汇编成 asm，
-  `tools\asm2hlsl.py` 再转成 `src\shaders\gen_filters\` 的 **799 个可读 HLSL**（481 PS + 318 VS，42396 行），
-  `fxc ps_4_0/vs_4_0` **799/799** 编译过；cb 还原成 `cbuffer`，`icb[]`/`indexableTemp` 还原成数组。
-- **6.565-6.571 验穿通路**：`filter_asset_map.py` 配素材（76 条缩写别名）；`gen_vs_post_audit.py` 71 个 gk case **差分全 0**（反查出 `movc` 对调）；**6.571 更正「5 支无素材」是漏扫 `temp\rdc\ps`** ⇒ 代码 176/176、真值依据 176/176。
-- **6.573/6.575 砖块几何**：ScaleRadius 改「本砖 s 沿 entry 回退 (s−1) + 累积」，旧实现用前一块 s ⇒ **缩放错位一格**（s=100% 恒等故对拍看不见），合成谱 9/9（`temp\geo\check_geo.py`），影响 35/335 谱；`HYPERORBIT_TDBG` 现同时打 y。**掉头砖（2π）不是满格方砖而是 D 形**：平端 `+0.5833L`、圆头圆心 `−0.0833L` 半径 `w`、总长 `0.9125` 世界 = 0.608 格（真值 `temp\geo_mesh\o_2_40_at2_416_mesh.txt` F2 / `FloorMesh.cs:604`）；旧写法把 F0/F4 的 piAngle 顶点（±0.75）当成 zeroAngle 实测值。
-- **6.570-6.577 生效性矩阵（口径两次推翻，raw 已跑完 136/136）**：126 支里 **99 支有画面效果（78.6%）/ 27 支空跑**。`SetFilter` 只认 `filterToComp` 41 条 —— **键是 `Filter` 枚举名**（6.574 拿组件类型名去比是错的，`Filter.Arcade→CameraFilterPackLegacy_TV_ARCADE`），按正确判据 12 支 SetFilter 空跑全在表内 ⇒ 真缺陷（10 支仍无 TU）；`SetFilterAdvanced` 走反射、强度走组件字段 ⇒ 旧 `int_6572.py` 的 intensity 改写埋掉 28 支（`gradients_tech` 152.21）。**空地补实装 2 支**：FiftiesTV(6.576)、HexagonBlack(6.577)，判据是 GPU↔CPU 逐行复算 `max|Δ|=1/255`（`temp\hb\sim_hx.py`，比 OrbitProbe 快两个量级）。OilPaint 在 6.577 定性为「`Value≤1` ⇒ 步长上限 1 像素、原版满强度也几乎看不见」，不是缺陷。
-  **6.578/6.579 空地补实装 +2**：Arcade 的 `_Distortion` 恒 0.3（legacy 无字段、advanced 的 `SetFloat("Fade")` 打在空 uniform）+ `_TimeX` 改「1+Σ启用时长」；OilPaint 枚举/parse/TU/shader 全缺 ⇒ 五处补齐，`_Value` 定案 0..1（步长上限 1 px，满强度 meanΔ 1.58/255）。
-  **6.580 WaterDrop 判「原版退化」**：`_ScreenResolution` 默认 (0,0,0,0) 且 12 支里只有它不 `SetVector` ⇒ 水波采样坐标塌成常量，输出退化为「整屏常量平移 ≤ 0.5 px」= 屏幕无差，不实装。27 支空跑已出清 3 支（Arcade 修/OilPaint 弱/WaterDrop 退化 ⇒ 剩 24），12 支 SetFilter **5/12** 有结论、剩 7 支。**6.581 Drawing 勘查**：Properties 只 4 项但组件设 13 个（`_PColor`/`_Value1..7` **非**死字段）；cb0 布局按「死代码不该存在」定为 `(PColor, PColor2, TimeX+V1..V3, V4..V7)`；阻塞 = 需第五张 SRV（`Paper1` 1024²），工作量大于 OilPaint。
-  **6.582 SuperDot 实装 + 揪出共性坑**：本支只有 `_TimeX`、无强度参数（I=0/50/100 三帧 **MD5 逐位相同**、与关闭帧 meanΔ 49.47、>8 占 79.32%）。
-  坑：谱面 `filter` 字段写的是 **`Filter` 枚举名**（`"SuperDot"`），`parse_filter_type` 只认 shader 名（`"FX_superDot"`）⇒ 事件被解析成 `None` 整条丢掉；
-  同批 6 支中招（`Drawing`/`Handheld`/`NightVision`/`Weird3D`/`WaterDrop`/`SuperDot`，`LightWater` 因 `has("LightWater")` 侥幸命中、矩阵里有值可作对照）。
-  ⇒ **raw 矩阵对这批支的「空跑」判定无效**，6.580 WaterDrop「原版退化」的实测支撑作废（`_ScreenResolution` 推理仍成立，只是没测过）。12 支 SetFilter **9/12** 有结论：**6.583** 出清 `Handheld`（补 `has("Handheld")` 一行即生效，TU 6.420 就有；meanΔ 65.85 / `>8` 99.75%）与 `Weird3D`（新 TU，PS 无 `cb0[*]` ⇒ 纯静态，80 步列扫描 + 四邻梯度，**三档 MD5 全同** `347AE53D8FD5`、meanΔ 91.44 / `>8` 96.04%，每像素 ≈170 次采样是本项目最重的一支）；剩 `NightVision`、`Drawing`（卡第五张 SRV）、`Petals`×2。**6.584 解析全量审计**（`tools\filter_parse_audit.py`，184 分支 / 0 翻译失败）：335 谱的 filter 值里补前 8 个解析成 `None`，补 `WaterDrop`/`Drawing`/`NightVision` 三个枚举名后**三支全部出画面**（`id` 165/167/124，meanΔ 26.97 / 101.21 / 98.34）—— 根因是它们一直走 **gen-pass 通用通道**（`post.hlsl` L4033 `switch (gk)`，C++ `g2_kind_of`），实现早就在、只缺解析映射；**更正 6.580/6.581**：WaterDrop 非「原版退化」、Drawing 不卡第五张 SRV（纸纹理 `gGenTex[2]` 程序化生成，`gk==58`）。12 支现 **10/12** 有画面，剩 `Petals`×2（CPU 粒子 `FallingPetals`）。**6.585 `TV_Vignetting` 判「原版资源缺失、不实装」**：组件 `Resources.Load("CameraFilterPack_TV_Vignetting1")` 的贴图在 337 条清单里不存在（只有不带 1 的），采样未绑定纹理的结果平台相关、不可复刻；组件本身三处有保护（shader 缺失直通、SetTexture 传 null 不抛、类存在不触发 NRE）⇒ 不是硬崩溃而是效果不可信，显式 `return FilterType::None`（`docs\主程序集未实现滤镜覆盖表.md` L85 记的「近似 ≈ Vignette」不采纳）。
-  **6.586 第三层口径翻转**：重跑 14 支 Advanced 探针谱，13 支四帧 MD5 全同、`id`/`en`/`int` 全对 ⇒ 非解析问题；扫全谱定案 **原版谱（67 个含滤镜事件）只用到 35 种组合**，13 支空跑里 **12 支原版 0 次**（只在我方 166 个探针谱里），唯一覆盖的 `FX_EarthQuake` 是 `props=null` ⇒ 按 IL「未传字段写 0」原版本身恒等。探针谱普遍直通的根因是**建谱脚本把 `filterProperties` 写成 JSON 对象**，而 `chart.cpp:1929` 的 `sc.read_string` 只认原版那种**字符串** ⇒ 参数整串丢（引擎对原版谱解析正确，不改解析器）。**⇒ 第三层按「原版谱真实用例」已满**，此后不以探针谱 raw 矩阵作判据；未验项（`Color_Switching`/`GaussianBlur`/`BlurFocus`/`VHS`/`Contrast` 无单支画面记录）见台账 6.586 末段。
-  **第四层已开张（6.587/6.588）**：`.\tools\repro_60fps.ps1` + `temp\pixdiff2.py` 跑逐帧像素对拍。**Invert 37/37 帧 meanΔ 0.0018、max 1、>8% 0** 通过（反证 111.072+143.924≈255）；**Compression 37/37 帧 meanΔ 4.09** 判「结构 EXACT、逐像素不可对拍」—— `frac(sin(t12·565.9)·43758.5)` 在 t12≈120 时 sin 自变量 67908、float32 ulp 0.0078，seed 不可预测（D3D11 vs D3D12 差最后一位即全变）。
-  **对拍分三档**：A 确定性算术（meanΔ≤2）/ B 锁 `_TimeX` 后比 / C hash·Random·粒子（只比效果类型与统计量）。**勘误**：Grayscale 曾被我误判「灰阶卡无效」，实为 `stimulus.png` 是彩色卡、`chroma=0`（去色）才是生效证据，mean 不变是数学恒等。
-  **第四层首个真 bug（6.591）**：`Sepia` 把原版 `lum−c` 写成 `c−lum`，六色块完全不褐化（meanΔ 22.19 / >8% 22.88%），而它在代码登记/真值依据/谱面效果三层全绿；改后 **meanΔ 0.0011 / max 1 / >8% 0**。教训：旧注释用两个**灰值**做校验，灰时 `lum==c`，符号错不可见 —— `f(c,lum)` 类算子必须用饱和色验证。
-  **Pixelate 闭环（6.592）**：真值 asm 是 `round_ni`，但四组合穷举证明必须 **x 轴 floor + y 轴 ceil** 才逐位对 —— 原版 Unity `v0.y` 向上、我方 D3D `uv.y` 向下，`floor(1−v)` 等价 `ceil(v)`，横轴无翻转。meanΔ **9.55 → 0.0074**、`>8%` **0**（`max 255` 仅来自 y=607 一行 60 像素的黑白硬边界 1px tie，37 帧位置固定）。**坑**：`repro_60fps.ps1` 的 `-Ours` **不加 `temp\` 前缀**，传 `px_ours` 会写到仓库根，被 `temp\px_ours` 的旧帧骗成「改动不生效」（`-Truth` 相反，要加前缀）；**6.593 已改成硬门禁**：目录幂等规范化 + 跑完校验本轮新写帧的时间戳（`run_probe` 自己拼 `temp\`，传给它要剥前缀）。A 类现 **5/5** 通过（Invert/Grayscale/Contrast/Sepia/Pixelate）。**B 类 2/2（6.594/6.595）**：Waves 逐像素 meanΔ 3.62 达不到 A 类，但相对无滤镜基线的逐行位移场 avg 0.75px / max 2px、振幅 17px 合理论 ⇒ 判通过（残差是 1px 棋盘格对 1~2px 位移的摩尔纹）；MotionBlur meanΔ 0.715 / max 34 / >8% 3.72% ⇒ 通过。**6.601 Arcade 已闭环（B 类 3/3）**：真值跑 Legacy 变体，此前除 `0.5`/`0.92` 重映射外还错三处：Legacy asm 无 `_Distortion` `lerp`（100% CRT 输出）、`jit` 中 `21*qym` 误写 `cos`、Unity Y-up 与 D3D Y-down 未翻转；`render_pc.inl` 用 `arcade_on=1/2/3` 分流 Legacy/Advanced、`eval.cpp` 支持 `HYPERORBIT_ARCTIME` `+/-` 相对偏移、`post.hlsl` 按 asm 逐指令修正，锁相 `-0.23434` 实机 37 帧 **平均 `meanΔ 0.0910`、>8% 均值 `0.00%`**（f01–f36 全 0.00%，f00 0.01%）。**6.603–6.605 第四层 11 支清零**：A 类 11/11（补过 Neon/Fisheye/Blur/BlurFocus/Color_Switching/GaussianBlur）；B 类过 LED/EightiesTV/Funk；C 类过 Grain/VHS。**6.606–6.618 全部 `firstpass` 可用滤镜移植与 `--serve` 逐帧对拍完成**：`TV_WideScreenHorizontal`（`0.0000`）、`TV_Chromatical2__nz`（`0.0018`）、`Fly_Vision__nz`（`2.88`）、`Blur_Movie__nz`（`2.92`）；`src\events` 补齐 RichTag/`cropPivotOffset`/`originalSize`/粒子三项/`MoveCamera`。**6.612** 扫 125 支既有滤镜并按真值修复 HexagonBlack/GB8bits/TV_Video3D/WideScreenHV/FlipScreen/ColorPerfection/Zebra/Drawing_Curve/PolarScreen（`0.0012`）。**6.613–6.621**：`OrbitProbe.cs`+`layer4_runner.py` 实装 `--serve` 换谱（~22–28s/谱），完成全 178 支既有 `firstpass` + 补齐全部 26 支可用未实现 `firstpass` 滤镜。**6.619–6.625 第四层滤镜对拍收官**：连续修复 32+ 支真 bug（`CellShading`/`Manga`/`Drawing_Paper2` `0.73`/`FX_Drunk` `3.48`/`FX_Drunk2` `4.35`/`TV_Tiles` `5.87`/`Legacy_FX_8bits_gb` `7.19`/`Legacy_Drawing_Paper` `9.69`/`TV_Old` `9.38`/`Legacy_Light_Water2` `32.67` 等），`layer4_runner.py` 加真值缓存（`temp\l4_truth_cache\`）。现 `PASS_A:109 / PASS_B:63 / PASS_C:37 / REVIEW:1 / INVALID_CHART:4`（209/210 有效谱通过，仅剩 `NightVisionFX` 8-float 槽位边界用例）。**6.626–6.631 SUPERMIX 无特效版全曲 60fps 对拍与修复**：`OrbitProbe.cs` 新增 `fastpipe=1`（抓全曲 16203 帧）；修复 `render_world.inl` `rel_to==1` 视锥剔除（`88.55s` `252.24→2.36`）与同 `depth` 混合 `bl=0/GrabPass` 抓屏时机（`[30,60)s` `13.11→8.20`）、`MoveTrack`+`render_tiles.inl` 2D `(scale_x,scale_y)`（`210.53s` `154.64→8.11`）、`floor.hlsl` Gems 非等比缩放（`208.53s` `179.41→30.34`）、图标 `isc_y` 非等比缩放（`→9.47`）、`vfx.cpp` `lockScale` 下 `parallaxOffset` 缩放（`229.97s` `48.29→7.57`）、`Fade/Shrink` 不被 `own_w=0` 屏蔽、`extra_flash` 单发射+`Color.clear` RGB 衰减（`270.97s` `53.85→2.58`）、`pivotOffset` `lockScale/lockRotation`（`156.97s` `32.05→3.46`）及相机 tween 起跑 A/B 回正（`6.631`）；1fps 271 帧（`NOPLANET=1`）`meanD` `15.20→6.98`、p95 `71.05→19.73`、p99 `32.09`、max `40.87`、`>8%` `31.17%→19.16%`。`tools\dev_check.ps1` 全绿。
-- **验收口径与门禁**：刺激图目检 + 参数真值（`docs\工程记忆.md` §59）；`check.ps1`/`verify4.ps1` 已停用，`temp\baselines*` 只作历史。门禁真源 `tests\dev_check.ps1`，6.565 起**全绿**（`backup.adofai` 已移出 `check_charts` 守卫）。本轮任务谱 `charts\N by 土豆(original ver.)\…\level.adofai`（1916 砖 / 1801 事件）对标 ~1000 fps，**未达标**。
-- **探针与取证**：`HYPERORBIT_TILEPOS=lo,hi`、`MTLIST`、`MTDBG`、`NOANIM`、`NOVISWIN`；`tools\orbitprobe`（`framedump=1` 落
-  frames/tiles/decos/filters.csv，`nodisk=1` 只推时钟）→ `raw2png.py` 转帧 → `frame_export.py` 出 PNG/联络表/mp4；比对 `cmp_tiles.py`。
+## 当前状态（最新四步，行末为台账锚点）
+- **6.663 输入系统收尾（2026-12-26）**：`consecMultipressCounter` 改由「本帧主键数 = 1」清零（`Flow::note_press_count()`，
+  `main.cpp` 在消费 keyTimes 之前每帧报数，真值 `scrPlayer.cs:525-536`）；`Press.multipress` = 进 multipress 通道即为真
+  （轻档也算，0.35 只在 flag6 吃，`scrPlanet.cs:843-844`）；`multipress_geometry` 中旋跳过改回单格 `if`（`:1318-1348`）。`sys_gate` 用例 21。
+- **6.662 输入系统第二轮（2026-12-26）**：任何键都是主键 —— `systems\input\keymap.{h,cpp}` 把「键 → 主键/target」收成一张表
+  （主键 = 任意键 − 排除表；**Space 只属 Confirm，不属 Action1**），`main.cpp` 按任意主键入队/抬起；8 target 派发
+  （`Flow::input_event_targets` 按 Any→Action1→Action2→Confirm→Up→Down→Left→Right 取最近事件，Down `handleAll:false`、
+  Up `true`，`Press.targets` 位掩码 → `Renderer::input_event`）；multipress 两档（轻档 `consec++`、重档 flag6 +0.35，`consec>8` 直死）；
+  判定时钟改 DSP `songposition`（`IAudioClock::GetPosition` 反推引擎帧 + 墙钟外推，设备不可用回退旧推算）。`sys_gate` 18/18b/19/20。
+- **6.661 玩法层收口（2026-12-26）**：中旋砖免费过砖 + `HitMargin.Midspin` 记账；`Stats` 只对 `IsCounted(None)` 记九档
+  （Midspin/Multipress/Fail* 单列，`percentAcc` 分母 = `Count + GetDeaths()`）；Hold 全链路（`_holdMargin` 时间域、
+  早松判死 / 非严格 `CancelHold` + `LockInput(0.4/pitch)`）；漏砖 `CheckPostHoldFail`（**6.660「不按不会死」作废**）；
+  multipress 0.35 通道 + 每拍衰减 0.2 / 6 拍清零 + key limiter；`SetInputEvent.ignoreInput` 生效、Down 改在 `Hit()` 内派发；
+  `main.cpp` 滤 `WM_KEYDOWN` 的 `0x40000000`（自动重复不当连击）、暂停吞输入。`sys_gate` 新增 6 例。
+- **6.660 流程系统（2026-12-26，除暂停菜单/选歌）**：`systems\flow\flow.{h,cpp}` 八态状态机（None/Start/Countdown/
+  Checkpoint/PlayerControl/Fail/Fail2/Won）+ 判定接线 + 失败条（0.5 伤 / 衰减 0.4/拍，>1 才死）+ 结算
+  （percentAcc / percentXAcc / percentComplete / IsAllPurePerfect）+ 死亡重开；`--play`（`HYPERORBIT_PLAY=1`）才启用 ——
+  倒计时自动起播、空格击打、P 冻结、R 重开、Fail 停歌、Fail2/Won 任意键重开，旁观路径一字不动；渲染端 `HudStats.flow_*` + Fail/Won 叠加层。
+- 三步共同基线：**`DEV_CHECK PASS`、`SYS_GATE PASS (10 systems verified)`、确定性 `SHA256=5E187F5A66C1` 不变**；实机机器人 `Won @5.505`（acc 100.08%）。
 
-- **6.650/6.651 音频系统对齐 `scrConductor`（原 7 处不一致全部补齐）**：倒计时踩点改 `sndHat` = `assets\hitsounds\Hat.wav`
-  （原指向不存在的 `sounds\ready.wav`、音量写死 0.55）；结束镲 `sndCymbalCrash` 排末砖 entry；Hold 抑制三条齐（本砖 / 前砖 `holdLength`、
-  前砖 `midSpin` 且再前砖 hold）；`numPlanets` 变化出 `VehiclePositive/Negative` ×0.6；暂停倒数固定 `sndHat` + 关卡 `hitSoundVolume`、不再跟 SetHitsound；
-  **删掉 15 ms 击打节流与 24 声部上限**（违 AGENTS「禁止设人为上限」）；`PlaySound` 的 `pitch/offset/playDuration`、`SetHitsound.gameSound(Midspin)`、
-  关卡默认击打音 `settings.hitsound` 全部真的落库生效。实时线程与离线 `render_mix_wav` 同源（`ActiveVoice.rate/end_f/loop`、`add_sample(...rate,skip,dur)`）。
-  **新增门禁** `sys_gate` 6b：`audio_gate`（ready/默认音/ticks/veh/extras/镲/hit_mix_gain）+ `audio_dense_gate`（6000bpm 10 ms 一砖 64 下全留），
-  `prepare_schedule()` + `schedule_diag()` 供测试，`run_sys_gates` 会打 `[GATE-DIAG]` 摘要。仍未补齐只剩两项**缺数据**：`hitSoundOffsets`（无真值，
-  语料 0 处使用）、`sndCymbalCrash` 采样（丢进目录即生效）。细节 6.650/6.651；`DEV_CHECK PASS`，`SHA256=5E187F5A66C1` 不变。
-- **6.652 音频复核第二轮（用户「除 hitSoundOffsets、sndCymbalCrash 外还差什么」）**：又补齐四处口径 ——
-  ① `PlaySound` 内置采样起播位置恒 0（`Max(hitSoundOffsets−1.0,0)`，旧实现把 `offset` 又当 skip ⇒ 双重补偿吃起音头）；
-  ② `PlaySound` 的 `hitsound` 是枚举名 ⇒ 只走内置采样（旧实现先找谱面目录同名 wav，会盖掉内置音）；
-  ③ 中旋砖击打音的**判定轴**改成原版 `k = 中旋之后那块`（Hold 抑制/Multitap 选音都挂在那块上；两块零时长相孪 ⇒ 时刻不变，
-  门禁加 `tiles[mid].t_ns == tiles[mid+1].t_ns` 断言）；④ 显式 `pitch:0`/`hitsoundVolume:0` 不排（Unity 不推进采样 ⇒ 静音）。
-  **反向教训**：缺键 ≠ 0 —— `LevelEvent.Decode` 会把缺失属性补成 `LevelEventInfo.value_default`（`ADOFAI/LevelEvent.cs:299-321`），
-  语料 813 条 PlaySound 里 253 条缺 `pitch` 属此类，读谱缺省保持 100/0.5。细节台账 6.652。
-- **6.653 音频第三轮（用户排除 hitSoundOffsets/sndCymbalCrash/FreeRoam/抢声后的剩余项）**：① **混音总线链**按真值落地 ——
-  `AudioListener.volume = 0.5*(globalVolume/10)^2`（`scrController.cs:2722-2726`）+ Music/Hitsounds/Sfx/Interface 四条 `SetMixerVolume`
-  （`:2730-2733`，`RDUtils.cs:205-209` 的 dB 换算，滑条 10 ⇒ 0 dB ⇒ 1.0）；音乐→Music、击打/踩点/镲/Hold/换球→Hitsounds、PlaySound→Sfx；
-  旧 `song 0.85`/`击打 0.45` 两个魔数删除，音乐:击打 由 1.89:1 变原版的 1:1。② **`fastTakeoff`** 落地为 `HYPERORBIT_AUTO`（默认关，基线不变）：
-  不排倒计时踩点、`play_frame_` 从 `countdown_frames_` 起、`--render` 默认从倒计时起（截止秒同步后移）。③ `countdownSpeedMultiplier` 全证据无赋值 ⇒ 恒 1；
-  ④ `song2/song3` 是 conductor 上两个播放期永不赋 `clip` 的空源、关卡格式也无该字段 ⇒ 等价单轨。`[GATE-DIAG] gain 0.450→0.500`，
-  `SYS_GATE PASS` / `DEV_CHECK PASS`，`SHA256=5E187F5A66C1` 不变。细节台账 6.653。
-- **6.654 eventType 大小写归一化**：原版 `RDUtils.ParseEnum` 是 `Enum.TryParse(…, ignoreCase: true)`（`ADOFAI/LevelEvent.cs:278`）⇒ 事件名大小写不敏感，
-  我方派发链原来逐字比较（`SetHoldSound` 处还手补了一个 `SetHoldsound`）。现 `parse_helpers.h` 加 `canon_event_type()`（67 个规范名小写表，
-  认不出原样返回 = 原版落 `None`），`chart.cpp` 的 `actions`/`decorations` 两处读 `eventType` 即时归一化，派发链未改。
-  语料 443 谱实测非规范大小写 **0 处**（未知只有 mod 的 `KeyLimiter` 1 条）⇒ 零行为变化，`SHA256` 不变；小写探针谱
-  `temp\evcase_probe.adofai`（`"setHitsound"`/`"playsound"`）实测两条事件都生效。**维护约束**：`LevelEventType` 增删要同步 `kNames[]`。
+## 代码分层
+- `src\systems\` 十目录：audio camera flow input judge planet post render time track；`events\`、`filters\` 按要求留 `src\` 根（一事件/一滤镜一 TU）。
+- 拍长唯一式 `ho::time::beat_s/beat_ns/pitch_mul`（6.640）：砖时轴、事件角度与时长、动画 lead/dur、倒计时冲击、相机跟拍、hold 中段音全走它。
+- `judge\` 窗口公式纯算术（6.659）；`flow\`、`input\` 零 GPU/窗口/音频依赖，`sys_gate` 直接单测。
+
+## 验收口径与门禁
+- 目检刺激图 + 参数真值（`docs\工程记忆.md` §59）。门禁真源 `tests\dev_check.ps1`：滤镜登记 / `PostConstants`↔`post.hlsl` cbuffer /
+  shader 生成物 / 已存在 `.adofai` 不可改 / 注释指针可落地 / 全系统回归（`check.ps1`、`verify4.ps1` 已停用）。
+- 对拍三档：A 确定性算术（meanΔ≤2 且 >8% 列 0）/ B 锁 `_TimeX` 再比 / C hash·Random·粒子只比类型与统计量。
+  现状 `PASS_A:109 / PASS_B:63 / PASS_C:37 / REVIEW:1 / INVALID_CHART:4`。
 
 ## 实测基线（RTX 3060 / 1600×900 / Fast，去前 60 帧）
-
-- t=120 p50 5.224 ms（191 FPS，Bloom+Grain+Contrast）｜t=139 1.798 ms（556 FPS，MB200+Fisheye47）｜t=205 5.017 ms（199 FPS，MB300+Fisheye47+Contrast）｜t=350 2.039 ms（490 FPS，Focus100+MB200+Fisheye48）｜对照 NOFILTER+NOBLOOM 0.141 ms（1706 FPS），留 bloom 1249、留滤镜 197。
+- t=120 p50 5.224 ms（191 FPS）｜t=139 1.798 ms（556）｜t=205 5.017 ms（199）｜t=350 2.039 ms（490）｜对照 NOFILTER+NOBLOOM 0.141 ms（1706）。
 
 ## 瓶颈与下一步
+- GPU wait 主导（每趟都跑巨型 `PostPS`）：滤镜链 ≈72% 帧时间、bloom ≈18%。路线：① MotionBlur 速度场预计算 240×135；② 纯变换型走 O3 迷你入口；③ Bloom 趟数与分辨率复核。
+- 未完成：Release 全量 `.\build.ps1`、刺激图目检、任务谱（1916 砖 / 1801 事件）对标 ~1000 fps **未达标**；逐趟 GPU 成本不可测（无时间戳查询，`[Prof]` 只到整帧五段）。
 
-- GPU wait 主导：每趟都跑巨型 `PostPS`（`fxc /Od`），9 趟把 p50 压到 ~5 ms；滤镜链 ≈72% 帧时间、bloom 附加 ≈18%，场景/装饰/CPU 不是瓶颈（`NOFILTER` 就 1249 FPS）。路线：① MotionBlur 速度场预计算 240×135；② 纯变换型走 O3 迷你入口；③ Bloom 趟数/分辨率复核。
-- **未完成**：Release 全量 `.\build.ps1`、刺激图目检、本谱半分辨率/粗筛的画面验收；逐趟 GPU 成本不可测（无时间戳查询，`[Prof]` 只到整帧五段）。
-- **时间系统口径收口（6.640，见台账 6.640）**：拍长唯一式 `ho::time::beat_s/beat_ns/pitch_mul`（`systems\time\time.h`）；
-  砖时轴、事件 `angleOffset`/时长、**动画 lead 与 dur**、**倒计时道具冲击**、相机跟拍、hold 中段音全部改走它 —— 动画层与倒计时冲击原来各丢一份 pitch，
-  pitch≠100% 时与砖轴/MoveTrack/音频 hi-hat 对不上（以前逐帧对拍都在 pitch=100%，查不出来）。恢复播放刷 `audible_wall_ns_`，
-  消掉每次暂停/恢复 **+40 ms 前跳**（`last_time_ns_` 单调锁死，进一次就永久留着）。pitch=100% 中性：`charts\all_events.adofai` 24 帧 MD5 different=0。
-  有意保留：三处 `16666667`（离线 60 Hz 网格 / 原版一帧动作延迟）、事件表 `bpm≈0→100` 回落、`keyviewer` 的 `base_beat_sec`（拟真参数）。
-- **系统分层在 `src\systems\`（6.560-6.562）**：`track flow render camera post input audio time planet` 九个目录；`events\`、`filters\`
-  按要求留在 `src\` 根（一事件/一滤镜一 TU），公共层 + `shaders\` 也在根。`time\`＝拍长唯一式 + 三式（`now_ns()` 未接主循环，主循环读 `audio.get_time_ns()`），`planet\`＝
-  `AutoPlayState`+`eval_autoplay`，`judge\` 仍空；`chart.cpp` 建砖循环三者仍交错、`main.cpp` 仍含窗口过程。见 `systems\README.md`。
-- **AutoPlay KeyViewer 真人手法引擎（`src\systems\input\keyviewer.h/.cpp`）**：基于 250ms 持续 KPS + 最大伪多压簇智能选键（2..68，含 12/16 键），离线单趟前瞻规划（过滤 `is_midspin`、长停顿重置、伪双/三/四压、轮指/三连音分指、Hold 避让）；支持 `HYPERORBIT_KV_KEYS`/`STYLE`/`MAINHAND`/`TRACE`。
-- **6.632–6.637 无上限原则、全系统真值对齐及回归门禁**：`AGENTS.md` 禁止任何缓冲区/槽位/分辨率/pitch/轨道贴图/色段/半径/尺寸/行星缩放设人为硬顶。补齐 `Volume` FFT、`PlayerBubble`、富文本、`MoveDecorations` 按属性 `Kill`、`CameraAspect`、`imageSmoothing=false`、对象混排、背景 `parallax`/`lockRot` 解耦/`Tiled` 除数/空图清空、砖内 `SetSpeed` `angleOffset`、首砖起跑公式、`FreeRoam` 时间轴、`Multitap` 过砖态、行星 `Pause` 公转/2↔3 球平滑张合/过关 `pitch`、HUD 字体 5 档+4×收细。`tests\dev_check.ps1` 全绿。
-- **6.639 行星环/光晕 alpha + Core/Sparks 粒子**：环 0.34→**0.40**（`PlanetRenderer.cs:295`）、光晕 0.45→**0.40**（预制体 `Pivot/Glow` `m_Color.a`）；`Core`（500/s、life 0.94、Sphere r=0.27 体内、size 0.14→0、仅被选球 emit）与 `Sparks`（10/s、life 0.53、speed 1.84、表面发射）按 `resources.assets` 的 ParticleSystem 字段补全，贴图 `assets\textures\default_particle.png`，画在新增 `planet_fx_sprites_`（本体之后）；位置是 t 的纯函数、含 prewarm。未做 `DeathExplosion`（只在死亡 Play，自动播放不死）。6.555「行星+环偏大」判定为拖尾并集所致，非尺寸 bug。 另：6.638 三球是边长一砖的正三角形（`endingTween` 常态 0 ⇒ 走 `num12=R/(2sin(π/num3))` 枢轴路），`place_planet3()` 直出 `p3_x/p3_y`，绿球 `(0.3,0.7,0)`，预着色图集乘白、白图集才乘 r,g,b，`sys_gate` 断言 0.618R/60°。
+## 历史锚点（只留编号，正文见台账）
+- 相机 6.655/6.656（运镜一致到 1%，取景基值仍 36/11 属刻意像素口径）｜后处理链序 6.657｜背景逐组件链 6.658｜判定 6.659｜
+  音频 6.650–6.654（混音总线 / 采样与 Hold 抑制 / fastTakeoff / 事件名归一化）｜轨道 6.641–6.649｜事件审计 6.648｜
+  第四层滤镜 6.591–6.631｜无上限原则 + 行星环/粒子 6.632–6.639｜60 fps 基线 6.567。

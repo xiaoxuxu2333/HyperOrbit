@@ -338,6 +338,7 @@ struct ParseTemps {
     std::string& in_tag;
     uint8_t& in_target;
     uint8_t& in_state;
+    bool& in_ignore;
     std::string& snd_hitsound;
     std::string& hold_start;
     std::string& hold_loop;

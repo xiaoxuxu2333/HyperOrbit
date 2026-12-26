@@ -805,9 +805,36 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             last_judge_tile_ = ap.cur_tile;
             last_judge_time_ = hud.time_sec;
         }
-        if (!no_popup && !hud.paused && ap.cur_tile > last_judge_tile_ && ap.cur_tile < N) {
+        if (hud.flow_play) {
+            // 6.660：玩家模式。弹字与 9 档计数都只由「按键命中」驱动（scrPlanet.cs:948-957 ShowHitText
+            // 是按键那一下弹的，不是越砖弹的）。越砖只把游标推到当前砖，切回自动播放时不会补一屏。
+            last_judge_tile_ = ap.cur_tile;
+            last_judge_time_ = hud.time_sec;
+            int last_play_gr = -1;
+            const bool popup_ok = !no_popup && !hud.paused;
+            for (const PlayerHit& ph : player_hits_) {
+                if (ph.tile >= N) continue;
+                const uint8_t pgr = static_cast<uint8_t>(ho::judge::grade_of_margin(ph.margin));
+                judge_count_[pgr]++;
+                margin_count_[(ph.margin >= 0 && ph.margin <= 8) ? ph.margin : 0]++;
+                last_play_gr = pgr;
+                if (!popup_ok) continue;
+                if (!chart.hide_judge_floors.empty() &&
+                    std::binary_search(chart.hide_judge_floors.begin(), chart.hide_judge_floors.end(),
+                                       static_cast<int32_t>(ph.tile))) continue;
+                const Tile& pt = chart.tiles[ph.tile];
+                const TileMoveEval jmv = eval_tile_move_at(chart, static_cast<int32_t>(ph.tile), pt.t_ns);
+                popup_x_.push_back(static_cast<float>(pt.x + jmv.dx));
+                popup_y_.push_back(static_cast<float>(pt.y + jmv.dy));
+                popup_t_.push_back(hud.time_sec);
+                popup_g_.push_back(pgr);
+            }
+            player_hits_.clear();
+            if (last_play_gr >= 0) last_grade_ = static_cast<uint8_t>(last_play_gr);
+        } else if (!no_popup && !hud.paused && ap.cur_tile > last_judge_tile_ && ap.cur_tile < N) {
             size_t lo = last_judge_tile_ + 1;
             size_t hi = ap.cur_tile;
+            int last_gr = -1;
             if (hi >= lo) {
                 if (hi >= N) hi = N - 1;
                 // 一帧跨几十万块只可能是跳转（这里只防御 seek_epoch 没覆盖到的病态跨度），
@@ -815,10 +842,27 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                 const bool count_this_frame = !seek_frame && (hi - lo + 1) <= 20000;
                 int gh[5] = {0, 0, 0, 0, 0};
                 double dt_ms = 0.0;
+                // 原版直接除 conductor.song.pitch（song.pitch 下限已是 0.1），只在 0 值上兜底防除零
+                const double song_pitch_raw = static_cast<double>(chart.settings.song_pitch);
+                const double song_pitch = (song_pitch_raw > 0.0) ? song_pitch_raw : 1.0;
                 for (size_t k = lo; k <= hi; ++k) {
                     const Tile& jt = chart.tiles[k];
                     if (k > 0 && chart.tiles[k - 1].is_midspin) continue; // 中旋后 0 时长自动补击不弹判定字
-                    // Hide.hideJudgment：这块砖不弹判定字
+                    // 判定用的 bpm = 「进这块砖时」生效的那个：原版判定发生在 MoveToNextFloor 之前，
+                    // 那一刻 planetarySystem.speed 还是上一块的速度（scrPlanet.cs:642 判 → :901 AddHit
+                    // → :943 MoveToNextFloor → :1157 才换 speed）。Tile::bpm 带方向符号，取 |·|（6.659）。
+                    const double bpm_abs = std::abs(chart.tiles[k > 0 ? k - 1 : k].bpm);
+                    const uint8_t gr = judge_grade_for(jt, hud.time_sec, song_pitch, bpm_abs, &dt_ms);
+                    last_gr = gr;
+                    if (count_this_frame) {
+                        judge_count_[gr]++;
+                        // 顶部 Timing Scale 那 9 个计数（TooEarly…Perfect…TooLate）跟判定同源
+                        // 原版这里就是 9 个 margin 的直方图；我们之前两边写死 "0"，所以永远"周围 0 计数"。
+                        margin_count_[margin_index(dt_ms, jt, song_pitch, bpm_abs)]++;
+                    }
+                    if (pgdbg) gh[gr]++;
+                    // Hide.hideJudgment：只不弹字，判定照记 ——
+                    // 原版 AddHit 是无条件的（scrPlanet.cs:901），"不弹字"的闸在 scrHitTextManager（:948）。
                     if (!chart.hide_judge_floors.empty() &&
                         std::binary_search(chart.hide_judge_floors.begin(), chart.hide_judge_floors.end(),
                                            static_cast<int32_t>(k))) continue;
@@ -828,16 +872,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     popup_x_.push_back(jpx);
                     popup_y_.push_back(jpy);
                     popup_t_.push_back(hud.time_sec);
-                    const double song_pitch = std::max(0.1, static_cast<double>(chart.settings.song_pitch));
-                    const uint8_t gr = judge_grade_for(jt, hud.time_sec, song_pitch, &dt_ms);
                     popup_g_.push_back(gr);
-                    if (count_this_frame) {
-                        judge_count_[gr]++;
-                        // 顶部 Timing Scale 那 9 个计数（TooEarly…Perfect…TooLate）跟判定同源
-                        // 原版这里就是 9 个 margin 的直方图；我们之前两边写死 "0"，所以永远"周围 0 计数"。
-                        margin_count_[margin_index(dt_ms, jt, song_pitch)]++;
-                    }
-                    if (pgdbg) gh[gr]++;
                     if (popup_old) {   // 只为 A/B 参照维护一份 deque，默认不开
                         judge_popups_.push_back({jpx, jpy, hud.time_sec});
                     }
@@ -851,9 +886,10 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             }
             last_judge_tile_ = ap.cur_tile;
             last_judge_time_ = hud.time_sec;
-            if (hi >= lo) last_grade_ = popup_g_.empty() ? 0 : popup_g_.back();
+            if (last_gr >= 0) last_grade_ = static_cast<uint8_t>(last_gr);   // 顶部中间的判定文字：取这一帧最后判的那块（隐藏砖也照样更新）
         }
-        constexpr double kJudgeLife = 0.55;
+        // 弹字寿命：原版 TMP 先停 0.5 s 再 0.7 s 淡出（scrHitTextMesh.cs:~170 FadeOut/MoveUp），合计 ~1.2 s
+        constexpr double kJudgeLife = 1.2;
         while (popup_x_.size() > popup_head_ && (hud.time_sec - popup_t_[popup_head_]) > kJudgeLife) {
             ++popup_head_;
         }
@@ -1195,8 +1231,9 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     pr.rpx = -1;
                     const uint8_t g = (popup_g_[i] <= 4) ? popup_g_[i] : 0;
                     const double age = std::max(0.0, hud.time_sec - popup_t_[i]);
-                    const double u = std::clamp(age / 0.55, 0.0, 1.0);
-                    const float alpha = (u > 0.55) ? static_cast<float>(1.0 - (u - 0.55) / 0.45) : 1.0f;
+                    const double u = std::clamp(age / kJudgeLife, 0.0, 1.0);
+                    // 原版 scrHitTextMesh：先 0.5 s 常显，再 0.7 s 淡出（合计 ~1.2 s，见 kJudgeLife）
+                    const float alpha = static_cast<float>(std::clamp(1.0 - (age - 0.5) / 0.7, 0.0, 1.0));
                     pr.alpha = alpha;
                     pr.g = g;
                     if (alpha <= 0.02f) continue;
@@ -1260,7 +1297,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                         if (pr.slot < 0) { d.slot = INT_MIN; continue; }
                         const size_t i = popup_hits_[nh - 1 - k];
                         const double age = std::max(0.0, hud.time_sec - popup_t_[i]);
-                        const double u = std::clamp(age / 0.55, 0.0, 1.0);
+                        const double u = std::clamp(age / kJudgeLife, 0.0, 1.0);
                         const double wx = static_cast<double>(popup_x_[i]) - cam_x;
                         const double wy = static_cast<double>(popup_y_[i]) - cam_y;
                         const double ndc_x = (wx * pcam_cos + wy * pcam_sin) / units_half_w;

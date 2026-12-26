@@ -456,7 +456,8 @@ if (has("Blur")) return FilterType::Blur;
     if (has("Light_Water")) return FilterType::LightWaterOld;
     // 6.407：TV_Distorted 是独立 shader（tvd_01.asm），不是 Legacy Waves
     // 6.409：Distortion_Dream 独立 shader（cd_01.asm）。必须排在 has("Dream") 那行之前，
-    //   否则整支被 Waves 吃掉。Dream2 形状不同（多 Speed 字段、两贴图），暂不实现 → None。
+    //   否则整支被 Waves 吃掉。Dream2 是另一支 shader（多 Speed 字段、两张贴图），单独走
+    //   FilterType::DistortionDream2，同样排在它前面。
     if (has("Distortion_Dream2") || has("DistortionDream2")) return FilterType::DistortionDream2;
     if (has("Distortion_Dream") || has("DistortionDream")) return FilterType::DistortionDream;
     if (has("TV_Distorted")) return FilterType::TVDistorted;
@@ -470,8 +471,8 @@ if (has("Blur")) return FilterType::Blur;
     //   ⇒ _Value(=fI)=0 恒等、1 全雪花。必须排在 Grain 那行之前（那行把 Static 并进 Grain）。
     if (has("Static")) return FilterType::Static;
     // 6.402：Color_Noise 是独立 shader（colornoise_01.asm），必须排在下面把 Noise 并进 Grain 的那行之前。
-if (has("Color_Noise") || has("ColorNoise")) return FilterType::ColorNoise;
-if (has("Grain") || has("Noise") || has("Static")) return FilterType::Grain;
+    if (has("Color_Noise") || has("ColorNoise")) return FilterType::ColorNoise;
+    if (has("Grain") || has("Noise") || has("Static")) return FilterType::Grain;
     if (has("HUE_Rotate")) return FilterType::HueRotate;
     if (has("Gradients_Therma")) return FilterType::GradTherma;
     if (has("Gradients_NeonGradient")) return FilterType::GradNeon;
@@ -1377,6 +1378,10 @@ std::vector<HoldEv> holds;
                     uint8_t cam_min_vfx = 0;
                     EaseType cam_ease = EaseType::Unset;
                     uint8_t has_pos = 0, has_rot = 0, has_zoom = 0;
+                    // SRC: ffxCameraPlus.cs:285 `movementTypeUsed = !evnt.disabled["relativeTo"]`，
+                    //   以及 positionUsed/rotationUsed/zoomUsed 同款取反。原版"写了但禁用"照样不生效。
+                    // 语料里暂时 0 张谱用 disabled 表，纯口径对齐（6.655）。
+                    uint8_t cam_dis_rel = 0, cam_dis_pos = 0, cam_dis_rot = 0, cam_dis_zoom = 0;
                     double cam_x = 0.0, cam_y = 0.0, cam_rot = 0.0, cam_zoom = 100.0;
                     int32_t st_off = 0, en_off = 0;
                     uint8_t st_rel = 0, en_rel = 0;
@@ -1528,7 +1533,7 @@ std::vector<HoldEv> holds;
                     // HORB0077：SetPlanetRotation 的缓动三元组（原版 LevelEditorProperties 字段名）
                     int32_t pr_parts = 1; uint8_t pr_behavior = 0;   // behavior: 0 = Mirror, 1 = Repeat
                     std::string cond_p, cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl, cond_miss, cond_loss, cond_oncp, cond_hit, cond_barely;
-                    std::string in_tag; uint8_t in_target = 0, in_state = 0;
+                    std::string in_tag; uint8_t in_target = 0, in_state = 0; bool in_ignore = false;
                     std::string snd_hitsound, hold_start, hold_loop, hold_end, hold_mid;
                     std::string hold_mid_type, hold_mid_rel;
                     // 缺键默认值：**不是 0**。`LevelEvent.Decode` 在读完 JSON 后会把每个缺失的属性补成
@@ -1756,7 +1761,7 @@ std::vector<HoldEv> holds;
                         sc_y, sc_has_x, sc_has_y, pr_parts, pr_behavior, cond_p,
                         cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl,
                         cond_miss, cond_loss, cond_oncp, cond_hit, cond_barely, in_tag,
-                        in_target, in_state, snd_hitsound, hold_start, hold_loop, hold_end,
+                        in_target, in_state, in_ignore, snd_hitsound, hold_start, hold_loop, hold_end,
                         hold_mid, hold_mid_type, hold_mid_rel, snd_vol, snd_pitch, snd_off,
                         snd_dur, hold_vol, hold_mid_delay, hold_landing_anim, dim_len, dim_wid,
                         tap_cnt, chk_off, fi_icon, fi_flip, fi_gray, fi_angle,
@@ -2592,6 +2597,10 @@ std::vector<HoldEv> holds;
                                         else if (val_str == "trackTexture") dis_tex = 1;
                                         else if (val_str == "trackTextureScale") dis_txs = 1;
                                         else if (val_str == "trackGlowIntensity") cs_has_glow = 0;
+                                        else if (val_str == "relativeTo") cam_dis_rel = 1;
+                                        else if (val_str == "position") cam_dis_pos = 1;
+                                        else if (val_str == "rotation") cam_dis_rot = 1;
+                                        else if (val_str == "zoom") cam_dis_zoom = 1;
                                     }
                                 }
                             } else {
@@ -2654,7 +2663,7 @@ std::vector<HoldEv> holds;
                         else if (key == "hitTag") sc.read_string(cond_hit);
                         else if (key == "barelyTag") sc.read_string(cond_barely);
                         else if (key == "targetEventTag") sc.read_string(in_tag);
-                        else if (key == "ignoreInput") { (void)sc.read_bool(); }
+                        else if (key == "ignoreInput") { in_ignore = sc.read_bool(); }
                         else if (key == "target") {
                             // 原版 InputEventTarget：Any/Action1/Action2/Confirm/Up/Down/Left/Right
                             sc.read_string(val_str);
@@ -2732,6 +2741,11 @@ std::vector<HoldEv> holds;
                     } else if (et == "Hide") {
                         ho::events::store_hide(T);
                     } else if (et == "MoveCamera") {
+                        // disabled 表（6.655）：禁用即"没写"，原版按 false 处理
+                        if (cam_dis_rel) cam_rel = CamRelativeTo::Unset;
+                        if (cam_dis_pos) has_pos = 0;
+                        if (cam_dis_rot) has_rot = 0;
+                        if (cam_dis_zoom) has_zoom = 0;
                         ho::events::store_move_camera(T);
                     } else if (et == "Flash") {
                         ho::events::store_flash(T);
@@ -4050,7 +4064,8 @@ std::vector<HoldEv> holds;
     // 段参数：RecolorTrack 与 ChangeTrack 共用 trackColor* 那一组字段
     //   （ffxRecolorFloorPlus.cs:137-151），所以 Blink 双色 / 色波 / animDuration 也要一起写进 ColorSeg，
     //   否则砖面永远只画 color1（原版 scrFloor.Update:1244-1288 用的是整组）。
-    // 限制：duration>0 的过渡目前按终值处理（本谱 t=16 段的两条都是 duration=0）。
+    // 分工：本段只做「静态烘焙」——type=0 且 duration≤0 时把颜色直接写进砖；duration>0 的线性
+    //   过渡、Stripes 的双色交替与 type≥2 的五类波形都留给渲染端的运行时 u（6.642/6.643/6.645）。
     const size_t n_tiles = out.tiles.size();
     static const bool no_recolor_apply = EngineConfig::get().norc;   // 诊断：关掉 RecolorTrack 区间覆盖（含 ColorSeg）
     std::vector<uint32_t> rc_color_segs(raw_recolors.size(), 0);
@@ -4796,7 +4811,8 @@ std::vector<HoldEv> holds;
     for (const auto& ri : raw_inputs) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(ri.floor, ri.angle_offset, 0.0, t_ns, dur_ns, fl);
-        out.input_events.push_back({t_ns, fl, ri.target, ri.state, {0, 0}, ri.tag});
+        out.input_events.push_back({t_ns, fl, ri.target, ri.state,
+                                static_cast<uint8_t>(ri.ignore_input ? 1 : 0), 0, ri.tag});
     }
     if (!std::is_sorted(out.input_events.begin(), out.input_events.end(), cmp_t)) std::stable_sort(out.input_events.begin(), out.input_events.end(), cmp_t);
 

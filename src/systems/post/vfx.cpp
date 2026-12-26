@@ -2165,7 +2165,7 @@ void reset_runtime_fx(VfxState& st) {
 
 static void eval_filters_from_list(const std::vector<FilterEvent>& events, int64_t t_ns,
                                    int target_plane, VfxState& out) {
-    // 6.559：79 个滤镜的求值体已按滤镜切到 src\filters\<FilterType>.cpp，
+    // 6.559：84 个滤镜的求值体已按滤镜切到 src\filters\<FilterType>.cpp，
     //   骨架（初始化 / 事件循环 / 收尾）在 src\filters\eval.cpp。
     ho::filters::eval_all(events, t_ns, target_plane, out);
 }

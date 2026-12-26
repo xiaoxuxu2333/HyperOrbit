@@ -24,6 +24,7 @@
 #include "systems/post/vfx.h"
 #include "systems/planet/planet.h"
 #include "systems/input/keyviewer.h"
+#include "systems/input/keymap.h"
 
 // 6.561：AutoPlayState / eval_autoplay 归行星系统，见 systems\planet\planet.h
 
@@ -61,6 +62,19 @@ struct HudStats {
     // 谱面 SetFrameRate 事件当前生效值（0 = 无事件）。>0 时渲染端要在「没走后处理」的帧上
     // 把场景原样存一份快照（frozen_rt_），冻结帧才能把上一帧画面拷回后备缓冲（T18）。
     double fps_event_cap = 0.0;
+    // ---- 6.660 流程系统快照（--play 才填；默认 false/0 ⇒ 自动播放路径逐字节不变）----
+    bool flow_play = false;        // true = 玩家模式：弹字由按键命中驱动，不再越砖自动弹
+    int flow_state = 0;            // ho::flow::State（0 None … 7 Won）
+    int flow_combo = 0;
+    int flow_max_combo = 0;
+    int flow_deaths = 0;
+    double flow_pct = 0.0;         // percentComplete 0..1
+    double flow_acc = 0.0;         // percentAcc 0..1（可 >1 的 1e-4 修正，显示前夹到 1）
+    double flow_xacc = 0.0;        // percentXAcc 0..1
+    bool flow_all_pure = false;    // IsAllPurePerfect
+    int flow_last_grade = 0;       // 0..4 顶部判定字（与 judge_grade_for 同一折叠）
+    double flow_last_hit_sec = -1.0;
+    std::uint64_t flow_margins[9] = {};
 };
 
 struct InstanceData {
@@ -87,7 +101,23 @@ public:
     void resize(int width, int height);
     // SetInputEvent：键盘按下/抬起时派发当前生效的 input 事件 tag
     // state: 0 = Down（原版 InputEventState.Down），1 = Up
-    void input_event(int state) { pending_input_[state & 1]++; }
+    // targets：本次真正 handled 的 InputEventTarget 位（systems/input/keymap.h 的 Target）；
+    //   0 = 没有任何 target 命中 ⇒ 不派发。同帧多次调用按位 OR 合并（原版 lastHitFrame
+    //   保证同帧同 target 只触发一次，scrPlayer.cs:679-682）。
+    void input_event(int state, std::uint8_t targets = ho::input::kAllTargets) {
+        if (targets == 0) return;
+        pending_input_[state & 1] |= targets;
+        pending_input_any_[state & 1] = true;
+    }
+    // 6.660：玩家模式下一次命中/记账（弹字与判定计数都从这条队列来，见 render_decos.inl）
+    struct PlayerHit {
+        std::size_t tile = 0;
+        int margin = 0;      // 0..8
+        double t_sec = 0.0;
+    };
+    void note_player_hit(std::size_t tile, int margin, double t_sec) {
+        player_hits_.push_back({tile, margin, t_sec});
+    }
     // F7：轨道动画（trackAnimation / trackDisappearAnimation：Fade / Grow / Assemble / Drop…）
     // 的实时开关。关掉后每块砖直接按"动画跑完的终态"绘制，只影响运行时，不改谱面数据。
     bool track_anim() const { return track_anim_on_; }
@@ -112,7 +142,9 @@ private:
     void record_post(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud);
     void record_hud_present(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud);
 
-    int pending_input_[2] = {0, 0};   // 待派发的按下/抬起次数（每帧消费）
+    std::uint8_t pending_input_[2] = {0, 0};   // 待派发的 target 位（每帧消费）
+    bool pending_input_any_[2] = {false, false};
+    std::vector<PlayerHit> player_hits_;   // 6.660 玩家模式命中队列（build_decos 每帧抽干）
     bool track_anim_on_ = true;       // F7 切换：轨道动画实时开关（默认开）
     static constexpr UINT FRAME_COUNT = 3;
     // 实例容量：起步 262144，视口里砖更多时按需翻倍扩容（不设上限）

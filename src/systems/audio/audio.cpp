@@ -640,6 +640,9 @@ bool AudioEngine::init(const Chart& chart) {
     audible_wall_ns_.store(0, std::memory_order_relaxed);
     last_time_ns_.store(0, std::memory_order_relaxed);
     paused_.store(false, std::memory_order_relaxed);
+    dsp_live_.store(false, std::memory_order_relaxed);   // 6.662：设备时钟下一趟 fill 才有效
+    dsp_frame_.store(start_f, std::memory_order_relaxed);
+    dsp_wall_ns_.store(0, std::memory_order_relaxed);
     running_.store(true, std::memory_order_relaxed);
     thread_ = std::thread(&AudioEngine::audio_thread_func, this);
     return true;
@@ -708,17 +711,24 @@ void AudioEngine::seek_delta_sec(double delta_sec) {
 }
 
 int64_t AudioEngine::get_time_ns() const {
-    int64_t base_f = audible_frame_.load(std::memory_order_acquire);
-    int64_t base_ns = (base_f * 1000000000LL) / SAMPLE_RATE;
+    // 6.662：原版 songposition 的真值时钟是 AudioSettings.dspTime（scrConductor.cs:873-882 +
+    //   :792-830 的"缓冲级量化 + 帧内墙钟外推"两段式）。这里用 WASAPI IAudioClock::GetPosition
+    //   实测的设备播放位置做同一件事：dsp_frame_ 是取样那一刻正被 DAC 播出的引擎帧，
+    //   两次取样之间按墙钟外推（仍然 clamp 40 ms 防卡顿跳帧，保持 last_time_ns_ 单调）。
+    const bool live = dsp_live_.load(std::memory_order_acquire);
+    int64_t base_f = live ? dsp_frame_.load(std::memory_order_acquire)
+                          : audible_frame_.load(std::memory_order_acquire);
+    const int64_t base_ns = (base_f * 1000000000LL) / SAMPLE_RATE;
     int64_t ns = base_ns;
     if (!paused_.load(std::memory_order_relaxed)) {
-        int64_t t0 = audible_wall_ns_.load(std::memory_order_acquire);
+        const int64_t t0 = live ? dsp_wall_ns_.load(std::memory_order_acquire)
+                                : audible_wall_ns_.load(std::memory_order_acquire);
         if (t0 > 0) {
-            int64_t dt_ns = std::clamp<int64_t>(ho::time::now_ns() - t0, 0LL, 40000000LL);
+            const int64_t dt_ns = std::clamp<int64_t>(ho::time::now_ns() - t0, 0LL, 40000000LL);
             ns = base_ns + dt_ns;
         }
     }
-    int64_t prev = last_time_ns_.load(std::memory_order_relaxed);
+    const int64_t prev = last_time_ns_.load(std::memory_order_relaxed);
     if (ns < prev) return prev;
     last_time_ns_.store(ns, std::memory_order_relaxed);
     return ns;
@@ -763,6 +773,16 @@ void AudioEngine::audio_thread_func() {
     buf_frames_diag_.store(static_cast<int64_t>(buf_frames), std::memory_order_relaxed);
     if (SUCCEEDED(hr)) hr = client->GetService(__uuidof(IAudioRenderClient), reinterpret_cast<void**>(&render));
 
+    // 6.662：IAudioClock 给出设备侧真实播放位置（≈ Unity AudioSettings.dspTime，scrConductor.cs:801-810）
+    IAudioClock* clock = nullptr;
+    UINT64 clock_freq = 0;
+    if (SUCCEEDED(hr)) {
+        if (FAILED(client->GetService(__uuidof(IAudioClock), reinterpret_cast<void**>(&clock))) || !clock ||
+            FAILED(clock->GetFrequency(&clock_freq)) || clock_freq == 0) {
+            if (clock) { clock->Release(); clock = nullptr; }
+        }
+    }
+
     if (FAILED(hr) || !render) {
         // Fallback silent high-precision clock if no audio device exists
         auto last = std::chrono::steady_clock::now();
@@ -785,6 +805,32 @@ void AudioEngine::audio_thread_func() {
     }
 
     client->Start();
+
+    // 6.662：把设备累计播放位置换回引擎帧。cum_written = 已写进缓冲的累计帧数（含暂停时灌的静音）；
+    //   Start 那一刻缓冲里预填的 buf_frames 帧静音不算引擎时间 ⇒ 起始值取 -buf_frames。
+    int64_t cum_written = -static_cast<int64_t>(buf_frames);
+    int64_t blk_cum = cum_written;   // 最近一块的累计起点
+    int64_t blk_engine = 0;          // 最近一块的引擎帧起点
+    int64_t blk_avail = 0;
+
+    // 采样一次 IAudioClock，算出"此刻 DAC 上的引擎帧"并发布（缓冲级量化，同 Unity dspTime）
+    auto publish_dsp = [&]() {
+        if (!clock) return;
+        UINT64 pos = 0, qpc = 0;
+        if (FAILED(clock->GetPosition(&pos, &qpc))) return;
+        const int64_t dev_f = static_cast<int64_t>(
+            static_cast<double>(pos) * static_cast<double>(SAMPLE_RATE) / static_cast<double>(clock_freq));
+        // 设备已播到 dev_f ⇒ 相对最近写过的块起点反推引擎帧（正常情况 dev_f 略早于 blk_cum，
+        //   即"刚写完的这块还在缓冲里、DAC 正在放上一块"）。越界一律钳住，防设备/时钟异常把时间轴甩飞。
+        const int64_t written_end = blk_engine + blk_avail;
+        int64_t ef = blk_engine + (dev_f - blk_cum);
+        ef = std::min(ef, written_end);
+        ef = std::max<int64_t>(0, ef);
+        dsp_pos_frames_.store(dev_f, std::memory_order_relaxed);
+        dsp_wall_ns_.store(ho::time::now_ns(), std::memory_order_release);
+        dsp_frame_.store(ef, std::memory_order_release);
+        dsp_live_.store(true, std::memory_order_release);
+    };
 
     struct ActiveVoice {
         const std::vector<float>* pcm;
@@ -826,6 +872,7 @@ void AudioEngine::audio_thread_func() {
         if (FAILED(client->GetCurrentPadding(&padding))) break;
         UINT32 avail = buf_frames - padding;
         if (avail == 0) {
+            publish_dsp();   // 缓冲满：设备还在消耗，时钟要照常推进（scrConductor 每帧都在采样）
             Sleep(2);
             continue;
         }
@@ -837,12 +884,21 @@ void AudioEngine::audio_thread_func() {
         if (paused_.load(std::memory_order_relaxed)) {
             std::memset(out, 0, avail * CHANNELS * sizeof(float));
             render->ReleaseBuffer(avail, 0);
+            // 暂停：静音也占设备时间，引擎帧冻结在写游标上
+            blk_cum = cum_written;
+            blk_engine = play_frame_.load(std::memory_order_relaxed);
+            blk_avail = static_cast<int64_t>(avail);
+            cum_written += static_cast<int64_t>(avail);
+            publish_dsp();
             Sleep(5);
             continue;
         }
 
         const uint64_t block_seek_ep = seek_epoch_.load(std::memory_order_acquire);
         int64_t cur_f = play_frame_.load(std::memory_order_relaxed);
+        blk_cum = cum_written;
+        blk_engine = cur_f;
+        blk_avail = static_cast<int64_t>(avail);
         // Handle seek / restart
         if (last_seen_frame < 0 || cur_f < last_seen_frame || (cur_f - last_seen_frame) > SAMPLE_RATE / 2) {
             voices.clear();
@@ -1040,6 +1096,7 @@ void AudioEngine::audio_thread_func() {
 
         render->ReleaseBuffer(avail, 0);
         fill_calls_.fetch_add(1, std::memory_order_relaxed);
+        cum_written += static_cast<int64_t>(avail);
         int64_t next_f = cur_f + avail;
         if (seek_epoch_.load(std::memory_order_acquire) == block_seek_ep) {
             play_frame_.store(next_f, std::memory_order_relaxed);
@@ -1047,12 +1104,14 @@ void AudioEngine::audio_thread_func() {
             audible_wall_ns_.store(ho::time::now_ns(), std::memory_order_release);
             audible_frame_.store(dac_f, std::memory_order_release);
             last_seen_frame = next_f;
+            publish_dsp();
         } else {
             last_seen_frame = -1;
         }
     }
 
     client->Stop();
+    if (clock) clock->Release();
     render->Release();
     client->Release();
     device->Release();

@@ -1,4 +1,4 @@
-// tests/sys_gate.cpp — 全系统离线回归门禁（无需 GPU，直接链接引擎 TU 验证 7 大核心系统真值）
+// tests/sys_gate.cpp — 全系统离线回归门禁（无需 GPU，直接链接引擎 TU 验证 10 大核心系统真值）
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -9,7 +9,10 @@
 
 #include "systems/audio/audio.h"
 #include "systems/camera/camera.h"
+#include "systems/flow/flow.h"
+#include "systems/input/keymap.h"
 #include "systems/input/keyviewer.h"
+#include "systems/judge/judge.h"
 #include "systems/planet/planet.h"
 #include "systems/post/vfx.h"
 #include "systems/time/time.h"
@@ -640,17 +643,599 @@ static void test_all_systems(const fs::path& tmp_dir) {
     }
 }
 
+static void test_judge_system() {
+    using namespace ho::judge;
+
+    // 1. 窗口公式：bpm 100 / pitch 1 / marginScale 1（Normal、桌面、无速通）
+    Ctx c;
+    c.bpm = 100.0;
+    const Windows w = windows(c);
+    GATE_NEAR(w.xp, 12.5 / 180.0 * 600.0, 1e-9, "judge: XPerfect 12.5deg @100bpm");
+    GATE_NEAR(w.p, 100.0, 1e-9, "judge: Pure 30deg @100bpm");
+    GATE_NEAR(w.g, 150.0, 1e-9, "judge: Perfect 45deg @100bpm");
+    GATE_NEAR(w.gd, 200.0, 1e-9, "judge: Counted 60deg @100bpm");
+
+    // 2. 符号回归（6.659）：twirl 之后 Tile::bpm 为负，窗必须与正向逐位一致
+    Ctx cn = c;
+    cn.bpm = -100.0;
+    const Windows wn = windows(cn);
+    GATE_CHECK(wn.xp == w.xp && wn.p == w.p && wn.g == w.g && wn.gd == w.gd,
+               "judge: CCW floor (bpm<0) keeps CW windows (twirl regression)");
+
+    // 3. pitch 只除后三档，XPerfect 不动（scrMisc.cs:280）
+    Ctx cp = c;
+    cp.pitch = 2.0;
+    const Windows wp = windows(cp);
+    GATE_NEAR(wp.xp, w.xp, 1e-12, "judge: pitch does not scale XPerfect");
+    GATE_NEAR(wp.p, 50.0, 1e-9, "judge: pitch 2 halves Pure");
+    GATE_NEAR(wp.g, 75.0, 1e-9, "judge: pitch 2 halves Perfect");
+    GATE_NEAR(wp.gd, 100.0, 1e-9, "judge: pitch 2 halves Counted");
+
+    // 4. marginScale 同样只作用后三档
+    Ctx cm = c;
+    cm.margin_scale = 0.5;
+    const Windows wm = windows(cm);
+    GATE_NEAR(wm.xp, w.xp, 1e-12, "judge: marginScale does not scale XPerfect");
+    GATE_NEAR(wm.p, 50.0, 1e-9, "judge: marginScale 0.5 halves Pure");
+    GATE_NEAR(wm.gd, 100.0, 1e-9, "judge: marginScale 0.5 halves Counted");
+
+    // 5. 难度 / 速通 / 移动端：只动下限（bpm 1000 让角度项远小于下限）
+    Ctx cf = c;
+    cf.bpm = 1000.0;
+    GATE_NEAR(windows(cf).gd, 65.0, 1e-9, "judge: Normal Counted floor 65ms");
+    Ctx cs = cf;
+    cs.difficulty = kStrict;
+    GATE_NEAR(windows(cs).gd, 40.0, 1e-9, "judge: Strict Counted floor 40ms");
+    Ctx cl = cf;
+    cl.difficulty = kLenient;
+    GATE_NEAR(windows(cl).gd, 91.0, 1e-9, "judge: Lenient Counted floor 91ms");
+    Ctx ct = cf;
+    ct.speed_trial = 2.0;
+    GATE_NEAR(windows(ct).gd, 32.5, 1e-9, "judge: speedTrial 2 halves the floors");
+    Ctx cmob = cf;
+    cmob.mobile = true;
+    GATE_NEAR(windows(cmob).gd, 90.0, 1e-9, "judge: mobile Counted floor 90ms");
+
+    // 6. 9 档边界：早侧开区间、晚侧半开（scrMisc.cs:317-353 逐字）
+    GATE_CHECK(margin_of(0.0, w) == 4, "judge: dt 0 = XPerfect");
+    GATE_CHECK(margin_of(w.xp, w) == 4, "judge: dt == xp still XPerfect (closed upper)");
+    GATE_CHECK(margin_of(w.xp + 1e-6, w) == 5, "judge: dt > xp = PerfectPlus");
+    GATE_CHECK(margin_of(w.p, w) == 5, "judge: dt == p = PerfectPlus");
+    GATE_CHECK(margin_of(w.p + 1e-6, w) == 6, "judge: dt > p = LatePerfect");
+    GATE_CHECK(margin_of(w.g + 1e-6, w) == 7, "judge: dt > g = VeryLate");
+    GATE_CHECK(margin_of(w.gd + 1e-6, w) == 8, "judge: dt > gd = TooLate");
+    GATE_CHECK(margin_of(-w.xp, w) == 3, "judge: dt == -xp = PerfectMinus (open lower bound)");
+    GATE_CHECK(margin_of(-w.p, w) == 2, "judge: dt == -p = EarlyPerfect (open lower)");
+    GATE_CHECK(margin_of(-w.g, w) == 1, "judge: dt == -g = VeryEarly");
+    GATE_CHECK(margin_of(-w.gd, w) == 0, "judge: dt == -gd = TooEarly");
+
+    // 7. 5 档折叠 + 权重（TooEarly/Late = 0.2，不是 0）
+    GATE_CHECK(grade_of_margin(4) == 0 && grade_of_margin(3) == 1 && grade_of_margin(5) == 1 &&
+                   grade_of_margin(2) == 2 && grade_of_margin(6) == 2 && grade_of_margin(1) == 3 &&
+                   grade_of_margin(7) == 3 && grade_of_margin(0) == 4 && grade_of_margin(8) == 4,
+               "judge: 9 margins fold into 5 grades");
+    GATE_NEAR(xacc_weight(0), 1.0, 1e-12, "judge: XPerfect weight 1.0");
+    GATE_NEAR(xacc_weight(2), 0.75, 1e-12, "judge: Great weight 0.75");
+    GATE_NEAR(xacc_weight(3), 0.4, 1e-12, "judge: Good weight 0.4");
+    GATE_NEAR(xacc_weight(4), 0.2, 1e-12, "judge: TooEarly/Late weight 0.2");
+    GATE_NEAR(margin_weight(0), 0.2, 1e-12, "judge: margin[TooEarly] weight 0.2");
+    GATE_NEAR(margin_weight(8), 0.2, 1e-12, "judge: margin[TooLate] weight 0.2");
+    GATE_NEAR(margin_weight(3), 1.0, 1e-12, "judge: margin[PerfectMinus] weight 1.0");
+
+    // 8. XAccuracy：全 MISS 必须 20.00%，空表 100%
+    const std::uint64_t all5[5] = {0, 0, 0, 0, 10};
+    GATE_NEAR(xacc_from_5(all5), 20.0, 1e-9, "judge: all-MISS XAccuracy = 20%");
+    const std::uint64_t all9[9] = {0, 0, 0, 0, 0, 0, 0, 0, 10};
+    GATE_NEAR(xacc_from_9(all9), 20.0, 1e-9, "judge: all-TooLate 9-count = 20%");
+    const std::uint64_t zero5[5] = {0, 0, 0, 0, 0};
+    GATE_NEAR(xacc_from_5(zero5), 100.0, 1e-12, "judge: no hits = 100%");
+    const std::uint64_t mix5[5] = {5, 5, 0, 0, 0};
+    GATE_NEAR(xacc_from_5(mix5), 100.0, 1e-12, "judge: XP + P = 100%");
+}
+
+static void test_flow_system(const fs::path& tmp_dir) {
+    using ho::flow::Flow;
+    using ho::flow::State;
+
+    // 1. 八态枚举顺序（States.cs:1-11 逐字：None/Start/Countdown/Checkpoint/PlayerControl/Fail/Fail2/Won）
+    GATE_CHECK(static_cast<int>(State::kNone) == 0 && static_cast<int>(State::kStart) == 1 &&
+                   static_cast<int>(State::kCountdown) == 2 && static_cast<int>(State::kCheckpoint) == 3 &&
+                   static_cast<int>(State::kPlayerControl) == 4 && static_cast<int>(State::kFail) == 5 &&
+                   static_cast<int>(State::kFail2) == 6 && static_cast<int>(State::kWon) == 7,
+               "flow: States order matches States.cs");
+
+    // 8 块 0° 砖 @120bpm + 4 tick 倒计时：tiles[1] = 2.0 s，之后每块 0.5 s
+    std::string angles = "0";
+    for (int i = 1; i < 8; ++i) angles += ", 0";
+    const std::string json = std::string(R"({
+        "angleData": [)") + angles + R"(],
+        "settings": {
+            "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 4,
+            "separateCountdownTime": true, "hitsound": "Kick", "hitsoundVolume": 100,
+            "trackColor": "ffffff", "backgroundColor": "000000", "zoom": 100
+        },
+        "actions": [],
+        "decorations": []
+    })";
+    const fs::path path = tmp_dir / "flow_gate.adofai";
+    GATE_CHECK(write_text_file(path, json), "write flow_gate chart");
+    Chart chart;
+    GATE_CHECK(load_or_build_chart(path.string(), chart), "load flow_gate chart");
+    GATE_CHECK(chart.countdown_ns == 2000000000LL, "flow: countdown = 4 ticks @120bpm = 2.0 s");
+    GATE_NEAR(chart.tiles[1].t_ns / 1e9, 2.0, 1e-9, "flow: tiles[1] entry = countdown end");
+
+    ho::flow::Settings fs_default;   // Normal / pitch 1 / 速通 1 / 非自动
+    Flow f;
+    f.attach(&chart);
+    f.set_settings(fs_default);
+
+    // 2. 起播：Begin → Countdown；到点才进 PlayerControl（scrController.cs:472-477）
+    f.begin();
+    GATE_CHECK(f.state() == State::kCountdown, "flow: begin -> Countdown");
+    GATE_CHECK(!f.press(1.0).handled, "flow: press during Countdown is ignored");
+    f.tick(1.0, 0.0);
+    GATE_CHECK(f.state() == State::kCountdown, "flow: still Countdown at 1.0 s");
+    f.tick(2.0, 1.0);
+    GATE_CHECK(f.state() == State::kPlayerControl, "flow: countdown end -> PlayerControl");
+
+    // 3. 命中：压点 = XPerfect（窗 max(16.67, 12.5°/180° * 0.5 s) = 34.72 ms）
+    ho::flow::Flow::Press p = f.press(2.0);
+    GATE_CHECK(p.handled && p.counted && p.advanced && p.margin == 4, "flow: on-time press = XPerfect, advanced");
+    GATE_CHECK(f.next_tile() == 2, "flow: next_tile advances to 2");
+    GATE_CHECK(f.stats().counts[4] == 1 && f.stats().combo == 1 && f.stats().max_combo == 1,
+               "flow: XPerfect recorded, combo = 1");
+    GATE_CHECK(f.state() == State::kPlayerControl, "flow: mid-chart press keeps PlayerControl");
+
+    // 4. TooLate（过窗 200 ms > gd 166.7 ms）：只记 Miss、不掉血、不推进（scrPlanet.cs:774 skipDamage）
+    p = f.press(2.5 + 0.2);
+    GATE_CHECK(p.margin == 8 && !p.counted && !p.died, "flow: late press = TooLate, no damage");
+    GATE_CHECK(f.next_tile() == 2 && f.stats().combo == 0, "flow: TooLate neither advances nor keeps combo");
+    GATE_CHECK(f.state() == State::kPlayerControl, "flow: TooLate press does not kill (fail bar untouched)");
+
+    // 5. TooEarly：每下 0.5 伤，第三次（1.5 > 1）才死（scrFailBar.cs:73-88）
+    p = f.press(2.5 - 0.25);
+    GATE_CHECK(p.margin == 0 && !p.counted && !p.died, "flow: 1st too-early press only damages");
+    GATE_CHECK(f.state() == State::kPlayerControl, "flow: 1st too-early press is not lethal");
+    p = f.press(2.5 - 0.25);
+    GATE_CHECK(!p.died && f.state() == State::kPlayerControl, "flow: 2nd too-early press still alive (bar = 1.0)");
+    p = f.press(2.5 - 0.25);
+    GATE_CHECK(p.died && f.state() == State::kFail, "flow: 3rd too-early press fills the bar -> Fail");
+    GATE_CHECK(f.stats().deaths == 1, "flow: death counted");
+    GATE_CHECK(f.stats().failed_floors == chart.playable() - 2, "flow: remaining floors registered as FailedFloor");
+
+    // 6. Fail → 0.5 s 死亡动画 → Fail2（PlanetarySystem.cs:293-296）
+    f.tick(2.5, 0.4);
+    GATE_CHECK(f.state() == State::kFail, "flow: Fail holds during the 0.5 s crumble");
+    f.tick(2.5, 0.2);
+    GATE_CHECK(f.state() == State::kFail2, "flow: Fail -> Fail2 after 0.5 s");
+
+    // 7. 重开：统计清零、回到 Countdown
+    f.reset();
+    f.begin();
+    GATE_CHECK(f.state() == State::kCountdown && f.stats().total == 0 && f.stats().deaths == 0,
+               "flow: restart clears stats and returns to Countdown");
+
+    // 8. 打穿全谱 → Won（scrController.cs:2078），percentComplete = (seq+1)/N
+    f.tick(2.0, 2.0);
+    GATE_CHECK(f.state() == State::kPlayerControl, "flow: replay enters PlayerControl");
+    bool won = false;
+    for (std::size_t k = 1; k < chart.playable(); ++k) {
+        const double t = static_cast<double>(chart.tiles[k].t_ns) * 1e-9;
+        const auto r = f.press(t);
+        GATE_CHECK(r.counted, "flow: clean hit on every floor");
+        won = r.won;
+    }
+    GATE_CHECK(won && f.state() == State::kWon, "flow: last floor hit -> Won");
+    GATE_NEAR(f.percent_complete(), 1.0, 1e-12, "flow: percentComplete = 100% on win");
+    GATE_CHECK(f.stats().all_pure_perfect(false), "flow: all-XPerfect clear is All Pure Perfect");
+    GATE_CHECK(!f.stats().all_pure_perfect(true), "flow: startedFromCheckpoint is never All Pure Perfect");
+
+    // 9. 准确率口径（scrMarginTracker.cs:199-223）
+    ho::flow::Stats st;
+    for (int i = 0; i < 4; ++i) st.add(4);   // 4 x XPerfect
+    st.add(2);                               // 1 x EarlyPerfect（半完美）
+    st.add(8);                               // 1 x TooLate（玩家命中，权重 0.2）
+    // percentAcc = perfect+semi / (hits+deaths) + perfect*1e-4 - failed*1e-4
+    GATE_NEAR(st.percent_acc(), 5.0 / 6.0 + 4e-4, 1e-12, "flow: percentAcc formula");
+    // percentXAcc = Σ权重 / 玩家命中数 = (4*1.0 + 0.75 + 0.2) / 6
+    GATE_NEAR(st.percent_xacc(0), 4.95 / 6.0, 1e-12, "flow: percentXAcc formula");
+    GATE_NEAR(st.percent_xacc(1), 4.95 / 6.0 * 0.9875, 1e-12, "flow: checkpoint penalty 0.9875^n");
+    GATE_NEAR(static_cast<double>(st.perfect_hits()), 4.0, 1e-12, "flow: PerfectHitMargins count");
+    GATE_NEAR(static_cast<double>(st.semiperfect_hits()), 1.0, 1e-12, "flow: SemiPerfectHitMargins count");
+    ho::flow::Stats miss_only;
+    miss_only.add(0);
+    miss_only.add(8);
+    GATE_NEAR(miss_only.percent_xacc(0), 0.2, 1e-12, "flow: all-miss XAcc = 20%");
+    ho::flow::Stats empty;
+    GATE_NEAR(empty.percent_xacc(0), 1.0, 1e-12, "flow: empty table XAcc = 100%");
+
+    // 10. 自动播放：恒 XPerfect、逐砖推进、末砖 Won（本流程不参与画面，只记账）
+    Flow fa;
+    fa.attach(&chart);
+    ho::flow::Settings fs_auto = fs_default;
+    fs_auto.autoplay = true;
+    fa.set_settings(fs_auto);
+    fa.begin();
+    fa.tick(2.0, 2.0);
+    GATE_CHECK(fa.state() == State::kPlayerControl, "flow(auto): countdown end -> PlayerControl");
+    fa.tick(2.0, 0.0);
+    GATE_CHECK(fa.next_tile() == 2, "flow(auto): floor 1 auto-hit at its entry time");
+    fa.tick(static_cast<double>(chart.tiles.back().t_ns) * 1e-9, 10.0);
+    GATE_CHECK(fa.state() == State::kWon, "flow(auto): reaches Won at the last floor");
+    GATE_CHECK(fa.stats().total == chart.playable() - 1 && fa.stats().counts[4] == chart.playable() - 1,
+               "flow(auto): every floor recorded as XPerfect");
+
+    // 11. 检查点：从 checkpoint 起播，到该砖 entry 才进 PlayerControl（scrController.cs:489-498）
+    Flow fc;
+    fc.attach(&chart);
+    fc.set_settings(fs_default);
+    fc.set_checkpoint(3);
+    fc.begin();
+    GATE_CHECK(fc.state() == State::kCheckpoint, "flow: checkpoint != 0 -> Checkpoint");
+    GATE_CHECK(fc.next_tile() == 4, "flow: checkpoint resumes at seq+1");
+    fc.tick(2.0, 0.0);
+    GATE_CHECK(fc.state() == State::kCheckpoint, "flow: Checkpoint waits until its entry time");
+    fc.tick(static_cast<double>(chart.tiles[3].t_ns) * 1e-9, 0.0);
+    GATE_CHECK(fc.state() == State::kPlayerControl, "flow: Checkpoint -> PlayerControl at entry");
+    // 12. 诊断打印：本谱在 Normal/120bpm 下的四档窗口（与 judge 门禁用同一公式）
+    ho::judge::Ctx wc;
+    wc.bpm = 120.0;
+    const ho::judge::Windows wprobe = ho::judge::windows(wc);
+    std::printf("[GATE-DIAG] flow_gate: floors=%zu countdown=%.2fs windows(xp/p/g/gd)=%.2f/%.2f/%.2f/%.2f ms\n",
+                chart.playable(), chart.countdown_ns / 1e9, wprobe.xp, wprobe.p, wprobe.g, wprobe.gd);
+
+    // ---------------------------------------------------------------- 6.661 输入系统补齐
+    const std::string kSet = R"("settings": {"version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 4,
+        "separateCountdownTime": true, "hitsound": "Kick", "hitsoundVolume": 100,
+        "trackColor": "ffffff", "backgroundColor": "000000", "zoom": 100},)";
+
+    // 13. midspin：中旋砖照常判一次，落地后免费过一次砖并记 Midspin（scrPlanet.cs:777-798）
+    {
+        const std::string js = "{" + kSet + R"(
+            "angleData": [0, 0, 999, 0, 0, 0, 0],
+            "actions": [], "decorations": []})";
+        const fs::path p = tmp_dir / "flow_midspin.adofai";
+        GATE_CHECK(write_text_file(p, js), "write flow_midspin chart");
+        Chart map;
+        GATE_CHECK(load_or_build_chart(p.string(), map), "load flow_midspin chart");
+        std::size_t mid = 0;
+        for (std::size_t i = 1; i < map.playable(); ++i) {
+            if (map.tiles[i].is_midspin) { mid = i; break; }
+        }
+        GATE_CHECK(mid != 0, "flow(midspin): chart contains a midspin tile");
+        Flow fm;
+        fm.attach(&map);
+        fm.set_settings(fs_default);
+        fm.begin();
+        fm.tick(static_cast<double>(map.countdown_ns) * 1e-9, 2.0);
+        GATE_CHECK(fm.state() == State::kPlayerControl, "flow(midspin): PlayerControl after countdown");
+        bool clean = true;
+        for (std::size_t i = 1; i < mid; ++i) {
+            clean = clean && fm.press(static_cast<double>(map.tiles[i].t_ns) * 1e-9).counted;
+        }
+        GATE_CHECK(clean && fm.next_tile() == mid, "flow(midspin): walk up to the midspin tile");
+        const auto pm = fm.press(static_cast<double>(map.tiles[mid].t_ns) * 1e-9);
+        GATE_CHECK(pm.counted && pm.advanced, "flow(midspin): midspin tile is judged like a normal one");
+        GATE_CHECK(fm.next_tile() == mid + 2, "flow(midspin): one press crosses midspin + the tile after it");
+        GATE_CHECK(fm.stats().midspin == 1 && fm.stats().counts[4] == mid,
+                   "flow(midspin): Midspin recorded, nine-grade histogram untouched");
+        GATE_NEAR(fm.stats().percent_xacc(0), 1.0, 1e-12,
+                  "flow(midspin): Midspin is not a player hit margin (XAcc denominator)");
+        GATE_CHECK(fm.stats().all_pure_perfect(false), "flow(midspin): Midspin still counts as Perfect");
+    }
+
+    // 14. Hold：进砖记一次命中；release 早松即死，过窗后松手落下下一砖（scrPlayer.cs:558-641）
+    {
+        const std::string js = "{" + kSet + R"(
+            "angleData": [0, 0, 0, 0, 0, 0],
+            "actions": [{"floor": 2, "eventType": "Hold", "duration": 2, "distanceMultiplier": 100}],
+            "decorations": []})";
+        const fs::path p = tmp_dir / "flow_hold.adofai";
+        GATE_CHECK(write_text_file(p, js), "write flow_hold chart");
+        Chart hm;
+        GATE_CHECK(load_or_build_chart(p.string(), hm), "load flow_hold chart");
+        GATE_CHECK(hm.tiles[2].hold_length == 2, "flow(hold): Hold event lands on tiles[2]");
+        const double t1 = static_cast<double>(hm.tiles[1].t_ns) * 1e-9;
+        const double t2 = static_cast<double>(hm.tiles[2].t_ns) * 1e-9;
+        const double dur = static_cast<double>(hm.tiles[3].t_ns - hm.tiles[2].t_ns) * 1e-9;
+        GATE_CHECK(dur > 1.0, "flow(hold): hold traversal is stretched to (2·duration+1) beats");
+
+        Flow fh;
+        fh.attach(&hm);
+        fh.set_settings(fs_default);
+        fh.begin();
+        fh.tick(static_cast<double>(hm.countdown_ns) * 1e-9, 2.0);
+        GATE_CHECK(fh.press(t1).counted, "flow(hold): hit the tile before the hold");
+        const auto ph = fh.press(t2);
+        GATE_CHECK(ph.counted && fh.holding(), "flow(hold): landing on a Hold tile starts the hold");
+        GATE_CHECK(fh.next_tile() == 3, "flow(hold): next target is the hold end");
+        GATE_CHECK(!fh.press(t2 + 0.1).handled, "flow(hold): extra press during hold is swallowed (strictHolds)");
+        const auto early = fh.release(t2 + dur * 0.3);
+        GATE_CHECK(early.died && fh.state() == State::kFail, "flow(hold): releasing early kills (requireHolding)");
+        GATE_CHECK(fh.stats().fail_miss == 1, "flow(hold): early release is booked as FailMiss");
+
+        Flow fh2;
+        fh2.attach(&hm);
+        fh2.set_settings(fs_default);
+        fh2.begin();
+        fh2.tick(static_cast<double>(hm.countdown_ns) * 1e-9, 2.0);
+        fh2.press(t1);
+        GATE_CHECK(fh2.press(t2).counted && fh2.holding(), "flow(hold): second flow enters the hold");
+        const auto late = fh2.release(t2 + dur * 0.995);
+        GATE_CHECK(late.counted && late.advanced && fh2.next_tile() == 4,
+                   "flow(hold): releasing after the counted boundary hits and lands the next tile");
+        GATE_CHECK(!fh2.holding() && fh2.state() == State::kPlayerControl, "flow(hold): hold is closed");
+
+        // 非严格 Hold（holdBehavior = NoHoldNeeded）：早松只是 CancelHold —— 退回这块砖 + LockInput 0.4 s
+        ho::flow::Settings fs_lenient = fs_default;
+        fs_lenient.require_holding = false;
+        Flow fh3;
+        fh3.attach(&hm);
+        fh3.set_settings(fs_lenient);
+        fh3.begin();
+        fh3.tick(static_cast<double>(hm.countdown_ns) * 1e-9, 2.0);
+        fh3.press(t1);
+        fh3.press(t2);
+        const auto cancel = fh3.release(t2 + dur * 0.3);
+        GATE_CHECK(cancel.handled && fh3.state() == State::kPlayerControl && fh3.next_tile() == 2,
+                   "flow(hold): non-strict early release cancels back to the hold tile");
+        GATE_CHECK(!fh3.press(t2 + dur * 0.35).handled, "flow(hold): LockInput swallows presses for 0.4 s");
+    }
+
+    // 15. 漏砖（CheckPostHoldFail）：过砖角 > max(π, 2·minAngleMargin) ⇒ Die（scrPlayer.cs:466-488）
+    {
+        Flow fp;
+        fp.attach(&chart);
+        fp.set_settings(fs_default);
+        fp.begin();
+        fp.tick(static_cast<double>(chart.countdown_ns) * 1e-9, 2.0);
+        const double t1 = static_cast<double>(chart.tiles[1].t_ns) * 1e-9;
+        fp.tick(t1 + 0.49, 0.49);
+        GATE_CHECK(fp.state() == State::kPlayerControl, "flow(pass): 490 ms late (< 1 beat) is still alive");
+        fp.tick(t1 + 0.60, 0.11);
+        GATE_CHECK(fp.state() == State::kFail && fp.stats().fail_miss == 1,
+                   "flow(pass): passing a tile without pressing kills (FailMiss)");
+        GATE_CHECK(fp.stats().deaths == 1 && fp.stats().failed_floors == chart.playable() - 1,
+                   "flow(pass): death counted, remaining floors registered as FailedFloor");
+    }
+
+    // 16. 暂停吞输入：scrPlayer.cs:807-816 ValidInputWasTriggered 在 controller.paused 时返回 false
+    {
+        Flow fz;
+        fz.attach(&chart);
+        fz.set_settings(fs_default);
+        fz.begin();
+        fz.tick(static_cast<double>(chart.countdown_ns) * 1e-9, 2.0);
+        const double t1 = static_cast<double>(chart.tiles[1].t_ns) * 1e-9;
+        fz.set_paused(true);
+        GATE_CHECK(!fz.press(t1).handled, "flow(paused): press while paused is ignored");
+        fz.set_paused(false);
+        GATE_CHECK(fz.press(t1).counted, "flow(paused): unpaused press counts again");
+    }
+
+    // 17. SetInputEvent(ignoreInput)：Down 事件吞掉这次击打（scrPlayer.cs:690-693）
+    {
+        const std::string js = "{" + kSet + R"(
+            "angleData": [0, 0, 0, 0],
+            "actions": [{"floor": 1, "eventType": "SetInputEvent", "target": "Any", "state": "Down",
+                         "ignoreInput": true, "targetEventTag": "NONE", "angleOffset": 0, "eventTag": ""}],
+            "decorations": []})";
+        const fs::path p = tmp_dir / "flow_ignoreinput.adofai";
+        GATE_CHECK(write_text_file(p, js), "write flow_ignoreinput chart");
+        Chart im;
+        GATE_CHECK(load_or_build_chart(p.string(), im), "load flow_ignoreinput chart");
+        GATE_CHECK(im.input_events.size() == 1 && im.input_events[0].ignore_input == 1,
+                   "flow(ignoreInput): ignoreInput parsed into InputEv");
+        Flow fi;
+        fi.attach(&im);
+        fi.set_settings(fs_default);
+        fi.begin();
+        fi.tick(static_cast<double>(im.countdown_ns) * 1e-9, 2.0);
+        const double t1 = static_cast<double>(im.tiles[1].t_ns) * 1e-9;
+        const auto pi = fi.press(t1);
+        GATE_CHECK(pi.handled && pi.ignored && !pi.advanced, "flow(ignoreInput): hit is swallowed, tile not advanced");
+        GATE_CHECK(fi.next_tile() == 1 && fi.state() == State::kPlayerControl && fi.stats().total == 0,
+                   "flow(ignoreInput): no margin, no damage, still PlayerControl");
+    }
+
+    // 18. 同帧第二下：第一下照常推进，第二下落在下一块砖上变 TooEarly
+    //     6.662：同帧多键（keys_left > 0 的那一下 landing 之后，下一击走 multipress 通道）
+    {
+        Flow fs2;
+        fs2.attach(&chart);
+        fs2.set_settings(fs_default);
+        fs2.begin();
+        fs2.tick(static_cast<double>(chart.countdown_ns) * 1e-9, 2.0);
+        const double t1 = static_cast<double>(chart.tiles[1].t_ns) * 1e-9;
+        const auto p1 = fs2.press(t1, 1);
+        const auto p2 = fs2.press(t1, 0);
+        GATE_CHECK(p1.counted && p1.advanced, "flow(multi): first press of the frame counts");
+        GATE_CHECK(!p2.counted && p2.margin == 0 && p2.tile == 2,
+                   "flow(multi): second press of the same frame hits the next tile too early");
+        // 这块砖的 GetAngleMoved = 180°（ADOFAI 每块砖至少绕半圈）⇒ flag6 成立，走 0.35 通道
+        GATE_CHECK(p2.multipress, "flow(multi): 180° arc > 1.569 rad reaches the multipress flag6");
+        GATE_CHECK(fs2.state() == State::kPlayerControl && fs2.stats().combo == 0,
+                   "flow(multi): 0.35 + 0.5 damage, combo reset, still alive");
+    }
+
+    // 18b. multipress 重档：180° 砖（angleMoved = π > 1.569、tile_sec 0.5 s > 3.5·帧时且 > 0.04）
+    //      ⇒ 同帧第二下额外吃 scrFailBar.Damage(multipress: true) = +0.35（scrPlanet.cs:836-846）
+    {
+        const std::string js = "{" + kSet + R"(
+            "angleData": [0, 180, 0, 180, 0, 180, 0, 180, 0, 180],
+            "actions": [], "decorations": []})";
+        const fs::path p = tmp_dir / "flow_multipress.adofai";
+        GATE_CHECK(write_text_file(p, js), "write flow_multipress chart");
+        Chart mm;
+        GATE_CHECK(load_or_build_chart(p.string(), mm), "load flow_multipress chart");
+        Flow fmp;
+        fmp.attach(&mm);
+        fmp.set_settings(fs_default);
+        fmp.begin();
+        fmp.tick(static_cast<double>(mm.countdown_ns) * 1e-9, 2.0);
+        const double t1 = static_cast<double>(mm.tiles[1].t_ns) * 1e-9;
+        const double t2 = static_cast<double>(mm.tiles[2].t_ns) * 1e-9;
+        const double t3 = static_cast<double>(mm.tiles[3].t_ns) * 1e-9;
+        GATE_CHECK(mm.tiles[1].bpm > 0.0f, "flow(multipress): forward-spinning chart");
+        // 走到第 3 块（这块砖自己的 entry/exit 差 180°，flag6 三条件全满足）
+        GATE_CHECK(fmp.press(t1, 0).counted, "flow(multipress): clean hit on floor 1");
+        GATE_CHECK(fmp.press(t2, 0).counted, "flow(multipress): clean hit on floor 2");
+        const auto q1 = fmp.press(t3, 1);          // 同帧还有 1 个键
+        GATE_CHECK(q1.counted && q1.advanced && q1.tile == 3 && !q1.multipress,
+                   "flow(multipress): first press of the pair is a clean hit on the 180° floor");
+        const auto q2 = fmp.press(t3, 0);          // 第二下 ⇒ IsMultipress 通道
+        GATE_CHECK(q2.multipress, "flow(multipress): second same-frame press is flagged as multipress");
+        GATE_CHECK(!q2.died && fmp.state() == State::kPlayerControl,
+                   "flow(multipress): one 0.35 on the multipress bar is not lethal (bar counter is separate)");
+        // scrFailBar 有两条独立计数（overload / multipressCounter），各自 > 1 才死：
+        //   连着 3 块砖各多按一下 ⇒ 0.35×3 = 1.05 > 1
+        const double t4 = static_cast<double>(mm.tiles[4].t_ns) * 1e-9;
+        const double t5 = static_cast<double>(mm.tiles[5].t_ns) * 1e-9;
+        GATE_CHECK(fmp.press(t4, 1).counted && fmp.press(t4, 0).multipress,
+                   "flow(multipress): 2nd multipress floor adds another 0.35");
+        GATE_CHECK(fmp.state() == State::kPlayerControl, "flow(multipress): 0.70 is still alive");
+        GATE_CHECK(fmp.press(t5, 1).counted, "flow(multipress): clean hit on floor 5");
+        const auto q6 = fmp.press(t5, 0);
+        GATE_CHECK(q6.multipress && fmp.state() == State::kFail,
+                   "flow(multipress): 0.35×3 > 1 kills through the multipress bar");
+    }
+
+    // 21. multipress 轻档：flag6 不成立时只累计 consecMultipressCounter、不吃 0.35
+    //     （scrPlanet.cs:843 OnDamage(multipress:true, applyMultipressDamage:flag6) + scrPlayer.cs:294-297）；
+    //     并且「本帧只按了 1 个主键」会把它清零（scrPlayer.cs:532-535，且在消费 keyTimes 之前）
+    {
+        const std::string js = std::string("{") + R"("settings": {"version": 13, "bpm": 2400, "pitch": 100, "countdownTicks": 4,
+            "separateCountdownTime": true, "hitsound": "Kick", "hitsoundVolume": 100,
+            "trackColor": "ffffff", "backgroundColor": "000000", "zoom": 100},)" + R"(
+            "angleData": [0, 180, 0, 180, 0, 180, 0, 180, 0, 180],
+            "actions": [], "decorations": []})";
+        const fs::path p = tmp_dir / "flow_multipress_light.adofai";
+        GATE_CHECK(write_text_file(p, js), "write flow_multipress_light chart");
+        Chart ml;
+        GATE_CHECK(load_or_build_chart(p.string(), ml), "load flow_multipress_light chart");
+        Flow fl;
+        fl.attach(&ml);
+        fl.set_settings(fs_default);
+        fl.begin();
+        fl.tick(static_cast<double>(ml.countdown_ns) * 1e-9, 2.0);
+        const double t1 = static_cast<double>(ml.tiles[1].t_ns) * 1e-9;
+        const double t2 = static_cast<double>(ml.tiles[2].t_ns) * 1e-9;
+        const double t3 = static_cast<double>(ml.tiles[3].t_ns) * 1e-9;
+        // 首块砖在 angleData[0] = 0 时弧长为 0（GetMultipressPenalty 对它会返回 false），
+        //   所以走到第 2 块再测：bpm 高 ⇒ 180° 砖只走几十毫秒，flag6 的「> 3.5 帧时」不成立 ⇒ 轻档
+        GATE_CHECK(fl.press(t1, 0).counted, "flow(mp-light): clean hit on floor 1");
+        fl.note_press_count(2);
+        const auto p1 = fl.press(t2, 1);
+        GATE_CHECK(p1.counted && p1.advanced && !p1.multipress,
+                   "flow(mp-light): first press of the pair is a clean hit");
+        const auto s2 = fl.press(t2, 0);
+        std::printf("[GATE-DIAG] mp-light: t2=%.4f s2(mp=%d held=%d margin=%d dt=%.2fms tile=%zu) consec=%d state=%s\n",
+                    t2, static_cast<int>(s2.multipress), static_cast<int>(s2.handled), s2.margin, s2.dt_ms,
+                    s2.tile, fl.consec_multipress(), ho::flow::state_name(fl.state()));
+        GATE_CHECK(s2.multipress, "flow(mp-light): second same-frame press enters the multipress path");
+        GATE_CHECK(fl.consec_multipress() == 1,
+                   "flow(mp-light): light tier bumps consecMultipressCounter instead of dealing 0.35");
+        GATE_CHECK(fl.state() == State::kPlayerControl && !s2.died,
+                   "flow(mp-light): light tier is not lethal (no multipress bar damage)");
+        // 下一帧只有 1 个主键 ⇒ consec 清零（先报按键数，再逐下 press）
+        fl.note_press_count(1);
+        GATE_CHECK(fl.consec_multipress() == 0,
+                   "flow(mp-light): a one-key frame resets consecMultipressCounter to 0");
+        GATE_CHECK(fl.press(t3, 0).counted, "flow(mp-light): the single press still hits the next floor");
+    }
+
+    // 19. 键模型：任意键都是主键（RDInputType_Keyboard.cs:151-158 mainKeys = KeyCode 0..320），
+    //     只有排除表里的键不算（:235-306 CountSpecialInput）；Space 只属 Confirm，不属 Action1
+    {
+        using ho::input::kAction1;
+        using ho::input::kAction2;
+        using ho::input::kAny;
+        using ho::input::kConfirm;
+        using ho::input::kLeft;
+        const auto a1 = ho::input::targets_of('A');
+        const auto a2 = ho::input::targets_of('Y');
+        const auto sp = ho::input::targets_of(VK_SPACE);
+        const auto rt = ho::input::targets_of(VK_RETURN);
+        const auto lf = ho::input::targets_of(VK_LEFT);
+        GATE_CHECK((a1 & ho::input::bit(kAction1)) && !(a1 & ho::input::bit(kAction2)),
+                   "keymap: 'A' -> Action1 (Any is unconditional at dispatch, not a key bit)");
+        GATE_CHECK((a2 & ho::input::bit(kAction2)) && !(a2 & ho::input::bit(kAction1)),
+                   "keymap: 'Y' -> Action2 only");
+        GATE_CHECK((sp & ho::input::bit(kConfirm)) && !(sp & ho::input::bit(kAction1)),
+                   "keymap: Space -> Confirm only (not Action1)");
+        GATE_CHECK((rt & ho::input::bit(kAction2)) && (rt & ho::input::bit(kConfirm)),
+                   "keymap: Return belongs to both Action2 and Confirm");
+        GATE_CHECK((lf & ho::input::bit(kLeft)) != 0 && (lf & ho::input::bit(kAction1)) == 0,
+                   "keymap: Left arrow -> Left target only");
+        GATE_CHECK(ho::input::is_main_key('A', false), "keymap: letters are main keys");
+        GATE_CHECK(!ho::input::is_main_key(VK_ESCAPE, false) && !ho::input::is_main_key(VK_F1, false) &&
+                       !ho::input::is_main_key(VK_TAB, false) && !ho::input::is_main_key(VK_LMENU, false),
+                   "keymap: Escape / F1-F12 / Tab / Alt are excluded from main keys");
+        GATE_CHECK(ho::input::is_main_key(VK_LSHIFT, false),
+                   "keymap: Shift is NOT excluded (LeftKeys / RightKeys carry Shift)");
+        GATE_CHECK(!ho::input::is_main_key('Q', true) && ho::input::is_main_key('Q', false),
+                   "keymap: Q only stops being a main key while paused (pausedKeys)");
+        GATE_CHECK(ho::input::is_main_key(VK_LEFT, false) && !ho::input::is_main_key(VK_LEFT, true),
+                   "keymap: arrows are main keys during play, pausedKeys exclude them while paused");
+    }
+
+    // 20. SetInputEvent target 归属：同一砖上 Action1 与 Confirm 各一条 Down，
+    //     'A' 只命中 Action1，Space 只命中 Confirm（scrPlayer.cs:647-675 + :690 ignoreInput）
+    {
+        const std::string js = "{" + kSet + R"(
+            "angleData": [0, 0, 0, 0],
+            "actions": [
+              {"floor": 1, "eventType": "SetInputEvent", "target": "Action1", "state": "Down",
+               "ignoreInput": true, "targetEventTag": "T1", "angleOffset": 0, "eventTag": ""},
+              {"floor": 1, "eventType": "SetInputEvent", "target": "Confirm", "state": "Down",
+               "ignoreInput": false, "targetEventTag": "T2", "angleOffset": 0, "eventTag": ""}],
+            "decorations": []})";
+        const fs::path p = tmp_dir / "flow_targets.adofai";
+        GATE_CHECK(write_text_file(p, js), "write flow_targets chart");
+        Chart tm;
+        GATE_CHECK(load_or_build_chart(p.string(), tm), "load flow_targets chart");
+        GATE_CHECK(tm.input_events.size() == 2, "flow(target): two SetInputEvent parsed");
+        const double t1 = static_cast<double>(tm.tiles[1].t_ns) * 1e-9;
+
+        Flow fa1;
+        fa1.attach(&tm);
+        fa1.set_settings(fs_default);
+        fa1.begin();
+        fa1.tick(static_cast<double>(tm.countdown_ns) * 1e-9, 2.0);
+        const auto pa = fa1.press(t1, 0, 'A');
+        GATE_CHECK((pa.targets & ho::input::bit(ho::input::kAction1)) != 0,
+                   "flow(target): 'A' dispatches Action1");
+        GATE_CHECK((pa.targets & ho::input::bit(ho::input::kConfirm)) == 0,
+                   "flow(target): 'A' does not dispatch Confirm");
+        GATE_CHECK(pa.ignored && !pa.advanced, "flow(target): Action1 ignoreInput swallows the hit");
+
+        Flow fcf;
+        fcf.attach(&tm);
+        fcf.set_settings(fs_default);
+        fcf.begin();
+        fcf.tick(static_cast<double>(tm.countdown_ns) * 1e-9, 2.0);
+        const auto pc = fcf.press(t1, 0, VK_SPACE);
+        GATE_CHECK((pc.targets & ho::input::bit(ho::input::kConfirm)) != 0 &&
+                       (pc.targets & ho::input::bit(ho::input::kAction1)) == 0,
+                   "flow(target): Space dispatches Confirm only");
+        GATE_CHECK(!pc.ignored && pc.counted && pc.advanced,
+                   "flow(target): Confirm has ignoreInput = false -> the hit stands");
+    }
+}
+
 int main() {
     test_time_system();
+    test_judge_system();
     const fs::path tmp_dir = fs::path("temp") / "sys_gate";
     test_mid_tile_setspeed_and_pitch(tmp_dir);
     test_all_systems(tmp_dir);
+    test_flow_system(tmp_dir);
     std::error_code ec;
     fs::remove_all(tmp_dir, ec);
     if (g_fails > 0) {
         std::fprintf(stderr, "SYS_GATE FAIL: %d failure(s)\n", g_fails);
         return 1;
     }
-    std::printf("SYS_GATE PASS (8 systems verified)\n");
+    std::printf("SYS_GATE PASS (10 systems verified)\n");
     return 0;
 }

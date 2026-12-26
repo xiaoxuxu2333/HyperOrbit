@@ -1,3 +1,7 @@
+// systems/flow/main.cpp — 进程入口：窗口过程 + 主循环 + 播放器外壳（6.660 起 `--play` 走 flow 状态机）
+//   分工：判定的「是什么」在 flow/ 与 judge/，这里只负责把时间、按键、音频播停接进去；
+//   `HYPERORBIT_PLAY=1` / `--play` 才启用玩法层，旁观路径（默认）不被 flow 影响。
+//   窗口过程（WM_KEYDOWN/WM_KEYUP）暂时留在这里，拆去 systems/input 仍欠账（见 systems/README.md §三.6）。
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -19,6 +23,7 @@
 #include "assets.h"
 #include "config.h"
 #include "systems/camera/camera.h"
+#include "systems/flow/flow.h"
 #include "systems/track/chart.h"
 #include "systems/input/keyviewer.h"
 #include "systems/render/renderer.h"
@@ -84,6 +89,13 @@ struct AppState {
     int last_my = 0;
     double drag_dx = 0.0;
     double drag_dy = 0.0;
+    // ---- 6.660 流程系统（--play）----
+    ho::flow::Flow* flow = nullptr;   // 只在 --play 时非空
+    bool play = false;                // true = 玩家模式（空格击打、倒计时自动起播、Fail/Won 页）
+    std::vector<int> pending_keys;    // 待消费的按键虚拟码（顺序 = 按下顺序；同帧多键 ⇒ multipress）
+    std::vector<int> pending_release_keys;   // 待消费的抬键（顺序 = 抬起顺序）
+    bool pending_any_key = false;     // Fail2/Won 页的"任意键重开"
+    bool want_restart = false;        // R 键
 };
 
 LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -99,16 +111,53 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_KEYDOWN:
         if (app) {
+            // 原版键盘输入走 Input.GetKeyDown，只在按下的那一帧为真 ⇒ 键盘自动重复一律滤掉
+            // （lParam bit30 = 之前已按下），否则任何主键按住都会连击。
+            if (lp & 0x40000000) return 0;
+            // 6.660：玩家模式下任何键都算「任意有效输入」（scrController.cs:743-760 Fail2_Update /
+            // :555-570 Won_Update），主循环据此重开；Esc 退出优先。
+            if (app->play) {
+                app->pending_any_key = true;
+                // 6.662：任意键都是主键（RDInputType_Keyboard.cs:151-158 KeyboardFull 的
+                // mainKeys = KeyCode 0..320，排除表见 systems/input/keymap.cpp）。这里是
+                // Input.GetKeyDown 的等价物：只在按下那一帧入队，顺序即按键顺序。
+                // P / R / Esc 是本播放器自留的开发键，不参与判定；暂停时一律不入队
+                // （scrPlayer.cs:807-816 ValidInputWasTriggered 在 paused 时为 false）。
+                const bool paused = app->audio && app->audio->is_paused();
+                if (!paused && wp != VK_ESCAPE && wp != 'P' && wp != 'R' &&
+                    ho::input::is_main_key(wp, false)) {
+                    app->pending_keys.push_back(static_cast<int>(wp));
+                    return 0;
+                }
+            }
             switch (wp) {
             case VK_ESCAPE: app->quit = true; PostQuitMessage(0); break;
-            case VK_SPACE:  if (app->audio) app->audio->toggle_pause();
-                            if (app->renderer) app->renderer->input_event(0);
+            case VK_SPACE:
+                            // 非玩家模式：空格起停播放（玩家模式下空格在上一段已按 Confirm 入队）
+                            if (!app->play && app->audio) {
+                                app->audio->toggle_pause();
+                                if (app->renderer) {
+                                    app->renderer->input_event(0, ho::input::bit(ho::input::kAny) |
+                                                                   ho::input::bit(ho::input::kConfirm));
+                                }
+                            }
                             break;
-            case 'R':       if (app->audio && app->cam && app->chart) { app->audio->restart(); app->cam->reset(*app->chart); if (app->kv) app->kv->reset(); app->reset_fps_stats = true; } break;
-            case VK_LEFT:   if (app->audio) app->audio->seek_delta_sec(-5.0); break;
-            case VK_RIGHT:  if (app->audio) app->audio->seek_delta_sec(5.0); break;
-            case VK_UP:     if (app->cam) app->cam->adjust_user_zoom(1.15); break;
-            case VK_DOWN:   if (app->cam) app->cam->adjust_user_zoom(1.0 / 1.15); break;
+            case 'P':       // 6.660：暂停菜单不在本轮范围，只留"冻结"（原版 PauseMenu 的 Resume 语义）
+                            if (app->play && app->audio) {
+                                app->audio->toggle_pause();
+                                if (app->flow) app->flow->set_paused(app->audio->is_paused());
+                            }
+                            break;
+            case 'R':       if (app->play) {
+                                app->want_restart = true;
+                            } else if (app->audio && app->cam && app->chart) {
+                                app->audio->restart(); app->cam->reset(*app->chart); if (app->kv) app->kv->reset(); app->reset_fps_stats = true;
+                            }
+                            break;
+            case VK_LEFT:   if (app->audio && !app->play) app->audio->seek_delta_sec(-5.0); break;
+            case VK_RIGHT:  if (app->audio && !app->play) app->audio->seek_delta_sec(5.0); break;
+            case VK_UP:     if (app->cam && !app->play) app->cam->adjust_user_zoom(1.15); break;
+            case VK_DOWN:   if (app->cam && !app->play) app->cam->adjust_user_zoom(1.0 / 1.15); break;
             case 'V':       app->vsync = !app->vsync; break;
             case 'H':       if (app->audio) app->audio->toggle_hitsound(); break;
             case 'C':       if (app->cam) app->cam->toggle_locked_follow(); break;
@@ -144,7 +193,18 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_KEYUP:
-        if (app && wp == VK_SPACE && app->renderer) app->renderer->input_event(1);
+        // 6.661：play 模式下抬键要结 Hold / 派发 Up 输入事件，都按帧时钟在主线里走
+        // 6.662：任意主键的抬起都派发 Up（scrPlayer.cs:435-438），顺序同样按抬起顺序
+        if (app) {
+            if (app->play) {
+                if (wp != VK_ESCAPE && ho::input::is_main_key(wp, false)) {
+                    app->pending_release_keys.push_back(static_cast<int>(wp));
+                }
+            } else if (wp == VK_SPACE && app->renderer) {
+                app->renderer->input_event(1, ho::input::bit(ho::input::kAny) |
+                                               ho::input::bit(ho::input::kConfirm));
+            }
+        }
         return 0;
     case WM_LBUTTONDOWN:
         if (app && app->cam && app->cam->free_cam()) {
@@ -668,6 +728,7 @@ int main() {
     bool smoke_mode = false;
     bool snap_mode = false;
     bool render_mode = false;
+    bool play_mode = false;    // 6.660：玩家模式（流程系统八态 + 判定接线）
     double start_sec = -1.0;   // smoke 起始时间（秒），-1 表示自动（中段）
     bool want_start = false;
     std::string chart_path, arg2, arg3;
@@ -678,6 +739,7 @@ int main() {
         else if (a == "--smoke") smoke_mode = true;
         else if (a == "--snap") snap_mode = true;
         else if (a == "--render") render_mode = true;
+        else if (a == "--play") play_mode = true;
         else if (a == "--start") want_start = true;
         else if (want_start) { start_sec = std::atof(a.c_str()); want_start = false; }
         else if (chart_path.empty()) chart_path = a;
@@ -685,6 +747,7 @@ int main() {
         else if (arg3.empty()) arg3 = a;
     }
     if (const char* es = EngineConfig::get().raw("HYPERORBIT_START_SEC")) start_sec = std::atof(es);
+    if (EngineConfig::get().raw("HYPERORBIT_PLAY")) play_mode = true;
     LocalFree(argv);
 
     if (chart_path.empty() && !bench_mode && !smoke_mode && !snap_mode && !render_mode) {
@@ -765,16 +828,43 @@ int main() {
     kv.init(chart);
     boot_log("按键显示就绪");
 
+    // 6.660：流程系统（--play）。判定窗/失败条/结算全在 ho::flow，这里只把谱面与设置接进去。
+    ho::flow::Flow flow;
+    if (play_mode) {
+        ho::flow::Settings fs;
+        fs.pitch = static_cast<double>(chart.settings.song_pitch) > 0.0
+                       ? static_cast<double>(chart.settings.song_pitch) : 1.0;
+        fs.difficulty = ho::judge::difficulty_from_name(EngineConfig::get().raw("HYPERORBIT_DIFFICULTY"));
+        if (const char* st = EngineConfig::get().raw("HYPERORBIT_SPEEDTRIAL")) {
+            const double v = std::atof(st);
+            if (v > 0.0) fs.speed_trial = v;
+        }
+        fs.no_fail = EngineConfig::get().raw("HYPERORBIT_NOFAIL") != nullptr;
+        flow.attach(&chart);
+        flow.set_settings(fs);
+        flow.begin();
+        boot_log("流程系统：八态 + 判定接线就绪（%zu 砖, 倒计时 %.2f s）",
+                 chart.playable(), chart.countdown_ns / 1e9);
+    }
+
     AppState app{&renderer, &audio, &cam, &kv, &chart, false, 0.0, true, false};   // 注意字段顺序：vsync, fps_cap_user, show_hud, quit
+    app.flow = play_mode ? &flow : nullptr;
+    app.play = play_mode;
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&app));
     ShowWindow(hwnd, SW_SHOW);
 
-    // 起播由用户决定：进谱子后停在 t=0 等空格。
+    // 起播：玩家模式按原版自动开始（Countdown → PlayerControl，scrController.cs:472-477）；
+    // 旁观模式仍停在 t=0 等空格。
     // 先把时钟归零再置暂停，保证画面正好停在起点（不是"加载完已经跑掉一截"）。
     if (!smoke_mode) {
         audio.restart();
-        audio.pause();
-        boot_log("就绪：按 空格 开始播放（再按暂停，R 重开，方向键 +/-5s）");
+        if (play_mode) {
+            audio.play();
+            boot_log("玩家模式（--play）：空格 击打 / P 暂停 / R 重开 / Esc 退出");
+        } else {
+            audio.pause();
+            boot_log("就绪：按 空格 开始播放（再按暂停，R 重开，方向键 +/-5s）");
+        }
     } else {
         boot_log("smoke 模式，用固定时间基准");
     }
@@ -856,6 +946,100 @@ int main() {
         int64_t t_ns = smoke_mode
             ? (smoke_start_ns + static_cast<int64_t>(total_smoke_frames) * 16666667LL)
             : audio.get_time_ns();
+
+        // 6.660：流程系统状态推进（只在 --play）。时间轴仍由音频时钟给，暂停时墙钟不推进失败条。
+        if (app.play && app.flow) {
+            const double play_t = static_cast<double>(t_ns) * 1e-9;
+            // 游戏时间增量给失败条衰减（暂停时 0），墙钟增量单独给 Fail→Fail2 / Won 计时
+            app.flow->tick(play_t, audio.is_paused() ? 0.0 : dt_sec, dt_sec);
+            // 状态切换日志（HYPERORBIT_FLOWDBG=1，自测用；默认静默）
+            static const bool flowdbg = EngineConfig::get().raw("HYPERORBIT_FLOWDBG") != nullptr;
+            static int last_flow_state = -1;
+            if (flowdbg && static_cast<int>(app.flow->state()) != last_flow_state) {
+                last_flow_state = static_cast<int>(app.flow->state());
+                std::fprintf(stderr, "[Flow] state -> %s @t=%.3f tile=%zu\n",
+                             ho::flow::state_name(app.flow->state()), play_t, app.flow->next_tile());
+            }
+            // FailAction：停歌（scrController.cs:616 conductor.song.Stop）；这里用暂停冻结时钟
+            if (app.flow->state() == ho::flow::State::kFail && !audio.is_paused()) audio.pause();
+            // Fail2 任意键重开 / Won 等 1 s 后任意键重开（scrController.cs:743-760、:555-570）
+            const bool won_ready = (app.flow->state() == ho::flow::State::kWon) && app.flow->won_seconds() >= 1.0;
+            const bool can_retry = (app.flow->state() == ho::flow::State::kFail2) || won_ready;
+            if (app.want_restart || (can_retry && app.pending_any_key)) {
+                audio.restart();
+                audio.play();
+                app.flow->reset();
+                app.flow->begin();
+                cam.reset(chart);
+                kv.reset();
+                app.pending_keys.clear();   // 重开后丢掉重开前的残余击打
+                app.pending_release_keys.clear();
+                app.reset_fps_stats = true;
+                std::fprintf(stderr, "[Flow] restart -> %s\n", ho::flow::state_name(app.flow->state()));
+            }
+            app.want_restart = false;
+            app.pending_any_key = false;
+
+            auto do_press = [&](double at_sec, int keys_left, int key) {
+                const auto pr = app.flow->press(at_sec, keys_left, key);
+                // scrPlayer.cs:647-690：Down 输入事件由 Hit() 内部按 target 位派发
+                // （ignoreInput 的那次也派发，只是判动作废）
+                if (pr.targets) renderer.input_event(0, pr.targets);
+                if (!pr.handled) return;
+                if (pr.margin >= 0) renderer.note_player_hit(pr.tile, pr.margin, at_sec);
+                if (pr.died)
+                    std::fprintf(stderr, "[Flow] fail @tile %zu dt=%.1fms (%s)\n", pr.tile, pr.dt_ms,
+                                 app.flow->fail_reason());
+                if (pr.won)
+                    std::fprintf(stderr, "[Flow] won: acc=%.2f%% xacc=%.2f%% combo=%d\n",
+                                 100.0 * app.flow->stats().percent_acc(),
+                                 100.0 * app.flow->stats().percent_xacc(0),
+                                 app.flow->stats().max_combo);
+            };
+            // 同帧多键：按按下顺序逐下判，keys_left = 这一次之后同帧还剩几下（multipress 只用得到"有没有剩"）
+            {
+                // scrPlayer.cs:532-535：本帧只有一个主键 ⇒ consecMultipressCounter 清零
+                if (!audio.is_paused())
+                    app.flow->note_press_count(static_cast<int>(app.pending_keys.size()));
+                int keys_left = static_cast<int>(app.pending_keys.size());
+                for (const int vk : app.pending_keys) {
+                    --keys_left;
+                    do_press(play_t, keys_left, vk);
+                }
+                app.pending_keys.clear();
+            }
+            // 抬键：结 Hold（scrPlayer.cs:558-641），并派发 Up 输入事件（:435 handleAll:true）
+            if (!app.pending_release_keys.empty()) {
+                if (!audio.is_paused()) {
+                    std::uint8_t up_mask = 0;
+                    for (const int vk : app.pending_release_keys) {
+                        const auto up = app.flow->release(play_t, vk);
+                        up_mask |= up.targets;
+                        if (up.handled) {
+                            if (up.margin >= 0) renderer.note_player_hit(up.tile, up.margin, play_t);
+                            if (up.died)
+                                std::fprintf(stderr, "[Flow] fail(hold) @tile %zu (%s)\n", up.tile,
+                                             app.flow->fail_reason());
+                        }
+                    }
+                    if (up_mask) renderer.input_event(1, up_mask);
+                }
+                app.pending_release_keys.clear();
+            }
+            // 自测机器人（HYPERORBIT_PLAY_BOT=1 压点 / 2 早按 300ms）：没有键盘也能验证八态与结算
+            static const int play_bot = [] {
+                const char* s = EngineConfig::get().raw("HYPERORBIT_PLAY_BOT");
+                return s ? std::atoi(s) : 0;
+            }();
+            if (play_bot != 0 && app.flow->state() == ho::flow::State::kPlayerControl) {
+                const std::size_t k = app.flow->next_tile();
+                if (k < chart.playable()) {
+                    const double tk = static_cast<double>(chart.tiles[k].t_ns) * 1e-9;
+                    const double trig = (play_bot == 2) ? (tk - 0.30) : tk;
+                    if (play_t >= trig) do_press((play_bot == 2) ? trig : play_t, 0, VK_SPACE);
+                }
+            }
+        }
 
         // 起播诊断：HYPERORBIT_BOOTLOG=1 打印前 30 帧 + 之后每秒的播放时间，确认没有"卡在 t=0"
         // HYPERORBIT_AUTOSTART=<帧号>：到那一帧自动 toggle_pause（和按空格同一条路径），仅供自测
@@ -1000,6 +1184,28 @@ int main() {
         hud.skip_scene_render = skip_scene_rt;
         hud.fps_event_cap = fps_ev;   // 渲染端据此为「没走后处理」的帧存冻结快照
         hud.volume_tracker = audio.sample_volume_tracker(hud.time_sec);
+
+        // 6.660：玩家模式把 HUD 的进度/连击/判定直方图换成流程系统那一份（planet 仍跟时间轴走）
+        if (app.play && app.flow) {
+            const auto& fst = app.flow->stats();
+            hud.flow_play = true;
+            hud.flow_state = static_cast<int>(app.flow->state());
+            hud.flow_combo = fst.combo;
+            hud.flow_max_combo = fst.max_combo;
+            hud.flow_deaths = static_cast<int>(fst.deaths);
+            hud.flow_pct = app.flow->percent_complete();
+            hud.flow_acc = fst.percent_acc();
+            hud.flow_xacc = fst.percent_xacc(app.flow->started_from_checkpoint() ? 1 : 0);
+            hud.flow_all_pure = fst.all_pure_perfect(app.flow->started_from_checkpoint());
+            hud.flow_last_hit_sec = app.flow->last_hit_sec();
+            for (int i = 0; i < 9; ++i) hud.flow_margins[i] = fst.counts[i];
+            // 进度条与砖号跟玩家实际打到的砖，不跟自动播放的时间轴；
+            // 百分比用 flow 的 percent_complete（原版 currentSeqID 口径），和失败页同一个数
+            hud.cur_tile = app.flow->current_seq();
+            hud.progress_pct = 100.0 * app.flow->percent_complete();
+            // 原版的按键显示是"玩家自己按的键"，自动播放的假指法会在玩家模式里骗人：直接不画
+            hud.kv = nullptr;
+        }
 
         renderer.render(chart, cam.state(), cam.user_zoom(), ap, app.vsync, hud, &cam.prev_state());
 

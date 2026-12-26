@@ -22,7 +22,7 @@ C++20 + D3D12 ADOFIA 播放器（LLVM-MinGW `clang++`）。接手先读 `HANDOFF
 欠账 `tests\fidelity_allow.txt` 只许减）、`PostConstants` ↔ `post.hlsl` cbuffer（`tests\check_postcb.py`）、`src\shaders\gen\` 与
 `.hlsl` 同步（`scripts\embed_shaders.py --check`，缺 python 直接构建失败）、已存在 `.adofai` 不许改（`tests\check_charts.ps1`）、
 注释指针可落地（`tests\comment_links_check.py`，欠账 `tests\comment_links_allow.txt` 只许减）、**全系统回归门禁**（`tests\run_sys_gates.ps1`：
-`check_no_caps.py` 无硬上限静态检查 + `tests\sys_gate.cpp` 7 大系统单元测试 + 综合渲染确定性校验）。
+`check_no_caps.py` 无硬上限静态检查 + `tests\sys_gate.cpp` 9 大系统单元测试 + 综合渲染确定性校验）。
 
 ## 归档与检索
 

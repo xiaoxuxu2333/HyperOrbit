@@ -1,12 +1,12 @@
-#include "parse_temps.h"
 // MoveTrack（SRC: ffxMoveFloorPlus.cs:98-148）
 //
 // 语义要点（台账 6.547 / 6.554）：
-//   · 起算时刻取事件砖的 entryTime（不是事件挂的那一帧），再整体晚 kMoveStartLatencyNs；
+//   · 起算时刻取事件砖的 entryTime（不是事件挂的那一帧），再整体晚 kMoveStartLatencyNs（6.644 起为 0）；
 //   · 同一砖上多条事件是**覆盖**关系：后开始的那条 Kill(complete:true) 掉前一条，
 //     任一时刻只有「最晚开始」那条在动；
 //   · settled 缓存 = 已收尾那批事件的目标值（等价 DOTween Kill(complete:true) 的落点），
 //     逐帧**增量**推进 settled_move_track_idx，只有 tag 触发的一次性事件会让它整体回退。
+#include "parse_temps.h"
 #include "events/events.h"
 
 #include <algorithm>
@@ -46,8 +46,8 @@ void ev_move_track(EvCtx& c) {
         const int32_t n_fl = static_cast<int32_t>(out.settled_tile_moves.size());
         while (out.settled_move_track_idx < chart.move_track_events.size()) {
             const auto& mv = chart.move_track_events[out.settled_move_track_idx];
-            // 结算时刻必须带上 kMoveStartLatencyNs：补间实际在 t_ns+dur+25 ms 才走到终点，
-            //   只按 t_ns+dur 判会让砖提前 1.5 帧跳到目标值（rotation 探针实测 18°/540°s ≈ 33 ms）。
+            // 结算时刻必须带上 kMoveStartLatencyNs（6.644 起为 0）：补间真正的终点是 t_ns+dur+latency，
+            //   只按 t_ns+dur 判会在 latency 非零时让砖提前跳到目标值（6.547 的 25 ms 下实测 18°/540°s ≈ 33 ms）。
             if (mv.t_ns > t_ns || mv.t_ns + std::max<int64_t>(0, mv.duration_ns) + kMoveStartLatencyNs > t_ns) break;
             const int32_t f0 = (std::max<int32_t>)(0, mv.start_floor);
             const int32_t f1 = (std::min<int32_t>)(n_fl - 1, mv.end_floor);

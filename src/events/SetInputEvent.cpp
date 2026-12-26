@@ -10,7 +10,8 @@ void store_set_input_event(ParseTemps& T) {
     auto& in_tag = T.in_tag;
     auto& in_target = T.in_target;
     auto& in_state = T.in_state;
-                        raw_inputs.push_back({floor, ao_val, in_target, in_state, in_tag});
+    auto& in_ignore = T.in_ignore;
+                        raw_inputs.push_back({floor, ao_val, in_target, in_state, in_ignore, in_tag});
                     
 }
 

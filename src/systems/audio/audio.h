@@ -149,8 +149,15 @@ private:
     int64_t offset_frames_ = 0;
 
     std::atomic<int64_t> play_frame_{0};    // write cursor in audio thread (0 = start of countdown)
-    std::atomic<int64_t> audible_frame_{0}; // frame currently leaving DAC
+    std::atomic<int64_t> audible_frame_{0}; // frame currently leaving DAC（缓冲级推算，做回退/诊断）
     std::atomic<int64_t> audible_wall_ns_{0}; // ho::time::now_ns() when audible_frame_ was sampled
+    // 6.662：IAudioClock::GetPosition 实测的设备出声位置（原版 AudioSettings.dspTime 的等价物）。
+    //   dsp_frame_ = 取样那一刻"正被 DAC 播出的引擎帧"，dsp_wall_ns_ = 取样墙钟。
+    //   缓冲级量化 + 墙钟外推 = scrConductor.cs:792-830 dspTime 的两段式语义。
+    std::atomic<int64_t> dsp_frame_{0};
+    std::atomic<int64_t> dsp_wall_ns_{0};
+    std::atomic<int64_t> dsp_pos_frames_{0};   // 设备侧累计已播帧（诊断）
+    std::atomic<bool> dsp_live_{false};
     mutable std::atomic<int64_t> last_time_ns_{0};
     std::atomic<bool> paused_{false};
     std::atomic<bool> hitsound_on_{true};

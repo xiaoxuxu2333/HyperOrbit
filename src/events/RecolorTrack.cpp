@@ -1,4 +1,3 @@
-#include "parse_temps.h"
 // RecolorTrack（SRC: ffxRecolorFloorPlus.cs）
 //
 // 与 MoveTrack 的差别：不做 settled 缓存，每帧把「已开始且与可见窗口相交」的整批事件按
@@ -7,7 +6,9 @@
 //   `scrFloor.ColorFloor` → `TweenColor`（SRC: ffxRecolorFloorPlus.cs:73-128 / scrFloor.cs:1732），
 //   TweenColor 的起算点就是事件时刻本身；6.644 真值实测（temp\rec_truth4，60fps）：
 //   t=2.5000（事件帧）sr_g=1.0000 → 2.5167=0.9830 → 2.5333=0.9670，即 t0=2.5000±1 ms、斜率 1/60 每帧。
-//   6.642 曾给它加 kMoveStartLatencyNs（25 ms），导致整条曲线后移 1.5 帧（真值 3.5000 到纯红、我方 3.5500）。
+//   6.642 曾给它加 kMoveStartLatencyNs（25 ms），曲线整体后移 1.5 帧（真值 3.5000 到纯红、我方 3.5500）；
+//   6.644 把常量改回 0，这里不再传。
+#include "parse_temps.h"
 #include "events/events.h"
 
 #include <algorithm>

@@ -477,10 +477,217 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         cmd_->DrawInstanced(4, static_cast<UINT>(bg_flash_end), 0, 0);
     }
-    if (bgsep && !hom_accum) {
+    // 6.658：背景层（BGMovingCam）也走"逐组件一次全屏 Blit"的链，而不是把整层滤镜塞进一趟合并 PS。
+    //   顺序 = 背景组件链（post_seq_table.h 同一张 pass 表 + filter_rank_adv_bg 首现序）。
+    //   与前景链的差别：没有 VideoBloom / ScreenTile / ScreenScroll / legacy Arcade 这些前景专属组件；
+    //   第一趟 src_mode=0（gScene over gSceneBg + ExtraRotation），之后在 W1/W2 间乒乓。
+    //   链尾把结果 CopyResource 回 scene_rt_，调用方照旧按"scene_rt_ 已是背景成片"往下走。
+    // 调试开关：HYPERORBIT_BGSEQ=0 强制回退旧单趟合并（对拍用）
+    static const bool kBgSeqOff = [] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_BGSEQ");
+        return s != nullptr && std::atoi(s) == 0;
+    }();
+    auto record_bg_post_chain = [&]() {
+        if (scene_rt_ == nullptr || w1_rt_ == nullptr || w2_rt_ == nullptr ||
+            post_pso_ == nullptr || post_cb_upload_ == nullptr || post_cb_mapped_ == nullptr) return false;
+        const CameraState& bpmb = prev_cam_ ? *prev_cam_ : cam;
+        const double bmb_psize = ortho_c_base() * (compute_eff_zoom(bpmb.zoom, user_zoom) / 100.0);
+
+        // ---- 组链 ----
+        std::vector<std::pair<size_t, float>> chain;
+        bool unhandled = false;
+        for (const auto& d : kPostSeqDefs) {
+            if (post_seq_filter_on(bg_vfx_, d)) chain.emplace_back(d.id, bg_vfx_.filter_val[d.id]);
+        }
+        for (size_t g = 0; g < VfxState::kGenFilterCap; ++g) {
+            if (bg_vfx_.gen[g].on) chain.emplace_back(static_cast<size_t>(FilterType::GenFirst) + g, 1.0f);
+        }
+        if (bg_vfx_.chroma_on) chain.emplace_back(kChroma2Id, 1.0f);
+        if (bg_vfx_.blur_movie > 0.5f && bg_vfx_.blur_radius > 0.0f)
+            chain.emplace_back(kBlurMovieId, bg_vfx_.blur_radius);
+        // 表外的背景滤镜：没有对应的单趟语义（ExtraRotation/WideScreen/Vignette 是末段的事）⇒ 回退旧合并路径
+        for (size_t i = 1; i < static_cast<size_t>(FilterType::GenFirst); ++i) {
+            if (i == static_cast<size_t>(FilterType::ExtraRotation) ||
+                i == static_cast<size_t>(FilterType::WideScreenH) ||
+                i == static_cast<size_t>(FilterType::WideScreenV) ||
+                i == static_cast<size_t>(FilterType::WideScreenCircle) ||
+                i == static_cast<size_t>(FilterType::WideScreenHV) ||
+                i == static_cast<size_t>(FilterType::Vignette)) continue;
+            bool known = false;
+            for (const auto& d : kPostSeqDefs) if (d.id == i) { known = true; break; }
+            if (!known && std::abs(bg_vfx_.filter_val[i] - post_seq_neutral(i)) > 1e-6f) {
+                unhandled = true;
+                if (EngineConfig::get().raw("HYPERORBIT_SEQDBG"))
+                    std::fprintf(stderr, "[BgSeq] unhandled idx=%zu val=%.3f\n", i,
+                                 static_cast<double>(bg_vfx_.filter_val[i]));
+                break;
+            }
+        }
+        // 背景组件是加载期 AddComponent 的动态段：顺序 = 谱面里首次出现的先后
+        std::stable_sort(chain.begin(), chain.end(), [&](const auto& a, const auto& b) {
+            auto key = [&](size_t id) -> int {
+                if (id == kChroma2Id)
+                    return 5000 + static_cast<int>(bg_vfx_.filter_rank_adv_bg[static_cast<size_t>(FilterType::Aberration)]);
+                if (id == kBlurMovieId)
+                    return 5000 + static_cast<int>(bg_vfx_.filter_rank_adv_bg[static_cast<size_t>(FilterType::Blur)]);
+                if (id >= static_cast<size_t>(FilterType::GenFirst))
+                    return 5000 + static_cast<int>(bg_vfx_.filter_rank_adv_bg[id]);
+                return 5000 + static_cast<int>(bg_vfx_.filter_rank_adv_bg[id]);
+            };
+            return key(a.first) < key(b.first);
+        });
+        const bool dbg = EngineConfig::get().raw("HYPERORBIT_SEQDBG") != nullptr;
+        if (dbg) {
+            std::fprintf(stderr, "[BgSeq] chain t=%.3f n=%zu unhandled=%d:", hud.time_sec, chain.size(), unhandled ? 1 : 0);
+            for (const auto& it : chain) {
+                if (it.first == kChroma2Id) std::fprintf(stderr, " chroma2");
+                else if (it.first == kBlurMovieId) std::fprintf(stderr, " blurmovie(%.4f)", static_cast<double>(it.second));
+                else std::fprintf(stderr, " %zu(%.3f/%u)", it.first, static_cast<double>(it.second),
+                                  static_cast<unsigned>(bg_vfx_.filter_rank_adv_bg[it.first]));
+            }
+            std::fprintf(stderr, "\n");
+        }
+        if (chain.empty()) return true;   // 没有可成趟的组件（例如只有 ExtraRotation）⇒ 交给旧合并路径
+
+        // 单趟状态：只开这一支，其余归中性
+        auto bg_pass_state = [&](size_t id) {
+            VfxPostScalars one = static_cast<const VfxPostScalars&>(bg_vfx_);
+            for (const auto& d : kPostSeqDefs) {
+                if (d.id == id) continue;
+                one.filter_val[d.id] = post_seq_neutral(d.id);
+                if (d.gate != nullptr) one.*(d.gate) = false;
+            }
+            one.arcade_on = false;
+            one.arcade_on_leg = false;
+            one.arcade_on_adv = false;
+            for (size_t g = 0; g < VfxState::kGenFilterCap; ++g) {
+                if (id != static_cast<size_t>(FilterType::GenFirst) + g) one.gen[g].on = false;
+            }
+            if (id == kBlurMovieId) {
+                VfxPostScalars m = neutral_post_vfx();
+                m.blur_movie = bg_vfx_.blur_movie;
+                m.blur_radius = bg_vfx_.blur_radius;
+                m.blur_factor = bg_vfx_.blur_factor;
+                m.blur_fast = bg_vfx_.blur_fast;
+                one = m;
+            } else if (id == kChroma2Id) {
+                VfxPostScalars ch = neutral_post_vfx();
+                ch.chroma_on = bg_vfx_.chroma_on;
+                ch.chroma_a = bg_vfx_.chroma_a;
+                ch.chroma_fade = bg_vfx_.chroma_fade;
+                ch.chroma_zoom = bg_vfx_.chroma_zoom;
+                ch.chroma_speed = bg_vfx_.chroma_speed;
+                one = ch;
+            } else {
+                one.filter_val[id] = bg_vfx_.filter_val[id];
+                if (id == static_cast<size_t>(FilterType::Arcade)) {
+                    one.arcade_on = true;
+                    one.arcade_on_adv = true;
+                }
+            }
+            if (id != kChroma2Id) one.chroma_on = false;
+            if (id != kBlurMovieId) {
+                one.blur_movie = 0.0f;
+                one.blur_fast = 0.0f;
+            }
+            one.bloom_intensity = 0.0f;
+            if (id != static_cast<size_t>(FilterType::LightWater)) {
+                one.lw_on = false;
+                one.lw_inten = 0.0f;
+            }
+            if (id != static_cast<size_t>(FilterType::RadialBlur)) one.radial_blur = 0.0f;
+            if (id != static_cast<size_t>(FilterType::RadialBlur16)) one.radial16_blur = 0.0f;
+            if (post_seq_g2_kind(id) == 0) { one.g2_on = false; one.g2_fade = 0.0f; }
+            if (post_seq_edge_kind(id) == 0) { one.edge_on = false; one.edge_fade = 0.0f; }
+            one.screen_tile_x = 1.0f;
+            one.screen_tile_y = 1.0f;
+            one.scroll_x = 0.0f;
+            one.scroll_y = 0.0f;
+            one.filter_val[static_cast<size_t>(FilterType::WideScreenH)] = 0.0f;
+            one.filter_val[static_cast<size_t>(FilterType::WideScreenV)] = 0.0f;
+            one.ws_v_on = false;
+            one.vig_on = false;
+            return one;
+        };
+
+        // ---- 资源状态（本帧局部记账）----
+        D3D12_RESOURCE_STATES st_w1 = w1_in_srv_ ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+                                                 : D3D12_RESOURCE_STATE_RENDER_TARGET;
+        D3D12_RESOURCE_STATES st_w2 = w2_in_srv_ ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+                                                 : D3D12_RESOURCE_STATE_RENDER_TARGET;
+        auto to_state = [&](ID3D12Resource* res, D3D12_RESOURCE_STATES& cur, D3D12_RESOURCE_STATES want) {
+            if (res == nullptr || cur == want) return;
+            D3D12_RESOURCE_BARRIER tb{};
+            tb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            tb.Transition.pResource = res;
+            tb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            tb.Transition.StateBefore = cur;
+            tb.Transition.StateAfter = want;
+            cmd_->ResourceBarrier(1, &tb);
+            cur = want;
+        };
+        D3D12_RESOURCE_STATES st_scene = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        to_state(scene_rt_, st_scene, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+
+        ID3D12Resource* last = nullptr;
+        int mode = 0;
+        int pass = 0;
+        for (const auto& it : chain) {
+            const int wi = pass % 2;
+            ID3D12Resource* dst = (wi == 1) ? w2_rt_ : w1_rt_;
+            D3D12_RESOURCE_STATES& dst_state = (wi == 1) ? st_w2 : st_w1;
+            to_state(dst, dst_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            D3D12_CPU_DESCRIPTOR_HANDLE drtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+            drtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 6 + wi) * rtv_inc_;
+            cmd_->OMSetRenderTargets(1, &drtv, FALSE, nullptr);
+            cmd_->RSSetViewports(1, &c.vp);
+            cmd_->RSSetScissorRects(1, &c.scissor);
+
+            VfxPostScalars one = bg_pass_state(it.first);
+            if (pass > 0) { one.er_on = false; one.er_deg = 0.0f; one.er_px = 0.0f; one.er_py = 0.0f; }
+            PostConstants p = build_pc_impl(c, one, 0.0f, false, hud, cam, bpmb, bmb_psize,
+                                            width_, height_, bloom_tw_, bloom_th_, bloom_rt_, mb_prev_valid_);
+            p.bloom_int = 0.0f;
+            p.bloom_on = 0.0f;
+            p.vignette = 0.0f;
+            p.er_plane = 1.0f;              // 背景层：ExtraRotation 作用在 bg 采样上
+            p.src_mode = static_cast<float>(mode);
+            if (it.first == kBlurMovieId && (static_cast<int>(p.ws_flags) & 4) != 0)
+                p.ws_flags -= 4.0f;        // 链上源是上一趟输出，不是 gScene 的 1/ff 副本
+            if (!ensure_post_cb_capacity(static_cast<size_t>(c.post_cb_slot) + 1) ||
+                post_cb_upload_ == nullptr || post_cb_mapped_ == nullptr) break;
+            const size_t off = (static_cast<size_t>(frame_idx) * post_cb_cap_ + c.post_cb_slot) * POST_CB_BYTES;
+            ++c.post_cb_slot;
+            std::memcpy(post_cb_mapped_ + off, &p, sizeof(PostConstants));
+            set_pso(post_pso_);
+            set_root(post_root_sig_);
+            cmd_->SetGraphicsRootConstantBufferView(0, post_cb_upload_->GetGPUVirtualAddress() + off);
+            cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            cmd_->DrawInstanced(3, 1, 0, 0);
+            to_state(dst, dst_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            last = dst;
+            mode = wi + 1;
+            ++pass;
+        }
+        if (last != nullptr) {
+            D3D12_RESOURCE_STATES st_last = (last == w2_rt_) ? st_w2 : st_w1;
+            st_last = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            to_state(last, st_last, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            to_state(scene_rt_, st_scene, D3D12_RESOURCE_STATE_COPY_DEST);
+            cmd_->CopyResource(scene_rt_, last);
+            to_state(last, st_last, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            to_state(scene_rt_, st_scene, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            w1_in_srv_ = (st_w1 == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            w2_in_srv_ = (st_w2 == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            if (dbg) std::fprintf(stderr, "[BgSeq] t=%.3f passes=%d mode=%d\n", hud.time_sec, pass, mode);
+        }
         cmd_->OMSetRenderTargets(1, &main_rtv, FALSE, nullptr);
-    } else if (c.bg_filter_active && !hom_accum && !bgsep && scene_rt_ && w1_rt_ &&
-               post_pso_ && post_cb_upload_ && post_cb_mapped_) {
+        return unhandled;
+    };
+
+    // 旧合并路径（表外滤镜回退用）：整层滤镜一趟 PS 合成
+    auto record_bg_post_merged = [&]() {
         D3D12_RESOURCE_BARRIER rb_s2r[2]{};
         UINT rb_cnt = 0;
         rb_s2r[rb_cnt].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -547,7 +754,13 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         cbar[1].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
         cmd_->ResourceBarrier(2, cbar);
         w1_in_srv_ = true;
+    };
 
+    if (bgsep && !hom_accum) {
+        cmd_->OMSetRenderTargets(1, &main_rtv, FALSE, nullptr);
+    } else if (c.bg_filter_active && !hom_accum && !bgsep && scene_rt_ && w1_rt_ &&
+               post_pso_ && post_cb_upload_ && post_cb_mapped_) {
+        if (kBgSeqOff || record_bg_post_chain()) record_bg_post_merged();
         cmd_->OMSetRenderTargets(1, &main_rtv, FALSE, nullptr);
     }
 
@@ -1891,73 +2104,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     }
     if (bgsep && hom_accum && c.bg_filter_active && scene_rt_ && w1_rt_ && bg_rt_ &&
         post_pso_ && post_cb_upload_ && post_cb_mapped_) {
-        D3D12_RESOURCE_BARRIER rb_s2r[2]{};
-        UINT rb_cnt = 0;
-        rb_s2r[rb_cnt].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        rb_s2r[rb_cnt].Transition.pResource = scene_rt_;
-        rb_s2r[rb_cnt].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        rb_s2r[rb_cnt].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
-        rb_s2r[rb_cnt].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        ++rb_cnt;
-        if (w1_in_srv_) {
-            rb_s2r[rb_cnt].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            rb_s2r[rb_cnt].Transition.pResource = w1_rt_;
-            rb_s2r[rb_cnt].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-            rb_s2r[rb_cnt].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-            rb_s2r[rb_cnt].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-            ++rb_cnt;
-            w1_in_srv_ = false;
-        }
-        cmd_->ResourceBarrier(rb_cnt, rb_s2r);
-
-        D3D12_CPU_DESCRIPTOR_HANDLE w1_rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
-        w1_rtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 6) * rtv_inc_;
-        cmd_->OMSetRenderTargets(1, &w1_rtv, FALSE, nullptr);
-        cmd_->RSSetViewports(1, &c.vp);
-        cmd_->RSSetScissorRects(1, &c.scissor);
-
-        const CameraState& pmb = prev_cam_ ? *prev_cam_ : cam;
-        const double mb_psize = ortho_c_base() * (compute_eff_zoom(pmb.zoom, user_zoom) / 100.0);
-        PostConstants bg_pc = build_pc_impl(c, bg_vfx_, 0.0f, false, hud, cam, pmb, mb_psize,
-                                            width_, height_, bloom_tw_, bloom_th_, bloom_rt_, mb_prev_valid_);
-        bg_pc.bloom_int = 0.0f;
-        bg_pc.bloom_on = 0.0f;
-        bg_pc.vignette = 0.0f;
-        bg_pc.er_plane = 1.0f;
-
-        if (ensure_post_cb_capacity(static_cast<size_t>(c.post_cb_slot) + 1) &&
-            post_cb_upload_ && post_cb_mapped_) {
-            const size_t off = (static_cast<size_t>(frame_idx) * post_cb_cap_ + c.post_cb_slot) * POST_CB_BYTES;
-            ++c.post_cb_slot;
-            std::memcpy(post_cb_mapped_ + off, &bg_pc, sizeof(PostConstants));
-            set_pso(post_pso_);
-            set_root(post_root_sig_);
-            cmd_->SetGraphicsRootConstantBufferView(0, post_cb_upload_->GetGPUVirtualAddress() + off);
-            cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
-            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            cmd_->DrawInstanced(3, 1, 0, 0);
-        }
-
-        D3D12_RESOURCE_BARRIER cbar[2]{};
-        cbar[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        cbar[0].Transition.pResource = w1_rt_;
-        cbar[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        cbar[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
-        cbar[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
-        cbar[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        cbar[1].Transition.pResource = scene_rt_;
-        cbar[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        cbar[1].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        cbar[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-        cmd_->ResourceBarrier(2, cbar);
-        cmd_->CopyResource(scene_rt_, w1_rt_);
-        cbar[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
-        cbar[0].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        cbar[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-        cbar[1].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-        cmd_->ResourceBarrier(2, cbar);
-        w1_in_srv_ = true;
-
+        if (kBgSeqOff || record_bg_post_chain()) record_bg_post_merged();
         cmd_->OMSetRenderTargets(1, &main_rtv, FALSE, nullptr);
     }
 

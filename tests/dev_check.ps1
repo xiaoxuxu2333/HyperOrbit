@@ -1,4 +1,4 @@
-﻿# HyperOrbit 一键开发自检（构建 + 滤镜门禁 + PostCB + shader 同步 + 谱面守卫 + 注释指针 + --snap 烟测）
+# HyperOrbit 一键开发自检（构建 + 滤镜门禁 + PostCB + shader 同步 + 谱面守卫 + 注释指针 + --snap 烟测）
 #   .\tests\dev_check.ps1            Fast -NoEmbed 快速自检
 #   .\tests\dev_check.ps1 -Release   Release 完整嵌入包自检
 #   .\tests\dev_check.ps1 -NoBuild   跳过编译直接复测
@@ -41,7 +41,7 @@ try {
     python tests\comment_links_check.py
     if ($LASTEXITCODE -ne 0) { throw 'comment_links_check failed: 注释里有指向不存在对象的地方' }
 
-    # 2026-12-26：全系统回归门禁（无硬上限静态扫描 + 7大系统单元测试 + 综合渲染确定性）
+    # 2026-12-26：全系统回归门禁（无硬上限静态扫描 + 9大系统单元测试 + 综合渲染确定性）
     if ($Release) {
         & '.\tests\run_sys_gates.ps1' -Release
     } else {

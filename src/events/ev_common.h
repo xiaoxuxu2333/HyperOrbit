@@ -10,7 +10,7 @@
 namespace ho::events {
 
 // 6.561：事件进度（时间语义）归时间系统，实现只有一份 —— systems\time\time.h 的 ho::time::eval_progress。
-//   80 个事件 TU 仍按 eval_progress(...) 调用，这里只做名字传递，不另写实现。
+//   src\events\ 下各事件 TU 仍按 eval_progress(...) 调用，这里只做名字传递，不另写实现。
 using ho::time::eval_progress;
 
 // 6.644：事件补间起算点 = 事件时刻本身，**没有延迟**（此前 6.547 的 +25 ms 已撤销）。

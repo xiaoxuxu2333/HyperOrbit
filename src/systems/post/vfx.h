@@ -202,6 +202,16 @@ struct VfxPostScalars {
     //   存 1 起算（0 = 没出现过），由 vfx.cpp 的事件循环按时间顺序打标。
     uint16_t filter_rank[static_cast<size_t>(FilterType::Count)]{};
     uint16_t filter_rank_next = 0;
+    // 6.6xx：只记 **advanced**（= 加载期真正 AddComponent 的那一支）的首现序。
+    //   filter_rank 会把 legacy SetFilter 也算进去；同一 FilterType 同时有 legacy/advanced 两支时
+    //   （Arcade、Aberration/Chroma2、Blur/Blur_Movie），动态段的排序必须用这一份，否则会被
+    //   早出现但根本不装组件的 legacy 事件把序提前。
+    uint16_t filter_rank_adv[static_cast<size_t>(FilterType::Count)]{};
+    uint16_t filter_rank_adv_next = 0;
+    // 6.658：背景层（BGMovingCam）自己的 advanced 首现序。前景/背景是两条独立组件链，
+    //   混用 filter_rank_adv 会让两条链互相插序（例：背景先出现 SuperComputer 会把前景的序顶掉）。
+    uint16_t filter_rank_adv_bg[static_cast<size_t>(FilterType::Count)]{};
+    uint16_t filter_rank_adv_bg_next = 0;
     // CameraFilterPack_Blur_Movie 的真实字段（对应 shader 的 _Radius / _Factor / FastFilter）
     float blur_movie = 0.0f;
     float blur_radius = 0.0f;   // 已 /100 的 Radius

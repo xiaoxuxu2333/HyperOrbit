@@ -939,9 +939,12 @@ struct ConditionalEv {
 struct InputEv {
     int64_t t_ns = 0;
     int32_t floor = 0;
-    uint8_t target = 0;   // 原版 InputEventTarget（0=PlayerOne…）
-    uint8_t state = 0;    // 原版 InputEventState（Press/Release/Hold/…）
-    uint8_t pad[2]{};
+    uint8_t target = 0;   // 原版 InputEventTarget（0=Any / 1=Action1 … 7=Right）
+    uint8_t state = 0;    // 原版 InputEventState（0=Down / 1=Up）
+    // 6.661：ignoreInput —— Down 事件吞掉这次击打（ffxSetInputEventPlus.cs:13/52，
+    //   消费端 scrPlayer.cs:690-693 `if (isDown && ignoreInput) return false`）
+    uint8_t ignore_input = 0;
+    uint8_t pad1{};
     std::string tag;
 };
 
