@@ -203,13 +203,14 @@ bool AudioEngine::decode_song_ffmpeg(const std::string& song_path) {
 }
 
 void AudioEngine::load_or_synth_sfx() {
+    // 兜底顺序：assets 包里的 Kick.wav → 相对 CWD 的 sounds\hit.wav（临时替换用）→ 合成点击音。
+    // 6.674：删掉原先那条写死盘符的私人目录兜底（D:\A Dance of Python and C++\sounds\...），
+    //        换机器必失效，而且把开发者的私有路径烧进 exe。
     if (!load_wav_asset("hitsounds\\Kick.wav", hit_pcm_) &&
-        !load_wav_pcm("D:\\A Dance of Python and C++\\sounds\\hit.wav", hit_pcm_) &&
         !load_wav_pcm("sounds\\hit.wav", hit_pcm_)) {
         synth_click(hit_pcm_, 1200.0, 0.06, 0.55f);
     }
-    if (!load_wav_pcm("D:\\A Dance of Python and C++\\sounds\\ready.wav", ready_pcm_) &&
-        !load_wav_pcm("sounds\\ready.wav", ready_pcm_)) {
+    if (!load_wav_pcm("sounds\\ready.wav", ready_pcm_)) {
         synth_click(ready_pcm_, 880.0, 0.08, 0.6f);
     }
     // 原版 28 个击打音采样（与 HitSound 枚举顺序一致），缺哪个就回落到默认击打音

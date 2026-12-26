@@ -521,11 +521,13 @@ def t14_artifacts(allow, verbose):
             for f in fns:
                 if f.lower().endswith(ARTIFACT_EXT) or f.lower() in ARTIFACT_ROOT_FILES:
                     bad.append(f"{rel(os.path.join(dp, f))}: 调试产物不许进受管目录（统一落 temp\\）")
-    # 输出路径不许写死盘符（tiles.inl 曾把烘焙贴图写到 D:\snap_ov\bake.ppm）
+    # 盘符字面量一律不许（产物不许写死输出盘，输入也不许写死私有目录；2026-12-27 清完最后三处）
     for p in walk_src(CODE_EXT):
         for i, line in enumerate(read(p).splitlines(), 1):
-            if "fopen(" in line and re.search(r'"[A-Za-z]:\\\\', line):
-                bad.append(f"{rel(p)}:{i}: 输出路径写死盘符（{line.strip()[:60]}）——产物只能落 temp\\ 下的相对路径")
+            m = re.search(r'"[A-Za-z]:\\\\', line)
+            if m:
+                bad.append(f"{rel(p)}:{i}: 代码里出现盘符字面量（{line.strip()[:60]}）——"
+                           f"输入按 exe 相对路径找、产物落 temp\\")
     # 兜底不许回退：每个离线入口的默认产物都必须落在 temp\ 下
     main_cpp = os.path.join(SRC, "systems", "flow", "main.cpp")
     if os.path.exists(main_cpp):

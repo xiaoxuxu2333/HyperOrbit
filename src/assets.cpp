@@ -204,10 +204,11 @@ void init() {
         }
     }
 
+    // 资源搜索根：① exe 上一级（仓库根，exe 在 build\ 时命中）② exe 同级 ③ 解包出的运行期目录。
+    // 6.674：删掉原先那条写死「开发机盘符 + 仓库名」的绝对路径根——它等价于 ①，换机器/换盘符必失效。
     g_roots.push_back(g_exe_dir + L"\\..");
     g_roots.push_back(g_exe_dir);
     if (!g_runtime.empty()) g_roots.push_back(g_runtime);
-    g_roots.push_back(L"D:\\HyperOrbit");
 }
 
 const std::vector<std::wstring>& roots() { return g_roots; }
