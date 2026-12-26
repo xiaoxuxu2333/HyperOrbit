@@ -22,9 +22,16 @@ struct MultiPlanetEv {
     uint8_t planets;
 };
 
+// SRC: scnGame.cs:1149-1165 —— Pause 一次写三个量进 floor：
+//   extraBeats += duration；countdownTicks = countdownTicks；angleCorrectionType = angleCorrectionDir。
+//   门控 `if (nextfloor != null && !midSpin)` 在建砖循环里（chart.cpp 6.648）。
+//   countdownTicks 是暂停末尾那几声"倒数"击打（scrConductor.cs:442-455 按 nextfloor.entryTime 反推），
+//   angleCorrectionDir 是 scrPlanet.cs:1606 的 cosmetic 角补正 tween 方向（-1 Backward / 0 None / 1 Forward）。
 struct PauseEv {
     int32_t floor;
     double duration_beats;
+    int32_t countdown_ticks;
+    int8_t angle_correction;
 };
 
 // HORB0075：Hold 事件（scnGame.cs:488-502 / scrLevelMaker.cs:598-648）

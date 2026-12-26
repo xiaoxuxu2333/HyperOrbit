@@ -207,6 +207,19 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
     }
     ap.orbit_deg = (start_deg - dir_chir * extra_deg) + dir_chir * total_sweep * u_eased;
     ap.orbit_radius = prev.radius_scale + (nxt.radius_scale - prev.radius_scale) * static_cast<float>(u_eased);
+
+    // 6.649：为什么 pause_corr（angleCorrectionDir）在这里**没有消费端**——不是漏，是恒等式。
+    // SRC: scrPlanet.cs:1581-1608 HandlePause（angleDiff=0 的自动播放路径，调用点 scrPlanet.cs:1205）：
+    //   命中暂停砖时把锚点换成 num5（下一砖方向往回退 (extraBeats+1)/2 圈），之后 Update_RefreshAngles
+    //   仍按 π/crotchet（180°/拍）推进 —— 整段暂停**角速度不变**，变的只是锚点；换锚那一下的跳变
+    //   num2−num6 由 cosmeticAngle 在一拍内 OutSine 归零（scrPlanet.cs:1559-1569），
+    //   方向由 angleCorrectionType 选（num7 = c·(num2−num6)·(isCW?1:−1)·(num6<num2?1:−1)）。
+    //   我方建砖时砖长 = extraBeats + (180° − 转向)/180 拍（见 chart.cpp 的 dt 分配），而本砖总扫角
+    //   total_sweep = (180° − 转向) + 180°·extraBeats ⇒ **total_sweep ≡ 180°·dwell_拍**，
+    //   与 num5 的锚点律逐位同锚 ⇒ num2 ≡ num6（两侧 mod 360 后相等）⇒ cosmetic0 ≡ 0。
+    //   也就是说连续式行星角模型里根本不存在那一下跳变可补：这里是等价而不是省略。
+    //   门禁 tests\sys_gate.cpp 5c 用 90°/45° 转向的暂停砖把这条恒等式钉住（每拍恒 180°、入口连续），
+    //   哪天 dt 分配改成"每砖固定一拍"，5c 会立刻失败，届时就该按 num5 + cosmetic tween 落地。
     // 显示球数 num3 是"当前砖球数 → 下一砖球数"的线性插值（scrPlanet.cs:430-442 的原版口径），
     // 用砖内**原始**时间比例 u（不是缓动后的 u_eased）推进，和 num7 一致。
     const double t3 = (prev.planets == 3 && nxt.planets == 3) ? 1.0

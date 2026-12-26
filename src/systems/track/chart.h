@@ -416,6 +416,13 @@ struct Tile {
     float radius_scale = 1.0f;
     // SRC: scnGame.cs:1152/1165 `floor7.extraBeats`（Pause + FreeRoam 额外拍数，供行星多转 extraBeats*180°）
     float extra_beats = 0.0f;
+    // 6.648：Pause 的另两个量（scnGame.cs:1149-1159 一次写三个进 floor）。
+    //   pause_ticks = floor.countdownTicks：暂停末尾 countdownTicks 下"倒数"击打
+    //     （scrConductor.cs:442-455：t = nextfloor.entryTime − (ticks−j)·crotchet/speed/pitch）；
+    //   pause_corr = floor.angleCorrectionType（-1 Backward / 0 None / 1 Forward，scrFloor.cs:301 初值 -1）。
+    //   原版门控 `nextfloor != null && !midSpin` 在建砖时已判，落库的都是"有效"的 Pause。
+    int32_t pause_ticks = 0;
+    int8_t pause_corr = -1;
 };
 
 struct CameraEvent {

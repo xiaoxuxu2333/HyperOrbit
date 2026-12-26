@@ -305,6 +305,48 @@ void AudioEngine::build_hit_frames(const Chart& chart) {
             }
         }
     }
+    // 6.648：Pause 的 countdownTicks → 暂停末尾的"倒数"击打。
+    //   SRC: scrConductor.cs:442-455 —— 对每个 countdownTicks>0 的地板 i 排 ticks 下，
+    //   时刻 = floor[i+1].entryTime − (ticks−j)·crotchet/speed/pitch（j=1..ticks），采样/音量取当时的 HitSound 状态。
+    //   原版不额外裁剪"暂停比倒数短"的情况（倒数会提前到暂停开始之前），这里照抄，不擅自夹。
+    tick_frames_.clear();
+    tick_gain_.clear();
+    tick_hs_.clear();
+    {
+        const double pm = ho::time::pitch_mul(chart.settings.song_pitch);
+        std::vector<int64_t> fr;
+        std::vector<float> gn;
+        std::vector<int8_t> hsn;
+        for (size_t i = 1; i + 1 < chart.tiles.size(); ++i) {
+            const int ticks = chart.tiles[i].pause_ticks;
+            if (ticks <= 0) continue;
+            const double bn = ho::time::beat_ns(chart.tiles[i].bpm, pm);
+            const int64_t end_ns = chart.tiles[i + 1].t_ns;
+            for (int j = 1; j <= ticks; ++j) {
+                const int64_t tn = end_ns - static_cast<int64_t>(std::llround(bn * j));
+                if (tn < 0) continue;
+                float g = 1.0f; int8_t hsv = -1;
+                state_at_time(tn, g, hsv);
+                fr.push_back(static_cast<int64_t>((tn / 1e9) * SAMPLE_RATE));
+                gn.push_back(g);
+                hsn.push_back(hsv);
+            }
+        }
+        if (!fr.empty()) {
+            std::vector<size_t> ord(fr.size());
+            for (size_t k = 0; k < ord.size(); ++k) ord[k] = k;
+            std::stable_sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return fr[a] < fr[b]; });
+            tick_frames_.reserve(fr.size());
+            tick_gain_.reserve(fr.size());
+            tick_hs_.reserve(fr.size());
+            for (size_t k : ord) {
+                tick_frames_.push_back(fr[k]);
+                tick_gain_.push_back(gn[k]);
+                tick_hs_.push_back(hsn[k]);
+            }
+            std::fprintf(stderr, "[Audio] pause countdown ticks: %zu\n", tick_frames_.size());
+        }
+    }
     if (EngineConfig::get().hsdbg) {
         std::printf("[Audio][HSDBG] hits=%zu hs events=%zu first:", hit_frames_.size(), chart.hitsound_events.size());
         for (size_t i = 0; i < hit_sound_.size() && i < 12; ++i) std::printf(" %d", static_cast<int>(hit_sound_[i]));
@@ -568,6 +610,7 @@ void AudioEngine::audio_thread_func() {
     size_t hit_idx = 0;
     size_t extra_idx = 0;
     size_t hold_idx = 0;
+    size_t tick_idx = 0;
     const size_t music_frames = music_pcm_.size() / 2;
 
     // 2-pole Butterworth 6.5 kHz LPF + DC blocker for pseudo-BGM pure hitsound playback
@@ -614,6 +657,7 @@ void AudioEngine::audio_thread_func() {
             ready_idx = static_cast<size_t>(std::lower_bound(ready_frames_.begin(), ready_frames_.end(), cur_f) - ready_frames_.begin());
             hit_idx = static_cast<size_t>(std::lower_bound(hit_frames_.begin(), hit_frames_.end(), cur_f) - hit_frames_.begin());
             extra_idx = static_cast<size_t>(std::lower_bound(extra_frames_.begin(), extra_frames_.end(), cur_f) - extra_frames_.begin());
+            tick_idx = static_cast<size_t>(std::lower_bound(tick_frames_.begin(), tick_frames_.end(), cur_f) - tick_frames_.begin());
             hold_idx = static_cast<size_t>(std::lower_bound(hold_cues_.begin(), hold_cues_.end(), cur_f,
                 [](const HoldCue& c, int64_t f) { return c.start_f < f; }) - hold_cues_.begin());
         }
@@ -659,6 +703,23 @@ void AudioEngine::audio_thread_func() {
                         voices.push_back({&ready_pcm_, 0, 0.55f});
                     }
                     ready_idx++;
+                }
+                // 6.648：Pause 的 countdownTicks 倒数击打（scrConductor.cs:442-455）。
+                //   与常规击打音同一套开关/采样/音量；跟 pseudo-BGM 无关，所以放在分支之前。
+                while (tick_idx < tick_frames_.size() && tick_frames_[tick_idx] <= f) {
+                    if (tick_frames_[tick_idx] == f && voices.size() < 24) {
+                        const float g = 0.45f * (tick_idx < tick_gain_.size() ? tick_gain_[tick_idx] : 1.0f);
+                        const int8_t ths = (tick_idx < tick_hs_.size()) ? tick_hs_[tick_idx] : -1;
+                        const std::vector<float>* pcm = &hit_pcm_;
+                        if (ths >= 0 && ths < static_cast<int8_t>(hs_samples_.size()) &&
+                            !hs_samples_[static_cast<size_t>(ths)].empty() && ths != 6) {
+                            pcm = &hs_samples_[static_cast<size_t>(ths)];
+                        } else if (ths == 6) {
+                            pcm = nullptr;
+                        }
+                        if (pcm && !pcm->empty()) voices.push_back({pcm, 0, g, -1, false});
+                    }
+                    tick_idx++;
                 }
                 if (pseudo_bgm_mode_) {
                     int hits = 0;

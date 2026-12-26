@@ -64,6 +64,12 @@ private:
     std::vector<uint16_t> extra_bank_;       // 0 = 内置击打音，1.. = banks_
     std::vector<float> extra_gain_;
     std::vector<std::vector<float>> banks_;  // 谱面目录里的自定义采样
+    // 6.648：Pause 的 countdownTicks —— 暂停末尾那几下"倒数"击打
+    //   SRC: scrConductor.cs:442-455（PlayHitTimes 里按 nextfloor.entryTime 反推、用当时的 HitSound/音量）。
+    //   单独一条队列而不是塞进 extra_frames_：后者靠 lower_bound 假设有序，PlaySound 是文件顺序。
+    std::vector<int64_t> tick_frames_;
+    std::vector<float> tick_gain_;
+    std::vector<int8_t> tick_hs_;
     // HORB0075：Hold 音效（0=StartFuse, 1=LoopFuse, 2=EndFuse, 3=MidFuse, 4=MidSingSing）
     struct HoldCue {
         int64_t start_f = 0;

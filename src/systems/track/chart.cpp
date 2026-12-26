@@ -1357,6 +1357,10 @@ std::vector<HoldEv> holds;
                     uint8_t pl_val = 2;
                     double px = 0.0, py = 0.0, prot = 0.0, pscale = 100.0, popac = 100.0;
                     uint8_t pjust = 0, pedit = 0;
+                    // 6.648：Pause 的 countdownTicks / angleCorrectionDir（scnGame.cs:1149-1159）。
+                    //   scrFloor.cs:301 angleCorrectionType 初值 -1（Backward），countdownTicks 初值 0（scrFloor.cs:554）。
+                    int32_t pcd_ticks = 0;
+                    int8_t pcorr = -1;
                     uint8_t phas_x = 0, phas_y = 0, phas_scale = 0, phas_opac = 0, phas_rot = 0;
                     uint8_t pstick = 0, phas_stick = 0;
                     int32_t mgap_len = 0;
@@ -1699,7 +1703,7 @@ std::vector<HoldEv> holds;
                         raw_checks, floor, et, ev_active, is_mult, has_speed_type,
                         has_mult, has_bpm_val, bpm_val, mult_val, dur_val, ao_val,
                         dm_val, pl_val, px, py, prot, pscale,
-                        popac, pjust, pedit, phas_x, phas_y, phas_scale,
+                        popac, pjust, pedit, pcd_ticks, pcorr, phas_x, phas_y, phas_scale,
                         phas_opac, phas_rot, pstick, phas_stick, mgap_len, c_has_col,
                         c_has_style, c_has_outline, c_outline, c_col, c_style, h_has_icon,
                         h_icon, h_judge, cam_rel, cam_min_vfx, cam_ease, has_pos, has_rot,
@@ -1895,6 +1899,17 @@ std::vector<HoldEv> holds;
                         }
                         else if (key == "planets") { sc.read_string(val_str); pl_val = (val_str == "ThreePlanets") ? 3 : 2; }
                         else if (key == "duration") dur_val = sc.read_number();
+                        // 6.648：Pause 的另两个字段（scnGame.cs:1149-1159）。angleCorrectionDir 原版是
+                        //   TryGet<float>，但谱面里"Backward/Forward/None"与 -1/0/1 两种写法都有，都收。
+                        else if (key == "countdownTicks") pcd_ticks = static_cast<int32_t>(sc.read_number());
+                        else if (key == "angleCorrectionDir") {
+                            if (sc.peek() == '"') {
+                                sc.read_string(val_str);
+                                pcorr = (val_str == "Forward") ? 1 : (val_str == "Backward" ? -1 : 0);
+                            } else {
+                                pcorr = static_cast<int8_t>(sc.read_number());
+                            }
+                        }
                         else if (key == "distanceMultiplier") dm_val = sc.read_number();
                         else if (key == "angleOffset") ao_val = sc.read_number();
                         else if (key == "positionOffset" || key == "position") {
@@ -2727,8 +2742,13 @@ std::vector<HoldEv> holds;
                         ho::events::store_move_track(T);
                     } else if (et == "RecolorTrack") {
                         ho::events::store_recolor_track(T);
-                    } else if (et == "SetFilter" || et == "SetFilterAdvanced") {
+                    } else if (et == "SetFilter") {
                         ho::events::store_set_filter(T);
+                    } else if (et == "SetFilterAdvanced") {
+                        // 6.648：原来是 `SetFilter || SetFilterAdvanced` 一支 + 末尾永不可达的重复分支；
+                        //   改成两条各自可达的支，SetFilterAdvanced.cpp 的转发函数不再吃灰（行为不变：
+                        //   store_set_filter_advanced 只是转调 store_set_filter，advanced 由 store 里按 et 置位）。
+                        ho::events::store_set_filter_advanced(T);
                     } else if (et == "ScreenTile") {
                         ho::events::store_screen_tile(T);
                     } else if (et == "HallOfMirrors") {
@@ -2783,8 +2803,13 @@ std::vector<HoldEv> holds;
                         ho::events::store_editor_comment(T);
                     } else if (et == "AutoPlayTiles") {
                         ho::events::store_autoplay_tiles(T);
-                    } else if (et == "SetFilterAdvanced") {
-                        ho::events::store_set_filter_advanced(T);
+                    } else if (et == "CallMethod" || et == "AddComponent") {
+                        // 6.648：原版这两个是 Unity 反射入口（ffxCallMethod.cs / ffxAddComponent.cs：
+                        //   MethodInfo.Invoke / AddComponent(type)），本引擎没有可对应的宿主对象。
+                        //   以前是在属性读取器里把 method/component/properties 吞掉、静默丢弃；
+                        //   现在显式报一行，谱面里真出现时能被看见，而不是"悄悄没效果"。
+                        std::fprintf(stderr, "[Events] %s at floor %d: Unity reflection, unsupported -> ignored\n",
+                                     et.c_str(), floor);
                     }
                 }
             }
@@ -3475,11 +3500,23 @@ std::vector<HoldEv> holds;
             plen = 2;
             if (rem < pidx) --pidx;
         }
+        // 6.648：本砖是不是 midspin（angleData==999）—— Pause/FreeRoam 的原版门控都要它，
+        //   原来这个判断在砖体落库处（原 3650 行）才出现，门控只能提前自己算一遍。
+        const bool this_is_mid = (i < N) && (raw_angles[i] == 999.0);
         double pause_beats = 0.0;
+        int32_t pause_ticks = 0;
+        int8_t pause_corr = -1;
+        // SRC: scnGame.cs:1149-1161 —— `if (nextfloor != null && !midSpin)` 才写 extraBeats /
+        //   countdownTicks / angleCorrectionType；否则这条 Pause 在播放侧完全无效（只有图标还亮）。
+        const bool pause_effective = (i < N) && !this_is_mid;
         while (pa_i < pauses.size() && pauses[pa_i].floor < fl) pa_i++;
         while (pa_i < pauses.size() && pauses[pa_i].floor == fl) {
-            const double d = pauses[pa_i].duration_beats;
-            if (d > 0.0) pause_beats += d;
+            const auto& pz = pauses[pa_i];
+            if (pause_effective) {
+                if (pz.duration_beats > 0.0) pause_beats += pz.duration_beats;
+                pause_ticks = (pz.countdown_ticks > 0) ? pz.countdown_ticks : 0;
+                pause_corr = pz.angle_correction;
+            }
             icons |= ICON_PAUSE;
             pa_i++;
         }
@@ -3647,7 +3684,7 @@ std::vector<HoldEv> holds;
             scale_off_y += std::sin(e_rad) * back;
         }
 
-        const bool is_mid = (i < N) && (raw_angles[i] == 999.0);
+        const bool is_mid = this_is_mid;  // 6.648：与 Pause/FreeRoam 门控共用同一个判断
         const double exit_deg = (i < N)
             ? (is_mid ? entry_deg : raw_angles[i])
             : wrap360_pos(entry_deg + 180.0);
@@ -3800,6 +3837,11 @@ std::vector<HoldEv> holds;
         t.stick_to_floor = tile_stick;
         t.radius_scale = cur_radius_scale;
         t.extra_beats = static_cast<float>(pause_beats);
+        // 6.648：Pause 的 countdownTicks / angleCorrectionDir 逐砖落库（原版 floor.countdownTicks /
+        //   floor.angleCorrectionType）。countdownTicks 由音频侧排"暂停末尾倒数击打"，
+        //   angleCorrection 只是原版 cosmetic tween 的方向，本引擎连续模型里不做补正（见台账 6.648）。
+        t.pause_ticks = pause_ticks;
+        t.pause_corr = pause_corr;
 
         prev_exit_deg = exit_deg;
         prev_start_deg = cur_start_deg;

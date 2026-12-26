@@ -82,6 +82,9 @@ struct ParseTemps {
     double& popac;
     uint8_t& pjust;
     uint8_t& pedit;
+    // 6.648：Pause 的另两个字段（scnGame.cs:1149-1159 一次写三个量）
+    int32_t& pcd_ticks;
+    int8_t& pcorr;
     uint8_t& phas_x;
     uint8_t& phas_y;
     uint8_t& phas_scale;

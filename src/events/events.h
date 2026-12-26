@@ -1,10 +1,13 @@
 #pragma once
 // 事件求值入口表。
 //
-// 组织约定（6.556）：
-//   src\events\<事件>.cpp  一个事件一个 TU，自己带「读谱落库 → 逐帧求值」两半；
+// 组织约定（6.556，6.648 更正措辞）：
+//   src\events\<事件>.cpp  一个事件一个 TU，**保证「读谱落库」这一半在事件自己的文件里**；
+//   求值半边不一定在同一个 TU：时间轴类（本头 ev_*）在 vfx 求值链里，逐砖状态类
+//   （Twirl/SetSpeed/Hold/Pause/…）在建砖循环里求值，位置见 docs\原版对齐台账.md 6.557 的地图。
+//   实测 53 个事件 TU 里 15 个同时带求值体，38 个只有落库半边 —— 别再按"两半都在这"的假设找代码。
 //   本头只放 eval_vfx 传下来的当帧上下文 + 各事件入口声明。
-//   新增事件 = 加一个 <事件>.cpp + 在这里声明 + build.ps1 自动收（glob src\events\*.cpp）。
+//   新增事件 = 加一个 <事件>.cpp + 在这里声明（若走时间轴求值）+ build.ps1 自动收（glob src\events\*.cpp）。
 #include <cstdint>
 
 #include "systems/track/chart.h"
@@ -22,7 +25,7 @@ struct EvCtx {
 };
 
 // ---- 时间轴事件：eval_vfx 里按原顺序逐个调用，调用点顺序 = 求值顺序（叠加语义） ----
-void ev_bg_color(EvCtx& c);             // SetBackground  SRC: ffxBackgroundPlus.cs
+void ev_bg_color(EvCtx& c);             // CustomBackground SRC: ffxCustomBackgroundPlus.cs（原版枚举里没有 SetBackground）
 void ev_flash(EvCtx& c);                // Flash           SRC: ffxFlashPlus.cs
 void ev_shake_screen(EvCtx& c);         // ShakeScreen     SRC: ffxShakeScreenPlus.cs
 void ev_bloom(EvCtx& c);                // Bloom           SRC: ffxBloomPlus.cs:58-59

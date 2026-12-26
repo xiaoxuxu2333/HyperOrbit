@@ -201,6 +201,72 @@ static void test_mid_tile_setspeed_and_pitch(const fs::path& tmp_dir) {
         GATE_NEAR(std::abs(ap_p1.orbit_deg - ap_p0.orbit_deg), 180.0, 0.5, "post-clear rotation scales with pitch=2.0");
     }
 
+    // 5b. 6.648：Pause 的三个量 + 原版门控（scnGame.cs:1149-1161 `nextfloor != null && !midSpin`）
+    //   floor 1/3 生效（数字/字符串两种 angleCorrectionDir 写法都要收），floor 2 是 midspin 砖、
+    //   floor 6 是终点门（i==N）⇒ 原版整条无效，不该留下 extraBeats 或倒数击打。
+    const std::string pause_json = R"({
+        "angleData": [0, 0, 999, 0, 0, 0],
+        "settings": { "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
+        "actions": [
+            { "floor": 1, "eventType": "Pause", "duration": 2, "countdownTicks": 2, "angleCorrectionDir": -1 },
+            { "floor": 2, "eventType": "Pause", "duration": 5, "countdownTicks": 4, "angleCorrectionDir": "Forward" },
+            { "floor": 3, "eventType": "Pause", "duration": 0.5, "countdownTicks": 4, "angleCorrectionDir": "Forward" },
+            { "floor": 6, "eventType": "Pause", "duration": 3 }
+        ]
+    })";
+    const fs::path pause_path = tmp_dir / "pause_fields_gate.adofai";
+    GATE_CHECK(write_text_file(pause_path, pause_json), "write pause_fields chart");
+    Chart cpz;
+    GATE_CHECK(load_or_build_chart(pause_path.string(), cpz), "load pause_fields chart");
+    if (cpz.tiles.size() >= 7) {
+        GATE_NEAR(cpz.tiles[1].extra_beats, 2.0, 1e-6, "Pause(duration 2) -> extra_beats 2");
+        GATE_CHECK(cpz.tiles[1].pause_ticks == 2, "Pause countdownTicks 2 lands on tile");
+        GATE_CHECK(cpz.tiles[1].pause_corr == -1, "angleCorrectionDir numeric -1 -> Backward");
+        GATE_NEAR(cpz.tiles[2].extra_beats, 0.0, 1e-6, "Pause on midspin tile is ignored (no extra_beats)");
+        GATE_CHECK(cpz.tiles[2].pause_ticks == 0, "Pause on midspin tile schedules no ticks");
+        GATE_NEAR(cpz.tiles[3].extra_beats, 0.5, 1e-6, "Pause(duration 0.5) -> extra_beats 0.5");
+        GATE_CHECK(cpz.tiles[3].pause_corr == 1, "angleCorrectionDir \"Forward\" -> Forward");
+        GATE_NEAR(cpz.tiles[6].extra_beats, 0.0, 1e-6, "Pause on portal floor (no nextfloor) is ignored");
+    } else {
+        GATE_CHECK(false, "pause_fields tiles >= 7");
+    }
+
+    // 5c. 6.649：暂停段"每拍恒 180°"的恒等式（= 原版 num5 锚点律的等价条件，也是 pause_corr 没有消费端的原因）
+    //   我方砖长 = extraBeats + (180° − 转向)/180 拍，本砖总扫角 = (180° − 转向) + 180°·extraBeats
+    //   ⇒ 扫角 ≡ 180°·dwell_拍，与 scrPlanet.cs:1581-1608 换锚后的 180°/拍 逐位同锚 ⇒ num2 ≡ num6 ⇒
+    //   cosmeticAngle 的输入恒为 0（Backward/Forward/None 三个取值在连续式模型里都无差别）。
+    //   这里对 90° / 45° 两种转向各钉一次：半程扫角 = 180°/拍 × 半程拍数、入口连续。
+    auto wrap180 = [](double d) {
+        d = wrap360(d);
+        return (d > 180.0) ? d - 360.0 : d;
+    };
+    auto check_pause_dwell = [&](const char* name, const std::string& json, double expect_sweep_at_mid) {
+        const fs::path path = tmp_dir / ("pause_dwell_" + std::string(name) + "_gate.adofai");
+        GATE_CHECK(write_text_file(path, json), "write pause_dwell chart");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(path.string(), c), "load pause_dwell chart");
+        GATE_CHECK(c.tiles.size() >= 3, "pause_dwell tiles >= 3");
+        if (c.tiles.size() < 3) return;
+        const int64_t t1 = c.tiles[1].t_ns;
+        const int64_t t2 = c.tiles[2].t_ns;
+        const double a0 = eval_autoplay(c, t1 - 1000000LL).orbit_deg;
+        const double a_enter = eval_autoplay(c, t1 + 1000000LL).orbit_deg;
+        const double a_mid = eval_autoplay(c, (t1 + t2) / 2).orbit_deg;
+        GATE_NEAR(wrap180(a_enter - a0), 0.0, 1.0, "pause entry is continuous (no snap to hide)");
+        GATE_NEAR(std::fabs(wrap180(a_mid - a0)), expect_sweep_at_mid, 3.0,
+                  "pause dwell sweeps 180 deg per beat (90/45 turn)");
+    };
+    // 90° 转向：本砖扫角 270°、dwell 1.5 拍 ⇒ 半程 135°；45° 转向：扫角 315°、dwell 1.75 拍 ⇒ 半程 157.5°
+    check_pause_dwell("turn90", R"({
+        "angleData": [0, 90, 90, 90],
+        "settings": { "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
+        "actions": [ { "floor": 1, "eventType": "Pause", "duration": 1, "angleCorrectionDir": -1 } ]
+    })", 135.0);
+    check_pause_dwell("turn45", R"({
+        "angleData": [0, 45, 45, 45],
+        "settings": { "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
+        "actions": [ { "floor": 1, "eventType": "Pause", "duration": 1, "angleCorrectionDir": "Forward" } ]
+    })", 157.5);
     // 6. 6.640：动画层拍长与砖时轴同一口径 —— pitch=200% 时 anim_segs 的 beat_ev_ns 必须是
     //   60e9/(120*2)=0.25s（旧式 60e9/120=0.5s 丢 pitch，appear/disappear 会按 1/pitch 缩放错）
     const std::string anim_json = R"({
