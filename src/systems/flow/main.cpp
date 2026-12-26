@@ -142,7 +142,8 @@ int main() {
         return run_snap(chart_path, arg2.empty() ? "15,38,65,105,140,185" : arg2, arg3.empty() ? "temp\\snap" : arg3);
     }
     if (render_mode) {
-        return run_render(chart_path, arg2.empty() ? "out.mp4" : arg2, arg3.empty() ? 0.0 : std::atof(arg3.c_str()));
+        // 兜底同样是 temp\（不是 out.mp4 / CWD）：理由与 --snap 相同，见台账 6.671 / 6.672。
+        return run_render(chart_path, arg2.empty() ? "temp\\out.mp4" : arg2, arg3.empty() ? 0.0 : std::atof(arg3.c_str()));
     }
 
     boot_log("开始加载谱面…");

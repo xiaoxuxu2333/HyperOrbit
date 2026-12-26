@@ -521,13 +521,18 @@ def t14_artifacts(allow, verbose):
             for f in fns:
                 if f.lower().endswith(ARTIFACT_EXT) or f.lower() in ARTIFACT_ROOT_FILES:
                     bad.append(f"{rel(os.path.join(dp, f))}: 调试产物不许进受管目录（统一落 temp\\）")
-    # 兜底不许回退
+    # 兜底不许回退：每个离线入口的默认产物都必须落在 temp\ 下
     main_cpp = os.path.join(SRC, "systems", "flow", "main.cpp")
     if os.path.exists(main_cpp):
+        fallbacks = [
+            ("run_snap(chart_path", '? "."', "--snap 的默认输出目录"),
+            ("run_render(chart_path", '"out.mp4"', "--render 的默认输出文件"),
+        ]
         for i, line in enumerate(read(main_cpp).splitlines(), 1):
-            if "run_snap(chart_path" in line and '? "."' in line:
-                bad.append(f"src\\systems\\flow\\main.cpp:{i}: --snap 的默认输出目录又变回 \".\"（会在 CWD 堆 PPM）")
-    return bad, "根目录与受管目录 0 个 PPM/PGM/out.mp4；--snap 默认输出仍是 temp\\snap"
+            for call, bad_txt, what in fallbacks:
+                if call in line and bad_txt in line:
+                    bad.append(f"src\\systems\\flow\\main.cpp:{i}: {what}又回退成 CWD 写法（{bad_txt}），产物会落仓库根")
+    return bad, "根目录与受管目录 0 个 PPM/PGM/out.mp4；--snap / --render 默认输出仍在 temp\\"
 
 
 CHECKS = [

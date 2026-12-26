@@ -59,10 +59,11 @@ HWND create_offscreen_wnd(int w, int h) {
                            0, 0, w, h, nullptr, nullptr, wc.hInstance, nullptr);
 }
 
-// 建输出目录（多级）：--snap 的默认目录是 temp\snap，调用方也可能传 a\b\c，CreateDirectoryA 建不了父级。
+// 建输出目录（多级）：离线产物（--snap / --render）默认都落 temp\，调用方也可能传 a\b\c，CreateDirectoryA 建不了父级。
 static void ensure_dir(const std::string& dir) {
+    if (dir.empty()) return;
     std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(dir), ec);   // 已存在/空串都不算错
+    std::filesystem::create_directories(std::filesystem::path(dir), ec);   // 已存在不算错
 }
 
 int run_snap(const std::string& chart_path, const std::string& times_csv, const std::string& out_dir) {
@@ -306,6 +307,8 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
         std::fprintf(stderr, "Failed to load chart: %s\n", chart_path.c_str());
         return 1;
     }
+    // 成片目录同样补建（默认 temp\out.mp4 是两级路径；ffmpeg 不会替你建目录）
+    ensure_dir(std::filesystem::path(out_mp4).parent_path().string());
 
     // 出片分辨率可调：原版录屏是 1080p，逐像素对比必须同尺寸，否则我们这边等于先被压到 720p 再放大
     int W = 1280, H = 720;
