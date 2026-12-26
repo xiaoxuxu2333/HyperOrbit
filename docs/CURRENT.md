@@ -40,6 +40,34 @@
 - **探针与取证**：`HYPERORBIT_TILEPOS=lo,hi`、`MTLIST`、`MTDBG`、`NOANIM`、`NOVISWIN`；`tools\orbitprobe`（`framedump=1` 落
   frames/tiles/decos/filters.csv，`nodisk=1` 只推时钟）→ `raw2png.py` 转帧 → `frame_export.py` 出 PNG/联络表/mp4；比对 `cmp_tiles.py`。
 
+- **6.650/6.651 音频系统对齐 `scrConductor`（原 7 处不一致全部补齐）**：倒计时踩点改 `sndHat` = `assets\hitsounds\Hat.wav`
+  （原指向不存在的 `sounds\ready.wav`、音量写死 0.55）；结束镲 `sndCymbalCrash` 排末砖 entry；Hold 抑制三条齐（本砖 / 前砖 `holdLength`、
+  前砖 `midSpin` 且再前砖 hold）；`numPlanets` 变化出 `VehiclePositive/Negative` ×0.6；暂停倒数固定 `sndHat` + 关卡 `hitSoundVolume`、不再跟 SetHitsound；
+  **删掉 15 ms 击打节流与 24 声部上限**（违 AGENTS「禁止设人为上限」）；`PlaySound` 的 `pitch/offset/playDuration`、`SetHitsound.gameSound(Midspin)`、
+  关卡默认击打音 `settings.hitsound` 全部真的落库生效。实时线程与离线 `render_mix_wav` 同源（`ActiveVoice.rate/end_f/loop`、`add_sample(...rate,skip,dur)`）。
+  **新增门禁** `sys_gate` 6b：`audio_gate`（ready/默认音/ticks/veh/extras/镲/hit_mix_gain）+ `audio_dense_gate`（6000bpm 10 ms 一砖 64 下全留），
+  `prepare_schedule()` + `schedule_diag()` 供测试，`run_sys_gates` 会打 `[GATE-DIAG]` 摘要。仍未补齐只剩两项**缺数据**：`hitSoundOffsets`（无真值，
+  语料 0 处使用）、`sndCymbalCrash` 采样（丢进目录即生效）。细节 6.650/6.651；`DEV_CHECK PASS`，`SHA256=5E187F5A66C1` 不变。
+- **6.652 音频复核第二轮（用户「除 hitSoundOffsets、sndCymbalCrash 外还差什么」）**：又补齐四处口径 ——
+  ① `PlaySound` 内置采样起播位置恒 0（`Max(hitSoundOffsets−1.0,0)`，旧实现把 `offset` 又当 skip ⇒ 双重补偿吃起音头）；
+  ② `PlaySound` 的 `hitsound` 是枚举名 ⇒ 只走内置采样（旧实现先找谱面目录同名 wav，会盖掉内置音）；
+  ③ 中旋砖击打音的**判定轴**改成原版 `k = 中旋之后那块`（Hold 抑制/Multitap 选音都挂在那块上；两块零时长相孪 ⇒ 时刻不变，
+  门禁加 `tiles[mid].t_ns == tiles[mid+1].t_ns` 断言）；④ 显式 `pitch:0`/`hitsoundVolume:0` 不排（Unity 不推进采样 ⇒ 静音）。
+  **反向教训**：缺键 ≠ 0 —— `LevelEvent.Decode` 会把缺失属性补成 `LevelEventInfo.value_default`（`ADOFAI/LevelEvent.cs:299-321`），
+  语料 813 条 PlaySound 里 253 条缺 `pitch` 属此类，读谱缺省保持 100/0.5。细节台账 6.652。
+- **6.653 音频第三轮（用户排除 hitSoundOffsets/sndCymbalCrash/FreeRoam/抢声后的剩余项）**：① **混音总线链**按真值落地 ——
+  `AudioListener.volume = 0.5*(globalVolume/10)^2`（`scrController.cs:2722-2726`）+ Music/Hitsounds/Sfx/Interface 四条 `SetMixerVolume`
+  （`:2730-2733`，`RDUtils.cs:205-209` 的 dB 换算，滑条 10 ⇒ 0 dB ⇒ 1.0）；音乐→Music、击打/踩点/镲/Hold/换球→Hitsounds、PlaySound→Sfx；
+  旧 `song 0.85`/`击打 0.45` 两个魔数删除，音乐:击打 由 1.89:1 变原版的 1:1。② **`fastTakeoff`** 落地为 `HYPERORBIT_AUTO`（默认关，基线不变）：
+  不排倒计时踩点、`play_frame_` 从 `countdown_frames_` 起、`--render` 默认从倒计时起（截止秒同步后移）。③ `countdownSpeedMultiplier` 全证据无赋值 ⇒ 恒 1；
+  ④ `song2/song3` 是 conductor 上两个播放期永不赋 `clip` 的空源、关卡格式也无该字段 ⇒ 等价单轨。`[GATE-DIAG] gain 0.450→0.500`，
+  `SYS_GATE PASS` / `DEV_CHECK PASS`，`SHA256=5E187F5A66C1` 不变。细节台账 6.653。
+- **6.654 eventType 大小写归一化**：原版 `RDUtils.ParseEnum` 是 `Enum.TryParse(…, ignoreCase: true)`（`ADOFAI/LevelEvent.cs:278`）⇒ 事件名大小写不敏感，
+  我方派发链原来逐字比较（`SetHoldSound` 处还手补了一个 `SetHoldsound`）。现 `parse_helpers.h` 加 `canon_event_type()`（67 个规范名小写表，
+  认不出原样返回 = 原版落 `None`），`chart.cpp` 的 `actions`/`decorations` 两处读 `eventType` 即时归一化，派发链未改。
+  语料 443 谱实测非规范大小写 **0 处**（未知只有 mod 的 `KeyLimiter` 1 条）⇒ 零行为变化，`SHA256` 不变；小写探针谱
+  `temp\evcase_probe.adofai`（`"setHitsound"`/`"playsound"`）实测两条事件都生效。**维护约束**：`LevelEventType` 增删要同步 `kNames[]`。
+
 ## 实测基线（RTX 3060 / 1600×900 / Fast，去前 60 帧）
 
 - t=120 p50 5.224 ms（191 FPS，Bloom+Grain+Contrast）｜t=139 1.798 ms（556 FPS，MB200+Fisheye47）｜t=205 5.017 ms（199 FPS，MB300+Fisheye47+Contrast）｜t=350 2.039 ms（490 FPS，Focus100+MB200+Fisheye48）｜对照 NOFILTER+NOBLOOM 0.141 ms（1706 FPS），留 bloom 1249、留滤镜 197。

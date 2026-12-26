@@ -95,6 +95,16 @@ struct EngineConfig {
     double deco_ppu = 100.0;
     std::vector<std::string> skipimg;
 
+    // 音频混音链（原版 Persistence 五个滑条 + RDC.auto，0..10 与游戏内同刻度）
+    //   scrController.cs:2722-2734 `AudioListener.volume = 0.5*(globalVolume/10)^2`、
+    //   `SetMixerVolume("MusicVolume"/"HitsoundsVolume"/"SfxVolume"/"InterfaceVolume", v/10)`。
+    bool auto_play = false;      // = RDC.auto：scnGame.cs:1629 `fastTakeoff = RDC.auto && seqID == 0`
+    double vol_global = 10.0;
+    double vol_music = 10.0;
+    double vol_hits = 10.0;
+    double vol_sfx = 10.0;
+    double vol_iface = 10.0;
+
     static const EngineConfig& get() {
         static const EngineConfig inst = load_once();
         return inst;
@@ -264,6 +274,13 @@ private:
                 pos = comma + 1;
             }
         }
+        // 音频：自动播放（= 原版 RDC.auto，跳过倒计时踩点）与五个混音滑条
+        c.auto_play = c.has("HYPERORBIT_AUTO");
+        if (const char* s = c.raw("HYPERORBIT_VOL_GLOBAL")) c.vol_global = (std::min)(10.0, (std::max)(0.0, std::atof(s)));
+        if (const char* s = c.raw("HYPERORBIT_VOL_MUSIC")) c.vol_music = (std::min)(10.0, (std::max)(0.0, std::atof(s)));
+        if (const char* s = c.raw("HYPERORBIT_VOL_HITS")) c.vol_hits = (std::min)(10.0, (std::max)(0.0, std::atof(s)));
+        if (const char* s = c.raw("HYPERORBIT_VOL_SFX")) c.vol_sfx = (std::min)(10.0, (std::max)(0.0, std::atof(s)));
+        if (const char* s = c.raw("HYPERORBIT_VOL_INTERFACE")) c.vol_iface = (std::min)(10.0, (std::max)(0.0, std::atof(s)));
         return c;
     }
 };

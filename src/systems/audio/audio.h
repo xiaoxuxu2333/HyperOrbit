@@ -20,6 +20,30 @@ public:
     // TrackColorType.Volume（scrVolumeTrackerFloat.cs）：1024 点 Blackman-Harris FFT 采样第 freq_bin 频点
     float sample_volume_tracker(double song_time_sec, int freq_bin = 20, float min_mul = 1.0f, float max_mul = 1.2f) const;
 
+    // 只装采样 + 排程，不打开音频设备（sys_gate 门禁用；init() 也走它，保持两条路径同源）
+    //   auto_mode = 原版 `RDC.auto && seqID == 0`（scnGame.cs:1629）：true ⇒ fastTakeoff，跳过倒计时踩点。
+    void prepare_schedule(const Chart& chart, bool auto_mode = false);
+    // 排程诊断：让门禁能断言"倒数几下 / 换球几下 / 有没有被节流吃掉"这类看不见的量
+    struct ScheduleDiag {
+        size_t ready = 0;        // 倒计时踩点（= countdownTicks）
+        size_t hits = 0;         // 常规击打
+        size_t extras = 0;       // PlaySound
+        size_t ticks = 0;        // Pause 的 countdownTicks 倒数
+        size_t vehicles = 0;     // 换球音
+        size_t holds = 0;        // Hold 音效 cue
+        int64_t cymbal_frame = -1;
+        float hit_mix_gain = 0.0f;
+        int8_t default_hitsound = -1;
+        bool pseudo_bgm = false;
+        bool fast_takeoff = false;      // 自动播放跳倒计时（scnGame.cs:1629）
+        float mix_master = 1.0f;        // AudioListener.volume = 0.5*(globalVolume/10)^2
+        float mix_music = 1.0f;         // MusicVolume 总线（线性幅度）
+        float mix_hitsounds = 1.0f;     // HitsoundsVolume 总线
+        float mix_sfx = 1.0f;           // SfxVolume 总线（PlaySound 的 ConductorPlaySound 组）
+        std::vector<int8_t> hit_sounds;   // 逐下生效音色（-1 = 关卡默认，6 = None 静音）
+    };
+    ScheduleDiag schedule_diag() const;
+
     void play();
     void pause();
     void toggle_pause();
@@ -47,7 +71,23 @@ private:
     void audio_thread_func();
     bool decode_song_ffmpeg(const std::string& song_path);
     void load_or_synth_sfx();
-    void build_hit_frames(const Chart& chart);
+    void build_hit_frames(const Chart& chart, bool auto_mode);
+
+    // 原版混音链（Unity AudioMixer + AudioListener）：
+    //   master = AudioListener.volume = 0.5*(globalVolume/10)^2（scrController.cs:2722-2726）
+    //   其余总线：`SetMixerVolume` 把 0..1 换成 dB = (v−1)·20（>1 时 (v−1)·10、0 时 −80），
+    //   取 10^(dB/20) 得线性幅度（RDUtils.cs:205-209）。默认全 10/10 ⇒ 各总线 0 dB = 1.0。
+    //   原版归属：音乐 → MusicVolume；击打/踩点/镲/Hold/换球（hitSoundGroup=ConductorHitsounds）→ HitsoundsVolume；
+    //   PlaySound（ConductorPlaySound）→ SfxVolume（组层级本身在 mixer 资产里，反编译子集看不到，按名称推断）；
+    //   InterfaceVolume 是界面音（我方无）、WorldVolume 由 `worldBalanceVolume` 驱动且恒 1（scrConductor.cs:167/372）。
+    struct MixerBus {
+        float master = 0.5f;
+        float music = 1.0f;
+        float hitsounds = 1.0f;
+        float sfx = 1.0f;
+        float interface_ = 1.0f;
+        float world = 1.0f;
+    };
 
     std::vector<float> music_pcm_; // interleaved stereo 48kHz float32
     std::vector<float> hit_pcm_;   // interleaved stereo 48kHz float32
@@ -63,13 +103,35 @@ private:
     std::vector<int64_t> extra_frames_;      // PlaySound 的时间点（采样帧）
     std::vector<uint16_t> extra_bank_;       // 0 = 内置击打音，1.. = banks_
     std::vector<float> extra_gain_;
+    // PlaySound 的另外三个量（ffxPlaySound.cs:63-84）：
+    //   pitch → `audioSource.pitch`；offset(ms) → 排程提前 + 内置采样跳过开头；playDuration → 到点截断
+    std::vector<float> extra_pitch_;         // 倍率（% / 100）
+    std::vector<int64_t> extra_skip_;        // 起播时跳过采样开头的帧
+    std::vector<int64_t> extra_dur_;         // 时长（采样帧），0 = 播完为止
+    // 换球音（scrConductor.cs:522-527）：numPlanets 变化时 VehiclePositive/Negative × 0.6
+    std::vector<int64_t> veh_frames_;
+    std::vector<float> veh_gain_;
+    std::vector<int8_t> veh_hs_;
+    std::vector<float> hihat_pcm_;           // sndHat：倒计时踩点 + 暂停倒数（scrConductor.cs:657/840）
+    std::vector<float> cymbal_pcm_;          // sndCymbalCrash：结束镲（scrConductor.cs:663）
+    int64_t cymbal_frame_ = -1;              // 末砖 entry（-1 = 无）
+    // hit_mix_gain_ = Hitsounds 总线（含 master）× 关卡 hitSoundVolume：一下 sndHat / 结束镲的总增益
+    //   （scrConductor.cs:657/663/840 的 `AudioManager.Play(..., hitSoundVolume)`）
+    float hit_mix_gain_ = 1.0f;
+    // 逐下击打用 Hitsounds 总线（master × HitsoundsVolume）；每一下再乘 SetHitsound 的音量状态
+    float hits_bus_ = 1.0f;
+    // PlaySound 走 SfxVolume 总线（master × SfxVolume）
+    float sfx_gain_ = 1.0f;
+    MixerBus mixer_{};
+    bool fast_takeoff_ = false;              // = RDC.auto && seqID == 0（scnGame.cs:1629）
+    int8_t default_hs_ = -1;                 // 关卡默认击打音（scrConductor.cs:409）
     std::vector<std::vector<float>> banks_;  // 谱面目录里的自定义采样
     // 6.648：Pause 的 countdownTicks —— 暂停末尾那几下"倒数"击打
-    //   SRC: scrConductor.cs:442-455（PlayHitTimes 里按 nextfloor.entryTime 反推、用当时的 HitSound/音量）。
+    //   SRC: scrConductor.cs:442-455（PlayHitTimes 里按 nextfloor.entryTime 反推、采样固定 sndHat，
+    //   音量取关卡 hitSoundVolume，见 scrConductor.cs:840）。
     //   单独一条队列而不是塞进 extra_frames_：后者靠 lower_bound 假设有序，PlaySound 是文件顺序。
     std::vector<int64_t> tick_frames_;
     std::vector<float> tick_gain_;
-    std::vector<int8_t> tick_hs_;
     // HORB0075：Hold 音效（0=StartFuse, 1=LoopFuse, 2=EndFuse, 3=MidFuse, 4=MidSingSing）
     struct HoldCue {
         int64_t start_f = 0;
@@ -80,7 +142,7 @@ private:
     std::vector<float> hold_sfx_[5];
     std::vector<HoldCue> hold_cues_;
     bool pseudo_bgm_mode_ = false;
-    float song_gain_ = 0.85f;
+    float song_gain_ = 0.5f;
     float song_pitch_ = 1.0f;
     int64_t countdown_frames_ = 0;
     int64_t music_start_frames_ = 0;

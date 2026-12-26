@@ -1198,6 +1198,11 @@ std::vector<HoldEv> holds;
                     else if (key == "volume") out.settings.song_volume = static_cast<float>(std::clamp(sc.read_number(), 0.0, 200.0) * 0.01);
                     else if (key == "pitch") out.settings.song_pitch = static_cast<float>(std::max(1e-4, sc.read_number()) * 0.01);
                     else if (key == "hitsoundVolume") out.settings.hitsound_volume = static_cast<float>(std::clamp(sc.read_number(), 0.0, 200.0) * 0.01);
+                    // SRC: scrConductor.cs:409 `hitSound = levelData.hitsound`（关卡默认击打音）
+                    else if (key == "hitsound") {
+                        if (sc.peek() == '"') { sc.read_string(val_str); out.settings.default_hitsound = static_cast<int16_t>(hit_sound_index(val_str)); }
+                        else { out.settings.default_hitsound = static_cast<int16_t>(sc.read_int()); }
+                    }
                     else if (key == "separateCountdownTime") out.settings.separate_countdown_time = sc.read_bool();
                     else if (key == "bpm") out.settings.bpm = sc.read_number();
                     else if (key == "offset") out.settings.offset_ms = sc.read_number();
@@ -1526,7 +1531,14 @@ std::vector<HoldEv> holds;
                     std::string in_tag; uint8_t in_target = 0, in_state = 0;
                     std::string snd_hitsound, hold_start, hold_loop, hold_end, hold_mid;
                     std::string hold_mid_type, hold_mid_rel;
+                    // 缺键默认值：**不是 0**。`LevelEvent.Decode` 在读完 JSON 后会把每个缺失的属性补成
+                    //   `LevelEventInfo.value_default` 并存进 data（`ADOFAI/LevelEvent.cs:299-321`），
+                    //   所以 `ffxSetHitsound.cs:23`、`ffxPlaySound.cs:100-103`、`ffxSetHoldsound.cs:31-32`
+                    //   里的 `GetInt/GetFloat` 永远拿得到值（`LevelEventInfo` 的 schema 不在反编译子集里）。
+                    //   这里沿用编辑器新建事件的缺省（`scnEditor.cs:6528` hitsoundVolume=100；pitch/delay 同 UI 缺省）。
                     double snd_vol = 100.0, snd_pitch = 100.0, snd_off = 0.0, snd_dur = 0.0, hold_vol = 100.0;
+                    // SetHitsound 的 gameSound（GameSound 枚举：0 = Hitsound, 1 = Midspin）
+                    uint8_t snd_game_sound = 0;
                     double hold_mid_delay = 0.5;
                     uint8_t hold_landing_anim = 0;
                     double dim_len = 100.0, dim_wid = 100.0;
@@ -1762,7 +1774,7 @@ std::vector<HoldEv> holds;
                         spc_sol0, spc_sol1, spc_size_lo, spc_size_hi, spc_vx0, spc_vx1,
                         spc_vy0, spc_vy1, spc_rad_v, spc_rate_v, spc_max_v, spc_sim_v,
                         spc_arc_v, spc_shape_v, spc_lrot_v, spc_lscale_v, spc_rotot_v, spc_rotot_lo,
-                        spc_rotot_hi, emit_count_v, spc_alpha
+                        spc_rotot_hi, emit_count_v, spc_alpha, snd_game_sound
                     };
                     while (true) {
                         sc.skip_ws();
@@ -1775,7 +1787,7 @@ std::vector<HoldEv> holds;
                         sc.skip_ws_only();
 
                         if (key == "floor") floor = static_cast<int32_t>(sc.read_int());
-                        else if (key == "eventType") sc.read_string(et);
+                        else if (key == "eventType") { sc.read_string(et); et = ho::parse::canon_event_type(et); }
                         else if (key == "eventTag") sc.read_string(ev_tag);
                         else if (key == "active") ev_active = sc.read_bool() ? 1 : 0;
                         else if (key == "tag") sc.read_string(deco_tag);
@@ -2618,7 +2630,8 @@ std::vector<HoldEv> holds;
                             else { snd_hitsound = std::to_string(sc.read_int()); }
                         }
                         else if (key == "hitsoundVolume") { snd_vol = sc.read_number(); }
-                        else if (key == "gameSound") { if (sc.peek() == '"') sc.read_string(val_str); else sc.skip_value(); }
+                        // SRC: ffxSetHitsound.cs:22 `gameSound = (GameSound)evnt["gameSound"]`（Hitsound / Midspin）
+                        else if (key == "gameSound") { if (sc.peek() == '"') { sc.read_string(val_str); snd_game_sound = (val_str == "Midspin") ? 1 : 0; } else sc.skip_value(); }
                         else if (key == "holdStartSound") sc.read_string(hold_start);
                         else if (key == "holdLoopSound") sc.read_string(hold_loop);
                         else if (key == "holdEndSound") sc.read_string(hold_end);
@@ -2773,7 +2786,9 @@ std::vector<HoldEv> holds;
                         ho::events::store_set_input_event(T);
                     } else if (et == "SetHitsound") {
                         ho::events::store_set_hitsound(T);
-                    } else if (et == "SetHoldSound" || et == "SetHoldsound") {
+                    } else if (et == "SetHoldSound") {
+                        // 原版枚举名就是 SetHoldSound（ADOFAI/LevelEventType.cs:39），这里不再额外兼容
+                        //   "SetHoldsound" 那种手写拼法 —— 读谱时的 canon_event_type 已把大小写归一化。
                         ho::events::store_set_hold_sound(T);
                     } else if (et == "PlaySound") {
                         ho::events::store_play_sound(T);
@@ -3015,7 +3030,7 @@ std::vector<HoldEv> holds;
                         sc.skip_ws_only();
 
                         if (key == "floor") d.floor = static_cast<int32_t>(sc.read_int());
-                        else if (key == "eventType") sc.read_string(et);
+                        else if (key == "eventType") { sc.read_string(et); et = ho::parse::canon_event_type(et); }
                         else if (key == "decorationImage") { if (sc.peek() == '"') sc.read_string(img_fn); else sc.skip_value(); }
                         else if (key == "tag") { if (sc.peek() == '"') sc.read_string(d.tag); else sc.skip_value(); }
                         else if (key == "visible") d.visible = sc.read_bool() ? 1 : 0;
@@ -4802,6 +4817,7 @@ std::vector<HoldEv> holds;
             HitsoundEv he{};
             he.t_ns = t_ns; he.floor = fl;
             he.hitsound = static_cast<int16_t>(hit_sound_index(rs.hitsound));
+            he.game_sound = static_cast<int16_t>(rs.game_sound);
             he.volume = rs.volume;
             if (rs.is_play_sound) he.hold_len = -2.0f;   // -2 = 一次性 PlaySound
             out.hitsound_events.push_back(he);
@@ -4812,7 +4828,8 @@ std::vector<HoldEv> holds;
                 pe.hitsound = static_cast<int16_t>(hit_sound_index(rs.hitsound));
                 pe.volume = rs.volume;
                 pe.pitch = rs.pitch;
-                pe.offset_ns = 0;
+                // SRC: ffxPlaySound.cs:63/83 —— `offset`(ms) 让排程提前、内置采样再跳过开头
+                pe.offset_ns = static_cast<int64_t>(std::llround(rs.offset_ms * 1e6));
                 pe.dur_ns = static_cast<int64_t>(rs.dur_ms * 1e6);
                 out.play_sound_events.push_back(std::move(pe));
             }

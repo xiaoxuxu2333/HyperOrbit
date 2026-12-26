@@ -491,6 +491,8 @@ struct RawSoundEv {
     uint8_t is_hold = 0;
     uint8_t is_play_sound = 0;
     std::string event_tag;
+    // SetHitsound 的 gameSound（0 = Hitsound, 1 = Midspin，见 GameSound.cs）
+    uint8_t game_sound = 0;
 };
 
 struct RawDimEv {

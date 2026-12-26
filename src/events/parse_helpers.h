@@ -456,6 +456,46 @@ inline int32_t intern_image(std::vector<std::string>& names, std::unordered_map<
     return id;
 }
 
+// 原版读 eventType 走 `RDUtils.ParseEnum(text, LevelEventType.None)`，而这个函数是
+//   `Enum.TryParse<T>(str, ignoreCase: true, out …)`（`RDUtils.cs` ParseEnum / `ADOFAI/LevelEvent.cs:278`）
+//   ⇒ **事件名大小写不敏感**：`"playsound"` / `"setHitsound"` / `"SetHoldSound"` 在原版照常生效。
+// 我方派发是逐字比较（`chart.cpp` 的 `if (et == "…")` 链），所以读谱时先把拼写归一化成
+//   `ADOFAI/LevelEventType.cs` 里的规范名；认不出的原样返回（调用方仍按"未知事件"处理，
+//   效果等同原版 ParseEnum 落到 LevelEventType.None）。
+inline std::string canon_event_type(const std::string& s) {
+    static const std::unordered_map<std::string, std::string> kCanon = [] {
+        // 与 ADOFAI\LevelEventType.cs 逐字一致（改那边要同步这里）
+        static const char* kNames[] = {
+            "None", "SetSpeed", "Twirl", "Checkpoint", "LevelSettings", "SongSettings",
+            "TrackSettings", "BackgroundSettings", "CameraSettings", "MiscSettings",
+            "EventSettings", "DecorationSettings", "MoveCamera", "CustomBackground",
+            "ChangeTrack", "ColorTrack", "AnimateTrack", "RecolorTrack", "MoveTrack",
+            "AddDecoration", "AddText", "SetText", "Flash", "SetHitsound", "SetFilter",
+            "SetFilterAdvanced", "SetPlanetRotation", "HallOfMirrors", "ShakeScreen",
+            "MoveDecorations", "PositionTrack", "RepeatEvents", "Bloom", "Hold",
+            "SetHoldSound", "SetConditionalEvents", "ScreenTile", "ScreenScroll",
+            "EditorComment", "Bookmark", "CallMethod", "AddComponent", "PlaySound",
+            "MultiPlanet", "FreeRoam", "FreeRoamTwirl", "FreeRoamRemove", "FreeRoamWarning",
+            "Pause", "AutoPlayTiles", "Hide", "ScaleMargin", "ScaleRadius", "Multitap",
+            "TileDimensions", "KillPlayer", "ScalePlanets", "SetFloorIcon", "AddObject",
+            "SetObject", "SetDefaultText", "SetFrameRate", "AddParticle", "SetParticle",
+            "EmitParticle", "SetInputEvent",
+        };
+        std::unordered_map<std::string, std::string> m;
+        m.reserve(std::size(kNames));
+        for (const char* n : kNames) {
+            std::string low(n);
+            for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            m.emplace(std::move(low), n);
+        }
+        return m;
+    }();
+    std::string low = s;
+    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    auto it = kCanon.find(low);
+    return it == kCanon.end() ? s : it->second;
+}
+
 }  // namespace ho::parse
 
 

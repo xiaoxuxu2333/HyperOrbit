@@ -1159,6 +1159,9 @@ struct ChartSettings {
     float song_volume = 1.0f;        // SongSettings.volume / 100 (default 100 -> 1.0)
     float song_pitch = 1.0f;         // SongSettings.pitch / 100 (default 100 -> 1.0)
     float hitsound_volume = 1.0f;    // SongSettings.hitsoundVolume / 100 (default 100 -> 1.0)
+    // 关卡默认击打音（LevelSettings.hitsound，LevelEditorProperties 默认 "Kick"）。
+    //   SRC: scrConductor.cs:409 `hitSound = levelData.hitsound`；-1 = 谱面没写（按 Kick）。
+    int16_t default_hitsound = -1;
     bool separate_countdown_time = true; // LevelSettings.separateCountdownTime (default true)
     double bpm = 100.0;
     double offset_ms = 0.0;

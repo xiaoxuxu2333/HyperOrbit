@@ -481,6 +481,163 @@ static void test_all_systems(const fs::path& tmp_dir) {
     AudioEngine audio;
     const float vt = audio.sample_volume_tracker(0.5);
     GATE_NEAR(vt, 1.0f, 1e-6, "AudioEngine::sample_volume_tracker default=1.0");
+
+    // 6b. 音频排程门禁（6.650）：sndHat 踩点 / 暂停倒数 / 换球音 / PlaySound 三参 / 结束镲 / 默认击打音
+    {
+        // 12 砖 @120bpm（0.5 s/beat，0° 转向的砖 1 拍、90° 转向半拍）+ countdownTicks 4
+        const std::string a_json = R"({
+            "angleData": [0, 0, 0, 90, 90, 180, 180, 270, 270, 0, 0, 90],
+            "settings": {
+                "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 4,
+                "separateCountdownTime": true, "hitsound": "SnareHouse", "hitsoundVolume": 100,
+                "trackColor": "ffffff", "backgroundColor": "000000", "zoom": 100
+            },
+            "actions": [
+                { "floor": 2, "eventType": "MultiPlanet", "planets": "ThreePlanets" },
+                { "floor": 2, "eventType": "SetHitsound", "hitsound": "Hat", "gameSound": "Midspin", "hitsoundVolume": 100 },
+                { "floor": 3, "eventType": "PlaySound", "hitsound": "Kick", "pitch": 80, "offset": 0, "hitsoundVolume": 100 },
+                { "floor": 4, "eventType": "Multitap", "taps": 2 },
+                { "floor": 5, "eventType": "Pause", "duration": 1, "countdownTicks": 4 },
+                { "floor": 7, "eventType": "MultiPlanet", "planets": "TwoPlanets" },
+                { "floor": 8, "eventType": "PlaySound", "hitsound": "Hat", "pitch": 50, "offset": 0, "hitsoundVolume": 100 },
+                { "floor": 9, "eventType": "Hold", "duration": 1, "distanceMultiplier": 100 }
+            ],
+            "decorations": []
+        })";
+        const fs::path a_path = tmp_dir / "audio_gate.adofai";
+        GATE_CHECK(write_text_file(a_path, a_json), "write audio_gate chart");
+        Chart ca;
+        GATE_CHECK(load_or_build_chart(a_path.string(), ca), "load audio_gate chart");
+
+        AudioEngine ae;
+        ae.prepare_schedule(ca);
+        const auto d = ae.schedule_diag();
+        std::printf("[GATE-DIAG] audio_gate: tiles=%zu ready=%zu hits=%zu extras=%zu ticks=%zu veh=%zu holds=%zu cym=%lld hs=%d gain=%.3f\n",
+                    ca.tiles.size(), d.ready, d.hits, d.extras, d.ticks, d.vehicles, d.holds,
+                    static_cast<long long>(d.cymbal_frame), static_cast<int>(d.default_hitsound),
+                    static_cast<double>(d.hit_mix_gain));
+        std::printf("[GATE-DIAG] audio_gate hit_sounds:");
+        for (int8_t s : d.hit_sounds) std::printf(" %d", static_cast<int>(s));
+        std::printf("\n[GATE-DIAG] audio_gate taps=%zu:", ca.taps.size());
+        for (const auto& tp : ca.taps) std::printf(" (f=%d,t=%d)", static_cast<int>(tp.floor), static_cast<int>(tp.taps));
+        std::printf("\n");
+        // scrConductor.cs:657 —— 倒计时 ticks 下 sndHat（settings.countdownTicks=4）
+        GATE_CHECK(d.ready == 4, "audio: countdown ticks = 4 (sndHat 踩点)");
+        // scrConductor.cs:409 —— 关卡默认击打音 settings.hitsound（HitSound.SnareHouse = 19）
+        GATE_CHECK(d.default_hitsound == 19, "audio: level default hitsound = SnareHouse(19)");
+        // 混音链（scrController.cs:2722-2734 + RDUtils.cs:205-209）：
+        //   AudioListener.volume = 0.5*(globalVolume/10)^2 ⇒ 缺省 globalVolume=10 ⇒ 0.5
+        //   各总线缺省 10/10 ⇒ 0 dB ⇒ 1.0 ⇒ 一下 sndHat 的总增益 = 0.5 × 1.0 × hitsoundVolume(1.0) = 0.5
+        GATE_NEAR(d.mix_master, 0.5f, 1e-4f, "audio: mixer master = 0.5*(globalVolume/10)^2");
+        GATE_NEAR(d.mix_music, 1.0f, 1e-4f, "audio: MusicVolume bus 0 dB at slider 10");
+        GATE_NEAR(d.mix_hitsounds, 1.0f, 1e-4f, "audio: HitsoundsVolume bus 0 dB at slider 10");
+        GATE_NEAR(d.mix_sfx, 1.0f, 1e-4f, "audio: SfxVolume bus 0 dB at slider 10");
+        GATE_NEAR(d.hit_mix_gain, 0.5f, 1e-4f, "audio: hit mix gain = master x hitsounds x hitsoundVolume");
+        GATE_CHECK(!d.fast_takeoff, "audio: normal run keeps the countdown (no fastTakeoff)");
+        // scnGame.cs:1629 / scrConductor.cs:648 —— 自动播放（fastTakeoff）不出倒计时踩点
+        {
+            AudioEngine auto_ae;
+            auto_ae.prepare_schedule(ca, /*auto_mode=*/true);
+            const auto ad = auto_ae.schedule_diag();
+            GATE_CHECK(ad.fast_takeoff && ad.ready == 0,
+                       "audio: fastTakeoff (RDC.auto) skips countdown hi-hats");
+            GATE_CHECK(ad.hits == d.hits && ad.cymbal_frame == d.cymbal_frame,
+                       "audio: fastTakeoff only drops the countdown ticks");
+        }
+        // scrConductor.cs:442-455 —— 一个 Pause(countdownTicks=4) 排 4 下倒数
+        GATE_CHECK(d.ticks == 4, "audio: pause countdown ticks = 4");
+        // scrConductor.cs:522-527 —— 两次 numPlanets 变化 -> 两条换球音
+        GATE_CHECK(d.vehicles == 2, "audio: 2 planet-change vehicles sounds");
+        // ffxPlaySound.cs —— 两条 PlaySound（pitch 80 / 50）
+        GATE_CHECK(d.extras == 2, "audio: 2 PlaySound events scheduled");
+        // scrConductor.cs:661-663 —— 结束镲排在末砖 entry
+        {
+            const long long expect = static_cast<long long>(
+                std::llround(ca.tiles.back().t_ns / 1e9 * 48000.0));
+            GATE_CHECK(d.cymbal_frame == expect, "audio: cymbal crash scheduled at last floor entry");
+        }
+        GATE_CHECK(!d.pseudo_bgm, "audio: normal path (no pseudo-BGM) for a 12-floor chart");
+        GATE_CHECK(d.hits > 0, "audio: hits scheduled");
+        // scrConductor.cs:492-501 —— Multitap(tapsNeeded>1) 那一下改走中旋音：本谱只有一个 Multitap 砖，
+        //   SetHitsound{gameSound:Midspin, Hat} 把中旋音钉成 Hat(0)，其余砖仍是关卡默认 SnareHouse(19)
+        {
+            // hit_sounds 里 -1 = "跟随关卡默认音"（= SnareHouse 19），0 = Hat
+            size_t hat = 0, eff_snare = 0;
+            for (int8_t s : d.hit_sounds) {
+                if (s == 0) ++hat;
+                else if (s == 19 || s == -1) ++eff_snare;
+            }
+            GATE_CHECK(hat == 1 && eff_snare == d.hit_sounds.size() - 1,
+                       "audio: Multitap floor uses midspin hitsound (Hat), others keep SnareHouse");
+        }
+
+        // 密集谱（6000 bpm -> 10 ms 一砖）：证明没有 15 ms 击打节流，也没有人为声部上限
+        std::string dense_angles = "0";
+        for (int i = 1; i < 64; ++i) dense_angles += ", 0";
+        const std::string b_json = std::string(R"({
+            "angleData": [)") + dense_angles + R"(],
+            "settings": {
+                "version": 13, "bpm": 6000, "pitch": 100, "countdownTicks": 1,
+                "separateCountdownTime": true, "hitsound": "Kick", "hitsoundVolume": 100,
+                "trackColor": "ffffff", "backgroundColor": "000000", "zoom": 100
+            },
+            "actions": [],
+            "decorations": []
+        })";
+        const fs::path b_path = tmp_dir / "audio_dense_gate.adofai";
+        GATE_CHECK(write_text_file(b_path, b_json), "write audio_dense_gate chart");
+        Chart cb;
+        GATE_CHECK(load_or_build_chart(b_path.string(), cb), "load audio_dense_gate chart");
+        AudioEngine be;
+        be.prepare_schedule(cb);
+        const auto db = be.schedule_diag();
+        std::printf("[GATE-DIAG] audio_dense: tiles=%zu hits=%zu dt1=%.6f\n", cb.tiles.size(), db.hits,
+                    cb.tiles.size() > 2 ? cb.tiles[1].dt_ns / 1e9 : -1.0);
+        // 64 砖（首砖是起始垫砖，跳过）-> 64 下全留。间隔 10 ms 小于旧节流 15 ms、总数大于旧上限 24，
+        // 旧实现会砍掉近一半，所以这条同时钉住"无 15 ms 节流"与"无声部上限"。
+        GATE_CHECK(db.hits == 64, "audio: 64/64 hits kept @10ms spacing (no 15ms throttle, no voice cap)");
+
+        // 常规击打音为 None 时整块砖静音（scrConductor.cs:495 的 `hitSound != HitSound.None` 闸，
+        //   连中旋音也不响）—— 这里给一块 Midspin 砖并配 Midspin 音，仍然应该静音
+        const std::string c_json = R"({
+            "angleData": [0, 0, 999, 0, 0, 90, 90],
+            "settings": {
+                "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 2,
+                "separateCountdownTime": true, "hitsound": "None", "hitsoundVolume": 100,
+                "trackColor": "ffffff", "backgroundColor": "000000", "zoom": 100
+            },
+            "actions": [
+                { "floor": 1, "eventType": "SetHitsound", "hitsound": "Hat", "gameSound": "Midspin", "hitsoundVolume": 100 }
+            ],
+            "decorations": []
+        })";
+        const fs::path c_path = tmp_dir / "audio_none_gate.adofai";
+        GATE_CHECK(write_text_file(c_path, c_json), "write audio_none_gate chart");
+        Chart cc;
+        GATE_CHECK(load_or_build_chart(c_path.string(), cc), "load audio_none_gate chart");
+        AudioEngine ce;
+        ce.prepare_schedule(cc);
+        const auto dc = ce.schedule_diag();
+        bool all_none = dc.default_hitsound == 6;
+        for (int8_t s : dc.hit_sounds) all_none = all_none && (s == 6);
+        GATE_CHECK(all_none, "audio: hitsound None mutes every hit (midspin sound included)");
+
+        // 中旋砖是"零时长孪生砖"（scrLevelMaker.cs:628-641：midSpin 时 num4=0 ⇒ 下一砖同刻；
+        //   台账 5.5xx 的 `temp\chart_time.py` 对表也是 midspin dt=0）。音频靠这条才等价：
+        //   原版在 midspin 砖静音、把中旋音排到**下一砖**（scrConductor.cs:495 `!scrFloor2.midSpin`），
+        //   我方排在中旋砖本身 —— 只有两砖同刻时才是同一瞬间。
+        {
+            size_t mid = cc.tiles.size();
+            for (size_t i = 0; i < cc.tiles.size(); ++i) {
+                if (cc.tiles[i].is_midspin) { mid = i; break; }
+            }
+            GATE_CHECK(mid + 1 < cc.tiles.size(), "audio: midspin tile present in probe chart");
+            if (mid + 1 < cc.tiles.size()) {
+                GATE_CHECK(cc.tiles[mid].t_ns == cc.tiles[mid + 1].t_ns,
+                           "audio: midspin tile is a zero-length twin (same t_ns as next)");
+            }
+        }
+    }
 }
 
 int main() {

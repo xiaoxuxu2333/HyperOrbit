@@ -500,10 +500,17 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
     kv.init(chart);
 
     const double full = chart.total_duration_ns / 1e9;
-    double end_sec = (max_sec > 0.0) ? std::min(max_sec, full) : full;
     double start_sec = 0.0;
     if (const char* rs = EngineConfig::get().raw("HYPERORBIT_RSTART")) start_sec = std::atof(rs);
+    // fastTakeoff（自动播放，= 原版 `RDC.auto && seqID == 0`）：原版把 dspTimeSong 往回挪一个倒计时
+    //   （scrConductor.cs:700-703）⇒ 整段从砖 0 起，片子不录倒计时那几拍。
+    const bool auto_shift = EngineConfig::get().auto_play &&
+                            EngineConfig::get().raw("HYPERORBIT_RSTART") == nullptr &&
+                            chart.countdown_ns > 0;
+    if (auto_shift) start_sec = static_cast<double>(chart.countdown_ns) / 1e9;
     if (start_sec < 0.0) start_sec = 0.0;
+    // 第三参数是"截止秒"；快起飞把起点整体后移了，同样的截止秒会砍短一半片子，故同步后移
+    double end_sec = (max_sec > 0.0) ? std::min(max_sec + (auto_shift ? start_sec : 0.0), full) : full;
     if (end_sec <= start_sec) end_sec = full;
     double warm_sec = 1.0;
     if (const char* rw = EngineConfig::get().raw("HYPERORBIT_RWARM")) warm_sec = std::atof(rw);

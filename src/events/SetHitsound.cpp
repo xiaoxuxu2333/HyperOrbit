@@ -12,6 +12,8 @@ void store_set_hitsound(ParseTemps& T) {
     auto& snd_vol = T.snd_vol;
                         raw_sounds.push_back({floor, ao_val, 0.0, snd_hitsound, -1,
                                               static_cast<float>(snd_vol / 100.0), 1.0f, 0.0, 0.0, 0, 0, ev_tag});
+                        // GameSound.Midspin：只换"中旋专用击打音"，不动常规击打音（scrConductor.cs:469-475）
+                        raw_sounds.back().game_sound = T.snd_game_sound;
                     
 }
 

@@ -21,6 +21,15 @@ namespace {
 constexpr int SAMPLE_RATE = 48000;
 constexpr int CHANNELS = 2;
 
+// SRC: RDUtils.cs:205-209 `SetMixerVolume` —— 滑条值（0..1）先换成 dB：
+//   v > 1 ⇒ (v−1)·10；v > 0 ⇒ (v−1)·20；v = 0 ⇒ −80 dB。总线增益 = 10^(dB/20)。
+//   所以满刻度 1.0 ⇒ 0 dB ⇒ 1.0，半格 0.5 ⇒ −10 dB ⇒ 0.316，不是线性。
+float mixer_amp(double linear01) {
+    const double db = (linear01 > 1.0) ? (linear01 - 1.0) * 10.0
+                                       : (linear01 > 0.0 ? (linear01 - 1.0) * 20.0 : -80.0);
+    return static_cast<float>(std::pow(10.0, db / 20.0));
+}
+
 std::wstring utf8_to_wide(const std::string& s) {
     if (s.empty()) return {};
     int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
@@ -233,17 +242,52 @@ void AudioEngine::load_or_synth_sfx() {
         const std::string name = kHoldSfxNames[i];
         load_wav_asset("hitsounds\\" + name + ".wav", hold_sfx_[i]);
     }
+
+    // 踩点音 = 原版 "sndHat"（scrConductor.cs:657 倒计时 / :840 暂停倒数）。
+    //   AudioManager 的采样名规则是 "snd" + HitSound ⇒ HitSound.Hat 的采样 assets\hitsounds\Hat.wav。
+    //   原来借 ready.wav / 880 Hz 合成点击，音色与原版不符。
+    hihat_pcm_.clear();
+    if (!hs_samples_.empty() && !hs_samples_[0].empty()) {
+        hihat_pcm_ = hs_samples_[0];
+    } else {
+        hihat_pcm_ = ready_pcm_;
+    }
+    // 结束镲 sndCymbalCrash（scrConductor.cs:663）：原版是独立 clip、不在 28 个击打音里，
+    //   仓库里暂无该素材 —— 丢进 assets\hitsounds\sndCymbalCrash.wav 即自动生效，缺失则静音。
+    cymbal_pcm_.clear();
+    if (!load_wav_asset("hitsounds\\sndCymbalCrash.wav", cymbal_pcm_)) {
+        std::fprintf(stderr, "[Audio] sndCymbalCrash.wav 缺失：结束镲静音（scrConductor.cs:663）\n");
+    }
 }
 
-void AudioEngine::build_hit_frames(const Chart& chart) {
+void AudioEngine::build_hit_frames(const Chart& chart, bool auto_mode) {
     countdown_frames_ = static_cast<int64_t>((chart.countdown_ns / 1e9) * SAMPLE_RATE);
     music_start_frames_ = chart.settings.separate_countdown_time ? countdown_frames_ : 0;
     offset_frames_ = static_cast<int64_t>((chart.settings.offset_ms / 1000.0) * SAMPLE_RATE);
 
+    // 混音链（原版 Unity AudioMixer + AudioListener，见 audio.h 的 MixerBus 注释）
+    const EngineConfig& cfg = EngineConfig::get();
+    const double gv = std::clamp(cfg.vol_global, 0.0, 10.0) * 0.1;
+    mixer_.master = static_cast<float>(0.5 * gv * gv);   // AudioListener.volume（scrController.cs:2722-2726）
+    mixer_.music = mixer_amp(std::clamp(cfg.vol_music, 0.0, 10.0) * 0.1);
+    mixer_.hitsounds = mixer_amp(std::clamp(cfg.vol_hits, 0.0, 10.0) * 0.1);
+    mixer_.sfx = mixer_amp(std::clamp(cfg.vol_sfx, 0.0, 10.0) * 0.1);
+    mixer_.interface_ = mixer_amp(std::clamp(cfg.vol_iface, 0.0, 10.0) * 0.1);
+    mixer_.world = mixer_amp(1.0);                        // worldBalanceVolume 恒 1（scrConductor.cs:167/372）
+    hits_bus_ = mixer_.master * mixer_.hitsounds;
+    sfx_gain_ = mixer_.master * mixer_.sfx;
+    // scrConductor.cs:405-410 `song.volume = volume*0.01` ⇒ 音乐 = master × MusicVolume 总线 × 关卡 volume
+    song_gain_ = mixer_.master * mixer_.music * std::clamp(chart.settings.song_volume, 0.0f, 2.0f);
+    // scnGame.cs:1629 `forceNoCountdown = (fastTakeoff = RDC.auto && seqID == 0)`：
+    //   scrConductor.cs:648 `if (!fastTakeoff)` 才排倒计时踩点 ⇒ 自动播放整段没有 3-2-1 的 sndHat。
+    fast_takeoff_ = auto_mode;
+
     ready_frames_.clear();
     int ticks = std::max(1, chart.settings.countdown_ticks);
-    for (int k = 0; k < ticks; ++k) {
-        ready_frames_.push_back((countdown_frames_ * k) / ticks);
+    if (!fast_takeoff_) {
+        for (int k = 0; k < ticks; ++k) {
+            ready_frames_.push_back((countdown_frames_ * k) / ticks);
+        }
     }
 
     double dur_s = std::max(1.0, static_cast<double>(chart.total_duration_ns) / 1e9);
@@ -261,62 +305,116 @@ void AudioEngine::build_hit_frames(const Chart& chart) {
     extra_bank_.clear();
     extra_gain_.clear();
     extra_hs_.clear();
+    extra_pitch_.clear();
+    extra_skip_.clear();
+    extra_dur_.clear();
     banks_.clear();
     hold_cues_.clear();
     // SetHitsound / SetHoldsound：按事件时间表取每一下的采样与音量（真采样，不再靠增益近似音色）
     const float base_hs_vol = std::clamp(chart.settings.hitsound_volume, 0.0f, 2.0f);
-    auto state_at_time = [&](int64_t t_ns, float& g, int8_t& hs) {
+    // 一下 sndHat 的总增益 = Hitsounds 总线 × 关卡 hitSoundVolume（原版就是这两层，没有第三层"混音余量"）。
+    //   以前写死 0.45 并把关卡音量同时算进 hit_gain_[i]，hitSoundVolume≠100% 时会被平方。
+    hit_mix_gain_ = hits_bus_ * base_hs_vol;
+    // SRC: scrConductor.cs:409 `hitSound = levelData.hitsound` —— 关卡默认击打音（没写就是 Kick）
+    default_hs_ = (chart.settings.default_hitsound >= 0 &&
+                   chart.settings.default_hitsound < static_cast<int16_t>(hs_samples_.size()))
+                      ? static_cast<int8_t>(chart.settings.default_hitsound)
+                      : static_cast<int8_t>(-1);
+    // SRC: scrConductor.cs:456-486 —— SetHitsound 的两路状态：
+    //   hs/vol       = 常规击打音（GameSound.Hitsound）
+    //   use_mid/mhs  = 中旋音 midspinHitSound（GameSound.Midspin）。默认值不是固定音色，而是**关卡 hitsound**
+    //                  （`:410 midspinHitSound = levelData.hitsound`、`:464` 每次 PlayHitTimes 重置成当前 hitSound）；
+    //                  一旦出现第一个常规 SetHitsound，`hasSetMidspinHitsound` 就会把它钉死在当时的 hitSound（`:479-483`）。
+    //                  我方用 mhs = -1 表示"等同关卡默认音"，播放侧再回落到 default_hs_。
+    // 逐砖重放事件表（原版是一次性预排，效果等价且不受 seek 影响）。
+    auto state_at_time = [&](int64_t t_ns, float& g, int8_t& hs, int8_t& mhs, bool& use_mid) {
         g = base_hs_vol;
         hs = -1;
+        mhs = -1;
+        use_mid = false;
+        bool has_set_midspin = false;
         for (const auto& he : chart.hitsound_events) {
             if (he.t_ns > t_ns) break;
             if (he.hold_len == -2.0f) continue;   // PlaySound 不影响常规击打音
             g = std::clamp(he.volume, 0.0f, 2.0f);
-            hs = static_cast<int8_t>(he.hitsound);
+            if (he.game_sound == 1) {             // GameSound.Midspin：只换中旋音
+                use_mid = true;
+                mhs = static_cast<int8_t>(he.hitsound);
+            } else {
+                hs = static_cast<int8_t>(he.hitsound);
+                if (!has_set_midspin) { has_set_midspin = true; mhs = hs; }
+            }
         }
+    };
+    // SRC: scrConductor.cs:484-487 —— Hold 抑制三条：本砖 Hold / 前一砖 Hold / 前一砖是中旋且再前一砖 Hold。
+    //   判定作用在**要被排程的那块砖**上（原版 `k` 就是那块砖的索引），所以"中旋之后那块"的 Hold 同样会挡掉这一下。
+    auto hit_suppressed = [&](size_t i) {
+        if (chart.tiles[i].hold_length >= 0) return true;
+        if (i >= 1 && chart.tiles[i - 1].hold_length >= 0) return true;
+        if (i >= 2 && chart.tiles[i - 1].is_midspin && chart.tiles[i - 2].hold_length >= 0) return true;
+        return false;
+    };
+    // Multitap 是**逐砖**的（`ffxMultitap` 挂在某一块砖上，渲染侧也是按 floor 精确匹配）：
+    //   `Tile.taps` 字段目前只有默认值 1（建砖时没有回填），所以这里按 `chart.taps` 建一张精确表。
+    std::vector<uint8_t> taps_of(chart.tiles.size(), 1);
+    for (const auto& tp : chart.taps) {
+        if (tp.floor >= 0 && static_cast<size_t>(tp.floor) < taps_of.size()) {
+            taps_of[static_cast<size_t>(tp.floor)] = tp.taps;
+        }
+    }
+    // SRC: scrConductor.cs:492-504 —— 这一下用哪个音（`i` = 原版 `k`，即被排程的那块砖）：
+    //   ① `hitSound != HitSound.None`（:495）是**整块砖的闸**，常规音是 None 时连中旋音也不响；
+    //   ② `prevfloor.midSpin && useMidspinHitSound ? midspinHitSound : hitSound`（:492/497）；
+    //   ③ `if (scrFloor2.tapsNeeded > 1) hitSound2 = midspinHitSound`（:498-501）—— Multitap 砖一律走中旋音。
+    //   注意 `i` 是**中旋砖之后那块**：原版中旋砖本身（`!scrFloor2.midSpin`，:495）不出常规音，
+    //   而中旋砖与后一块是零时长孪生砖（`scrLevelMaker.cs:628-641`，门禁 6b 有断言）⇒ 时刻不变。
+    auto pick_sound = [&](size_t i, int8_t hs, int8_t mhs, bool use_mid) -> int8_t {
+        const int8_t eff_hs = (hs < 0) ? default_hs_ : hs;   // -1 = 没设过 SetHitsound ⇒ 关卡默认音
+        if (eff_hs == 6 /* HitSound.None */) return 6;
+        if ((i >= 1 && chart.tiles[i - 1].is_midspin && use_mid) || taps_of[i] > 1) return mhs;
+        return hs;
     };
     if (pseudo_bgm_mode_) {
         hit_frames_.reserve(PLAY);
         for (size_t i = HIT_BEGIN; i < HIT_END; ++i) {
-            if (i > 0 && chart.tiles[i - 1].is_midspin) continue;
-            float g = 1.0f; int8_t hs = -1;
-            state_at_time(chart.tiles[i].t_ns, g, hs);
+            if (chart.tiles[i].is_midspin) continue;          // :495 —— 中旋砖本身不出常规音
+            if (hit_suppressed(i)) continue;
+            float g = 1.0f; int8_t hs = -1, mhs = -1; bool use_mid = false;
+            state_at_time(chart.tiles[i].t_ns, g, hs, mhs, use_mid);
             hit_frames_.push_back(static_cast<int64_t>(std::llround((chart.tiles[i].t_ns / 1e9) * SAMPLE_RATE)));
             hit_gain_.push_back(g);
-            hit_sound_.push_back(hs);
+            // 原版在中旋砖上不出常规音、改在"中旋之后那块"出中旋音；两块是同刻孪生砖 ⇒ 时刻落在这里
+            hit_sound_.push_back(pick_sound(i, hs, mhs, use_mid));
         }
         std::printf("[Audio] Pseudo-BGM mode active: %zu hitsounds (%.0f/sec)\n",
                     hit_frames_.size(), density);
     } else {
-        hit_frames_.reserve(std::min<size_t>(PLAY, 250000));
-        constexpr int64_t min_gap_frames = static_cast<int64_t>(0.015 * SAMPLE_RATE); // 15 ms spam throttle
-        int64_t last_f = -min_gap_frames;
+        hit_frames_.reserve(PLAY);
 
         for (size_t i = HIT_BEGIN; i < HIT_END; ++i) {
-            if (i > 0 && chart.tiles[i - 1].is_midspin) continue;
-            int64_t f = static_cast<int64_t>((chart.tiles[i].t_ns / 1e9) * SAMPLE_RATE);
-            if (f - last_f >= min_gap_frames) {
-                float g = 1.0f; int8_t hs = -1;
-                state_at_time(chart.tiles[i].t_ns, g, hs);
-                hit_frames_.push_back(f);
-                hit_gain_.push_back(g);
-                hit_sound_.push_back(hs);
-                last_f = f;
-            }
+            if (chart.tiles[i].is_midspin) continue;          // :495 —— 中旋砖本身不出常规音
+            if (hit_suppressed(i)) continue;
+            const int64_t f = static_cast<int64_t>((chart.tiles[i].t_ns / 1e9) * SAMPLE_RATE);
+            float g = 1.0f; int8_t hs = -1, mhs = -1; bool use_mid = false;
+            state_at_time(chart.tiles[i].t_ns, g, hs, mhs, use_mid);
+            hit_frames_.push_back(f);
+            hit_gain_.push_back(g);
+            hit_sound_.push_back(pick_sound(i, hs, mhs, use_mid));
         }
     }
     // 6.648：Pause 的 countdownTicks → 暂停末尾的"倒数"击打。
     //   SRC: scrConductor.cs:442-455 —— 对每个 countdownTicks>0 的地板 i 排 ticks 下，
-    //   时刻 = floor[i+1].entryTime − (ticks−j)·crotchet/speed/pitch（j=1..ticks），采样/音量取当时的 HitSound 状态。
+    //   时刻 = floor[i+1].entryTime − (ticks−j)·crotchet/speed/pitch（j=1..ticks）。
+    //   采样/音量固定 `sndHat` + 关卡 hitSoundVolume（scrConductor.cs:840），不跟 SetHitsound 走。
+    //   时刻口径：我方 beat_ns(砖 bpm) = 60/有效bpm/pitch，原版 crotchetAtStart(=60/基准bpm)/floor.speed/pitch，
+    //   而 floor.speed ≡ 有效bpm/基准bpm（scnGame.cs:1265 `floor7.speed = num38`，num38 = num48/bpm3）⇒ 两式恒等。
     //   原版不额外裁剪"暂停比倒数短"的情况（倒数会提前到暂停开始之前），这里照抄，不擅自夹。
     tick_frames_.clear();
     tick_gain_.clear();
-    tick_hs_.clear();
     {
         const double pm = ho::time::pitch_mul(chart.settings.song_pitch);
         std::vector<int64_t> fr;
         std::vector<float> gn;
-        std::vector<int8_t> hsn;
         for (size_t i = 1; i + 1 < chart.tiles.size(); ++i) {
             const int ticks = chart.tiles[i].pause_ticks;
             if (ticks <= 0) continue;
@@ -325,11 +423,8 @@ void AudioEngine::build_hit_frames(const Chart& chart) {
             for (int j = 1; j <= ticks; ++j) {
                 const int64_t tn = end_ns - static_cast<int64_t>(std::llround(bn * j));
                 if (tn < 0) continue;
-                float g = 1.0f; int8_t hsv = -1;
-                state_at_time(tn, g, hsv);
                 fr.push_back(static_cast<int64_t>((tn / 1e9) * SAMPLE_RATE));
-                gn.push_back(g);
-                hsn.push_back(hsv);
+                gn.push_back(hit_mix_gain_);
             }
         }
         if (!fr.empty()) {
@@ -338,11 +433,9 @@ void AudioEngine::build_hit_frames(const Chart& chart) {
             std::stable_sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return fr[a] < fr[b]; });
             tick_frames_.reserve(fr.size());
             tick_gain_.reserve(fr.size());
-            tick_hs_.reserve(fr.size());
             for (size_t k : ord) {
                 tick_frames_.push_back(fr[k]);
                 tick_gain_.push_back(gn[k]);
-                tick_hs_.push_back(hsn[k]);
             }
             std::fprintf(stderr, "[Audio] pause countdown ticks: %zu\n", tick_frames_.size());
         }
@@ -350,6 +443,11 @@ void AudioEngine::build_hit_frames(const Chart& chart) {
     if (EngineConfig::get().hsdbg) {
         std::printf("[Audio][HSDBG] hits=%zu hs events=%zu first:", hit_frames_.size(), chart.hitsound_events.size());
         for (size_t i = 0; i < hit_sound_.size() && i < 12; ++i) std::printf(" %d", static_cast<int>(hit_sound_[i]));
+        std::printf("\n");
+        std::printf("[Audio][HSDBG] hit times:");
+        for (size_t i = 0; i < hit_frames_.size() && i < 12; ++i)
+            std::printf(" %.3f/%.2f", hit_frames_[i] / static_cast<double>(SAMPLE_RATE),
+                        static_cast<double>(hit_gain_[i]));
         std::printf("\n");
         for (size_t i = 0; i < chart.hitsound_events.size() && i < 8; ++i) {
             std::printf("[Audio][HSDBG] ev %zu t=%.3f hs=%d vol=%.2f hold=%.1f\n", i,
@@ -361,9 +459,14 @@ void AudioEngine::build_hit_frames(const Chart& chart) {
     if (!chart.play_sound_events.empty()) {
         std::unordered_map<std::string, uint16_t> wav_cache;
         for (const auto& pe : chart.play_sound_events) {
+            // SRC: ffxPlaySound.cs:88-98 —— `hitsound` 是内置枚举名 ⇒ 走内置采样（`useHitSound = true`，
+            //   谱面目录里的同名文件不会被用）；不是枚举名 ⇒ 当自定义键（原版 `soundKey = text + "*external"`，
+            //   由 AudioManager 从谱面目录加载）。以前一律先找文件，谱面目录恰好有 `Kick.wav` 时会盖掉内置音。
             int bank = 0;
             int8_t hs = -1;
-            if (!pe.key.empty()) {
+            if (pe.hitsound >= 0) {
+                if (!hs_samples_.empty() && static_cast<size_t>(pe.hitsound) < hs_samples_.size()) hs = static_cast<int8_t>(pe.hitsound);
+            } else if (!pe.key.empty()) {
                 std::string path = chart.settings.chart_dir + "\\" + pe.key;
                 auto wit = wav_cache.find(path);
                 if (wit != wav_cache.end()) {
@@ -374,17 +477,34 @@ void AudioEngine::build_hit_frames(const Chart& chart) {
                         banks_.push_back(std::move(pcm));
                         bank = static_cast<int>(banks_.size());
                         wav_cache.emplace(path, static_cast<uint16_t>(bank));
-                    } else if (pe.hitsound >= 0 && pe.hitsound < static_cast<int16_t>(hs_samples_.size()) &&
-                               !hs_samples_[static_cast<size_t>(pe.hitsound)].empty()) {
-                        hs = static_cast<int8_t>(pe.hitsound);   // 内置原版采样
                     }
                 }
             }
+            // SRC: ffxPlaySound.cs:47-64 —— `volume`/`pitch` 若被**显式**写成 0，`volume = 0` 全静音、
+            //   `audioSource.pitch = 0` 不推进采样 ⇒ 原版听不见，这一条直接不排。
+            //   （缺键不走 0：`LevelEvent.Decode` 会补 schema 默认值，见 chart.cpp 的注释。）
+            if (pe.volume <= 0.0f || pe.pitch <= 0.0f) {
+                if (EngineConfig::get().hsdbg) {
+                    std::printf("[Audio][HSDBG] PlaySound t=%.3f skipped (vol=%.2f pitch=%.2f)\n",
+                                pe.t_ns / 1e9, static_cast<double>(pe.volume), static_cast<double>(pe.pitch));
+                }
+                continue;
+            }
             int64_t f = static_cast<int64_t>((pe.t_ns / 1e9) * SAMPLE_RATE);
-            extra_frames_.push_back(f);
+            // SRC: ffxPlaySound.cs:47-64 —— 排程提前 `offset`（dsp 秒，不除 song.pitch）；
+            //   `audioSource.time = Max(hitSoundOffsets[hitSound] − 1.0, 0)`，而 hitSoundOffsets 本地无真值（记 0）
+            //   ⇒ 起播位置恒为 0，采样头**不**跳过（以前这里把 offset 又当 skip，等于双重补偿、吃掉起音头）；
+            //   pitch 直接改播放速率；playDuration>0 时 `end = num + playDuration/pitch` ⇒ 墙钟时长 playDuration/pitch。
+            const double pitch = std::clamp(static_cast<double>(pe.pitch), 1e-3, 10.0);
+            const int64_t skip = 0;
+            const int64_t dur_f = pe.dur_ns > 0 ? static_cast<int64_t>(std::llround(pe.dur_ns / 1e9 * SAMPLE_RATE)) : 0;
+            extra_frames_.push_back(f - (pe.offset_ns * SAMPLE_RATE) / 1000000000LL);
             extra_bank_.push_back(static_cast<uint16_t>(bank));
-            extra_gain_.push_back(std::clamp(pe.volume, 0.0f, 2.0f));
+            extra_gain_.push_back(std::clamp(pe.volume, 0.0f, 2.0f) * sfx_gain_);   // ConductorPlaySound → SfxVolume 总线
             extra_hs_.push_back(hs);
+            extra_pitch_.push_back(static_cast<float>(pitch));
+            extra_skip_.push_back(skip);
+            extra_dur_.push_back(dur_f);
         }
     }
 
@@ -401,7 +521,9 @@ void AudioEngine::build_hit_frames(const Chart& chart) {
             const Tile& tl = chart.tiles[l + 1];
             const double start_s = static_cast<double>(st.t_ns) / 1e9;
             const double end_s = static_cast<double>(tl.t_ns) / 1e9;
-            const float vol = std::clamp(cur_hs.volume, 0.0f, 2.0f);
+            // SRC: scrConductor.cs:856 —— hold 音也走 `hitSoundGroup`（ConductorHitsounds）⇒ Hitsounds 总线；
+            //   音量只乘 SetHoldsound 的 holdSoundVolume，不跟关卡 hitSoundVolume 走。
+            const float vol = std::clamp(cur_hs.volume, 0.0f, 2.0f) * hits_bus_;
             if (vol <= 0.0f) continue;
 
             if (cur_hs.start_sound == 0 && !hold_sfx_[0].empty()) {
@@ -427,6 +549,9 @@ void AudioEngine::build_hit_frames(const Chart& chart) {
                             hold_cues_.push_back({static_cast<int64_t>(std::llround(mt * SAMPLE_RATE)), -1, vol, kind});
                         }
                     } else if (delay_s > 1e-4) {
+                        // SRC: scrConductor.cs:608-631 —— Repeat 模式循环步长 = delay；原版只判 `num19 >= 0`，
+                        //   delay 恰为 0 时 `for (...; num21 += 0)` 是死循环（原版自身的 quirk）。
+                        //   这里步长非正就不排，绝不死循环。
                         if (cur_hs.mid_rel == 0) {
                             for (double mt = m_start + delay_s; mt < m_end; mt += delay_s) {
                                 if (mt > 0.0) hold_cues_.push_back({static_cast<int64_t>(std::llround(mt * SAMPLE_RATE)), -1, vol, kind});
@@ -449,13 +574,57 @@ void AudioEngine::build_hit_frames(const Chart& chart) {
         std::stable_sort(hold_cues_.begin(), hold_cues_.end(),
                          [](const HoldCue& a, const HoldCue& b) { return a.start_f < b.start_f; });
     }
+
+    // 换球音（scrConductor.cs:522-527）：过砖时 numPlanets 变化 ⇒ VehiclePositive/Negative（音量 × 0.6）。
+    //   原版这条排程在 hold 的 `continue` 之后 ⇒ 同样受 hold 抑制，但不受 midspin 影响。
+    veh_frames_.clear();
+    veh_gain_.clear();
+    veh_hs_.clear();
+    for (size_t i = 1; i < chart.tiles.size(); ++i) {
+        if (chart.tiles[i].planets == chart.tiles[i - 1].planets) continue;
+        if (hit_suppressed(i)) continue;
+        float g = 1.0f; int8_t hs = -1, mhs = -1; bool use_mid = false;
+        state_at_time(chart.tiles[i].t_ns, g, hs, mhs, use_mid);
+        veh_frames_.push_back(static_cast<int64_t>(std::llround((chart.tiles[i].t_ns / 1e9) * SAMPLE_RATE)));
+        veh_gain_.push_back(hits_bus_ * g * 0.6f);
+        veh_hs_.push_back((chart.tiles[i].planets > chart.tiles[i - 1].planets) ? 26 /*VehiclePositive*/
+                                                                               : 27 /*VehicleNegative*/);
+    }
+    // 结束镲 sndCymbalCrash（scrConductor.cs:661-663）：末砖 entry 处 — 素材缺失时 cymbal_pcm_ 为空即静音
+    cymbal_frame_ = chart.tiles.empty()
+                        ? -1
+                        : static_cast<int64_t>(std::llround((chart.tiles.back().t_ns / 1e9) * SAMPLE_RATE));
+}
+
+void AudioEngine::prepare_schedule(const Chart& chart, bool auto_mode) {
+    load_or_synth_sfx();
+    build_hit_frames(chart, auto_mode);
+}
+
+AudioEngine::ScheduleDiag AudioEngine::schedule_diag() const {
+    ScheduleDiag d;
+    d.ready = ready_frames_.size();
+    d.hits = hit_frames_.size();
+    d.extras = extra_frames_.size();
+    d.ticks = tick_frames_.size();
+    d.vehicles = veh_frames_.size();
+    d.holds = hold_cues_.size();
+    d.cymbal_frame = cymbal_frame_;
+    d.hit_mix_gain = hit_mix_gain_;
+    d.default_hitsound = default_hs_;
+    d.pseudo_bgm = pseudo_bgm_mode_;
+    d.fast_takeoff = fast_takeoff_;
+    d.mix_master = mixer_.master;
+    d.mix_music = mixer_.music;
+    d.mix_hitsounds = mixer_.hitsounds;
+    d.mix_sfx = mixer_.sfx;
+    d.hit_sounds = hit_sound_;
+    return d;
 }
 
 bool AudioEngine::init(const Chart& chart) {
     shutdown();
-    load_or_synth_sfx();
-    build_hit_frames(chart);
-    song_gain_ = 0.85f * std::clamp(chart.settings.song_volume, 0.0f, 2.0f);
+    prepare_schedule(chart, EngineConfig::get().auto_play);
     song_pitch_ = std::max(1e-4f, chart.settings.song_pitch);
 
     if (!chart.settings.song_filename.empty()) {
@@ -463,8 +632,11 @@ bool AudioEngine::init(const Chart& chart) {
         decode_song_ffmpeg(song_path);
     }
 
-    play_frame_.store(0, std::memory_order_relaxed);
-    audible_frame_.store(0, std::memory_order_relaxed);
+    // fastTakeoff：原版把 `dspTimeSong` 往回挪一个倒计时（scrConductor.cs:700-703），
+    //   等价于"整段从砖 0 那一刻开始" ⇒ 时钟游标直接从 countdown 起，倒计时那段不出现。
+    const int64_t start_f = fast_takeoff_ ? countdown_frames_ : 0;
+    play_frame_.store(start_f, std::memory_order_relaxed);
+    audible_frame_.store(start_f, std::memory_order_relaxed);
     audible_wall_ns_.store(0, std::memory_order_relaxed);
     last_time_ns_.store(0, std::memory_order_relaxed);
     paused_.store(false, std::memory_order_relaxed);
@@ -480,6 +652,23 @@ void AudioEngine::shutdown() {
     music_pcm_.clear();
     hit_frames_.clear();
     ready_frames_.clear();
+    hit_gain_.clear();
+    hit_sound_.clear();
+    extra_frames_.clear();
+    extra_bank_.clear();
+    extra_gain_.clear();
+    extra_hs_.clear();
+    extra_pitch_.clear();
+    extra_skip_.clear();
+    extra_dur_.clear();
+    veh_frames_.clear();
+    veh_gain_.clear();
+    veh_hs_.clear();
+    tick_frames_.clear();
+    tick_gain_.clear();
+    hold_cues_.clear();
+    cymbal_frame_ = -1;
+    banks_.clear();
 }
 
 void AudioEngine::play() {
@@ -498,8 +687,10 @@ void AudioEngine::toggle_pause() {
     paused_.store(!was_paused, std::memory_order_relaxed);
 }
 void AudioEngine::restart() {
-    play_frame_.store(0, std::memory_order_relaxed);
-    audible_frame_.store(0, std::memory_order_relaxed);
+    // fastTakeoff（自动播放）没有倒计时 ⇒ 重播同样从砖 0 起（scrConductor.cs:700-703 的 dspTimeSong 位移）
+    const int64_t start_f = fast_takeoff_ ? countdown_frames_ : 0;
+    play_frame_.store(start_f, std::memory_order_relaxed);
+    audible_frame_.store(start_f, std::memory_order_relaxed);
     audible_wall_ns_.store(0, std::memory_order_relaxed);
     last_time_ns_.store(0, std::memory_order_relaxed);
     seek_epoch_.fetch_add(1, std::memory_order_relaxed);
@@ -597,13 +788,14 @@ void AudioEngine::audio_thread_func() {
 
     struct ActiveVoice {
         const std::vector<float>* pcm;
-        size_t pos;
+        double pos;              // 采样读位置（帧，可带小数：pitch≠1 时线性插值）
         float gain;
-        int64_t end_f = -1;
+        float rate = 1.0f;       // 每输出帧前进的采样帧数（PlaySound 的 pitch）
+        int64_t end_f = -1;      // >=0：到引擎帧就停（hold loop / PlaySound 的 playDuration）
         bool loop = false;
     };
     std::vector<ActiveVoice> voices;
-    voices.reserve(32);
+    voices.reserve(32);   // 只是预分配：不设声部上限（AGENTS「禁止设人为上限」）
 
     int64_t last_seen_frame = -1;
     size_t ready_idx = 0;
@@ -611,6 +803,8 @@ void AudioEngine::audio_thread_func() {
     size_t extra_idx = 0;
     size_t hold_idx = 0;
     size_t tick_idx = 0;
+    size_t veh_idx = 0;
+    bool cym_done = false;
     const size_t music_frames = music_pcm_.size() / 2;
 
     // 2-pole Butterworth 6.5 kHz LPF + DC blocker for pseudo-BGM pure hitsound playback
@@ -658,6 +852,8 @@ void AudioEngine::audio_thread_func() {
             hit_idx = static_cast<size_t>(std::lower_bound(hit_frames_.begin(), hit_frames_.end(), cur_f) - hit_frames_.begin());
             extra_idx = static_cast<size_t>(std::lower_bound(extra_frames_.begin(), extra_frames_.end(), cur_f) - extra_frames_.begin());
             tick_idx = static_cast<size_t>(std::lower_bound(tick_frames_.begin(), tick_frames_.end(), cur_f) - tick_frames_.begin());
+            veh_idx = static_cast<size_t>(std::lower_bound(veh_frames_.begin(), veh_frames_.end(), cur_f) - veh_frames_.begin());
+            cym_done = (cymbal_frame_ >= 0) && (cur_f > cymbal_frame_);
             hold_idx = static_cast<size_t>(std::lower_bound(hold_cues_.begin(), hold_cues_.end(), cur_f,
                 [](const HoldCue& c, int64_t f) { return c.start_f < f; }) - hold_cues_.begin());
         }
@@ -698,28 +894,25 @@ void AudioEngine::audio_thread_func() {
             }
 
             if (hs) {
+                // 倒计时踩点 = 原版 sndHat（scrConductor.cs:657 `AudioManager.Play("sndHat", …, hitSoundVolume)`）
                 while (ready_idx < ready_frames_.size() && ready_frames_[ready_idx] <= f) {
-                    if (ready_frames_[ready_idx] == f && !ready_pcm_.empty()) {
-                        voices.push_back({&ready_pcm_, 0, 0.55f});
+                    if (ready_frames_[ready_idx] == f && !hihat_pcm_.empty()) {
+                        voices.push_back({&hihat_pcm_, 0.0, hit_mix_gain_});
                     }
                     ready_idx++;
                 }
-                // 6.648：Pause 的 countdownTicks 倒数击打（scrConductor.cs:442-455）。
-                //   与常规击打音同一套开关/采样/音量；跟 pseudo-BGM 无关，所以放在分支之前。
+                // 6.648：Pause 的 countdownTicks 倒数击打（scrConductor.cs:442-455；音色/音量见 :840，同为 sndHat）
                 while (tick_idx < tick_frames_.size() && tick_frames_[tick_idx] <= f) {
-                    if (tick_frames_[tick_idx] == f && voices.size() < 24) {
-                        const float g = 0.45f * (tick_idx < tick_gain_.size() ? tick_gain_[tick_idx] : 1.0f);
-                        const int8_t ths = (tick_idx < tick_hs_.size()) ? tick_hs_[tick_idx] : -1;
-                        const std::vector<float>* pcm = &hit_pcm_;
-                        if (ths >= 0 && ths < static_cast<int8_t>(hs_samples_.size()) &&
-                            !hs_samples_[static_cast<size_t>(ths)].empty() && ths != 6) {
-                            pcm = &hs_samples_[static_cast<size_t>(ths)];
-                        } else if (ths == 6) {
-                            pcm = nullptr;
-                        }
-                        if (pcm && !pcm->empty()) voices.push_back({pcm, 0, g, -1, false});
+                    if (tick_frames_[tick_idx] == f && !hihat_pcm_.empty()) {
+                        const float g = (tick_idx < tick_gain_.size()) ? tick_gain_[tick_idx] : hit_mix_gain_;
+                        voices.push_back({&hihat_pcm_, 0.0, g});
                     }
                     tick_idx++;
+                }
+                // 结束镲 sndCymbalCrash（scrConductor.cs:661-663）：末砖 entry 一下
+                if (!cym_done && cymbal_frame_ >= 0 && f >= cymbal_frame_) {
+                    cym_done = true;
+                    if (!cymbal_pcm_.empty()) voices.push_back({&cymbal_pcm_, 0.0, hit_mix_gain_});
                 }
                 if (pseudo_bgm_mode_) {
                     int hits = 0;
@@ -745,44 +938,64 @@ void AudioEngine::audio_thread_func() {
                     r += s;
                 } else {
                     while (hit_idx < hit_frames_.size() && hit_frames_[hit_idx] <= f) {
-                        if (hit_frames_[hit_idx] == f && voices.size() < 24) {
-                            float g = 0.45f * (hit_idx < hit_gain_.size() ? hit_gain_[hit_idx] : 1.0f);
+                        if (hit_frames_[hit_idx] == f) {
+                            float g = hits_bus_ * (hit_idx < hit_gain_.size() ? hit_gain_[hit_idx] : 1.0f);
                             const std::vector<float>* pcm = &hit_pcm_;
                             if (hit_idx < hit_sound_.size()) {
-                                const int8_t hs = hit_sound_[hit_idx];
-                                if (hs >= 0 && hs < static_cast<int8_t>(hs_samples_.size()) &&
-                                    !hs_samples_[static_cast<size_t>(hs)].empty() &&
-                                    hs != 6 /* None */) {
-                                    pcm = &hs_samples_[static_cast<size_t>(hs)];
-                                } else if (hs == 6) {
+                                int8_t hsi = hit_sound_[hit_idx];
+                                if (hsi < 0) hsi = default_hs_;   // scrConductor.cs:409 关卡默认击打音
+                                if (hsi >= 0 && hsi < static_cast<int8_t>(hs_samples_.size()) &&
+                                    !hs_samples_[static_cast<size_t>(hsi)].empty() &&
+                                    hsi != 6 /* None */) {
+                                    pcm = &hs_samples_[static_cast<size_t>(hsi)];
+                                } else if (hsi == 6) {
                                     pcm = nullptr;   // HitSound.None：这一下不出声
                                 }
                             }
-                            if (pcm && !pcm->empty()) voices.push_back({pcm, 0, g});
+                            if (pcm && !pcm->empty()) voices.push_back({pcm, 0.0, g});
                         }
                         hit_idx++;
                     }
                     while (extra_idx < extra_frames_.size() && extra_frames_[extra_idx] <= f) {
-                        if (extra_frames_[extra_idx] == f && voices.size() < 24) {
+                        if (extra_frames_[extra_idx] == f) {
                             const uint16_t bk = extra_bank_[extra_idx];
-                            const int8_t hs = (extra_idx < extra_hs_.size()) ? extra_hs_[extra_idx] : -1;
+                            int8_t hsi = (extra_idx < extra_hs_.size()) ? extra_hs_[extra_idx] : -1;
                             const std::vector<float>* pcm = &hit_pcm_;
                             if (bk != 0 && bk <= banks_.size()) {
                                 pcm = &banks_[bk - 1];
-                            } else if (hs >= 0 && hs < static_cast<int8_t>(hs_samples_.size()) &&
-                                       !hs_samples_[static_cast<size_t>(hs)].empty() && hs != 6) {
-                                pcm = &hs_samples_[static_cast<size_t>(hs)];
-                            } else if (hs == 6) {
+                            } else if (hsi >= 0 && hsi < static_cast<int8_t>(hs_samples_.size()) &&
+                                       !hs_samples_[static_cast<size_t>(hsi)].empty() && hsi != 6) {
+                                pcm = &hs_samples_[static_cast<size_t>(hsi)];
+                            } else if (hsi == 6) {
                                 pcm = nullptr;
                             }
-                            if (pcm && !pcm->empty()) voices.push_back({pcm, 0, extra_gain_[extra_idx], -1, false});
+                            if (pcm && !pcm->empty()) {
+                                ActiveVoice av{pcm, 0.0, extra_gain_[extra_idx]};
+                                av.rate = (extra_idx < extra_pitch_.size()) ? extra_pitch_[extra_idx] : 1.0f;
+                                const int64_t skip = (extra_idx < extra_skip_.size()) ? extra_skip_[extra_idx] : 0;
+                                av.pos = static_cast<double>(std::max<int64_t>(0, skip));
+                                const int64_t dur_f = (extra_idx < extra_dur_.size()) ? extra_dur_[extra_idx] : 0;
+                                if (dur_f > 0) av.end_f = f + static_cast<int64_t>(std::llround(dur_f / std::max(1e-3f, av.rate)));
+                                voices.push_back(av);
+                            }
                         }
                         extra_idx++;
                     }
+                    while (veh_idx < veh_frames_.size() && veh_frames_[veh_idx] <= f) {
+                        if (veh_frames_[veh_idx] == f) {
+                            const int8_t vhs = (veh_idx < veh_hs_.size()) ? veh_hs_[veh_idx] : -1;
+                            if (vhs >= 0 && vhs < static_cast<int8_t>(hs_samples_.size()) &&
+                                !hs_samples_[static_cast<size_t>(vhs)].empty()) {
+                                voices.push_back({&hs_samples_[static_cast<size_t>(vhs)], 0.0,
+                                                  veh_gain_[veh_idx]});
+                            }
+                        }
+                        veh_idx++;
+                    }
                     while (hold_idx < hold_cues_.size() && hold_cues_[hold_idx].start_f <= f) {
                         const auto& hc = hold_cues_[hold_idx];
-                        if (hc.start_f == f && voices.size() < 24 && hc.kind < 5 && !hold_sfx_[hc.kind].empty()) {
-                            voices.push_back({&hold_sfx_[hc.kind], 0, hc.gain, hc.end_f, hc.end_f >= 0});
+                        if (hc.start_f == f && hc.kind < 5 && !hold_sfx_[hc.kind].empty()) {
+                            voices.push_back({&hold_sfx_[hc.kind], 0.0, hc.gain, 1.0f, hc.end_f, hc.end_f >= 0});
                         }
                         hold_idx++;
                     }
@@ -790,17 +1003,29 @@ void AudioEngine::audio_thread_func() {
 
                 for (size_t v = 0; v < voices.size();) {
                     auto& vc = voices[v];
-                    size_t v_frames = vc.pcm->size() / 2;
+                    const size_t v_frames = vc.pcm->size() / 2;
                     if (vc.end_f >= 0 && f >= vc.end_f) {
                         voices[v] = voices.back();
                         voices.pop_back();
                         continue;
                     }
-                    if (vc.loop && v_frames > 0 && vc.pos >= v_frames) vc.pos %= v_frames;
-                    if (vc.pos < v_frames) {
-                        l += (*vc.pcm)[vc.pos * 2 + 0] * vc.gain;
-                        r += (*vc.pcm)[vc.pos * 2 + 1] * vc.gain;
-                        vc.pos++;
+                    if (v_frames == 0) {
+                        voices[v] = voices.back();
+                        voices.pop_back();
+                        continue;
+                    }
+                    if (vc.loop && vc.pos >= static_cast<double>(v_frames)) {
+                        vc.pos = std::fmod(vc.pos, static_cast<double>(v_frames));
+                    }
+                    if (vc.pos < static_cast<double>(v_frames)) {
+                        const size_t i0 = static_cast<size_t>(vc.pos);
+                        const size_t i1 = std::min(i0 + 1, v_frames - 1);
+                        const float fr = static_cast<float>(vc.pos - static_cast<double>(i0));
+                        const float a0 = (*vc.pcm)[i0 * 2 + 0], a1 = (*vc.pcm)[i1 * 2 + 0];
+                        const float b0 = (*vc.pcm)[i0 * 2 + 1], b1 = (*vc.pcm)[i1 * 2 + 1];
+                        l += (a0 + (a1 - a0) * fr) * vc.gain;
+                        r += (b0 + (b1 - b0) * fr) * vc.gain;
+                        vc.pos += static_cast<double>(vc.rate);
                         ++v;
                     } else {
                         voices[v] = voices.back();
@@ -844,7 +1069,7 @@ bool AudioEngine::render_mix_wav(const Chart& chart, const std::string& out_wav_
         decode_song_ffmpeg(song_path);
     }
     load_or_synth_sfx();
-    build_hit_frames(chart);
+    build_hit_frames(chart, EngineConfig::get().auto_play);
 
     const int64_t f_start = std::max<int64_t>(0, static_cast<int64_t>(std::llround(start_sec * SAMPLE_RATE)));
     const int64_t f_end = std::max<int64_t>(f_start + 1, static_cast<int64_t>(std::llround(end_sec * SAMPLE_RATE)));
@@ -852,7 +1077,8 @@ bool AudioEngine::render_mix_wav(const Chart& chart, const std::string& out_wav_
     std::vector<float> mix(total_out_frames * CHANNELS, 0.0f);
 
     const size_t music_frames = music_pcm_.size() / 2;
-    const float sg = 0.85f * std::clamp(chart.settings.song_volume, 0.0f, 2.0f);
+    // song_gain_ 由 build_hit_frames 按混音链算好（master × MusicVolume × 关卡 volume），两条路径同源
+    const float sg = song_gain_;
     // 6.640：离线混音 pip 与实时路径同一个下限（原来这里是 10%~400% 的人为硬顶，
     //   违反「不许设人为上限」且与 song_pitch_ 的口径不一致）
     const float sp = std::max(1e-4f, chart.settings.song_pitch);
@@ -881,32 +1107,46 @@ bool AudioEngine::render_mix_wav(const Chart& chart, const std::string& out_wav_
         }
     }
 
-    auto add_sample = [&](int64_t at_frame, const std::vector<float>& pcm, float gain) {
+    // rate = PlaySound 的 pitch；skip = 内置采样起播偏移；dur_frames>0 到点截断（ffxPlaySound.cs:63-84）
+    auto add_sample = [&](int64_t at_frame, const std::vector<float>& pcm, float gain,
+                          float rate = 1.0f, int64_t skip = 0, int64_t dur_frames = 0) {
         if (pcm.empty()) return;
         const size_t pf = pcm.size() / 2;
-        for (size_t k = 0; k < pf; ++k) {
-            int64_t gf = at_frame + static_cast<int64_t>(k);
+        const float rr = std::max(1e-3f, rate);
+        const int64_t n = (dur_frames > 0) ? dur_frames
+                                          : static_cast<int64_t>(std::ceil(static_cast<double>(pf) / rr));
+        for (int64_t k = 0; k < n; ++k) {
+            const double src = static_cast<double>(std::max<int64_t>(0, skip)) + static_cast<double>(k) * rr;
+            if (src >= static_cast<double>(pf)) break;
+            const size_t i0 = static_cast<size_t>(src);
+            const size_t i1 = std::min(i0 + 1, pf - 1);
+            const float fr = static_cast<float>(src - static_cast<double>(i0));
+            const int64_t gf = at_frame + k;
             if (gf < f_start || gf >= f_end) continue;
-            size_t oi = static_cast<size_t>(gf - f_start);
-            mix[oi * 2 + 0] += pcm[k * 2 + 0] * gain;
-            mix[oi * 2 + 1] += pcm[k * 2 + 1] * gain;
+            const size_t oi = static_cast<size_t>(gf - f_start);
+            mix[oi * 2 + 0] += (pcm[i0 * 2 + 0] + (pcm[i1 * 2 + 0] - pcm[i0 * 2 + 0]) * fr) * gain;
+            mix[oi * 2 + 1] += (pcm[i0 * 2 + 1] + (pcm[i1 * 2 + 1] - pcm[i0 * 2 + 1]) * fr) * gain;
         }
     };
 
-    for (int64_t rf : ready_frames_) {
-        add_sample(rf, ready_pcm_, 0.55f);
+    // 倒计时踩点 / 暂停倒数 / 结束镲：与实时路径同一套（sndHat、hitSoundVolume、sndCymbalCrash）
+    for (int64_t rf : ready_frames_) add_sample(rf, hihat_pcm_, hit_mix_gain_);
+    for (size_t ti = 0; ti < tick_frames_.size(); ++ti) {
+        add_sample(tick_frames_[ti], hihat_pcm_, ti < tick_gain_.size() ? tick_gain_[ti] : hit_mix_gain_);
     }
+    if (cymbal_frame_ >= 0) add_sample(cymbal_frame_, cymbal_pcm_, hit_mix_gain_);
 
     if (!pseudo_bgm_mode_) {
         for (size_t hi = 0; hi < hit_frames_.size(); ++hi) {
-            float g = 0.45f * (hi < hit_gain_.size() ? hit_gain_[hi] : 1.0f);
+            float g = hits_bus_ * (hi < hit_gain_.size() ? hit_gain_[hi] : 1.0f);
             const std::vector<float>* pcm = &hit_pcm_;
             if (hi < hit_sound_.size()) {
-                const int8_t hs = hit_sound_[hi];
-                if (hs >= 0 && hs < static_cast<int8_t>(hs_samples_.size()) &&
-                    !hs_samples_[static_cast<size_t>(hs)].empty() && hs != 6) {
-                    pcm = &hs_samples_[static_cast<size_t>(hs)];
-                } else if (hs == 6) {
+                int8_t hsi = hit_sound_[hi];
+                if (hsi < 0) hsi = default_hs_;
+                if (hsi >= 0 && hsi < static_cast<int8_t>(hs_samples_.size()) &&
+                    !hs_samples_[static_cast<size_t>(hsi)].empty() && hsi != 6) {
+                    pcm = &hs_samples_[static_cast<size_t>(hsi)];
+                } else if (hsi == 6) {
                     pcm = nullptr;
                 }
             }
@@ -924,7 +1164,19 @@ bool AudioEngine::render_mix_wav(const Chart& chart, const std::string& out_wav_
             } else if (hs == 6) {
                 pcm = nullptr;
             }
-            if (pcm) add_sample(extra_frames_[ei], *pcm, extra_gain_[ei]);
+            if (pcm) {
+                add_sample(extra_frames_[ei], *pcm, extra_gain_[ei],
+                           ei < extra_pitch_.size() ? extra_pitch_[ei] : 1.0f,
+                           ei < extra_skip_.size() ? extra_skip_[ei] : 0,
+                           ei < extra_dur_.size() ? extra_dur_[ei] : 0);
+            }
+        }
+        for (size_t vi = 0; vi < veh_frames_.size(); ++vi) {
+            const int8_t vhs = (vi < veh_hs_.size()) ? veh_hs_[vi] : -1;
+            if (vhs >= 0 && vhs < static_cast<int8_t>(hs_samples_.size()) &&
+                !hs_samples_[static_cast<size_t>(vhs)].empty()) {
+                add_sample(veh_frames_[vi], hs_samples_[static_cast<size_t>(vhs)], veh_gain_[vi]);
+            }
         }
         for (const auto& hc : hold_cues_) {
             if (hc.kind >= 5 || hold_sfx_[hc.kind].empty()) continue;

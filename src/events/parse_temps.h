@@ -447,6 +447,8 @@ struct ParseTemps {
     double& spc_rotot_hi;
     int32_t& emit_count_v;
     float& spc_alpha;
+    // SetHitsound 的 gameSound（GameSound：0 = Hitsound, 1 = Midspin），追加在末尾以保住聚合初始化顺序
+    uint8_t& snd_game_sound;
 };
 
 // 每条事件一个 TU：读谱落库入口（定义在 <事件>.cpp 里）
