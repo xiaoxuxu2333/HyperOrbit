@@ -823,7 +823,9 @@ int main() {
         }
         if (app.quit) break;
 
-        auto now = std::chrono::high_resolution_clock::now();
+        // 6.640：帧 dt 统一走单调钟（与 time::now_ns() 同一个底层）；high_resolution_clock
+        //   在 libstdc++ 下是 system_clock，会被校时拉动，libc++ 下才等于 steady_clock。
+        auto now = std::chrono::steady_clock::now();
         double dt_sec = std::chrono::duration<double>(now - last_frame).count();
         last_frame = now;
 

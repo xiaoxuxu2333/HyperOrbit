@@ -998,7 +998,10 @@ c.n_tiles = chart.tiles.size();
                         if (is_up) return is_dbl ? BS_SPEED_UP_DBL_GRAY : BS_SPEED_UP_GRAY;
                         return is_dbl ? BS_SPEED_DOWN_DBL_GRAY : BS_SPEED_DOWN_GRAY;
                     }
-                    const double beat_sec = 60.0 / std::max(1e-3, std::fabs(tile_bpm));
+                    // 6.640：速度图标两帧交替的相位也是**真实时间**拍的（和 hud.time_sec 比），
+                    //   旧式 60/max(1e-3,|bpm|) 既丢 pitch 又是第五套守卫 ⇒ pitch!=100% 时闪烁频率跟砖轴对不上。
+                    const double beat_sec = ho::time::beat_s(tile_bpm,
+                                                             ho::time::pitch_mul(chart.settings.song_pitch));
                     const double period = beat_sec * 2.0;
                     const bool f1 = (song_sec - period * std::floor(song_sec / period)) < beat_sec;
                     if (is_up) {
