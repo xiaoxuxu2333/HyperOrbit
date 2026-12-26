@@ -294,9 +294,13 @@ c.n_tiles = chart.tiles.size();
             static thread_local double ca_beat_i = 0.0, ca_beat_ev = 0.0, ca_dur_norm = 0.0;
             if (s != ca_seg || t.bpm != ca_bpm) {
                 const double abs_bpm = std::abs(t.bpm);
+                // 6.640：这里比的是真实时间（t.t_ns / anim_now_ns），拍长必须含 pitch。
+                //   旧式 `60e9/abs_bpm` 少了 pitch ⇒ pitch != 100% 时 appear/disappear 的
+                //   lead 与 dur_norm 按 1/pitch 缩放错，而砖时轴与 MoveTrack 时长都含 pitch。
+                const double pitch_ev = ho::time::pitch_mul(chart.settings.song_pitch);
                 ca_seg = s;
                 ca_bpm = t.bpm;
-                ca_beat_i = (abs_bpm > 1e-6) ? (60e9 / abs_bpm)
+                ca_beat_i = (abs_bpm > 1e-6) ? ho::time::beat_ns(abs_bpm, pitch_ev)
                                              : static_cast<double>(s->beat_ev_ns);
                 ca_beat_ev = (s->beat_ev_ns > 0) ? static_cast<double>(s->beat_ev_ns)
                                                  : (ca_beat_i > 0.0 ? ca_beat_i : 1.0);

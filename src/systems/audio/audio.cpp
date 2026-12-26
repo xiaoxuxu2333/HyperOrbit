@@ -373,8 +373,9 @@ void AudioEngine::build_hit_frames(const Chart& chart) {
                 const uint8_t kind = (cur_hs.mid_sound == 0) ? 3 : 4;
                 const double lead = (cur_hs.mid_sound == 0) ? 0.107 : 0.212;
                 if (!hold_sfx_[kind].empty()) {
-                    const double pitch = std::max(0.1, static_cast<double>(chart.settings.song_pitch));
-                    const double crotchet = 60.0 / (std::max(1.0, std::abs(st.bpm)) * pitch);
+                    // 6.640：hold 中段音的拍长也归 beat_s（旧式自带 max(0.1, pitch) 与 max(1.0, |bpm|) 两套守卫）
+                    const double crotchet = ho::time::beat_s(st.bpm,
+                                                             ho::time::pitch_mul(chart.settings.song_pitch));
                     const double delay_s = static_cast<double>(cur_hs.mid_delay_beats) * crotchet;
                     const double m_start = start_s - lead;
                     const double m_end = end_s - lead;
@@ -439,9 +440,21 @@ void AudioEngine::shutdown() {
     ready_frames_.clear();
 }
 
-void AudioEngine::play() { paused_.store(false, std::memory_order_relaxed); }
+void AudioEngine::play() {
+    // 6.640：恢复播放时把"外推基准"刷新到此刻。audible_wall_ns_ 只在 fill 里更新，
+    //   暂停期间不外推；不刷新的话恢复首帧的 dt = now - 暂停前的 t0，被 clamp 成 40 ms，
+    //   且 last_time_ns_ 单调锁死 ⇒ 每暂停一次视频就永久比音频超前 ~40 ms。
+    audible_wall_ns_.store(ho::time::now_ns(), std::memory_order_relaxed);
+    paused_.store(false, std::memory_order_relaxed);
+}
 void AudioEngine::pause() { paused_.store(true, std::memory_order_relaxed); }
-void AudioEngine::toggle_pause() { paused_.store(!paused_.load(std::memory_order_relaxed), std::memory_order_relaxed); }
+void AudioEngine::toggle_pause() {
+    // 6.640：空格起播/暂停走的是这一条（不是 play()），恢复时同样要刷新外推基准，
+    //   否则恢复首帧 dt 被 clamp 到 40 ms，视频永久超前音频（见 play() 注释）。
+    const bool was_paused = paused_.load(std::memory_order_relaxed);
+    if (was_paused) audible_wall_ns_.store(ho::time::now_ns(), std::memory_order_relaxed);
+    paused_.store(!was_paused, std::memory_order_relaxed);
+}
 void AudioEngine::restart() {
     play_frame_.store(0, std::memory_order_relaxed);
     audible_frame_.store(0, std::memory_order_relaxed);
@@ -779,7 +792,9 @@ bool AudioEngine::render_mix_wav(const Chart& chart, const std::string& out_wav_
 
     const size_t music_frames = music_pcm_.size() / 2;
     const float sg = 0.85f * std::clamp(chart.settings.song_volume, 0.0f, 2.0f);
-    const float sp = std::clamp(chart.settings.song_pitch, 0.1f, 4.0f);
+    // 6.640：离线混音 pip 与实时路径同一个下限（原来这里是 10%~400% 的人为硬顶，
+    //   违反「不许设人为上限」且与 song_pitch_ 的口径不一致）
+    const float sp = std::max(1e-4f, chart.settings.song_pitch);
     const int64_t m_start = chart.settings.separate_countdown_time ? countdown_frames_ : 0;
     if (music_frames > 0) {
         for (size_t i = 0; i < total_out_frames; ++i) {

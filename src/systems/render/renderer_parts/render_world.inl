@@ -227,7 +227,10 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     //   随机源原版用 UnityEngine.Random（不可复现），我方按 (拍/砖序号, 元素序号) 哈希取
     //   uniform[0,1)，同一砖同一元素结果恒定 —— 分布一致、可逐帧复现。
     const double t_now = hud.time_sec;
-    const double crotchet0 = 60.0 / std::max(1.0, std::abs(chart.settings.bpm));
+    // 6.640：倒计时里"每拍一次"的道具冲击必须与 countdown_ns / 音频 hi-hat 同一格点：
+    //   原来写 60/max(1,|bpm|) 丢了 pitch，pitch != 100% 时视觉节拍率先与鼓点错相。
+    const double crotchet0 = ho::time::beat_s(chart.settings.bpm,
+                                              ho::time::pitch_mul(chart.settings.song_pitch));
     const double punch_dur = crotchet0 * 0.5;
     const double countdown_s = static_cast<double>(chart.countdown_ns) / 1e9;
     double punch_t0 = 0.0;

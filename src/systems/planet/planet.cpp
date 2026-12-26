@@ -3,6 +3,8 @@
 //   渲染 TU 反而不依赖它之后，行星角的真值只有这一处实现。
 #include "systems/planet/planet.h"
 
+#include "systems/time/time.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -77,8 +79,9 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
         ap.planets = tiles[0].planets;
         ap.orbit_radius = tiles[0].radius_scale;
         const double rem_s = static_cast<double>(first_land_ns - t_ns) / 1e9;
-        const double pitch_mul = std::max(1e-4, static_cast<double>(chart.settings.song_pitch));
-        const double deg_per_s = (std::abs(tiles[0].bpm) * pitch_mul / 60.0) * 180.0;
+        // 6.640：角速度 = 180° / 每拍秒（唯一式 beat_s），与砖时轴同一个 pitch 口径
+        const double deg_per_s = 180.0 / ho::time::beat_s(tiles[0].bpm,
+                                                          ho::time::pitch_mul(chart.settings.song_pitch));
         // 6.298：旋向与进行中分支同一套（chir 为 +1=CW / -1=CCW，取反即 y-up 世界数学角方向；不乘 bpm 符号以免抵消）
         const double dir = (tiles[0].chir >= 0) ? -1.0 : 1.0;
         // 倒计时结束于 tiles[1].t_ns 时精确指向 tiles[1]（tiles[0].angle_deg），反向推算任意 t_ns <= first_land_ns 的角。
@@ -111,8 +114,9 @@ AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns) {
 
         const double after_s = (t_ns > last.t_ns)
             ? static_cast<double>(t_ns - last.t_ns) / 1e9 : 0.0;
-        const double pitch_mul = std::max(1e-4, static_cast<double>(chart.settings.song_pitch));
-        const double deg_per_s = (std::abs(last.bpm) * pitch_mul / 60.0) * 180.0;
+        // 6.640：同 beat_s（原版过关后角速度 = pitch x 基础速，见 6.637）
+        const double deg_per_s = 180.0 / ho::time::beat_s(last.bpm,
+                                                          ho::time::pitch_mul(chart.settings.song_pitch));
         const double dir = (last.chir >= 0) ? -1.0 : 1.0;
         const Tile& before_last = (PLAY >= 2) ? tiles[PLAY - 2] : last;
         const double dx = before_last.x - last.x;

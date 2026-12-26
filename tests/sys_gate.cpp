@@ -52,6 +52,15 @@ static void test_time_system() {
     GATE_CHECK(ho::time::countdown_ns(120.0, 1.0, 4.0) == 2000000000LL, "countdown_ns 120bpm 4ticks");
     // 2. sweep_step_ns: 180 deg = 1 beat @ 120 BPM = 0.5s
     GATE_CHECK(ho::time::sweep_step_ns(180.0, 120.0, 1.0, -1, 0.0) == 500000000LL, "sweep_step_ns 180deg");
+    // 2b. 6.640：拍长唯一式 —— 砖时轴 / 事件 / 动画 / 倒计时 / 相机共用 beat_s()，pitch 必须线性生效
+    GATE_NEAR(ho::time::beat_s(120.0, 1.0), 0.5, 1e-12, "beat_s 120bpm pitch=1");
+    GATE_NEAR(ho::time::beat_s(120.0, 2.0), 0.25, 1e-12, "beat_s 120bpm pitch=2");
+    GATE_NEAR(ho::time::beat_ns(-120.0, 2.0), 250000000.0, 1e-3, "beat_ns takes |bpm| and pitch");
+    GATE_NEAR(ho::time::beat_s(0.0, 1.0), 60.0 / 1e-6, 1e6, "beat_s bpm=0 divides by the 1e-6 guard (no inf)");
+    GATE_NEAR(ho::time::pitch_mul(0.0f), 1e-4, 1e-12, "pitch_mul lower guard 1e-4");
+    GATE_NEAR(ho::time::pitch_mul(6.0f), 6.0, 1e-12, "pitch_mul keeps 600% (no cap)");
+    // 2c. 同一条谱面时轴：倒计时 4 拍 = 4 x beat_s
+    GATE_CHECK(ho::time::countdown_ns(120.0, 2.0, 4.0) == 1000000000LL, "countdown_ns scales with pitch");
     // 3. eval_progress 边界与缓动
     GATE_NEAR(ho::time::eval_progress(50, 100, 1000, EaseType::Linear), 0.0f, 1e-6, "eval_progress before");
     GATE_NEAR(ho::time::eval_progress(100, 100, 0, EaseType::Linear), 0.0f, 1e-6, "eval_progress zero dur at start (t<=start -> 0)");
@@ -191,6 +200,29 @@ static void test_mid_tile_setspeed_and_pitch(const fs::path& tmp_dir) {
         const AutoPlayState ap_p1 = eval_autoplay(cpl, t_last + 250000000LL); // 0.25s @ 120bpm*2.0 = 180 deg
         GATE_NEAR(std::abs(ap_p1.orbit_deg - ap_p0.orbit_deg), 180.0, 0.5, "post-clear rotation scales with pitch=2.0");
     }
+
+    // 6. 6.640：动画层拍长与砖时轴同一口径 —— pitch=200% 时 anim_segs 的 beat_ev_ns 必须是
+    //   60e9/(120*2)=0.25s（旧式 60e9/120=0.5s 丢 pitch，appear/disappear 会按 1/pitch 缩放错）
+    const std::string anim_json = R"({
+        "angleData": [0, 0, 0, 0],
+        "settings": { "version": 13, "bpm": 120, "pitch": 200, "countdownTicks": 4, "separateCountdownTime": true },
+        "actions": [
+            { "floor": 1, "eventType": "AnimateTrack", "trackAnimation": "Scatter", "beatsAhead": 4, "beatsBehind": 0, "duration": 2 }
+        ]
+    })";
+    const fs::path anim_path = tmp_dir / "anim_pitch_gate.adofai";
+    GATE_CHECK(write_text_file(anim_path, anim_json), "write anim_pitch_gate chart");
+    Chart canim;
+    GATE_CHECK(load_or_build_chart(anim_path.string(), canim), "load anim_pitch_gate chart");
+    GATE_CHECK(!canim.anim_segs.empty(), "anim_pitch_gate has anim segment");
+    if (!canim.anim_segs.empty()) {
+        GATE_CHECK(std::llabs(canim.anim_segs[0].beat_ev_ns - 250000000LL) <= 2LL,
+                   "anim_seg beat_ev_ns = 0.25s @ 120bpm pitch=200% (pitch applied)");
+    }
+    GATE_CHECK(canim.tiles.size() >= 3 && std::llabs(canim.tiles[2].dt_ns - 250000000LL) <= 2000LL,
+               "tile dt_ns = 0.25s @ 120bpm pitch=200% (same beat length as anim)");
+    GATE_CHECK(std::llabs(canim.countdown_ns - 1000000000LL) <= 2000LL,
+               "countdown_ns = 4 x 0.25s @ 120bpm pitch=200% (same beat length again)");
 }
 
 static void test_all_systems(const fs::path& tmp_dir) {

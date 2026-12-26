@@ -3336,7 +3336,7 @@ std::vector<HoldEv> holds;
     if (!std::is_sorted(hides.begin(), hides.end(), cmp_floor)) std::stable_sort(hides.begin(), hides.end(), cmp_floor);
     if (!std::is_sorted(raw_cams.begin(), raw_cams.end(), cmp_floor)) std::stable_sort(raw_cams.begin(), raw_cams.end(), cmp_floor);
 
-    const double pitch_mul = std::max(1e-4, static_cast<double>(out.settings.song_pitch));
+    const double pitch_mul = ho::time::pitch_mul(out.settings.song_pitch);   // 6.640：唯一下限
     // 6.561：倒计时长度归时间系统（systems\time\time.cpp），算式与原来逐位一致
     out.countdown_ns = ho::time::countdown_ns(static_cast<double>(out.settings.bpm), pitch_mul,
                                               static_cast<double>(out.settings.countdown_ticks));
@@ -3696,7 +3696,9 @@ std::vector<HoldEv> holds;
                 std::sort(aos.begin(), aos.end());
                 aos.erase(std::unique(aos.begin(), aos.end(), [](double a, double b) { return std::abs(a - b) <= 1e-6; }), aos.end());
 
-                double total_s = (aos[0] / 180.0) * (60.0 / std::max(1e-6, bpm));
+                // 这里的秒数是**乐谱秒**（pitch=1 口径）：最后折回等效 bpm，再由 sweep_step_ns 乘 pitch，
+                // 所以只借 beat_s(bpm, 1.0) 这一式，不把 pitch 带进来。
+                double total_s = (aos[0] / 180.0) * ho::time::beat_s(bpm, 1.0);
                 double run_bpm = bpm;
                 bool has_mid_ao = false;
                 for (size_t idx = 0; idx < aos.size(); ++idx) {
@@ -3725,7 +3727,7 @@ std::vector<HoldEv> holds;
                         }
                     }
                     seg_bpm = std::max(1e-6, seg_bpm);
-                    total_s += ((next_ao - ao) / 180.0) * (60.0 / seg_bpm);
+                    total_s += ((next_ao - ao) / 180.0) * ho::time::beat_s(seg_bpm, 1.0);
                     if (ao > 0.0 && ao <= deg_this) has_mid_ao = true;
                     run_bpm = seg_bpm;
                 }
@@ -3887,7 +3889,10 @@ std::vector<HoldEv> holds;
                 seg_first = static_cast<int32_t>(i);
                 s_ap = cur_ap; s_dp = cur_dp; s_ba = cur_ba; s_bb = cur_bb;
                 const double ref = flag_ap ? bpm6 : bpm5;
-                s_beat_ev = (ref > 1e-6) ? static_cast<int64_t>(60e9 / ref) : 0;
+                // 6.640：动画段的拍长也是**真实时间**（要跟 t_ns/now 比），必须含 pitch ——
+                //   旧式 `60e9/ref` 少了 pitch，pitch != 100% 时 appear/disappear 的 lead 与 dur
+                //   会按 1/pitch 缩放错，而砖时轴与 MoveTrack 时长都含 pitch。
+                s_beat_ev = (ref > 1e-6) ? static_cast<int64_t>(ho::time::beat_ns(ref, pitch_mul)) : 0;
             }
         }
         push_seg(static_cast<int32_t>(N2) - 1);
@@ -4045,7 +4050,8 @@ std::vector<HoldEv> holds;
         out.tiles[fl].icon_flags |= ICON_CAMERA;
         double abs_bpm = std::abs(out.tiles[fl].bpm);
         if (abs_bpm < 1e-6) abs_bpm = 100.0;
-        double beat_ns = (60.0 / (abs_bpm * pitch_mul)) * 1e9;
+        // 6.640：每拍纳秒归时间系统（原来是第 2 份自算式，与 floor_time_info 各写一遍）
+        const double beat_ns = ho::time::beat_ns(abs_bpm, pitch_mul);
         int64_t ao_ns = static_cast<int64_t>((rc.angle_offset / 180.0) * beat_ns);
         CameraEvent ce{};
         ce.floor = static_cast<int32_t>(fl);
@@ -4094,7 +4100,8 @@ std::vector<HoldEv> holds;
         clamped_fl = static_cast<int32_t>(fl);
         double abs_bpm = std::abs(out.tiles[fl].bpm);
         if (abs_bpm < 1e-6) abs_bpm = 100.0;
-        double beat_ns = (60.0 / (abs_bpm * pitch_mul)) * 1e9;
+        // 6.640：每拍纳秒归时间系统（唯一实现 ho::time::beat_ns；截断语义保留在调用点）
+        const double beat_ns = ho::time::beat_ns(abs_bpm, pitch_mul);
         // SRC: ffxPlusBase.cs:119 `startTime = component.entryTime + (degreeOffset / 180f) * (60f / (bpm * component.speed))`
         //   已按反编译源码确认：原版即是单砖 bpm*speed 口径（无跨砖累加），与下面 ao_ns 完全一致。
         int64_t ao_ns = static_cast<int64_t>((ao_deg / 180.0) * beat_ns);

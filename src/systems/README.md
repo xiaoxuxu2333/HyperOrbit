@@ -42,7 +42,7 @@ src\
 
 | # | 系统 | 目录 | 状态 |
 | --- | --- | --- | --- |
-| 1 | 时间 | `systems\time\`（6.561：`countdown_ns` / `sweep_step_ns` / `eval_progress` / `now_ns`）+ `chart.cpp` 建砖循环调用；SetSpeed 在 `systems\events\SetSpeed.cpp` | 部分归位：三个式子已独立，`now_ns()` 还没接主循环，建砖循环结构未动 |
+| 1 | 时间 | `systems\time\`（6.561：`countdown_ns` / `sweep_step_ns` / `eval_progress` / `now_ns`；6.640：+ 拍长唯一式 `beat_s` / `beat_ns` / `pitch_mul`）+ `chart.cpp` 建砖循环调用；SetSpeed 在 `systems\events\SetSpeed.cpp` | 部分归位：拍长只剩一式（动画/倒计时/相机/音频 hold 都已接），`now_ns()` 还没接主循环，建砖循环结构未动 |
 | 2 | 轨道 | `systems\track\` + `systems\render\renderer_parts\render_tiles.inl` / `tiles.inl`（几何） | 已归位；`chart.cpp` 仍混装时间轴与行星角 |
 | 3 | 行星 | `systems\planet\`（6.561：`AutoPlayState` + `eval_autoplay` + `wrap360`）；绘制在 `render\renderer_parts\render_world.inl` | 已归位：行星角只有 planet.cpp 一个实现；尺寸偏大仍开放 |
 | 4 | 事件 | `src\events\`（**不在 systems 下**，6.562 按用户要求搬回） | 已归位。35 个事件的运行侧代码仍散（台账 6.557） |

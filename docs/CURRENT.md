@@ -42,8 +42,13 @@
 
 - GPU wait 主导：每趟都跑巨型 `PostPS`（`fxc /Od`），9 趟把 p50 压到 ~5 ms；滤镜链 ≈72% 帧时间、bloom 附加 ≈18%，场景/装饰/CPU 不是瓶颈（`NOFILTER` 就 1249 FPS）。路线：① MotionBlur 速度场预计算 240×135；② 纯变换型走 O3 迷你入口；③ Bloom 趟数/分辨率复核。
 - **未完成**：Release 全量 `.\build.ps1`、刺激图目检、本谱半分辨率/粗筛的画面验收；逐趟 GPU 成本不可测（无时间戳查询，`[Prof]` 只到整帧五段）。
+- **时间系统口径收口（6.640，见台账 6.640）**：拍长唯一式 `ho::time::beat_s/beat_ns/pitch_mul`（`systems\time\time.h`）；
+  砖时轴、事件 `angleOffset`/时长、**动画 lead 与 dur**、**倒计时道具冲击**、相机跟拍、hold 中段音全部改走它 —— 动画层与倒计时冲击原来各丢一份 pitch，
+  pitch≠100% 时与砖轴/MoveTrack/音频 hi-hat 对不上（以前逐帧对拍都在 pitch=100%，查不出来）。恢复播放刷 `audible_wall_ns_`，
+  消掉每次暂停/恢复 **+40 ms 前跳**（`last_time_ns_` 单调锁死，进一次就永久留着）。pitch=100% 中性：`charts\all_events.adofai` 24 帧 MD5 different=0。
+  有意保留：三处 `16666667`（离线 60 Hz 网格 / 原版一帧动作延迟）、事件表 `bpm≈0→100` 回落、`keyviewer` 的 `base_beat_sec`（拟真参数）。
 - **系统分层在 `src\systems\`（6.560-6.562）**：`track flow render camera post input audio time planet` 九个目录；`events\`、`filters\`
-  按要求留在 `src\` 根（一事件/一滤镜一 TU），公共层 + `shaders\` 也在根。`time\`＝三式（`now_ns()` 未接主循环），`planet\`＝
+  按要求留在 `src\` 根（一事件/一滤镜一 TU），公共层 + `shaders\` 也在根。`time\`＝拍长唯一式 + 三式（`now_ns()` 未接主循环，主循环读 `audio.get_time_ns()`），`planet\`＝
   `AutoPlayState`+`eval_autoplay`，`judge\` 仍空；`chart.cpp` 建砖循环三者仍交错、`main.cpp` 仍含窗口过程。见 `systems\README.md`。
 - **AutoPlay KeyViewer 真人手法引擎（`src\systems\input\keyviewer.h/.cpp`）**：基于 250ms 持续 KPS + 最大伪多压簇智能选键（2..68，含 12/16 键），离线单趟前瞻规划（过滤 `is_midspin`、长停顿重置、伪双/三/四压、轮指/三连音分指、Hold 避让）；支持 `HYPERORBIT_KV_KEYS`/`STYLE`/`MAINHAND`/`TRACE`。
 - **6.632–6.637 无上限原则、全系统真值对齐及回归门禁**：`AGENTS.md` 禁止任何缓冲区/槽位/分辨率/pitch/轨道贴图/色段/半径/尺寸/行星缩放设人为硬顶。补齐 `Volume` FFT、`PlayerBubble`、富文本、`MoveDecorations` 按属性 `Kill`、`CameraAspect`、`imageSmoothing=false`、对象混排、背景 `parallax`/`lockRot` 解耦/`Tiled` 除数/空图清空、砖内 `SetSpeed` `angleOffset`、首砖起跑公式、`FreeRoam` 时间轴、`Multitap` 过砖态、行星 `Pause` 公转/2↔3 球平滑张合/过关 `pitch`、HUD 字体 5 档+4×收细。`tests\dev_check.ps1` 全绿。

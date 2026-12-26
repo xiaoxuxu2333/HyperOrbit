@@ -2,6 +2,7 @@
 
 #include "config.h"
 #include "systems/post/vfx.h"
+#include "systems/time/time.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -212,8 +213,10 @@ void CameraController::update(const Chart& chart, int64_t t_ns, double dt_sec, d
             }
         }
         if (dt_sec > 0.0 && dt_sec < 0.25) follow_timer_ += dt_sec;
-        const double pitch = std::max(0.01, static_cast<double>(chart.settings.song_pitch));
-        const double beat = 60.0 / std::max(1.0, std::abs(cur_bpm) * pitch);
+        // SRC: scrCamera.cs:371-374 camspeed = (60/bpm)*2（两拍）；旧写法自带
+        //   max(0.01, pitch) 与 max(1.0, |bpm|*pitch) 两套私货守卫，6.640 起统一走 beat_s()
+        //   （pitch 下限由 pitch_mul 给、bpm 除零由 beat_s 兜），与砖时轴同一个口径。
+        const double beat = ho::time::beat_s(cur_bpm, ho::time::pitch_mul(chart.settings.song_pitch));
         const double camspeed = beat * 2.0;
         const double tgt_x = follow_to_x_ + hold_off_x_;
         const double tgt_y = follow_to_y_ + hold_off_y_;

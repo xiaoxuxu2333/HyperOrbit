@@ -2,6 +2,7 @@
 #pragma once
 
 #include "systems/render/renderer.h"
+#include "systems/time/time.h"   // 6.640：拍长唯一式（beat_s / beat_ns / pitch_mul），各 .inl 都用
 #include "assets.h"
 #include "config.h"
 #include "hud_font.h"

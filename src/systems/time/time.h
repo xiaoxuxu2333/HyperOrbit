@@ -5,11 +5,25 @@
 // 事件进度是 (t - start) / dur 再过缓动，墙上时钟是 songposition 的驱动源。
 // 我方把它们收在这里，chart.cpp 建砖、事件求值、主循环都调这一份。
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 #include "easing.h"
 
 namespace ho::time {
+
+// 每拍秒 / 每拍纳秒（原版 song.pitch 口径）：60 / (|bpm| * pitch)。
+// **全工程唯一实现**（6.640）：砖时轴、事件 angleOffset 与时长、动画 lead/dur、倒计时节拍、
+// 相机跟拍、音频 hold 中段音都走这一式。|bpm| 夹到 1e-6 只为除零兜底（SetSpeed 能给 0），
+// pitch 的下限由 pitch_mul() 统一给。调用点各自保留原有的 llround / 截断语义。
+inline double beat_s(double bpm, double pitch_mul_) {
+    return 60.0 / (std::max(1e-6, std::abs(bpm)) * pitch_mul_);
+}
+inline double beat_ns(double bpm, double pitch_mul_) { return beat_s(bpm, pitch_mul_) * 1e9; }
+
+// 歌曲 pitch 的唯一下限（6.640）：原版既无上限也没有 10% 下限（那个下限已在真值对齐时取消），
+// 这里只做除零兜底。所有拿 song_pitch 算时间的调用点都必须过这一层。
+inline double pitch_mul(float song_pitch) { return std::max(1e-4, static_cast<double>(song_pitch)); }
 
 // 事件进度：t 落在 [start, start+dur] 的比例再过缓动。
 // 6.561 之前叫 ho::events::eval_progress（调用点全部保持原名，见 events\ev_common.h 的 using 行）。
