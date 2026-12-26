@@ -1,0 +1,1066 @@
+// systems/track/chart_events.cpp — 原始事件 → 运行时结构（6.667 从 chart.cpp 搬出）
+//
+//   这一段是「读半边」之后的纯换算：相机/闪光/震屏/背景/泛光/滤镜/轨道/贴图/装饰/文字/声音…
+//   每个事件类型一个小循环，最后把带 tag 的事件汇进 tagged_actions。全部只读 raws、只写 out。
+//   顺序有意义：同类事件按时间稳定排序，tag 表按 tag 名排。
+#include "systems/track/chart_internal.h"
+#include "systems/track/chart_raw.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+#include "config.h"
+#include "systems/time/time.h"
+
+static void dump_bloom_events(const Chart& c);   // 定义在文件末尾（HYPERORBIT_DUMPBLOOM）
+
+void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double pitch_mul) {
+    auto& hides = raws.hides;
+    auto& raw_cams = raws.raw_cams;
+    auto& raw_flashes = raws.raw_flashes;
+    auto& raw_shakes = raws.raw_shakes;
+    auto& raw_bgs = raws.raw_bgs;
+    auto& raw_setparticles = raws.raw_setparticles;
+    auto& raw_emitparticles = raws.raw_emitparticles;
+    auto& raw_blooms = raws.raw_blooms;
+    auto& raw_fps = raws.raw_fps;
+    auto& raw_scale_planets = raws.raw_scale_planets;
+    auto& raw_scale_radii = raws.raw_scale_radii;
+    auto& raw_moves = raws.raw_moves;
+    auto& raw_recolors = raws.raw_recolors;
+    auto& raw_filters = raws.raw_filters;
+    auto& raw_screen_tiles = raws.raw_screen_tiles;
+    auto& raw_halls = raws.raw_halls;
+    auto& raw_move_decos = raws.raw_move_decos;
+    auto& raw_repeats = raws.raw_repeats;
+    auto& raw_scrolls = raws.raw_scrolls;
+    auto& raw_conds = raws.raw_conds;
+    auto& raw_inputs = raws.raw_inputs;
+    auto& raw_sounds = raws.raw_sounds;
+    auto& raw_holdsounds = raws.raw_holdsounds;
+    auto& raw_dims = raws.raw_dims;
+    auto& raw_taps = raws.raw_taps;
+    auto& raw_icons = raws.raw_icons;
+    auto& raw_hudtexts = raws.raw_hudtexts;
+    auto& raw_set_texts = raws.raw_set_texts;
+    auto& raw_set_objects = raws.raw_set_objects;
+    auto& raw_checks = raws.raw_checks;
+
+    // ---- RecolorTrack 的 startTile/endTile 区间覆盖 ----
+    // SRC: ADOFAI v15 的 RecolorTrack 是所有砖色/砖风格的常规入口，语义是"区间内每块砖"：
+    //   startTile/endTile = [offset, ThisTile|Start|End]，区间内砖用该事件的 color/style。
+    //   上面的 tiles 循环只实现了 ChangeTrack 的「单点 + 从此往后」累积语义，
+    //   所以此前 RecolorTrack 只被当作 tag 事件（tagged_actions）处理，静态砖色完全没吃到它
+    //   —— SUPERMIX 的「tile 0..512 = Blink/Neon」就因此整段丢掉了 Neon 线框。
+    // 这里按区间逐砖覆盖（事件顺序 = 后者覆盖前者），不改任何已有 ChangeTrack 路径。
+    // 段参数：RecolorTrack 与 ChangeTrack 共用 trackColor* 那一组字段
+    //   （ffxRecolorFloorPlus.cs:137-151），所以 Blink 双色 / 色波 / animDuration 也要一起写进 ColorSeg，
+    //   否则砖面永远只画 color1（原版 scrFloor.Update:1244-1288 用的是整组）。
+    // 分工：本段只做「静态烘焙」——type=0 且 duration≤0 时把颜色直接写进砖；duration>0 的线性
+    //   过渡、Stripes 的双色交替与 type≥2 的五类波形都留给渲染端的运行时 u（6.642/6.643/6.645）。
+    const size_t n_tiles = out.tiles.size();
+    static const bool no_recolor_apply = EngineConfig::get().norc;   // 诊断：关掉 RecolorTrack 区间覆盖（含 ColorSeg）
+    std::vector<uint32_t> rc_color_segs(raw_recolors.size(), 0);
+    for (size_t rc_idx = 0; rc_idx < raw_recolors.size(); ++rc_idx) {
+        if (no_recolor_apply) break;
+        const auto& rc = raw_recolors[rc_idx];
+        if (!rc.has_color && !rc.has_style && !rc.has_color2 && !rc.has_type &&
+            !rc.has_pulse && !rc.has_anim_dur && !rc.has_pulse_len) continue;
+        auto ref = [&](int32_t off, uint8_t rel) -> int32_t {
+            if (rel == 0) return rc.floor + off;
+            if (rel == 1) return off;
+            return static_cast<int32_t>(n_tiles - 1) + off;
+        };
+        int32_t s = std::clamp(ref(rc.start_off, rc.start_rel), 0, static_cast<int32_t>(n_tiles - 1));
+        int32_t e = std::clamp(ref(rc.end_off, rc.end_rel), 0, static_cast<int32_t>(n_tiles - 1));
+        if (s > e) std::swap(s, e);
+
+        // 只有真需要「色波」时才建 ColorSeg。Single(0)/Stripes(1) 若也建段，渲染端会整段按段的静态
+        //   色上色，`active_recolors` 的 u 只被用来插 glow ⇒ duration>0 的换色会**立刻跳到终值**
+        //   （track_recolor_probe 实测：真值 1 s 内 G 从 235 渐降到 153，我方在事件时刻当帧就变红）。
+        //   原版 scrFloor.ColorFloor 是「先切 type/style，再起一条从当前色到目标的 DOTween」
+        //   （ffxRecolorFloorPlus.cs:112-119：Single/Stripes 才 TweenColor，Glow/Blink/Switch/Rainbow/Volume
+        //   是 SetColor(white) + 直接赋色 = 瞬间）⇒ 段只留给后五类，Single/Stripes 走运行时的线性 u。
+        const uint8_t type_eff = rc.has_type ? rc.type : out.settings.track_color_type;
+        const bool need_seg = ((rc.has_color2 || rc.has_type) && type_eff != 0 && type_eff != 1);
+        uint32_t seg_idx = 0;
+        if (need_seg) {
+            ColorSeg g{};
+            g.first = s;
+            g.start_of_change = rc.floor;
+            g.color1 = rc.has_color ? rc.color : out.settings.track_color;
+            g.color2 = rc.has_color2 ? rc.color2 : out.settings.sec_track_color;
+            g.anim_dur = rc.has_anim_dur ? rc.anim_dur : out.settings.track_anim_dur;
+            g.pulse_len = rc.has_pulse_len ? rc.pulse_len : out.settings.track_pulse_len;
+            if (!(g.pulse_len >= 1.0f)) g.pulse_len = 10.0f;
+            if (!(g.anim_dur > 1e-4f)) g.anim_dur = 1.0f;
+            g.type = rc.has_type ? rc.type : out.settings.track_color_type;
+            g.pulse = rc.has_pulse ? rc.pulse : out.settings.track_pulse_type;
+            g.style = rc.has_style ? rc.style : static_cast<uint8_t>(out.settings.track_style);
+            g.tex_index = 0;
+            g.tex_scale = 1.0f;
+            g.glow = rc.has_glow ? rc.glow : 100.0f;
+            out.color_segs.push_back(g);
+            seg_idx = static_cast<uint32_t>(out.color_segs.size());
+        }
+        rc_color_segs[rc_idx] = seg_idx;
+
+        // Stripes 的双色交替逐砖取决于 seqID，静态烘焙只能写单色 ⇒ 只给 Single 用；
+        //   其余类型交给运行时（u=1 时立刻生效，dur=0 与原来等价）。
+        if (type_eff == 0 && rc.floor == 0 && rc.angle_offset <= 0.0 && rc.duration_beats <= 0.0) {
+            const int32_t step = 1 + std::max(0, rc.gap_length);
+            for (int32_t k = s; k <= e; k += step) {
+                auto& tk = out.tiles[static_cast<size_t>(k)];
+                if (rc.has_color) tk.track_color = rc.color;
+                if (rc.has_style) tk.track_style = rc.style;
+                if (seg_idx) tk.color_seg = seg_idx;
+            }
+        }
+    }
+
+    // ---- 6.644：RecolorTrack 的「逐砖状态回落」----
+    // 原版 ffxRecolorFloorPlus.Decode 用 `usedX = !evnt.disabled[X]`（LevelEvent.Decode 里
+    //   `disabled[key] = !dict.ContainsKey(key)`），StartEffect 对**每块砖**缺键字段取
+    //   `target.specialColorType / specialColor1 / specialColor2 / specialAnimDuration / specialPulseType`
+    //   （ffxRecolorFloorPlus.cs:112-119）。这些 special* 是 scrFloor 上一次 ColorFloor 写进去的值
+    //   ⇒ 缺键不是「回落到谱面 settings 默认」，而是「这块砖此刻是什么就保持什么」。
+    //   这里按砖维护这份状态（初始 = 段色 / ChangeTrack 烘焙结果），供下面建事件时逐砖回落。
+    struct TileColorState {
+        uint32_t c1 = 0xFFFFFFFFu;
+        uint32_t c2 = 0xFFFFFFFFu;
+        uint8_t type = 0;
+        uint8_t style = 0;
+        int32_t start = 0;   // specialColorTypeStart（Stripes 奇偶基准）
+        // 6.645：scrFloor 的 specialColorPulse / specialAnimDuration / specialPulseLength。
+        //   原版 ColorFloor 无条件整组覆盖（L1799-1805），缺键时取这些既有值 —— 所以
+        //   type≥2 的逐砖展开必须连波形参数一起继承，否则 Glow 会退化成"一帧到位"。
+        uint8_t pulse = 0;
+        float anim_dur = 1.0f;
+        float pulse_len = 1.0f;
+    };
+    std::vector<TileColorState> rc_state(n_tiles);
+    for (size_t i = 0; i < n_tiles; ++i) {
+        TileColorState& st = rc_state[i];
+        st.c1 = out.tiles[i].track_color;
+        st.c2 = out.settings.sec_track_color;
+        st.type = out.settings.track_color_type;
+        st.style = out.tiles[i].track_style;
+        st.start = static_cast<int32_t>(i);
+        st.pulse = out.settings.track_pulse_type;
+        st.anim_dur = static_cast<float>(out.settings.track_anim_dur);
+        st.pulse_len = static_cast<float>(out.settings.track_pulse_len);
+        const uint32_t segi = out.tiles[i].color_seg;
+        if (segi > 0 && segi <= out.color_segs.size()) {
+            const ColorSeg& g = out.color_segs[segi - 1];
+            st.c1 = g.color1;
+            st.c2 = g.color2;
+            st.type = g.type;
+            st.style = g.style;
+            st.start = g.start_of_change;
+            st.pulse = g.pulse;
+            st.anim_dur = g.anim_dur;
+            st.pulse_len = g.pulse_len;
+        }
+    }
+
+    out.camera_events.reserve(raw_cams.size());
+    for (const auto& rc : raw_cams) {
+        size_t fl = (rc.floor < 0) ? 0 : (static_cast<size_t>(rc.floor) >= n_tiles ? n_tiles - 1 : static_cast<size_t>(rc.floor));
+        out.tiles[fl].icon_flags |= ICON_CAMERA;
+        double abs_bpm = std::abs(out.tiles[fl].bpm);
+        if (abs_bpm < 1e-6) abs_bpm = 100.0;
+        // 6.640：每拍纳秒归时间系统（原来是第 2 份自算式，与 floor_time_info 各写一遍）
+        const double beat_ns = ho::time::beat_ns(abs_bpm, pitch_mul);
+        int64_t ao_ns = static_cast<int64_t>((rc.angle_offset / 180.0) * beat_ns);
+        CameraEvent ce{};
+        ce.floor = static_cast<int32_t>(fl);
+        ce.t_ns = out.tiles[fl].t_ns + ao_ns;
+        ce.duration_ns = static_cast<int64_t>(rc.duration_beats * beat_ns);
+        ce.relative_to = rc.rel;
+        ce.ease = rc.ease;
+        ce.has_pos = rc.has_pos;
+        ce.has_rot = rc.has_rot;
+        ce.has_zoom = rc.has_zoom;
+        ce.pos_x = rc.pos_x;
+        ce.pos_y = rc.pos_y;
+        ce.rot = rc.rot;
+        ce.zoom = rc.zoom;
+        out.camera_events.push_back(ce);
+    }
+
+    // **必须按绝对起始时间排序**（同刻保持文件顺序）。
+    // 原版 ffxPlusBase 是「每个事件在自己的 StartTime 上启动一条 DOTween」，与列表顺序无关；
+    // 而我们是顺序游标（`while (evs[idx].t_ns <= t) ...`），列表一旦乱序就会把「时间更早但排在后面」
+    // 的事件压到光标追上时才处理 —— 本谱 floor 4325/4352 的 MoveCamera 在 JSON 里就是 8 条乱序
+    // （t = 86.2261/86.4631/86.7002/86.9372 的 dur0 与 dur16 交错排列），乱序导致 86.56 的 zoom
+    // 被「迟到 0.24 s 的 dur0 zoom=311」反复踩回 311（实测 86.55/86.70/86.90 全是 311、原版 366）。
+    std::stable_sort(out.camera_events.begin(), out.camera_events.end(),
+                     [](const CameraEvent& a, const CameraEvent& b) { return a.t_ns < b.t_ns; });
+
+    // HYPERORBIT_CAMDBG=86.0,87.4 —— 打印该时间窗内的相机事件真值（排位/时长/字段），
+    // 用于钉「同一 floor 上 duration=0 + duration=N 的同 tag 对」到底有没有都进表。
+    if (const char* e = EngineConfig::get().raw("HYPERORBIT_CAMDBG")) {
+        double lo = 85.9, hi = 87.5;
+        if (std::sscanf(e, "%lf,%lf", &lo, &hi) != 2) { lo = 85.9; hi = 87.5; }
+        for (size_t i = 0; i < out.camera_events.size(); ++i) {
+            const CameraEvent& c = out.camera_events[i];
+            double t = c.t_ns / 1e9;
+            bool in_win = (t >= lo && t <= hi);
+            bool in_fl = (c.floor >= 4290 && c.floor <= 4420);
+            if (!in_win && !in_fl) continue;            std::fprintf(stderr, "[CamEv] i=%zu t=%.4f fl=%d dur=%.4f pos=%d rot=%d(%.2f) zoom=%d(%.1f) rel=%d ease=%d\n",
+                         i, t, c.floor, c.duration_ns / 1e9, static_cast<int>(c.has_pos),
+                         c.has_rot ? 1 : 0, c.rot, c.has_zoom ? 1 : 0, c.zoom,
+                         static_cast<int>(c.relative_to), static_cast<int>(c.ease));
+        }
+    }
+
+    auto floor_time_info = [&](int32_t raw_fl, double ao_deg, double dur_beats, int64_t& t_ns_out, int64_t& dur_ns_out, int32_t& clamped_fl) {
+        size_t fl = (raw_fl < 0) ? 0 : (static_cast<size_t>(raw_fl) >= n_tiles ? n_tiles - 1 : static_cast<size_t>(raw_fl));
+        clamped_fl = static_cast<int32_t>(fl);
+        double abs_bpm = std::abs(out.tiles[fl].bpm);
+        if (abs_bpm < 1e-6) abs_bpm = 100.0;
+        // 6.640：每拍纳秒归时间系统（唯一实现 ho::time::beat_ns；截断语义保留在调用点）
+        const double beat_ns = ho::time::beat_ns(abs_bpm, pitch_mul);
+        // SRC: ffxPlusBase.cs:119 `startTime = component.entryTime + (degreeOffset / 180f) * (60f / (bpm * component.speed))`
+        //   已按反编译源码确认：原版即是单砖 bpm*speed 口径（无跨砖累加），与下面 ao_ns 完全一致。
+        int64_t ao_ns = static_cast<int64_t>((ao_deg / 180.0) * beat_ns);
+        t_ns_out = out.tiles[fl].t_ns + ao_ns;
+        dur_ns_out = std::max<int64_t>(0, static_cast<int64_t>(dur_beats * beat_ns));
+    };
+
+    auto resolve_tile_ref = [&](int32_t base_fl, int32_t off, uint8_t rel) -> int32_t {
+        int32_t r = off;
+        if (rel == 0) r = base_fl + off;
+        else if (rel == 1) r = off;
+        else r = static_cast<int32_t>(n_tiles - 1) + off;
+        return std::clamp(r, 0, static_cast<int32_t>(n_tiles - 1));
+    };
+
+    auto cmp_t = [](const auto& a, const auto& b) { return a.t_ns < b.t_ns; };
+    auto dur_from_beats = [&](int32_t raw_fl, double beats) -> int64_t {
+        int64_t t = 0, d = 0; int32_t fl = 0;
+        floor_time_info(raw_fl, 0.0, beats, t, d, fl);
+        return d;
+    };
+
+    out.flash_events.reserve(raw_flashes.size());
+    for (const auto& rf : raw_flashes) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rf.floor, rf.angle_offset, rf.duration_beats, t_ns, dur_ns, fl);
+        out.flash_events.push_back({t_ns, dur_ns, rf.start_color, rf.end_color, static_cast<float>(rf.start_opacity / 100.0), static_cast<float>(rf.end_opacity / 100.0), rf.plane, rf.ease, {0, 0}});
+    }
+    if (!std::is_sorted(out.flash_events.begin(), out.flash_events.end(), cmp_t)) std::stable_sort(out.flash_events.begin(), out.flash_events.end(), cmp_t);
+
+    out.shake_events.reserve(raw_shakes.size());
+    for (const auto& rs : raw_shakes) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rs.floor, rs.angle_offset, rs.duration_beats, t_ns, dur_ns, fl);
+        out.shake_events.push_back({t_ns, dur_ns, static_cast<float>(rs.strength), static_cast<float>(rs.intensity), rs.fade_out, rs.ease, {0, 0}});
+    }
+    if (!std::is_sorted(out.shake_events.begin(), out.shake_events.end(), cmp_t)) std::stable_sort(out.shake_events.begin(), out.shake_events.end(), cmp_t);
+
+    out.bg_color_events.reserve(raw_bgs.size());
+    for (const auto& rb : raw_bgs) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rb.floor, rb.angle_offset, 0.0, t_ns, dur_ns, fl);
+        out.bg_color_events.push_back({t_ns, rb.color, rb.has_image ? 1u : 0u,
+                                       rb.image_id, rb.image_color, rb.display_mode, rb.lock_rot,
+                                       rb.loop_bg, rb.scaling, rb.orig_w, rb.orig_h,
+                                       rb.image_smoothing, rb.parallax_x, rb.parallax_y});
+    }
+    if (!std::is_sorted(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t)) std::stable_sort(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t);
+
+    // 粒子发射器的开火时刻：autoPlay=true → 0 秒；否则取最早匹配的 SetParticle(Start)；
+    // 一个都没匹配上就当作永不发射（原版里这种发射器就是静默的）。
+    {
+        auto tag_hit = [](const std::string& deco_tags, const std::string& ev_tags) {
+            size_t i = 0;
+            while (i < ev_tags.size()) {
+                while (i < ev_tags.size() && ev_tags[i] == ' ') ++i;
+                size_t j = i;
+                while (j < ev_tags.size() && ev_tags[j] != ' ') ++j;
+                if (j > i) {
+                    std::string one = deco_tags;   // 两边都是空格分隔的多 tag 串，任意一个重合即命中
+                    std::string target = ev_tags.substr(i, j - i);
+                    size_t k = 0;
+                    while (k < one.size()) {
+                        while (k < one.size() && one[k] == ' ') ++k;
+                        size_t l = k;
+                        while (l < one.size() && one[l] != ' ') ++l;
+                        if (l > k && one.compare(k, l - k, target) == 0) return true;
+                        k = l;
+                    }
+                }
+                i = j;
+            }
+            return false;
+        };
+        const float inv_ts = 1.0f / std::max(0.1f, out.settings.tile_size);
+        for (auto& d : out.decorations) {
+            d.crop_pivot_x *= inv_ts;
+            d.crop_pivot_y *= inv_ts;
+        }
+        for (auto& d : out.decorations) {
+            if (d.kind != 2) continue;
+            // ---- 单位换算（vfx.cpp 粒子位置 rx,ry 为砖距单位，1 砖 = 1.0；p_spread/velocity 直接以砖距为单位）----
+            // SRC: scrParticleDecoration.cs:168,177-178 乘 tileSize 仅因 Unity 世界坐标为 1 砖 = tileSize 单位。
+            // 谱面里 62 个 AddParticle 全部是 autoPlay:false（实测），原版默认也是 false。
+            // 无论 autoPlay 与否，Stop/Clear 都必须生效（之前 autoPlay 分支直接 continue，导致 p_stop 永远无效）。
+            float first_start = -1.0f, stop = 1.0e9f;
+            d.p_modes.clear();
+            d.p_twens.clear();
+            d.p_bursts.clear();
+            for (const auto& sp : raw_setparticles) {
+                if (!sp.active) continue;   // scnGame.cs:1015 active:false 的事件原版不执行
+                if (sp.tag.empty()) continue;
+                if (!tag_hit(d.tag, sp.tag)) continue;
+                int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+                floor_time_info(sp.floor, sp.angle_offset, sp.duration_beats, t_ns, dur_ns, fl);
+                const double t0 = static_cast<double>(t_ns) / 1e9;
+                const double sec = static_cast<double>(t_ns) / 1e9;
+                if (sp.mode == 0) {
+                    if (first_start < 0.0f || sec < first_start) first_start = static_cast<float>(sec);
+                } else if (sec < stop) {
+                    stop = static_cast<float>(sec);
+                }
+                // SRC: ffxSetParticlePlus.cs:113-127 —— 三态时间线（同一 tag 可以反复 Start/Stop）
+                d.p_modes.push_back({t0, sp.mode});
+                // SRC: :128-241 —— 每个出现过的参数各自一条 DOTween（起点=事件时刻当前值，终点=to）
+                const double dur = static_cast<double>(dur_ns) / 1e9;
+                auto push = [&](uint8_t f, float to) { d.p_twens.push_back({t0, dur, f, sp.ease, to}); };
+                // SRC: ffxSetParticlePlus.cs:286 `evnt.GetInt("emissionRate")` —— 原版取整
+                if (sp.has_rate) push(PF_RATE, static_cast<float>(std::llround(sp.rate)));
+                if (sp.has_life) push(PF_LIFE, static_cast<float>(sp.life));
+                // SRC: ffxSetParticlePlus.cs:281 `ToRandomCurve(0.01f)` —— 补间目标是世界单位直径
+                if (sp.has_size) {
+                    push(PF_SIZE_LO, static_cast<float>(sp.size_lo * 0.01));
+                    push(PF_SIZE_HI, static_cast<float>(sp.size_hi * 0.01));
+                }
+                if (sp.has_sol) {
+                    // SRC: :160-165 sizeOverLifetime 是**非补间**直接赋值（size = curve），
+                    //   所以按 dur=0 的瞬时切换处理，两条曲线端点各自一条。
+                    d.p_twens.push_back({t0, 0.0, PF_SOL0, sp.ease, static_cast<float>(sp.sol0 / 100.0)});
+                    d.p_twens.push_back({t0, 0.0, PF_SOL1, sp.ease, static_cast<float>(sp.sol1 / 100.0)});
+                }
+                if (sp.has_vel) {
+                    push(PF_VX_MEAN, static_cast<float>(0.5 * (sp.vx0 + sp.vx1)));
+                    push(PF_VX_HALF, static_cast<float>(0.5 * std::fabs(sp.vx1 - sp.vx0)));
+                    push(PF_VY_MEAN, static_cast<float>(0.5 * (sp.vy0 + sp.vy1)));
+                    push(PF_VY_HALF, static_cast<float>(0.5 * std::fabs(sp.vy1 - sp.vy0)));
+                }
+                if (sp.has_radius) push(PF_SPREAD, static_cast<float>(sp.radius));
+                if (sp.has_max) push(PF_MAX, static_cast<float>(sp.maxp));
+                // SRC: ffxSetParticlePlus.cs:287+224-227 —— 补间目标直接写 dec.simulationSpeed（**不除 100**），
+                //   而 ResetParticle(:157) 建的是 发/100。原版这里就是不一致的，如实复刻。
+                if (sp.has_sim) push(PF_SIM, static_cast<float>(sp.sim));
+                if (sp.has_arc) push(PF_ARC, static_cast<float>(sp.arc));
+                if (sp.has_color) {
+                    auto ub = [](uint32_t c) { return static_cast<float>((c >> 16) & 0xFF); };
+                    auto ug = [](uint32_t c) { return static_cast<float>((c >> 8) & 0xFF); };
+                    auto ur = [](uint32_t c) { return static_cast<float>(c & 0xFF); };
+                    auto ua = [](uint32_t c) { return static_cast<float>((c >> 24) & 0xFF); };
+                    push(PF_C_R, ur(sp.color) / 255.0f);
+                    push(PF_C_G, ug(sp.color) / 255.0f);
+                    push(PF_C_B, ub(sp.color) / 255.0f);
+                    push(PF_C_A, ua(sp.color) / 255.0f);
+                }
+                if (sp.has_shape) d.p_shape = sp.shape;
+                if (sp.has_lockrot) d.lock_rot = sp.lock_rot;
+                if (sp.has_lockscale) d.lock_scale = sp.lock_scale;
+                if (sp.has_rotot) {
+                    push(PF_ROTOT_LO, static_cast<float>(sp.rotot_lo));
+                    push(PF_ROTOT_HI, static_cast<float>(sp.rotot_hi));
+                }
+            }
+            // SRC: ffxEmitParticlePlus.cs:19 —— 到点就喷 count 颗
+            for (const auto& ep : raw_emitparticles) {
+                if (ep.tag.empty() || ep.count <= 0) continue;
+                if (!tag_hit(d.tag, ep.tag)) continue;
+                int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+                floor_time_info(ep.floor, ep.angle_offset, 0.0, t_ns, dur_ns, fl);
+                d.p_bursts.push_back({static_cast<double>(t_ns) / 1e9, ep.count});
+                if (EngineConfig::get().raw("HYPERORBIT_PARTDBG")) {
+                    std::fprintf(stderr, "[Burst] tag='%.*s' t=%.3f count=%d\n", static_cast<int>(d.tag.size()), d.tag.data(),
+                                 static_cast<double>(t_ns) / 1e9, static_cast<int>(ep.count));
+                }
+            }
+            std::stable_sort(d.p_modes.begin(), d.p_modes.end(), [](const ParticleMode& a, const ParticleMode& b) { return a.t < b.t; });
+            std::stable_sort(d.p_twens.begin(), d.p_twens.end(), [](const ParticleTween& a, const ParticleTween& b) { return a.t0 < b.t0; });
+            std::stable_sort(d.p_bursts.begin(), d.p_bursts.end(), [](const ParticleBurst& a, const ParticleBurst& b) { return a.t < b.t; });
+            if (d.p_auto) {
+                d.p_start = 0.0f;
+            } else {
+                d.p_start = (first_start >= 0.0f) ? first_start : 1.0e9f;
+            }
+            // Stop 必须晚于 Start 才有意义
+            d.p_stop = (stop > d.p_start) ? stop : 1.0e9f;
+        }
+    }
+
+    out.bloom_events.reserve(raw_blooms.size());
+    for (const auto& rb : raw_blooms) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rb.floor, rb.angle_offset, rb.duration_beats, t_ns, dur_ns, fl);
+        // SRC: ffxBloomPlus.cs:58-59 —— `threshold = GetFloat("threshold") / 100f;`
+        //                              `intensity = GetFloat("intensity") / 100f;`
+        // 6.230：/100 **只在一处做**。求值端 `vfx.cpp:120-121` 已经做了 `bl.intensity/100`，
+        //        这里再除一次会得到 222/10000 = 0.0222（< AddBloom 的 0.02 早退门限）⇒ bloom 整段静默。
+        //        实测：双除后 86.563 与 NOBLOOM=1 完全逐像素相同（mean 25.4/25.4）⇒ bloom 贡献 0。
+        //        故这里保持**百分比原值**透传。
+        out.bloom_events.push_back({t_ns, dur_ns, static_cast<float>(rb.threshold), static_cast<float>(rb.intensity), rb.color, rb.enabled, rb.ease, {0, 0}});
+    }
+    if (!std::is_sorted(out.bloom_events.begin(), out.bloom_events.end(), cmp_t)) std::stable_sort(out.bloom_events.begin(), out.bloom_events.end(), cmp_t);
+    dump_bloom_events(out);
+
+    // HORB0033：SetFrameRate → 按时间排序（原版事件没有 duration，取 angleOffset 作为生效点）
+    out.fps_events.reserve(raw_fps.size());
+    for (const auto& rf : raw_fps) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rf.floor, rf.angle_offset, 0.0, t_ns, dur_ns, fl);
+        out.fps_events.push_back({t_ns, rf.enabled, {0, 0, 0}, rf.fps});
+    }
+    std::stable_sort(out.fps_events.begin(), out.fps_events.end(),
+                     [](const FpsEv& a, const FpsEv& b) { return a.t_ns < b.t_ns; });
+
+    out.scale_planet_events.reserve(raw_scale_planets.size());
+    for (const auto& rp : raw_scale_planets) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rp.floor, rp.angle_offset, rp.duration_beats, t_ns, dur_ns, fl);
+        out.scale_planet_events.push_back({t_ns, dur_ns, static_cast<float>(rp.scale / 100.0), rp.target, rp.ease, {0, 0}});
+    }
+    if (!std::is_sorted(out.scale_planet_events.begin(), out.scale_planet_events.end(), cmp_t)) std::stable_sort(out.scale_planet_events.begin(), out.scale_planet_events.end(), cmp_t);
+
+    out.scale_radius_events.reserve(raw_scale_radii.size());
+    for (const auto& rr : raw_scale_radii) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rr.floor, 0.0, 0.0, t_ns, dur_ns, fl);
+        out.scale_radius_events.push_back({t_ns, static_cast<float>(rr.scale / 100.0), 0});
+    }
+    if (!std::is_sorted(out.scale_radius_events.begin(), out.scale_radius_events.end(), cmp_t)) std::stable_sort(out.scale_radius_events.begin(), out.scale_radius_events.end(), cmp_t);
+
+    out.move_track_events.reserve(raw_moves.size());
+    for (const auto& rm : raw_moves) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rm.floor, rm.angle_offset, rm.duration_beats, t_ns, dur_ns, fl);
+        int32_t s_fl = resolve_tile_ref(fl, rm.start_off, rm.start_rel);
+        int32_t e_fl = resolve_tile_ref(fl, rm.end_off, rm.end_rel);
+        if (s_fl > e_fl) std::swap(s_fl, e_fl);
+        // 起算时刻 = **事件砖**（组件挂的那块砖）的 entryTime。
+        // 真值：ffxPlusBase.cs:116-121 `startTime = component.entryTime + degreeOffset/180*crotchet`，
+        //   component 是组件所挂的 floor；plusfx.csv 全量 dump 印证 att=35 → [34,34] st=12.9474（= entry(35)）。
+        // 6.541 曾对 `(-1,'ThisTile')` 形状改成 entry(被移动砖)，方向反了（2758 条实例偏早一块砖），6.547 撤回。
+        out.move_track_events.push_back({t_ns, dur_ns, s_fl, e_fl,
+            static_cast<float>(rm.dx), static_cast<float>(rm.dy), static_cast<float>(rm.rot_deg),
+            static_cast<float>(rm.scale / 100.0), static_cast<float>(rm.opacity / 100.0),
+            rm.has_dx, rm.has_dy, rm.has_rot, rm.has_scale, rm.has_opacity, rm.ease,
+            rm.has_scale_y, 0, rm.gap_length, static_cast<float>(rm.scale_y / 100.0)});
+    }
+    if (!std::is_sorted(out.move_track_events.begin(), out.move_track_events.end(), cmp_t)) std::stable_sort(out.move_track_events.begin(), out.move_track_events.end(), cmp_t);
+    // HYPERORBIT_MTLIST=lo,hi：把解析后的 MoveTrack 逐条打出来（砖号区间过滤），
+    //   用来查"某块砖到底被哪些事件动、这些事件是不是谱面里真有的"。
+    if (const char* ml = std::getenv("HYPERORBIT_MTLIST")) {
+        int lo = 0, hi = -1;
+        std::sscanf(ml, "%d,%d", &lo, &hi);
+        for (const auto& rep : raw_repeats) {
+            std::fprintf(stderr, "[MTlist] REP floor=%d isFloor=%d cnt=%d fcount=%d interval=%.3f exec=%d tag=%s\n",
+                         rep.floor, static_cast<int>(rep.is_floor), rep.repetitions, rep.floor_count,
+                         rep.interval, static_cast<int>(rep.exec_cur), rep.tag.c_str());
+        }
+        for (const auto& mv : out.move_track_events) {
+            if (mv.end_floor < lo || (hi >= 0 && mv.start_floor > hi)) continue;
+            std::fprintf(stderr, "[MTlist] fl=[%d,%d] t=%.3f dur=%.3f d=(%.3f,%.3f) rot=%.2f sc=%.3f a=%.3f ease=%d gap=%d\n",
+                         mv.start_floor, mv.end_floor, static_cast<double>(mv.t_ns) / 1e9,
+                         static_cast<double>(mv.duration_ns) / 1e9,
+                         static_cast<double>(mv.dx), static_cast<double>(mv.dy),
+                         static_cast<double>(mv.rot_deg), static_cast<double>(mv.scale),
+                         static_cast<double>(mv.opacity), static_cast<int>(mv.ease), mv.gap_length);
+        }
+    }
+
+    out.recolor_track_events.reserve(raw_recolors.size());
+    for (size_t rc_idx = 0; rc_idx < raw_recolors.size(); ++rc_idx) {
+        const auto& rc = raw_recolors[rc_idx];
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rc.floor, rc.angle_offset, rc.duration_beats, t_ns, dur_ns, fl);
+        int32_t s_fl = resolve_tile_ref(fl, rc.start_off, rc.start_rel);
+        int32_t e_fl = resolve_tile_ref(fl, rc.end_off, rc.end_rel);
+        if (s_fl > e_fl) std::swap(s_fl, e_fl);
+        const uint8_t type_eff = rc.has_type ? rc.type : out.settings.track_color_type;
+        const uint32_t c2v = rc.has_color2 ? rc.color2 : out.settings.sec_track_color;
+        const uint8_t hc2 = (rc.has_color2 || type_eff == 1) ? 1 : 0;
+        // 6.644：缺 color / 缺 trackColorType 的事件要**逐砖**取该砖当时的状态（见上面 rc_state 注释）。
+        //   Stripes 的奇偶基准是 specialColorTypeStart（段起点）而不是事件起点，所以这种展开必须
+        //   先按砖把该得的那一侧算成单色，再落成 Single —— 否则把 start_floor 改成砖号会把奇偶拍平。
+        // 6.645：type≥2（Glow/Blink/Switch/Rainbow/Volume）同样必须逐砖展开 —— 原版 ColorFloor
+        //   L1826-1849 对它们也是「写砖」：SetColor(white) + 直接赋 color1，**不入 TweenColor**
+        //   （duration 参数被忽略），之后由 scrFloor.Update L1244-1288 用
+        //   `Time.time + specialTimeOffset` 每帧重算。缺 color 时 color1 取 target.specialColor1
+        //   ⇒ 颜色不变但**动画会起来**，所以这一类哪怕一个颜色都没给也要带 has_color=1，
+        //   否则渲染端会当成"无事发生"、保留段色（旧行为，台账 6.644 的已知小差）。
+        const bool per_tile = (!rc.has_color || !rc.has_type);
+        if (per_tile) {
+            const int32_t step = 1 + std::max(0, rc.gap_length);
+            const int32_t lim = static_cast<int32_t>(n_tiles) - 1;
+            for (int32_t k = s_fl; k <= e_fl && k <= lim; k += step) {
+                TileColorState& st = rc_state[static_cast<size_t>(k)];
+                uint32_t col = rc.has_color ? rc.color : st.c1;
+                const uint32_t col2 = rc.has_color2 ? rc.color2 : st.c2;
+                const uint8_t ty = rc.has_type ? rc.type : st.type;
+                if (ty == 1) {
+                    const bool c1_side = (((st.start - k) % 2) == 0);
+                    col = c1_side ? col : col2;
+                }
+                const uint8_t sty = rc.has_style ? rc.style : st.style;
+                // ColorFloor L1799-1805 是**无条件**整组覆盖 special*，缺键取砖上既有值 ⇒
+                //   波形参数在两条分支之后都要落进 st（否则下一次缺键回落会拿到旧值）。
+                const uint8_t pls = rc.has_pulse ? rc.pulse : st.pulse;
+                const float ad = rc.has_anim_dur ? rc.anim_dur : st.anim_dur;
+                const float pln = rc.has_pulse_len ? rc.pulse_len : st.pulse_len;
+                st.pulse = pls;
+                st.anim_dur = ad;
+                st.pulse_len = pln;
+                if (ty >= 2) {
+                    out.recolor_track_events.push_back({t_ns, dur_ns, k, k, col, sty, 1, 1, rc.ease,
+                                                        rc.glow, rc.has_glow, {0, 0, 0}, 0u, 0,
+                                                        col2, 1u, ty, pls, {0, 0, 0}, ad, pln});
+                    st.c1 = col;
+                    st.c2 = col2;
+                    st.type = ty;
+                    st.style = sty;
+                    // usedColorType=true ⇒ startOfColorChange = 事件起点；缺 type 时为
+                    //   target.specialColorTypeStart（不动）。只有 Stripes 的奇偶会读它。
+                    if (rc.has_type) st.start = s_fl;
+                    continue;
+                }
+                // 只有事件真的给了颜色才改色：原版即使缺 color 也会拿 specialColor1/2 重放一次
+                //   TweenColor，但目标 == 当前，视觉上等价于不改；这里直接 has_color=0，
+                //   让渲染端保留砖的段色（否则会露出 tile.track_color 的未初始化哨兵）。
+                const bool need_color = rc.has_color || rc.has_color2;
+                if (need_color) {
+                    out.recolor_track_events.push_back({t_ns, dur_ns, k, k, col, sty, 1, 1, rc.ease,
+                                                        rc.glow, rc.has_glow, {0, 0, 0}, 0u, 0,
+                                                        0xFFFFFFFFu, 0u, 0u});
+                } else {
+                    out.recolor_track_events.push_back({t_ns, dur_ns, k, k, 0xFFFFFFFFu, sty, 0, 1,
+                                                        rc.ease, rc.glow, rc.has_glow, {0, 0, 0}, 0u, 0,
+                                                        0xFFFFFFFFu, 0u, 0u});
+                }
+                st.c1 = col;
+                st.c2 = col2;
+                st.type = 0;   // 该砖此后是单色态
+                st.style = sty;
+                st.start = k;
+            }
+        } else {
+            out.recolor_track_events.push_back({t_ns, dur_ns, s_fl, e_fl, rc.color, rc.style, rc.has_color, rc.has_style, rc.ease, rc.glow, rc.has_glow, {0, 0, 0}, rc_color_segs[rc_idx], rc.gap_length, c2v, hc2, type_eff});
+            const int32_t step = 1 + std::max(0, rc.gap_length);
+            const int32_t lim = static_cast<int32_t>(n_tiles) - 1;
+            for (int32_t k = s_fl; k <= e_fl && k <= lim; k += step) {
+                TileColorState& st = rc_state[static_cast<size_t>(k)];
+                if (rc.has_color) st.c1 = rc.color;
+                if (rc.has_color2) st.c2 = rc.color2;
+                if (rc.has_type) st.type = rc.type;
+                if (rc.has_style) st.style = rc.style;
+                // ColorFloor L1799-1805 无条件覆盖整组 special*，缺键保持砖上旧值（6.645）
+                if (rc.has_pulse) st.pulse = rc.pulse;
+                if (rc.has_anim_dur) st.anim_dur = rc.anim_dur;
+                if (rc.has_pulse_len) st.pulse_len = rc.pulse_len;
+                if (rc.has_color || rc.has_type) st.start = s_fl;
+            }
+        }
+    }
+    if (!std::is_sorted(out.recolor_track_events.begin(), out.recolor_track_events.end(), cmp_t)) std::stable_sort(out.recolor_track_events.begin(), out.recolor_track_events.end(), cmp_t);
+
+    out.filter_events.reserve(raw_filters.size());
+    for (const auto& rf : raw_filters) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rf.floor, rf.angle_offset, rf.duration_beats, t_ns, dur_ns, fl);
+        if (EngineConfig::get().fdbg)
+            std::fprintf(stderr, "[rf] floor=%d t=%.3f id=%u en=%d fade=%g int=%g\n",
+                         rf.floor, static_cast<double>(t_ns) / 1e9,
+                         static_cast<unsigned>(rf.filter), static_cast<int>(rf.enabled),
+                         static_cast<double>(rf.cp_fade), static_cast<double>(rf.intensity));
+        // 6.157：V 的 250 ms 压缩已撤销。原版 crotchet 口径已核明：本段每拍 ≈0.0296 s
+        //   （Mod floors.txt 的 bpm 列 10.12 × 基准 200 = 2024 BPM），我们的 beat_ns 0.03 与之对齐；
+        //   用 64 拍 = 1.9 s 的 OutExpo 反算 90.0 的 Size = 77-27*(1-2^-1.19) = 61.8，
+        //   与原版 DumpFx 实测 0.622 吻合（差 0.4%）⇒ 缓动本来就是对的，之前的"瞬时到位"是
+        //   拿被 disableOthers 关掉/别的运行时刻的帧当基准造成的误判。
+        FilterEvent fe{t_ns, dur_ns, static_cast<float>(rf.intensity), static_cast<uint8_t>(rf.filter), rf.enabled, rf.disable_others, rf.ease,
+                                     static_cast<float>(rf.cp_radius), static_cast<float>(rf.cp_factor), rf.cp_fast, rf.cp_movie,
+                                     static_cast<float>(rf.cp_aber), static_cast<float>(rf.cp_fade),
+                                     static_cast<float>(rf.cp_zoomfade), static_cast<float>(rf.cp_zoomspeed),
+                                     rf.cp_chroma,
+                                     static_cast<float>(rf.cp_tvfade), static_cast<float>(rf.cp_tvadd),
+                                     static_cast<float>(rf.cp_tvdist), rf.cp_tvnoise,
+                                     static_cast<float>(rf.cp_glow_amount), static_cast<float>(rf.cp_glow_thr),
+                                     static_cast<float>(rf.cp_glow_prec), static_cast<float>(rf.cp_glow_int),
+                                     rf.cp_glow_rgb, rf.cp_glow, static_cast<float>(rf.cp_smooth),
+                                     static_cast<float>(rf.cp_bright == -1e9 ? -9999.0 : rf.cp_bright),
+                                     static_cast<float>(rf.cp_bleach == -1e9 ? -9999.0 : rf.cp_bleach),
+                                     static_cast<float>(rf.cp_edge_gain == -1e9 ? -9999.0 : rf.cp_edge_gain),
+                                     static_cast<float>(rf.cp_tvrgb_dist == -1e9 ? -9999.0 : rf.cp_tvrgb_dist),
+                                     static_cast<float>(rf.cp_gb_bright == -1e9 ? -9999.0 : rf.cp_gb_bright),
+                                     static_cast<float>(rf.cp_toon_thr == -1e9 ? -9999.0 : rf.cp_toon_thr),
+                                     static_cast<float>(rf.cp_toon_dot == -1e9 ? -9999.0 : rf.cp_toon_dot),
+                                     static_cast<float>(rf.cp_comics_dot == -1e9 ? -9999.0 : rf.cp_comics_dot),
+                                     static_cast<float>(rf.cp_lines_s == -1e9 ? -9999.0 : rf.cp_lines_s),
+                                     static_cast<float>(rf.cp_lines_p == -1e9 ? -9999.0 : rf.cp_lines_p),
+                                     static_cast<float>(rf.cp_fxgrid_s == -1e9 ? -9999.0 : rf.cp_fxgrid_s),
+                                     static_cast<float>(rf.cp_scan_size == -1e9 ? -9999.0 : rf.cp_scan_size),
+                                     static_cast<float>(rf.cp_scan_speed == -1e9 ? -9999.0 : rf.cp_scan_speed),
+                                     static_cast<float>(rf.cp_cthr == -1e9 ? -9999.0 : rf.cp_cthr),
+                                     static_cast<float>(rf.cp_np_gamma == -1e9 ? -9999.0 : rf.cp_np_gamma),
+                                     static_cast<float>(rf.cp_np_colors == -1e9 ? -9999.0 : rf.cp_np_colors),
+                                     static_cast<float>(rf.cp_np_green == -1e9 ? -9999.0 : rf.cp_np_green),
+                                      static_cast<float>(rf.fp_car_r), static_cast<float>(rf.fp_car_g),
+                                      static_cast<float>(rf.fp_car_b), static_cast<float>(rf.fp_car_br),
+                                      rf.fp_rgbcol,   // 6.433: Color_RGB
+                                      static_cast<float>(rf.fp_dc_col == -1e9 ? 0.0 : rf.fp_dc_col / 100.0),   // 6.435：缺省 0 ⇒ 恒等（实测无 Alpha 时画面不改）
+                                      static_cast<float>(rf.fp_yuv_y == -1e9 ? 0.0 : rf.fp_yuv_y / 100.0),
+                                      static_cast<float>(rf.fp_yuv_u == -1e9 ? 0.0 : rf.fp_yuv_u / 100.0),
+                                      static_cast<float>(rf.fp_yuv_v == -1e9 ? 0.0 : rf.fp_yuv_v / 100.0),
+                                      static_cast<float>(rf.fp_hsv_h == -1e9 ? 180.0 : rf.fp_hsv_h / 100.0),
+                                      static_cast<float>(rf.fp_hsv_s == -1e9 ? 1.0 : rf.fp_hsv_s / 100.0),
+                                      static_cast<float>(rf.fp_hsv_v == -1e9 ? 1.0 : rf.fp_hsv_v / 100.0),
+                                      // 6.438-6.440：public 字段缺席时 ADOFAI 会写 0（见 6.435 的 Alpha 现象），故缺省 0
+                                      static_cast<float>(rf.fp_heat_dis == -1e9 ? 0.0 : rf.fp_heat_dis / 100.0),
+                                      static_cast<float>(rf.fp_bf_size == -1e9 ? 0.0 : rf.fp_bf_size / 100.0),
+                                      static_cast<float>(rf.fp_bf_dis == -1e9 ? 0.0 : rf.fp_bf_dis / 100.0),
+                                      static_cast<float>(rf.fp_cp_gamma == -1e9 ? 0.0 : rf.fp_cp_gamma / 100.0),
+                                      static_cast<float>(rf.fp_lens_cx == -1e9 ? 0.0 : rf.fp_lens_cx / 100.0),
+                                      static_cast<float>(rf.fp_lens_cy == -1e9 ? 0.0 : rf.fp_lens_cy / 100.0),
+                                      static_cast<float>(rf.fp_lens_dis == -1e9 ? 0.0 : rf.fp_lens_dis / 100.0),
+                                      static_cast<float>(rf.fp_spot_r == -1e9 ? 0.0 : rf.fp_spot_r / 100.0),
+                                      static_cast<float>(rf.fp_flush_value == -1e9 ? 0.0 : rf.fp_flush_value / 100.0),
+                                      static_cast<float>(rf.fp_dotc_n == -1e9 ? 0.0 : rf.fp_dotc_n / 100.0),
+                                      static_cast<float>(rf.fp_fly_dist == -1e9 ? 0.0 : rf.fp_fly_dist / 100.0),
+                                      static_cast<float>(rf.fp_fly_fade == -1e9 ? 0.0 : rf.fp_fly_fade / 100.0),
+                                      static_cast<float>(rf.fp_zebra_value == -1e9 ? 3.0 : rf.fp_zebra_value / 100.0),
+                                     rf.advanced, rf.plane, 0,
+                                     static_cast<float>(rf.cp_movx), static_cast<float>(rf.cp_movy),
+                                     static_cast<float>(rf.fp_color > -1e8 ? rf.fp_color : 1.0),
+                                     static_cast<float>(rf.fp_r0), static_cast<float>(rf.fp_r1),
+                                     static_cast<float>(rf.fp_g0), static_cast<float>(rf.fp_g1),
+                                     static_cast<float>(rf.fp_b0), static_cast<float>(rf.fp_b1),
+                                     static_cast<float>(rf.fp_s0), static_cast<float>(rf.fp_s1),
+                                     static_cast<float>(rf.fp_rot), static_cast<float>(rf.fp_posx), static_cast<float>(rf.fp_posy),
+                                     static_cast<float>(rf.fp_amp_r == -1e9 ? 0.0 : rf.fp_amp_r / 100.0),
+                                     static_cast<float>(rf.fp_amp_g == -1e9 ? 0.0 : rf.fp_amp_g / 100.0),
+                                     static_cast<float>(rf.fp_amp_b == -1e9 ? 0.0 : rf.fp_amp_b / 100.0),
+                                     static_cast<float>(rf.fp_sc_alpha == -1e9 ? 0.0 : rf.fp_sc_alpha / 100.0),
+                                     static_cast<float>(rf.fp_eq_speed == -1e9 ? 0.0 : rf.fp_eq_speed / 100.0),
+                                     static_cast<float>(rf.fp_eq_x == -1e9 ? 0.0 : rf.fp_eq_x / 100.0),
+                                     static_cast<float>(rf.fp_eq_y == -1e9 ? 0.0 : rf.fp_eq_y / 100.0),
+                                     static_cast<float>(rf.fp_diss),
+                                     static_cast<float>(rf.fp_rr), static_cast<float>(rf.fp_rg), static_cast<float>(rf.fp_rb),
+                                     static_cast<float>(rf.fp_gr), static_cast<float>(rf.fp_gg), static_cast<float>(rf.fp_gb),
+                                     static_cast<float>(rf.fp_br), static_cast<float>(rf.fp_bg), static_cast<float>(rf.fp_bb),
+                                     static_cast<float>(rf.fp_cr), static_cast<float>(rf.fp_cg), static_cast<float>(rf.fp_cb),
+                                     static_cast<float>(rf.fp_sw), static_cast<float>(rf.fp_fd),
+                                     0.0f,   // waves_time（预留未回填，占位对齐 FilterEvent 字段序）
+                                     static_cast<float>(rf.fp_vig_size == -1e9 ? 0.55 : rf.fp_vig_size / 100.0),
+                                     static_cast<float>(rf.fp_tun_val == -1e9 ? 0.60 : rf.fp_tun_val / 100.0),
+                                     static_cast<float>(rf.fp_tun_val2 == -1e9 ? 0.40 : rf.fp_tun_val2 / 100.0),
+                                     static_cast<float>(rf.fp_tun_int == -1e9 ? 1.00 : rf.fp_tun_int / 100.0)};
+        for (int k = 0; k < 8; ++k) fe.gp[k] = rf.gp[k];
+        fe.gcol[0] = rf.gcol[0]; fe.gcol[1] = rf.gcol[1];
+        fe.gp_mask = rf.gp_mask; fe.gcol_mask = rf.gcol_mask;
+        // 6.533：mask + 显式标志（vfx.cpp 一律读这里，不再看参数位的负哨兵）
+        fe.has_fade = static_cast<uint8_t>((rf.pf_mask & 1u) ? 1 : 0);
+        fe.has_zoomfade = static_cast<uint8_t>((rf.pf_mask & 2u) ? 1 : 0);
+        fe.has_zoomspeed = static_cast<uint8_t>((rf.pf_mask & 4u) ? 1 : 0);
+        fe.has_aber = static_cast<uint8_t>((rf.pf_mask & 8u) ? 1 : 0);
+        fe.cp_hole = rf.cp_hole;
+        fe.cp_vintage = rf.cp_vintage;
+        fe.cp_fly_zoom = static_cast<float>(rf.fp_fly_zoom == -1e9 ? 0.0 : rf.fp_fly_zoom / 100.0);
+        if (rf.target_type == 1) {
+            out.deco_filter_events.push_back({rf.deco_tag, fe});
+        } else {
+            if (rf.plane == 0) out.has_bg_filters = true;
+            out.filter_events.push_back(fe);
+        }
+    }
+    if (!std::is_sorted(out.filter_events.begin(), out.filter_events.end(), cmp_t)) std::stable_sort(out.filter_events.begin(), out.filter_events.end(), cmp_t);
+    std::stable_sort(out.deco_filter_events.begin(), out.deco_filter_events.end(),
+                     [](const Chart::DecoFilterEvent& a, const Chart::DecoFilterEvent& b) { return a.ev.t_ns < b.ev.t_ns; });
+
+    out.screen_tile_events.reserve(raw_screen_tiles.size());
+    for (const auto& rs : raw_screen_tiles) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rs.floor, rs.angle_offset, rs.duration_beats, t_ns, dur_ns, fl);
+        out.screen_tile_events.push_back({t_ns, dur_ns, static_cast<float>(rs.tile_x), static_cast<float>(rs.tile_y), rs.ease, {0, 0, 0}});
+    }
+    if (!std::is_sorted(out.screen_tile_events.begin(), out.screen_tile_events.end(), cmp_t)) std::stable_sort(out.screen_tile_events.begin(), out.screen_tile_events.end(), cmp_t);
+
+    out.hall_of_mirrors_events.reserve(raw_halls.size());
+    for (const auto& rh : raw_halls) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rh.floor, rh.angle_offset, 0.0, t_ns, dur_ns, fl);
+        out.hall_of_mirrors_events.push_back({t_ns, rh.enabled, {0, 0, 0, 0, 0, 0, 0}});
+    }
+    if (!std::is_sorted(out.hall_of_mirrors_events.begin(), out.hall_of_mirrors_events.end(), cmp_t)) std::stable_sort(out.hall_of_mirrors_events.begin(), out.hall_of_mirrors_events.end(), cmp_t);
+
+    out.move_deco_events.reserve(raw_move_decos.size());
+    for (const auto& md : raw_move_decos) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(md.floor, md.angle_offset, md.duration_beats, t_ns, dur_ns, fl);
+        if (EngineConfig::get().decodbg && (md.mask & (1u << 13))) {
+            const char* nm = (md.image_id >= 0 && static_cast<size_t>(md.image_id) < out.image_names.size())
+                                 ? out.image_names[static_cast<size_t>(md.image_id)].c_str() : "(none)";
+            std::fprintf(stderr, "[MvImg] floor=%d tag='%s' image_id=%d '%s'\n",
+                         md.floor, md.tag.c_str(), md.image_id, nm);
+        }
+        out.move_deco_events.push_back({
+            t_ns, dur_ns, md.tag, md.image_id,
+            static_cast<float>(md.px), static_cast<float>(md.py), static_cast<float>(md.rot_deg),
+            static_cast<float>(md.sx), static_cast<float>(md.sy), static_cast<float>(md.opacity),
+            static_cast<float>(md.par_x), static_cast<float>(md.par_y),
+            static_cast<float>(md.par_ox), static_cast<float>(md.par_oy),
+            md.color, md.depth, md.visible, md.ease, md.mask,
+            static_cast<float>(md.piv_x), static_cast<float>(md.piv_y),
+            static_cast<float>(md.crop_piv_x / (100.0 * std::max(0.1f, out.settings.tile_size))),
+            static_cast<float>(md.crop_piv_y / (100.0 * std::max(0.1f, out.settings.tile_size))),
+            static_cast<float>(md.orig_w), static_cast<float>(md.orig_h),
+            md.rel_to,
+            md.masking_type, md.use_mask_depth, md.mask_front_depth, md.mask_back_depth, md.mask_target_tag,
+            md.image_smoothing
+        });
+    }
+    if (!std::is_sorted(out.move_deco_events.begin(), out.move_deco_events.end(), cmp_t)) std::stable_sort(out.move_deco_events.begin(), out.move_deco_events.end(), cmp_t);
+
+    // 调试：HYPERORBIT_MDDBG=1 打印前 12 秒的 MoveDecorations（tag/时间/可见性/透明度）
+    if (EngineConfig::get().has("HYPERORBIT_MDDBG")) {
+        std::fprintf(stderr, "[MD] floor1 t_ns=%.3f beat_ns=%.1f bpm=%.1f raw=%zu events=%zu\n",
+                     static_cast<double>(out.tiles.empty() ? 0 : out.tiles[1].t_ns) * 1e-9,
+                     (out.tiles.empty() ? 0.0 : 60.0 / std::abs(out.tiles[1].bpm)) * 1e9,
+                     out.tiles.empty() ? 0.0 : std::abs(out.tiles[1].bpm),
+                     raw_move_decos.size(), out.move_deco_events.size());
+        int shown = 0;
+        for (const auto& me : out.move_deco_events) {
+            if (me.t_ns > static_cast<int64_t>(22e9)) break;
+            if (shown++ >= 40) break;
+            std::fprintf(stderr, "[MD] t=%.3f tag='%s' dur=%.3f vis=%d op=%.2f mask=0x%X\n",
+                         static_cast<double>(me.t_ns) * 1e-9, me.tag.c_str(),
+                         static_cast<double>(me.duration_ns) * 1e-9,
+                         static_cast<int>(me.visible), static_cast<double>(me.opacity), me.mask);
+        }
+        for (const auto& md : raw_move_decos) {
+            if (md.floor != 3) continue;
+            int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+            floor_time_info(md.floor, md.angle_offset, md.duration_beats, t_ns, dur_ns, fl);
+            std::fprintf(stderr, "[MD3] raw floor=3 tag='%s' t=%.3f vis=%d op=%.2f mask=0x%X img=%d\n",
+                         md.tag.c_str(), static_cast<double>(t_ns) * 1e-9,
+                         static_cast<int>(md.visible), static_cast<double>(md.opacity), md.mask, md.image_id);
+        }
+        for (int k = 0; k < 80 && k < static_cast<int>(out.tiles.size()); ++k) {
+            std::fprintf(stderr, "[Tile] k=%d t=%.3f bpm=%.2f ang=%.1f dt=%.3f\n", k,
+                         static_cast<double>(out.tiles[k].t_ns) * 1e-9,
+                         out.tiles[k].bpm, out.tiles[k].angle_deg,
+                         static_cast<double>(out.tiles[k].dt_ns) * 1e-9);
+        }
+    }
+    // ---------- Hide.hideJudgment：按砖升序去重 ----------
+    out.hide_judge_floors.reserve(hides.size());
+    for (const auto& hd : hides) {
+        if (hd.hide_judgment) out.hide_judge_floors.push_back(hd.floor);
+    }
+    std::sort(out.hide_judge_floors.begin(), out.hide_judge_floors.end());
+    out.hide_judge_floors.erase(std::unique(out.hide_judge_floors.begin(), out.hide_judge_floors.end()),
+                                out.hide_judge_floors.end());
+
+    // ---------- 2.9 新事件：原始记录 → 运行时结构（HORB0023） ----------
+    out.scroll_events.reserve(raw_scrolls.size());
+    for (const auto& rs : raw_scrolls) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rs.floor, rs.angle_offset, 0.0, t_ns, dur_ns, fl);
+        out.scroll_events.push_back({t_ns,
+                                     static_cast<float>(rs.sx / 100.0),
+                                     static_cast<float>(rs.sy / 100.0)});
+    }
+    if (!std::is_sorted(out.scroll_events.begin(), out.scroll_events.end(), cmp_t)) std::stable_sort(out.scroll_events.begin(), out.scroll_events.end(), cmp_t);
+
+    // HORB0077：SetPlanetRotation / ScaleMargin 不走独立事件表 —— 它们在砖循环里已落成
+    // Tile::planet_ease / Tile::margin_scale（与原版 scrFloor 字段一一对应）。
+
+    out.cond_events.reserve(raw_conds.size());
+    for (const auto& rc : raw_conds) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rc.floor, rc.angle_offset, 0.0, t_ns, dur_ns, fl);
+        ConditionalEv ce{};
+        ce.t_ns = t_ns; ce.floor = fl;
+        ce.perfect = rc.perfect;
+        // 原版：earlyPerfectTag 为空时回退 hitTag，veryEarly 回退 barelyTag…
+        auto pick = [](const std::string& a, const std::string& b) { return a.empty() ? b : a; };
+        ce.early = rc.early; ce.late = rc.late;
+        ce.very_early = rc.very_early; ce.very_late = rc.very_late;
+        ce.too_early = rc.too_early; ce.too_late = pick(rc.too_late, rc.miss);
+        ce.loss = rc.loss;
+        out.cond_events.push_back(std::move(ce));
+    }
+    if (!std::is_sorted(out.cond_events.begin(), out.cond_events.end(), cmp_t)) std::stable_sort(out.cond_events.begin(), out.cond_events.end(), cmp_t);
+
+    out.input_events.reserve(raw_inputs.size());
+    for (const auto& ri : raw_inputs) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(ri.floor, ri.angle_offset, 0.0, t_ns, dur_ns, fl);
+        out.input_events.push_back({t_ns, fl, ri.target, ri.state,
+                                static_cast<uint8_t>(ri.ignore_input ? 1 : 0), 0, ri.tag});
+    }
+    if (!std::is_sorted(out.input_events.begin(), out.input_events.end(), cmp_t)) std::stable_sort(out.input_events.begin(), out.input_events.end(), cmp_t);
+
+    out.hitsound_events.reserve(raw_sounds.size());
+    out.play_sound_events.reserve(raw_sounds.size());
+    for (const auto& rs : raw_sounds) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rs.floor, rs.angle_offset, rs.duration_beats, t_ns, dur_ns, fl);
+        if (rs.is_hold) {
+            HitsoundEv he{};
+            he.t_ns = t_ns; he.floor = fl;
+            he.hitsound = static_cast<int16_t>(hit_sound_index(rs.hitsound));
+            he.volume = rs.volume;
+            he.hold_len = static_cast<float>(rs.duration_beats);
+            out.hitsound_events.push_back(he);
+        } else {
+            // SetHitsound 与 PlaySound 都写同一个列表；is_play_sound 区分一次性 PlaySound 与 SetHitsound
+            HitsoundEv he{};
+            he.t_ns = t_ns; he.floor = fl;
+            he.hitsound = static_cast<int16_t>(hit_sound_index(rs.hitsound));
+            he.game_sound = static_cast<int16_t>(rs.game_sound);
+            he.volume = rs.volume;
+            if (rs.is_play_sound) he.hold_len = -2.0f;   // -2 = 一次性 PlaySound
+            out.hitsound_events.push_back(he);
+            if (rs.is_play_sound) {
+                PlaySoundEv pe{};
+                pe.t_ns = t_ns;
+                pe.key = rs.hitsound;
+                pe.hitsound = static_cast<int16_t>(hit_sound_index(rs.hitsound));
+                pe.volume = rs.volume;
+                pe.pitch = rs.pitch;
+                // SRC: ffxPlaySound.cs:63/83 —— `offset`(ms) 让排程提前、内置采样再跳过开头
+                pe.offset_ns = static_cast<int64_t>(std::llround(rs.offset_ms * 1e6));
+                pe.dur_ns = static_cast<int64_t>(rs.dur_ms * 1e6);
+                out.play_sound_events.push_back(std::move(pe));
+            }
+        }
+        if (!rs.event_tag.empty()) {
+            TaggedAction ta{}; ta.tag = rs.event_tag; ta.kind = TFX_SOUND;
+            ta.f[0] = rs.volume; ta.a = static_cast<int32_t>(hit_sound_index(rs.hitsound));
+            out.tagged_actions.push_back(std::move(ta));
+        }
+    }
+    if (!std::is_sorted(out.hitsound_events.begin(), out.hitsound_events.end(), cmp_t)) std::stable_sort(out.hitsound_events.begin(), out.hitsound_events.end(), cmp_t);
+    if (!std::is_sorted(out.play_sound_events.begin(), out.play_sound_events.end(), cmp_t)) std::stable_sort(out.play_sound_events.begin(), out.play_sound_events.end(), cmp_t);
+
+    out.holdsound_events.reserve(raw_holdsounds.size());
+    for (const auto& rhs : raw_holdsounds) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rhs.floor, rhs.angle_offset, 0.0, t_ns, dur_ns, fl);
+        HoldSoundEv ev{};
+        ev.t_ns = t_ns;
+        ev.floor = fl;
+        ev.start_sound = rhs.start_sound;
+        ev.loop_sound = rhs.loop_sound;
+        ev.end_sound = rhs.end_sound;
+        ev.mid_sound = rhs.mid_sound;
+        ev.mid_type = rhs.mid_type;
+        ev.mid_rel = rhs.mid_rel;
+        ev.mid_delay_beats = rhs.mid_delay_beats;
+        ev.volume = rhs.volume;
+        out.holdsound_events.push_back(ev);
+    }
+    if (!std::is_sorted(out.holdsound_events.begin(), out.holdsound_events.end(), cmp_t)) {
+        std::stable_sort(out.holdsound_events.begin(), out.holdsound_events.end(), cmp_t);
+    }
+
+    // Multitap / TileDimensions / 图标 / Checkpoint
+    out.taps.reserve(raw_taps.size());
+    for (const auto& rt : raw_taps) out.taps.push_back({rt.floor, static_cast<uint8_t>(std::clamp(rt.taps, 1, 99)), {0, 0, 0}});
+    std::sort(out.taps.begin(), out.taps.end(), cmp_floor);
+
+    if (!raw_dims.empty()) {
+        if (!std::is_sorted(raw_dims.begin(), raw_dims.end(), cmp_floor)) std::stable_sort(raw_dims.begin(), raw_dims.end(), cmp_floor);
+        for (size_t i = 0; i < raw_dims.size(); ++i) {
+            DimSeg s{};
+            s.first = raw_dims[i].floor;
+            // 末段直接放到最后一块砖（原 `N = raw_angles.size()`，即 n_tiles - 1）
+            s.last = (i + 1 < raw_dims.size()) ? (raw_dims[i + 1].floor - 1)
+                                               : (static_cast<int32_t>(n_tiles) - 1);
+            s.len = static_cast<float>(std::max(0.0, raw_dims[i].len / 100.0));
+            s.wid = static_cast<float>(std::max(0.0, raw_dims[i].wid / 100.0));
+            out.dim_segs.push_back(s);
+        }
+    }
+
+    out.floor_icons.reserve(raw_icons.size());
+    for (const auto& ri : raw_icons) {
+        out.floor_icons.push_back({ri.floor, ri.icon, ri.flip, ri.gray, 0, ri.angle});
+    }
+    if (!std::is_sorted(out.floor_icons.begin(), out.floor_icons.end(), cmp_floor)) std::stable_sort(out.floor_icons.begin(), out.floor_icons.end(), cmp_floor);
+
+    out.checkpoints.reserve(raw_checks.size());
+    for (const auto& rch : raw_checks) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rch.floor, rch.ao, 0.0, t_ns, dur_ns, fl);
+        out.checkpoints.push_back({t_ns, fl, rch.off});
+    }
+    if (!std::is_sorted(out.checkpoints.begin(), out.checkpoints.end(), cmp_t)) std::stable_sort(out.checkpoints.begin(), out.checkpoints.end(), cmp_t);
+
+    out.hud_text_events.reserve(raw_hudtexts.size());
+    for (const auto& rh : raw_hudtexts) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rh.floor, rh.angle_offset, rh.duration_beats, t_ns, dur_ns, fl);
+        HudTextEv he{};
+        he.t_ns = t_ns; he.dur_ns = dur_ns; he.ease = rh.ease;
+        he.title = rh.title; he.title_color = rh.color;
+        he.has_title = rh.has_title; he.has_color = rh.has_color; he.has_pos = rh.has_pos;
+        he.pos_x = static_cast<float>(rh.px); he.pos_y = static_cast<float>(rh.py);
+        he.shadow_color = rh.shadow; he.has_shadow = rh.has_shadow;
+        he.congrats_text = rh.congrats_text; he.perfect_text = rh.perfect_text;
+        out.hud_text_events.push_back(std::move(he));
+    }
+    if (!std::is_sorted(out.hud_text_events.begin(), out.hud_text_events.end(), cmp_t)) std::stable_sort(out.hud_text_events.begin(), out.hud_text_events.end(), cmp_t);
+
+    out.set_text_events.reserve(raw_set_texts.size());
+    for (const auto& rs : raw_set_texts) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rs.floor, rs.angle_offset, 0.0, t_ns, dur_ns, fl);
+        out.set_text_events.push_back({t_ns, rs.tag, rs.text});
+    }
+    if (!std::is_sorted(out.set_text_events.begin(), out.set_text_events.end(), cmp_t)) std::stable_sort(out.set_text_events.begin(), out.set_text_events.end(), cmp_t);
+
+    out.set_object_events.reserve(raw_set_objects.size());
+    for (const auto& rs : raw_set_objects) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        // SRC: ffxSetObjectPlus.cs:241 `duration = evnt.GetFloat("duration") * crotchet`
+        floor_time_info(rs.floor, rs.angle_offset, rs.duration_beats, t_ns, dur_ns, fl);
+        SetObjectEv e = rs.ev;
+        e.t_ns = t_ns; e.dur_ns = dur_ns;
+        out.set_object_events.push_back(std::move(e));
+    }
+    if (!std::is_sorted(out.set_object_events.begin(), out.set_object_events.end(), cmp_t)) std::stable_sort(out.set_object_events.begin(), out.set_object_events.end(), cmp_t);
+
+    // 带 eventTag 的视觉事件 → 可被 SetConditionalEvents / SetInputEvent 手动重放的动作
+    auto add_tag = [&](const std::string& tag) -> bool { return !tag.empty(); };
+    for (const auto& rf : raw_flashes) {
+        if (!add_tag(rf.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rf.event_tag; ta.kind = TFX_FLASH; ta.ease = rf.ease;
+        ta.dur_ns = dur_from_beats(rf.floor, rf.duration_beats);
+        ta.color = rf.start_color;
+        ta.a = static_cast<int32_t>(rf.end_color);              // 终点色（原样塞进 int32）
+        ta.f[0] = static_cast<float>(rf.start_opacity / 100.0);
+        ta.f[1] = static_cast<float>(rf.end_opacity / 100.0);
+        ta.i[0] = rf.plane;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rsh : raw_shakes) {
+        if (!add_tag(rsh.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rsh.event_tag; ta.kind = TFX_SHAKE; ta.ease = rsh.ease;
+        ta.dur_ns = dur_from_beats(rsh.floor, rsh.duration_beats);
+        ta.f[0] = static_cast<float>(rsh.strength); ta.f[1] = static_cast<float>(rsh.intensity);
+        ta.i[0] = rsh.fade_out;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rb : raw_blooms) {
+        if (!add_tag(rb.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rb.event_tag; ta.kind = TFX_BLOOM; ta.ease = rb.ease;
+        ta.dur_ns = dur_from_beats(rb.floor, rb.duration_beats);
+        ta.f[0] = static_cast<float>(rb.threshold); ta.f[1] = static_cast<float>(rb.intensity);
+        ta.i[0] = rb.enabled; ta.color = rb.color;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rf : raw_filters) {
+        if (!add_tag(rf.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rf.event_tag; ta.kind = TFX_FILTER; ta.ease = rf.ease;
+        ta.dur_ns = dur_from_beats(rf.floor, rf.duration_beats);
+        ta.f[0] = static_cast<float>(rf.intensity);
+        ta.i[0] = static_cast<uint8_t>(rf.filter); ta.i[1] = rf.enabled; ta.i[2] = rf.disable_others;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rm : raw_moves) {
+        if (!add_tag(rm.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rm.event_tag; ta.kind = TFX_MOVETRACK; ta.ease = rm.ease;
+        ta.dur_ns = dur_from_beats(rm.floor, rm.duration_beats);
+        ta.a = resolve_tile_ref(rm.floor, rm.start_off, rm.start_rel);
+        ta.b = resolve_tile_ref(rm.floor, rm.end_off, rm.end_rel);
+        ta.f[0] = static_cast<float>(rm.dx); ta.f[1] = static_cast<float>(rm.dy);
+        ta.f[2] = static_cast<float>(rm.rot_deg); ta.f[3] = static_cast<float>(rm.scale / 100.0);
+        ta.f[4] = static_cast<float>(rm.opacity / 100.0);
+        ta.f[5] = static_cast<float>(rm.scale_y / 100.0);
+        ta.i[0] = rm.has_dx; ta.i[1] = rm.has_dy; ta.i[2] = rm.has_rot;
+        ta.i[3] = rm.has_scale; ta.i[4] = rm.has_opacity; ta.i[5] = rm.has_scale_y;
+        ta.gap_length = rm.gap_length;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rc : raw_recolors) {
+        if (!add_tag(rc.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rc.event_tag; ta.kind = TFX_RECOLOR; ta.ease = rc.ease;
+        ta.dur_ns = dur_from_beats(rc.floor, rc.duration_beats);
+        ta.a = resolve_tile_ref(rc.floor, rc.start_off, rc.start_rel);
+        ta.b = resolve_tile_ref(rc.floor, rc.end_off, rc.end_rel);
+        ta.color = rc.color;
+        ta.i[0] = rc.has_color; ta.i[1] = rc.has_style; ta.i[2] = rc.style;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rc : raw_cams) {
+        if (!add_tag(rc.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rc.event_tag; ta.kind = TFX_CAMERA; ta.ease = rc.ease;
+        ta.dur_ns = dur_from_beats(rc.floor, rc.duration_beats);
+        ta.f[0] = static_cast<float>(rc.pos_x); ta.f[1] = static_cast<float>(rc.pos_y);
+        ta.f[2] = static_cast<float>(rc.rot); ta.f[3] = static_cast<float>(rc.zoom);
+        ta.i[0] = rc.has_pos; ta.i[1] = rc.has_rot; ta.i[2] = rc.has_zoom; ta.i[3] = static_cast<uint8_t>(rc.rel);
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rb : raw_bgs) {
+        if (rb.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = rb.event_tag; ta.kind = TFX_BGCOLOR; ta.color = rb.color; ta.i[0] = (rb.image_id >= 0) ? 1 : 0;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rh : raw_halls) {
+        if (rh.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = rh.event_tag; ta.kind = TFX_HALL; ta.i[0] = rh.enabled;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rs : raw_scrolls) {
+        if (rs.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = rs.event_tag; ta.kind = TFX_SCROLL;
+        ta.f[0] = static_cast<float>(rs.sx / 100.0); ta.f[1] = static_cast<float>(rs.sy / 100.0);
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rst : raw_screen_tiles) {
+        if (rst.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = rst.event_tag; ta.kind = TFX_SCREENTILE; ta.ease = rst.ease;
+        ta.dur_ns = dur_from_beats(rst.floor, rst.duration_beats);
+        ta.f[0] = static_cast<float>(rst.tile_x); ta.f[1] = static_cast<float>(rst.tile_y);
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rsp : raw_scale_planets) {
+        if (rsp.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = rsp.event_tag; ta.kind = TFX_SCALE_PLANETS; ta.ease = rsp.ease;
+        ta.dur_ns = dur_from_beats(rsp.floor, rsp.duration_beats);
+        ta.f[0] = static_cast<float>(rsp.scale / 100.0); ta.i[0] = rsp.target;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    {
+        std::stable_sort(out.tagged_actions.begin(), out.tagged_actions.end(),
+                         [](const TaggedAction& a, const TaggedAction& b) { return a.tag < b.tag; });
+}
+}
+
+
+// HYPERORBIT_DUMPBLOOM=1：打印 75–95 s 窗口的 bloom 事件真值（从 chart.cpp 挪来）
+static void dump_bloom_events(const Chart& c) {
+    if (!EngineConfig::get().dumpbloom) return;
+    std::fprintf(stderr, "[BloomEv] count=%zu\n", c.bloom_events.size());
+    for (size_t i = 0; i < c.bloom_events.size(); ++i) {
+        const auto& b = c.bloom_events[i];
+        if (b.t_ns >= static_cast<int64_t>(75.0e9) && b.t_ns <= static_cast<int64_t>(95.0e9))
+            std::fprintf(stderr, "[BloomEv] %zu t=%.3f dur=%.3f int=%.2f thr=%.2f col=%08x en=%d\n",
+                         i, static_cast<double>(b.t_ns) / 1e9, static_cast<double>(b.duration_ns) / 1e9,
+                         static_cast<double>(b.intensity), static_cast<double>(b.threshold), b.color, static_cast<int>(b.enabled));
+    }
+
+}

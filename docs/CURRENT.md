@@ -3,6 +3,10 @@
 > 接手动作、自检命令、三档判据、五条禁止见根 `HANDOFF.md`；文档地图见 `docs\目录索引.md`。
 
 ## 当前状态（最新四步，行末为台账锚点）
+- **6.665–6.667 结构拆分（2026-12-27）**：`chart.cpp` 5077 → 3481 行，拆出 `chart_util`（工具）/ `chart_filter_map`（滤镜名）/
+  `chart_events`（原始事件 → 运行时结构，30 个 `std::vector&` 的 `ChartRawEvents` 视图接线）；`main.cpp` 1331 → 709 行，
+  拆出 `input\win32_window.cpp`（窗口过程）与 `flow\app_state.h` / `app_render.cpp` / `app_bench.cpp`。三步各自过门禁、`SHA256` 不变；
+  建砖循环（时间轴/轨道/行星交错）刻意未动，属阶段 3 重写而非搬迁。
 - **6.663 输入系统收尾（2026-12-26）**：`consecMultipressCounter` 改由「本帧主键数 = 1」清零（`Flow::note_press_count()`，
   `main.cpp` 在消费 keyTimes 之前每帧报数，真值 `scrPlayer.cs:525-536`）；`Press.multipress` = 进 multipress 通道即为真
   （轻档也算，0.35 只在 flag6 吃，`scrPlanet.cs:843-844`）；`multipress_geometry` 中旋跳过改回单格 `if`（`:1318-1348`）。`sys_gate` 用例 21。
@@ -16,14 +20,14 @@
   早松判死 / 非严格 `CancelHold` + `LockInput(0.4/pitch)`）；漏砖 `CheckPostHoldFail`（**6.660「不按不会死」作废**）；
   multipress 0.35 通道 + 每拍衰减 0.2 / 6 拍清零 + key limiter；`SetInputEvent.ignoreInput` 生效、Down 改在 `Hit()` 内派发；
   `main.cpp` 滤 `WM_KEYDOWN` 的 `0x40000000`（自动重复不当连击）、暂停吞输入。`sys_gate` 新增 6 例。
-- **6.660 流程系统（2026-12-26，除暂停菜单/选歌）**：`systems\flow\flow.{h,cpp}` 八态状态机（None/Start/Countdown/
-  Checkpoint/PlayerControl/Fail/Fail2/Won）+ 判定接线 + 失败条（0.5 伤 / 衰减 0.4/拍，>1 才死）+ 结算
-  （percentAcc / percentXAcc / percentComplete / IsAllPurePerfect）+ 死亡重开；`--play`（`HYPERORBIT_PLAY=1`）才启用 ——
-  倒计时自动起播、空格击打、P 冻结、R 重开、Fail 停歌、Fail2/Won 任意键重开，旁观路径一字不动；渲染端 `HudStats.flow_*` + Fail/Won 叠加层。
+- **6.660 流程系统（2026-12-26，除暂停菜单/选歌）**：`systems\flow\flow.{h,cpp}` 八态状态机 + 判定接线 + 失败条 + 死亡重开，
+  `--play` 才启用，旁观路径一字不动；详见台账。
 - 三步共同基线：**`DEV_CHECK PASS`、`SYS_GATE PASS (10 systems verified)`、确定性 `SHA256=5E187F5A66C1` 不变**；实机机器人 `Won @5.505`（acc 100.08%）。
 
 ## 代码分层
 - `src\systems\` 十目录：audio camera flow input judge planet post render time track；`events\`、`filters\` 按要求留 `src\` 根（一事件/一滤镜一 TU）。
+- `track\`：`chart.cpp`（读 → 摆砖/时间轴 → 登录）、`chart_events.cpp`（事件换算）、`chart_util.cpp`、`chart_filter_map.cpp`、`chart_internal.h`、`chart_raw.h`。
+- `flow\`：`main.cpp`（入口 + 主循环）、`app_state.h`（跨 TU 状态）、`app_render.cpp`（snap/render）、`app_bench.cpp`、`flow.{h,cpp}`（八态）；窗口过程在 `input\win32_window.cpp`。
 - 拍长唯一式 `ho::time::beat_s/beat_ns/pitch_mul`（6.640）：砖时轴、事件角度与时长、动画 lead/dur、倒计时冲击、相机跟拍、hold 中段音全走它。
 - `judge\` 窗口公式纯算术（6.659）；`flow\`、`input\` 零 GPU/窗口/音频依赖，`sys_gate` 直接单测。
 

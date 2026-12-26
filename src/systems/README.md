@@ -29,26 +29,27 @@ src\
 ├─ events\     60 个文件：54 个 cpp（53 个事件一文件 + one_shots.cpp 调度器）+ 6 个公共头（含 2 个 temps 头）（6.562 搬回）
 ├─ filters\    153 个文件：84 个滤镜 TU + eval.cpp + filter_temps.h + gen_meta.h + 66 个滤镜 hlsl（6.562 搬回）
 └─ systems\
-   ├─ track\    chart.cpp（5077 行）/ chart.h（1410 行）             ← 谱面解析 + 轨道几何（建砖循环里时间/行星状态仍交错）
+   ├─ track\    chart.cpp（3481 行：读→摆砖→登录）/ chart_events.cpp（1069，原始事件→运行时结构）
+   │            chart_util.cpp（270）/ chart_filter_map.cpp（362）/ chart_raw.h / chart_internal.h / chart.h（1410）   ← 6.665–6.667
    ├─ time\     time.h / time.cpp                                   ← 倒计时 + 每砖扫过时长 + 事件进度 + now_ns（6.561）
    ├─ planet\   planet.h / planet.cpp                               ← AutoPlayState + eval_autoplay + wrap360（6.561）
-   ├─ flow\     main.cpp（1331 行，窗口 + 主循环）/ flow.h/.cpp（664 行，八态状态机，6.660）
+   ├─ flow\     main.cpp（709：入口 + 主循环）/ app_state.h / app_render.cpp（437）/ app_bench.cpp（45）/ flow.h/.cpp（664，八态，6.660）
    ├─ render\   renderer.cpp / renderer_build.cpp / renderer_record.cpp / renderer.h + renderer_parts\ 17 个 .inl（15659 行）
    ├─ camera\   camera.cpp（490）/ camera.h
    ├─ post\     vfx.cpp（2280）/ vfx.h                              ← 滤镜链装配 + PostPS 参数（滤镜求值体在 src\filters\）
-   ├─ input\    keyviewer.cpp（894）/ keyviewer.h / keymap.cpp（114，键→主键与 target 的唯一映射，6.662）
+   ├─ input\    keyviewer.cpp（894）/ keyviewer.h / keymap.cpp（114，键→主键与 target 的唯一映射，6.662）/ win32_window.cpp（170）
    └─ audio\    audio.cpp（1343）/ audio.h
 ```
 
 | # | 系统 | 目录 | 状态 |
 | --- | --- | --- | --- |
 | 1 | 时间 | `systems\time\`（6.561：`countdown_ns` / `sweep_step_ns` / `eval_progress` / `now_ns`；6.640：+ 拍长唯一式 `beat_s` / `beat_ns` / `pitch_mul`）+ `chart.cpp` 建砖循环调用；SetSpeed 在 `src\events\SetSpeed.cpp` | 部分归位：拍长只剩一式（动画/倒计时/相机/音频 hold 都已接），`now_ns()` 还没接主循环，建砖循环结构未动 |
-| 2 | 轨道 | `systems\track\` + `systems\render\renderer_parts\render_tiles.inl` / `tiles.inl`（几何） | 已归位；`chart.cpp` 仍混装时间轴与行星角 |
+| 2 | 轨道 | `systems\track\`（6.665–6.667：`chart.cpp` 只留读/摆砖/登录，`chart_util` 工具、`chart_filter_map` 滤镜名、`chart_events` 事件换算各自成 TU）+ `systems\render\renderer_parts\render_tiles.inl` / `tiles.inl`（几何） | 已归位；`chart.cpp` 仍混装时间轴与行星角（建砖循环本轮刻意不动） |
 | 3 | 行星 | `systems\planet\`（6.561：`AutoPlayState` + `eval_autoplay` + `wrap360`）；绘制在 `render\renderer_parts\render_world.inl` | 已归位：行星角只有 planet.cpp 一个实现；6.555「尺寸偏大」已定性为拖尾并集所致，不是尺寸 bug（6.639） |
 | 4 | 事件 | `src\events\`（**不在 systems 下**，6.562 按用户要求搬回） | 已归位。53 个事件 TU 里 38 个只有落库半边，运行侧代码散在各系统（台账 6.557 / 6.648） |
-| 5 | 输入 | `systems\input\keyviewer.*` + `systems\input\keymap.*`（6.662：键→主键/target 唯一映射）；窗口过程 `WM_KEYDOWN` / `WM_KEYUP` 仍在 `systems\flow\main.cpp` | 玩法层已对齐（6.661+6.662）：任意键都是主键（排除表见 `keymap.cpp`）、`lParam & 0x40000000` 滤自动重复、暂停吞输入、8 target（Any/Action1/Action2/Confirm/Up/Down/Left/Right）按位派发、Down 事件在 `Hit()` 内派发、抬键走 `Flow::release` 结 Hold、同帧多键走 multipress；**无异步按键缓冲 / 输入延迟补偿**（窗口过程仍留在 main.cpp） |
+| 5 | 输入 | `systems\input\keyviewer.*` + `systems\input\keymap.*`（6.662：键→主键/target 唯一映射）+ `systems\input\win32_window.cpp`（6.666：窗口过程 `WM_KEYDOWN` / `WM_KEYUP`） | 玩法层已对齐（6.661+6.662）：任意键都是主键（排除表见 `keymap.cpp`）、`lParam & 0x40000000` 滤自动重复、暂停吞输入、8 target（Any/Action1/Action2/Confirm/Up/Down/Left/Right）按位派发、Down 事件在 `Hit()` 内派发、抬键走 `Flow::release` 结 Hold、同帧多键走 multipress；**无异步按键缓冲 / 输入延迟补偿** |
 | 6 | 判定 | `systems\judge\judge.h`（6.659：窗口公式 + 权重，纯算术零依赖） | 已归位：9 档窗口/权重/难度/速通只此一处，`sys_gate` 直接单测 |
-| 7 | 流程 | `systems\flow\flow.{h,cpp}`（状态机/判定接线/失败条/结算）+ `main.cpp`（窗口与主循环） | 八态已装（6.660）+ 玩法层收口（6.661：Midspin/Hold/漏砖判死/multipress+key limiter/SetInputEvent ignoreInput；6.662：任意键主键、8 target、multipress 两档、判定时钟改 DSP `IAudioClock`）；**未做**：暂停菜单、选歌、cutscene、多行星 coop |
+| 7 | 流程 | `systems\flow\flow.{h,cpp}`（状态机/判定接线/失败条/结算）+ `main.cpp`（入口与主循环）+ `app_state.h` / `app_render.cpp` / `app_bench.cpp`（6.666 拆出的跨 TU 状态与离线任务） | 八态已装（6.660）+ 玩法层收口（6.661：Midspin/Hold/漏砖判死/multipress+key limiter/SetInputEvent ignoreInput；6.662：任意键主键、8 target、multipress 两档、判定时钟改 DSP `IAudioClock`）；**未做**：暂停菜单、选歌、cutscene、多行星 coop |
 | 8 | 渲染 | `systems\render\` | 已归位 |
 | 9 | 相机 | `systems\camera\` + `render_pc.inl` 的矩阵喂参 | 已归位 |
 | 10 | 后处理 | `systems\post\`（链装配）+ `src\filters\`（求值体，**不在 systems 下**，6.562） | 已归位：84 个滤镜 TU 有求值代码，其余 `FilterType` 只解析不生效 |

@@ -91,6 +91,7 @@ $srcs = [ordered]@{
     'chart'           = 'src\systems\track\chart.cpp'
     'chart_util'      = 'src\systems\track\chart_util.cpp'
     'chart_filter_map' = 'src\systems\track\chart_filter_map.cpp'
+    'chart_events'    = 'src\systems\track\chart_events.cpp'
     'sysmon'          = 'src\sysmon.cpp'
     'assets'          = 'src\assets.cpp'
     'camera'          = 'src\systems\camera\camera.cpp'

@@ -1,7 +1,7 @@
 # HANDOFF — 接手 HyperOrbit 的第一小时
 
 状态真源是 `docs\CURRENT.md`（46 行，最长单行 129 字符，**超 50 行就该往下沉**）。本文件只解决两件事：入口不丢关键信息、有一组「跑得通 = 环境对」的自检。
-历史在 `docs\原版对齐台账.md`：5806 行 / 41.6 万字符 / 134 个 `6.xxx` 小节（6.5xx 69 个、6.6xx 57 个），**读不完，只能按编号 grep**（锚点见 §6）。
+历史在 `docs\原版对齐台账.md`：5896 行 / 42.1 万字符 / 137 个 `6.xxx` 小节（6.5xx 69 个、6.6xx 60 个），**读不完，只能按编号 grep**（锚点见 §6）。
 
 ## 0. 五分钟自检（三条，任一条失败就别往下走）
 
@@ -28,6 +28,9 @@ python scripts\embed_shaders.py      # 期望「重写 0 个」= post.hlsl 与�
 
 - `.cpp` 和 `.hlsl` **不是一一对应**：42 个 `.hlsl` 没有同名 `.cpp`。`Gen.hlsl` 一个文件顶 `gen_kind` 整个生成式大类；`Mirror` / `Fisheye` 这类纯变换的 CPU 侧不在同名文件里。查 GPU 代码 → `src\filters\<名>.hlsl`；查参数求值 → 同名 `.cpp`，没有就 grep `filter_temps.h`。
 - `chart.cpp` 不在 `src\` 根，在 `src\systems\track\chart.cpp`（6.560 系统分层搬过去的）。本文件里所有指针都是搬完之后的位置。
+- 谱面这条线 6.665–6.667 已按职责拆成 6 个 TU（见 `src\systems\README.md` 目录树）：`chart.cpp` 3481 行只负责读 → 摆砖/时间轴 → 登录，
+  事件换算在 `chart_events.cpp`（`ChartRawEvents` 引用视图接线），工具在 `chart_util.cpp`，滤镜名映射在 `chart_filter_map.cpp`。
+  `flow\` 同理：`main.cpp` 709 行只剩入口与主循环，窗口过程在 `input\win32_window.cpp`。
 
 ## 2. 三件曾经卡住的（现已全部闭环，结论别推翻）
 

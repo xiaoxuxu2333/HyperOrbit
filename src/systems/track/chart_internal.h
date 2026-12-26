@@ -61,5 +61,18 @@ double path_char_rel_delta(char c);
 // ---- 标签（chart_util.cpp）----
 bool has_tag_token(std::string_view tag_str, std::string_view target);
 
+// 按 floor 升序比较（任何带 `floor` 成员的原始事件/运行时事件通用）
+//   写成函数对象而不是函数模板：`std::sort(..., cmp_floor)` 需要能被推导出比较器类型，
+//   函数模板名无法参与重载推导。
+struct FloorLess {
+    template <class T>
+    bool operator()(const T& a, const T& b) const { return a.floor < b.floor; }
+};
+inline constexpr FloorLess cmp_floor{};
+
 // ---- 滤镜名 → FilterType（chart_filter_map.cpp；353 行映射表）----
 FilterType parse_filter_type(std::string_view s);
+
+// ---- 原始事件 → 运行时结构（chart_events.cpp，另见 chart_raw.h 的引用视图）----
+struct ChartRawEvents;
+void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double pitch_mul);
