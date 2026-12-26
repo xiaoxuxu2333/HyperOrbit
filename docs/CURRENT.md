@@ -4,8 +4,7 @@
 
 ## 当前状态（最新五步，行末为台账锚点）
 - **6.668 全量结构门禁（2026-12-27）**：`tests\check_total.py` 11 条纯静态检查（T01–T11：include 可解析 / `$srcs`↔磁盘双向 / 文件头 /
-  编码卫生 / 台账编号 / TODO 欠账 / shader 包含图 / 事件 TU 双向 / 目录非空 / 总表自洽 / 警告棘轮），已挂进 `dev_check`；
-  判据与「机器判不了的五类」见 `docs\门禁总表.md`，欠账在 `tests\total_allow.txt`（只许减）。
+  编码卫生 / 台账编号 / TODO 欠账 / shader 包含图 / 事件 TU 双向 / 目录非空 / 总表自洽 / 警告棘轮）已挂进 `dev_check`；判据见 `docs\门禁总表.md`，欠账 `tests\total_allow.txt`（只许减）。
 - **6.665–6.667 结构拆分（2026-12-27）**：`chart.cpp` 5077 → 3481 行，拆出 `chart_util`（工具）/ `chart_filter_map`（滤镜名）/
   `chart_events`（原始事件 → 运行时结构，30 个 `std::vector&` 的 `ChartRawEvents` 视图接线）；`main.cpp` 1331 → 709 行，
   拆出 `input\win32_window.cpp`（窗口过程）与 `flow\app_state.h` / `app_render.cpp` / `app_bench.cpp`。三步各自过门禁、`SHA256` 不变；
@@ -15,13 +14,12 @@
   （轻档也算，0.35 只在 flag6 吃，`scrPlanet.cs:843-844`）；`multipress_geometry` 中旋跳过改回单格 `if`（`:1318-1348`）。`sys_gate` 用例 21。
 - **6.662 输入系统第二轮（2026-12-26）**：任何键都是主键 —— `systems\input\keymap.{h,cpp}` 把「键 → 主键/target」收成一张表
   （主键 = 任意键 − 排除表；**Space 只属 Confirm，不属 Action1**），`main.cpp` 按任意主键入队/抬起；8 target 派发
-  （`Flow::input_event_targets` 按 Any→Action1→Action2→Confirm→Up→Down→Left→Right 取最近事件，Down `handleAll:false`、
-  Up `true`，`Press.targets` 位掩码 → `Renderer::input_event`）；multipress 两档（轻档 `consec++`、重档 flag6 +0.35，`consec>8` 直死）；
-  判定时钟改 DSP `songposition`（`IAudioClock::GetPosition` 反推引擎帧 + 墙钟外推，设备不可用回退旧推算）。`sys_gate` 18/18b/19/20。
+  （`Flow::input_event_targets` 按 Any→Action1→Action2→Confirm→Up→Down→Left→Right 取最近事件，Down `handleAll:false`、Up `true`，
+  `Press.targets` 位掩码 → `Renderer::input_event`）；multipress 两档（轻档 `consec++`、重档 flag6 +0.35，`consec>8` 直死）；判定时钟改 DSP `songposition`（反推引擎帧 + 墙钟外推，设备不可用回退旧推算）。
 - **6.661 玩法层收口（2026-12-26）**：中旋砖免费过砖 + `HitMargin.Midspin` 记账；`Stats` 只对 `IsCounted(None)` 记九档
   （Midspin/Multipress/Fail* 单列，`percentAcc` 分母 = `Count + GetDeaths()`）；Hold 全链路（`_holdMargin` 时间域、早松判死 / 非严格
-  `CancelHold` + `LockInput(0.4/pitch)`）；漏砖 `CheckPostHoldFail`（**6.660「不按不会死」作废**）；multipress 0.35 通道 + 每拍衰减 0.2 / 6 拍清零 + key limiter；
-  `SetInputEvent.ignoreInput` 生效、Down 在 `Hit()` 内派发；`WM_KEYDOWN` 滤 `0x40000000`（自动重复不当连击）、暂停吞输入。`sys_gate` 新增 6 例。
+  `CancelHold` + `LockInput(0.4/pitch)`）；漏砖 `CheckPostHoldFail`（**6.660「不按不会死」作废**）；multipress 0.35 + 每拍衰减 0.2 / 6 拍清零 + key limiter；
+  `SetInputEvent.ignoreInput` 生效；`WM_KEYDOWN` 滤 `0x40000000`、暂停吞输入。`sys_gate` 新增 6 例。
 - **6.660 流程系统（2026-12-26，除暂停菜单/选歌）**：`systems\flow\flow.{h,cpp}` 八态状态机 + 判定接线 + 失败条 + 死亡重开，
   `--play` 才启用，旁观路径一字不动；详见台账。
 - 三步共同基线：**`DEV_CHECK PASS`、`SYS_GATE PASS (10 systems verified)`、确定性 `SHA256=5E187F5A66C1` 不变**；实机机器人 `Won @5.505`（acc 100.08%）。
