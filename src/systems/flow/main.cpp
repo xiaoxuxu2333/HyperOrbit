@@ -108,9 +108,11 @@ int main() {
     double start_sec = -1.0;   // smoke 起始时间（秒），-1 表示自动（中段）
     bool want_start = false;
     std::string chart_path, arg2, arg3;
+    int cli_switches = 0;      // 6.684：命令行上出现的 "--xxx" 开关个数（决定要不要自动静默）
 
     for (int i = 1; i < argc; ++i) {
         std::string a = wide_to_utf8(argv[i]);
+        if (a.rfind("--", 0) == 0) ++cli_switches;
         if (a == "--bench") bench_mode = true;
         else if (a == "--smoke") smoke_mode = true;
         else if (a == "--snap") snap_mode = true;
@@ -239,8 +241,30 @@ int main() {
     app.quit = false;
     app.flow = play_mode ? &flow : nullptr;
     app.play = play_mode;
+    // 6.677：测量模式锁输入（滚轮/按键会改缩放与限帧，帧时立刻不可比）。要边跑边操作就
+    //   显式给 HYPERORBIT_SMOKE_INPUT=1；那个口径下测出的帧时只能当参考。
+    app.input_locked = smoke_mode && EngineConfig::get().raw("HYPERORBIT_SMOKE_INPUT") == nullptr;
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&app));
-    ShowWindow(hwnd, SW_SHOW);
+    // 6.677：HYPERORBIT_HIDDEN=1 静默跑（不映射窗口）——鼠标碰不到，桌面上也不留一块 1600×900。
+    //   帧时口径与显示时一致才这么用（perf_check.ps1 默认带这个开关）。
+    // 6.678：静默把控制台窗口一起藏起来，并静音输出（HYPERORBIT_MUTE=1 可单独要静音）。
+    //   控制台只是 SW_HIDE 不是 FreeConsole —— stdout 重定向照常工作，perf_check 靠它解析 p50。
+    // 6.684：命令行上只要出现任何 "--xxx" 开关，就当作"跑一次测量/离线任务"，自动静默（藏控制台 + 藏游戏窗口 + 静音）。
+    //   理由：带开关跑的时候人不在看画面，反而容易被弹出的 1600×900 窗口吸走输入（滚轮一滚帧时就不成立了）。
+    //   要看得见：HYPERORBIT_SHOW=1（任何值）。双击/直接 `exe chart.adofai` 不带开关，仍然正常出窗。
+    const bool auto_silent = cli_switches > 0 && EngineConfig::get().raw("HYPERORBIT_SHOW") == nullptr;
+    const bool hidden_run = auto_silent || EngineConfig::get().raw("HYPERORBIT_HIDDEN") != nullptr;
+    const bool mute_run = hidden_run || EngineConfig::get().raw("HYPERORBIT_MUTE") != nullptr;
+    if (mute_run) audio.set_muted(true);
+    if (hidden_run) {
+        if (HWND console = GetConsoleWindow()) ShowWindow(console, SW_HIDE);
+    }
+    if (hidden_run || mute_run) {
+        boot_log("静默跑：窗口隐藏 %d / 静音 %d（%s；HYPERORBIT_SHOW=1 可强制显示）",
+                 hidden_run ? 1 : 0, mute_run ? 1 : 0,
+                 auto_silent ? "命令行带开关自动静默" : "环境变量指定");
+    }
+    ShowWindow(hwnd, hidden_run ? SW_HIDE : SW_SHOW);
 
     // 起播：玩家模式按原版自动开始（Countdown → PlayerControl，scrController.cs:472-477）；
     // 旁观模式仍停在 t=0 等空格。
@@ -262,6 +286,7 @@ int main() {
     auto fps_timer = last_frame;
     int frames = 0;
     int total_smoke_frames = 0;
+    bool boot_first_frame_logged = false;
     double cur_fps = 0.0;
     double cur_ms = 0.0;
     double cur_fps_avg = 0.0;
@@ -598,6 +623,13 @@ int main() {
 
         renderer.render(chart, cam.state(), cam.user_zoom(), ap, app.vsync, hud, &cam.prev_state());
 
+        // 6.681：首帧时延（启动 → 第一帧真的画出来）。滤镜链/RT/PSO 的首次创建全在这一帧里，
+        //   它是"按开游戏到看见画面"的用户体感，也是冷启动性能唯一的端到端读数。
+        if (!boot_first_frame_logged) {
+            boot_first_frame_logged = true;
+            boot_log("首帧已呈现（启动→首帧时延；含滤镜链/RT/PSO 首次创建）");
+        }
+
         // 验证用：跑满 N 帧后把这一帧截成 PPM（用于"缓存路径 vs 旧路径"逐字节对比，
         // --snap 只出一帧，永远命中不了常驻砖缓存，验不到缓存绘制路径）
         if (smoke_mode) {
@@ -665,13 +697,26 @@ int main() {
                 }
             }
             const double mean_ms = st.empty() ? 0.0 : sum_ms / static_cast<double>(st.size());
+            // 6.681：抖动与"连击"。玩家感到卡的是"连着掉几帧"，ge16 只数总帧数，
+            //   一帧 16.1 ms 和连着 5 帧 16.1 ms 在 ge16 里是 1 vs 5，却完全不是同一回事。
+            int burst16 = 0, run16 = 0;
+            for (size_t si = skip_n; si < smoke_ms.size(); ++si) {
+                if (smoke_ms[si] >= 16.0) { ++run16; if (run16 > burst16) burst16 = run16; }
+                else run16 = 0;
+            }
+            double var_ms = 0.0;
+            if (!st.empty()) {
+                for (double v : st) { const double d = v - mean_ms; var_ms += d * d; }
+                var_ms /= static_cast<double>(st.size());
+            }
+            const double std_ms = std::sqrt(var_ms);
             std::sort(st.begin(), st.end());
             auto pct = [&](double p) { return st.empty() ? 0.0 : st[std::min(st.size() - 1, static_cast<size_t>(p * st.size()))]; };
             std::printf("[Smoke] GPU=%s | %d frames in %.3f s (%.1f FPS)\n",
                         renderer.adapter_name(), total_smoke_frames, total_s, total_smoke_frames / std::max(1e-6, total_s));
-            std::printf("[Smoke] steady (skip %d warmup, n=%zu) | mean %.3f  p50 %.3f  p90 %.3f  p95 %.3f  p99 %.3f  p99.9 %.3f  max %.3f (@t=%.2f) | >=16ms=%d  >=33ms=%d -> p50 %.1f FPS\n",
+            std::printf("[Smoke] steady (skip %d warmup, n=%zu) | mean %.3f  p50 %.3f  p90 %.3f  p95 %.3f  p99 %.3f  p99.9 %.3f  max %.3f (@t=%.2f) | >=16ms=%d  >=33ms=%d | burst=%d std=%.3f -> p50 %.1f FPS\n",
                         smoke_skip, st.size(), mean_ms, pct(0.50), pct(0.90), pct(0.95), pct(0.99), pct(0.999),
-                        worst_ms, worst_t, ge16, ge33, 1000.0 / std::max(1e-6, pct(0.50)));
+                        worst_ms, worst_t, ge16, ge33, burst16, std_ms, 1000.0 / std::max(1e-6, pct(0.50)));
             break;
         }
 

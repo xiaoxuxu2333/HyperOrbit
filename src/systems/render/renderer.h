@@ -29,6 +29,30 @@
 
 // 6.561：AutoPlayState / eval_autoplay 归行星系统，见 systems\planet\planet.h
 
+// 6.677 逐趟 GPU 计时槽位：顺序 = 命令列表里的录制顺序，段时长 = 相邻两点相减。
+//   [Prof] 原有的 wait/build/upload/record/submit 是 **CPU 侧**五段，框不住「滤镜链占 72%、
+//   bloom 占 18%」这类结论（CURRENT.md 的瓶颈表当初只能靠 NOFILTER/NOBLOOM 开关反推）。
+//   这里在命令队列自己的时间轴上取点，每趟的真实 GPU 时长才有出处。
+//
+// 6.682：逐趟槽位不是"随便给 10 个"，而是**按链表的物理上限取**——一条链最多把
+//   kPostSeqDefs 每支各放一趟（顺序链按 id 去重），所以 kGpuSeqMax 只要 ≥ 该表条目数就不可能截断；
+//   render_post.inl 里有 static_assert 盯着两者的大小关系，加滤镜时它先炸，不会静默丢趟。
+inline constexpr unsigned kGpuSeqMax = 104;
+
+enum GpuSeg : unsigned {
+    GS_START = 0,        // 帧开始（cmd->Reset 之后、任何绘制之前）
+    GS_SCENE_END,        // 世界 / 砖块 / 装饰录完
+    GS_POST_BEGIN,       // 后处理入口（need_post=false 时与 GS_POST_END 相邻）
+    GS_BLOOM_BEGIN,      // 泛光亮部趟之前
+    GS_BLOOM_END,        // 泛光乒乓链之后
+    GS_POST_END,         // 后处理全部录完（含末段上屏）
+    GS_HUD_END,          // HUD / 抓帧拷贝之后、cmd->Close 之前
+    // 6.682 逐趟：顺序链第 i 趟开头的打点（i = 0..kGpuSeqMax-1）。
+    //   "post 5.5 ms / 5 趟 = 每趟 1.1 ms"没有分辨率——每趟带的是不同滤镜（100 抽头模糊和一次灰度
+    //   不是一个价）。有了这些点，report 直接给"第 i 趟 id=? 多少 ms"，优化前后能指名道姓。
+    GS_SEQ0,
+    GS_COUNT = GS_SEQ0 + kGpuSeqMax
+};
 
 struct HudStats {
     double fps = 0.0;
@@ -279,7 +303,10 @@ private:
     static constexpr UINT BLOOM_PONG_SRV_SLOT = BLOOM_PING_SRV_SLOT + 1;           // t30 = P/Q 乒乓 B
     static constexpr UINT BLOOM_CHAIN_SRV_EXTRA = 4;
     static constexpr UINT HUD_FONT_SRV_SLOT = BLOOM_PONG_SRV_SLOT + 1;             // t7 (via floor root_sig_ param 8) = HUD Lucida Console 图集
-    static constexpr UINT DYNAMIC_SRV_BASE = HUD_FONT_SRV_SLOT + 1;                // 装饰贴图与文字纹理动态区起点
+    // 6.686：Blur_Movie 的"降采样源"（post 的 t31）—— 先 op16 把链上源写到这张半靶，
+    //   再让 movie 支读它做 100 tap（tap 在源图上相邻，采样带宽才真的降到 1/4）。
+    static constexpr UINT HALF2_SRV_SLOT = HUD_FONT_SRV_SLOT + 1;                  // t31
+    static constexpr UINT DYNAMIC_SRV_BASE = HALF2_SRV_SLOT + 1;                   // 装饰贴图与文字纹理动态区起点
     static constexpr UINT SRV_HEAP_INIT_SIZE = DYNAMIC_SRV_BASE + 2048;            // 初始 SRV 堆大小，不足时翻倍扩容（无上限）
     // 判定弹字独立实例缓冲（不跟砖块抢）：起步 262144 个实例，弹字更多时按需扩容（无上限）
     static constexpr size_t POPUP_MAX = 262144;
@@ -294,6 +321,9 @@ private:
     bool ensure_readback_buf();
     void create_rtvs();
     void wait_for_gpu();
+    // 6.680：查进程显存占用/预算（IDXGIAdapter3::QueryVideoMemoryInfo，LOCAL 段）。
+    //   帧时门禁看不见贴图/RT 膨胀，资源侧必须有这一路读数。
+    void sample_device_mem(struct FrameProf& prof);
     struct GpuTexture {
         ID3D12Resource* res = nullptr;
         UINT orig_w = 0;
@@ -330,6 +360,7 @@ private:
     UINT ov_resx_ = 0, ov_resy_ = 0;
 
     ID3D12Device* device_ = nullptr;
+    IDXGIAdapter3* adapter3_ = nullptr;   // 6.680 显存读数用（QueryVideoMemoryInfo）
     ID3D12CommandQueue* queue_ = nullptr;
     IDXGISwapChain3* swapchain_ = nullptr;
     ID3D12DescriptorHeap* rtv_heap_ = nullptr;
@@ -346,6 +377,9 @@ private:
     // 原版 CameraFilterPack_Blur_Movie 在 1/FastFilter 分辨率上做 pass（IL: RenderTexture.GetTemporary(w/ff,h/ff)）
     ID3D12Resource* half_rt_ = nullptr;
     bool half_in_srv_ = false;
+    // 6.686：Blur_Movie 的半分辨率"源"靶（半靶的降采样副本），RTV 槽 FRAME_COUNT+12
+    ID3D12Resource* half2_rt_ = nullptr;
+    bool half2_in_srv_ = false;
     // VideoBloom 的亮部靶（≈352×198），两 pass：bright-pass 写它、合成 pass 读它
     ID3D12Resource* bloom_rt_ = nullptr;
     UINT bloom_tw_ = 0, bloom_th_ = 0;
@@ -369,6 +403,8 @@ private:
     ID3D12PipelineState* post_bloom_combine_pso_ = nullptr;
     ID3D12PipelineState* post_mb_pso_ = nullptr;
     ID3D12PipelineState* post_single_pso_ = nullptr;
+    // 6.687：Blur_Movie 专属 PSO（入口 PostMoviePS，/Od 小体积；巨型 PostPS 仍是 /Od 但体积巨大）
+    ID3D12PipelineState* post_movie_pso_ = nullptr;
     ID3D12PipelineState* post_fast_tail_pso_ = nullptr;
     // 6.89：背景装饰层（含背景色清屏）。bg_rt_ 是最终画面的底，scene_rt_ 只放前景，
     // 这样 bloom 的 bright-pass 取 scene_rt_ 时不带云层，post 里再按 alpha 合成回 bg。
@@ -791,6 +827,23 @@ private:
     HANDLE fence_event_ = nullptr;
     uint64_t fence_values_[FRAME_COUNT]{};
     uint64_t next_fence_ = 1;
+
+    // ---- 6.677 逐趟 GPU 计时（D3D12 timestamp query，只在 HYPERORBIT_PROF=1 时建）----
+    //   一张 query 环 + 一块 READBACK 缓冲，每帧一片；分辨率/显存占用与场景无关。
+    //   槽数按需翻倍扩容（不设硬顶），回读延迟 FRAME_COUNT 帧——正好等于该帧 fence 已完成的时刻。
+    ID3D12QueryHeap* ts_heap_ = nullptr;
+    ID3D12Resource* ts_readback_ = nullptr;
+    UINT64 ts_freq_ = 0;              // 队列时间戳频率（GetTimestampFrequency）
+    UINT ts_cap_ = 0;                 // 每帧可用槽数（环总容量 = ts_cap_ * FRAME_COUNT）
+    bool ts_ready_ = false;           // 本帧是否在打点（prof 开 + 堆建好了）
+    bool ts_slice_live_[FRAME_COUNT]{};   // 该片已 Resolve，等下一圈回读
+    bool ts_marked_[GS_COUNT]{};      // 本帧各槽已写入（同一槽位只认第一次）
+    unsigned char ts_seq_len_[FRAME_COUNT]{};   // 该片顺序链实际打了几趟点（回读时按它切段）
+    bool ensure_ts_heap(UINT need);
+    void ts_begin_frame(UINT frame_idx);
+    void gpu_mark(UINT slot);
+    void ts_resolve(UINT frame_idx);
+    void ts_harvest(UINT frame_idx);
 
     int width_ = 1600;
     int height_ = 900;

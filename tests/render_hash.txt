@@ -1,0 +1,8 @@
+# 6.677 冻结帧像素基线（tests\run_sys_gates.ps1 断言，-UpdateHash 重冻）
+# 探针谱 = temp\sys_gate\render_probe.adofai（8 砖 + 文字 + 粒子 + AddObject + Invert/灰化/宽屏/电影模糊/Bloom）
+# 哈希跟 GPU、驱动、分辨率、编译预设走：对不上时门禁跳过这一项并提示重冻，不算红
+adapter=NVIDIA GeForce RTX 3060
+size=1600x900
+preset=fast
+t=1.25 sha256=97E1D2EBC2A81D1ACD55DA62A35D4C4B1D61EABFD007AF701909739B301E12A0
+t=2.00 sha256=E353FEE2273075D5B3FF9C04A5C08F4CD01CEF44F2077CFBE6E11F2A9518E2AD

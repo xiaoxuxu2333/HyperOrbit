@@ -52,6 +52,12 @@ public:
     void seek_delta_sec(double delta_sec);
     void toggle_hitsound();
 
+    // 6.678：静默跑（HYPERORBIT_HIDDEN / HYPERORBIT_MUTE）把输出清零——设备照常拉时钟、DSP 与
+    //   voices 一步不改，只是扬声器里没声音。故意不关设备：一关就退回墙钟外推，判定与音频门禁
+    //   的口径会跟着变，帧时也就不能跟有声跑比了。
+    void set_muted(bool m) { muted_.store(m, std::memory_order_relaxed); }
+    bool muted() const { return muted_.load(std::memory_order_relaxed); }
+
     bool is_paused() const { return paused_.load(std::memory_order_relaxed); }
     bool hitsound_enabled() const { return hitsound_on_.load(std::memory_order_relaxed); }
     int64_t get_time_ns() const;
@@ -162,6 +168,7 @@ private:
     mutable std::atomic<int64_t> last_time_ns_{0};
     std::atomic<bool> paused_{false};
     std::atomic<bool> hitsound_on_{true};
+    std::atomic<bool> muted_{false};   // 6.678：静默跑（见 set_muted），只吞输出不动时钟
     std::atomic<bool> running_{false};
     std::atomic<int64_t> fill_calls_{0};
     std::atomic<int64_t> buf_frames_diag_{0};

@@ -1927,19 +1927,27 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     float* scale_y_io) {
     const bool check_mv = (floor >= vfx.move_min_floor && floor <= vfx.move_max_floor);
     const bool check_rc = (floor >= vfx.recolor_min_floor && floor <= vfx.recolor_max_floor);
+    // 6.688：诊断区间**只读一次**环境变量。原来是每砖一次 `std::getenv`（environ 线性扫），
+    //   真实谱 1917 砖 × 3 处 = 0.4 ms 量级，比它要诊断的东西还贵。
+    struct TileDiagRange { int lo = 0, hi = -1; };
+    struct TileDiag {
+        TileDiagRange pos{}, col{};
+    };
+    static const TileDiag tile_diag = [] {
+        TileDiag d{};
+        if (const char* s = std::getenv("HYPERORBIT_TILEPOS")) std::sscanf(s, "%d,%d", &d.pos.lo, &d.pos.hi);
+        if (const char* s = std::getenv("HYPERORBIT_TILECOL")) std::sscanf(s, "%d,%d", &d.col.lo, &d.col.hi);
+        return d;
+    }();
     if (!check_mv && !check_rc) {
         // 6.647：无事件的砖也要能被诊断打印，否则真实谱（事件稀疏）抽到的帧里几乎每块砖都走这道
         //   早退，`HYPERORBIT_TILEPOS` 一条都出不来，全链路对拍无从配对。只在显式开环境变量时打，
         //   且打的是**未施加任何 vfx** 的基线值（这正是真值里"没被动过的砖"该有的值）。
-        if (const char* s = std::getenv("HYPERORBIT_TILEPOS")) {
-            int lo = 0, hi = -1;
-            std::sscanf(s, "%d,%d", &lo, &hi);
-            if (hi >= 0 && floor >= lo && floor <= hi) {
-                std::fprintf(stderr, "[TilePos] %d %.4f %.4f rot=%.2f sc=%.3f a=%.3f t=%.4f\n",
-                             floor, x, y, rot_deg_io ? static_cast<double>(*rot_deg_io) : 0.0,
-                             static_cast<double>(scale), static_cast<double>(opacity),
-                             static_cast<double>(dbg_now_ns) * 1e-9);
-            }
+        if (tile_diag.pos.hi >= 0 && floor >= tile_diag.pos.lo && floor <= tile_diag.pos.hi) {
+            std::fprintf(stderr, "[TilePos] %d %.4f %.4f rot=%.2f sc=%.3f a=%.3f t=%.4f\n",
+                         floor, x, y, rot_deg_io ? static_cast<double>(*rot_deg_io) : 0.0,
+                         static_cast<double>(scale), static_cast<double>(opacity),
+                         static_cast<double>(dbg_now_ns) * 1e-9);
         }
         return;
     }
@@ -2073,14 +2081,8 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
 
     // HYPERORBIT_TILECOL=lo,hi：打印本帧每块砖**施加后**的颜色（8 bit RGB），用于和真值
     //   tiles.csv 的 sr_r/sr_g/sr_b 逐帧对拍 RecolorTrack 的起跑相位（[TilePos] 只带位置/旋转/缩放）。
-    if (const char* tcs = std::getenv("HYPERORBIT_TILECOL")) {
-        struct TcRange { int lo = 0; int hi = -1; };
-        static const TcRange tc = [tcs] {
-            TcRange r{};
-            std::sscanf(tcs, "%d,%d", &r.lo, &r.hi);
-            return r;
-        }();
-        if (tc.hi >= 0 && check_rc && floor >= tc.lo && floor <= tc.hi) {
+    if (tile_diag.col.hi >= 0 && check_rc && floor >= tile_diag.col.lo && floor <= tile_diag.col.hi) {
+        {
             float c[4];
             unpack_col(color, c);
             float ru = -1.0f; int rhc = -1, rhsty = -1, rseg = -1;
@@ -2101,13 +2103,7 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
     //   （原来 `check_mv` 这个附加条件让散开/聚集/Extend 这类动画通道整段没有输出，
     //   探针在本砖既无 MoveTrack 又无 RecolorTrack 时仍会早退，所以只放宽这一道）。
     {
-        struct TpRange { int lo = 0, hi = -1; };
-        static const TpRange tp = [] {
-            TpRange r{};
-            if (const char* s = std::getenv("HYPERORBIT_TILEPOS")) std::sscanf(s, "%d,%d", &r.lo, &r.hi);
-            return r;
-        }();
-        if (tp.hi >= 0 && floor >= tp.lo && floor <= tp.hi) {
+        if (tile_diag.pos.hi >= 0 && floor >= tile_diag.pos.lo && floor <= tile_diag.pos.hi) {
             std::fprintf(stderr, "[TilePos] %d %.4f %.4f rot=%.2f sc=%.3f a=%.3f t=%.4f\n",
                          floor, x, y, rot_deg_io ? static_cast<double>(*rot_deg_io) : 0.0,
                          static_cast<double>(scale), static_cast<double>(opacity),

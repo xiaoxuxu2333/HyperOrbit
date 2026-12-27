@@ -1,0 +1,471 @@
+{
+  "note": "6.681 帧时/资源基线；口径见 tests\\perf_check.ps1 头注释。换机器/驱动/分辨率要重冻。",
+  "exe": "build\\HyperOrbit_fast.exe",
+  "adapter": "NVIDIA GeForce RTX 3060",
+  "width": 1600,
+  "height": 900,
+  "frames": 240,
+  "skip": 60,
+  "start": 6.0,
+  "probe": "temp\\perf\\perf_probe.adofai（64 砖 + 灰化 + 宽屏 + 电影模糊 + 泛光）",
+  "bench_us": 0.114,
+  "boot_ms": 5868,
+  "budget": {
+    "task_chart": "charts\\N by 土豆(original ver.)\\N by 土豆(original ver.)\\level.adofai",
+    "target_p50_ms": 1.0,
+    "target_fps": 1000,
+    "note": "任务谱对标 ~1000 fps（docs\\CURRENT.md）。默认只打印达成率，-Strict 才判红。"
+  },
+  "updated": "2026-12-27",
+  "p50_ms": 0.977,
+  "tol_pct": 10.0,
+  "steady": {
+    "n": 180,
+    "mean": 3.023,
+    "p50": 0.977,
+    "p90": 1.602,
+    "p95": 1.733,
+    "p99": 2.198,
+    "p999": 355.125,
+    "max": 355.125,
+    "ge16": 1,
+    "ge33": 1,
+    "burst": 1,
+    "std": 26.319
+  },
+  "gpu_ref": {
+    "scene": 1.049,
+    "post": 1.784,
+    "bloom": 0.092,
+    "hud": 0.038,
+    "total": 2.449,
+    "total_max": 118.494
+  },
+  "cpu_ref": {
+    "build_tiles": 5.97,
+    "build_steady": 0.0540588235294117,
+    "bodies": 0.024,
+    "build_hud": 0.071,
+    "deco": 0.032,
+    "vfx": 5.739,
+    "vfx_steady": 0.00718487394958094,
+    "cold_build": 709.485,
+    "cold_vfx": 687.93,
+    "emit_scan": 0.0,
+    "emit_pemit": 0.0
+  },
+  "counters": {
+    "deco_tex": 0.0,
+    "text_tex": 7.0,
+    "mask_rt": 0.0,
+    "grab_copy": 0.0,
+    "drawn": 13.0,
+    "inst_draw": 20.0,
+    "spr_draw": 10.0,
+    "pso_set": 10.0,
+    "hud_inst": 674.0
+  },
+  "res_ref": {
+    "upload_kb": 1007.5,
+    "up_tex": 93.0,
+    "vram_mb": 216.0,
+    "vram_cap": 11347.0,
+    "rss_mb": 701.0
+  },
+  "stress": {
+    "s1_1080": {
+      "p50_ms": 1.409,
+      "tol_pct": 10.0,
+      "steady": {
+        "n": 90.0,
+        "mean": 1.505,
+        "p50": 1.409,
+        "p90": 1.976,
+        "p95": 2.053,
+        "p99": 2.332,
+        "p999": 2.332,
+        "max": 2.332,
+        "ge16": 0.0,
+        "ge33": 0.0,
+        "burst": 0.0,
+        "std": 0.315
+      },
+      "gpu_ref": {
+        "scene": 1.05,
+        "post": 2.241,
+        "bloom": 0.129,
+        "hud": 0.043,
+        "total": 3.071,
+        "total_max": 127.708
+      },
+      "cpu_ref": {
+        "build_tiles": 19.375,
+        "build_steady": 0.05742016806722664,
+        "bodies": 0.024,
+        "build_hud": 0.067,
+        "deco": 0.033,
+        "vfx": 5.725,
+        "vfx_steady": 0.007109243697478067,
+        "cold_build": 2319.394,
+        "cold_vfx": 686.15,
+        "emit_scan": 0.0,
+        "emit_pemit": 0.0
+      },
+      "counters": {
+        "deco_tex": 0.0,
+        "text_tex": 7.0,
+        "mask_rt": 0.0,
+        "grab_copy": 0.0,
+        "drawn": 14.0,
+        "inst_draw": 21.0,
+        "spr_draw": 11.0,
+        "pso_set": 11.0,
+        "hud_inst": 679.0
+      },
+      "res_ref": {
+        "upload_kb": 1007.5,
+        "up_tex": 93.0,
+        "vram_mb": 246.0,
+        "vram_cap": 11347.0,
+        "rss_mb": 700.0
+      }
+    },
+    "s2_cpu": {
+      "p50_ms": 0.561,
+      "tol_pct": 10.0,
+      "steady": {
+        "n": 90.0,
+        "mean": 0.842,
+        "p50": 0.561,
+        "p90": 1.937,
+        "p95": 2.229,
+        "p99": 3.455,
+        "p999": 3.455,
+        "max": 3.455,
+        "ge16": 0.0,
+        "ge33": 0.0,
+        "burst": 0.0,
+        "std": 0.606
+      },
+      "gpu_ref": {
+        "scene": 1.072,
+        "post": 0.468,
+        "bloom": 0.0,
+        "hud": 0.135,
+        "total": 1.647,
+        "total_max": 115.827
+      },
+      "cpu_ref": {
+        "build_tiles": 11.623,
+        "build_steady": 0.06666386554621842,
+        "bodies": 0.025,
+        "build_hud": 0.095,
+        "deco": 0.029,
+        "vfx": 5.719,
+        "vfx_steady": 0.016781512605041658,
+        "cold_build": 1385.788,
+        "cold_vfx": 684.196,
+        "emit_scan": 0.0,
+        "emit_pemit": 0.0
+      },
+      "counters": {
+        "deco_tex": 0.0,
+        "text_tex": 13.0,
+        "mask_rt": 0.0,
+        "grab_copy": 0.0,
+        "drawn": 301.0,
+        "inst_draw": 66.0,
+        "spr_draw": 51.0,
+        "pso_set": 51.0,
+        "hud_inst": 689.0
+      },
+      "res_ref": {
+        "upload_kb": 1008.0,
+        "up_tex": 99.0,
+        "vram_mb": 217.0,
+        "vram_cap": 11347.0,
+        "rss_mb": 701.0
+      }
+    },
+    "s3_task": {
+      "p50_ms": 0.898,
+      "tol_pct": 10.0,
+      "steady": {
+        "n": 90.0,
+        "mean": 1.129,
+        "p50": 0.898,
+        "p90": 1.56,
+        "p95": 1.967,
+        "p99": 12.106,
+        "p999": 12.106,
+        "max": 12.106,
+        "ge16": 0.0,
+        "ge33": 0.0,
+        "burst": 0.0,
+        "std": 1.65
+      },
+      "gpu_ref": {
+        "scene": 2.075,
+        "post": 0.73,
+        "bloom": 0.05,
+        "hud": 0.035,
+        "total": 2.84,
+        "total_max": 194.899
+      },
+      "cpu_ref": {
+        "build_tiles": 6.407,
+        "build_steady": 0.30187394957983193,
+        "bodies": 0.027,
+        "build_hud": 0.077,
+        "deco": 0.043,
+        "vfx": 5.999,
+        "vfx_steady": 0.0798655462184866,
+        "cold_build": 732.917,
+        "cold_vfx": 710.698,
+        "emit_scan": 0.0,
+        "emit_pemit": 0.0
+      },
+      "counters": {
+        "deco_tex": 26.0,
+        "text_tex": 7.0,
+        "mask_rt": 0.0,
+        "grab_copy": 0.0,
+        "drawn": 0.0,
+        "inst_draw": 10.0,
+        "spr_draw": 0.0,
+        "pso_set": 0.0,
+        "hud_inst": 707.0
+      },
+      "res_ref": {
+        "upload_kb": 1007.5,
+        "up_tex": 93.0,
+        "vram_mb": 794.0,
+        "vram_cap": 11347.0,
+        "rss_mb": 1383.0
+      }
+    },
+    "s4_nobloom": {
+      "p50_ms": 0.936,
+      "tol_pct": 10.0,
+      "steady": {
+        "n": 180.0,
+        "mean": 5.242,
+        "p50": 0.936,
+        "p90": 1.407,
+        "p95": 1.577,
+        "p99": 2.078,
+        "p999": 769.245,
+        "max": 769.245,
+        "ge16": 1.0,
+        "ge33": 1.0,
+        "burst": 1.0,
+        "std": 57.105
+      },
+      "gpu_ref": {
+        "scene": 0.493,
+        "post": 2.006,
+        "bloom": 0.0,
+        "hud": 0.033,
+        "total": 2.533,
+        "total_max": 41.229
+      },
+      "cpu_ref": {
+        "build_tiles": 8.884,
+        "build_steady": 0.05501680672268929,
+        "bodies": 0.024,
+        "build_hud": 0.066,
+        "deco": 0.029,
+        "vfx": 5.699,
+        "vfx_steady": 0.006428571428571314,
+        "cold_build": 1060.303,
+        "cold_vfx": 683.115,
+        "emit_scan": 0.0,
+        "emit_pemit": 0.0
+      },
+      "counters": {
+        "deco_tex": 0.0,
+        "text_tex": 7.0,
+        "mask_rt": 0.0,
+        "grab_copy": 0.0,
+        "drawn": 13.0,
+        "inst_draw": 20.0,
+        "spr_draw": 10.0,
+        "pso_set": 10.0,
+        "hud_inst": 668.0
+      },
+      "res_ref": {
+        "upload_kb": 1007.5,
+        "up_tex": 93.0,
+        "vram_mb": 216.0,
+        "vram_cap": 11347.0,
+        "rss_mb": 700.0
+      }
+    },
+    "s5_nofilter": {
+      "p50_ms": 0.896,
+      "tol_pct": 10.0,
+      "steady": {
+        "n": 180.0,
+        "mean": 1.934,
+        "p50": 0.896,
+        "p90": 2.34,
+        "p95": 4.151,
+        "p99": 6.407,
+        "p999": 181.213,
+        "max": 181.213,
+        "ge16": 1.0,
+        "ge33": 1.0,
+        "burst": 1.0,
+        "std": 13.402
+      },
+      "gpu_ref": {
+        "scene": 0.639,
+        "post": 2.105,
+        "bloom": 0.255,
+        "hud": 0.037,
+        "total": 2.769,
+        "total_max": 43.037
+      },
+      "cpu_ref": {
+        "build_tiles": 5.958,
+        "build_steady": 0.06369747899159699,
+        "bodies": 0.024,
+        "build_hud": 0.068,
+        "deco": 0.031,
+        "vfx": 5.698,
+        "vfx_steady": 0.008176470588234928,
+        "cold_build": 706.506,
+        "cold_vfx": 682.643,
+        "emit_scan": 0.0,
+        "emit_pemit": 0.0
+      },
+      "counters": {
+        "deco_tex": 0.0,
+        "text_tex": 7.0,
+        "mask_rt": 0.0,
+        "grab_copy": 0.0,
+        "drawn": 14.0,
+        "inst_draw": 21.0,
+        "spr_draw": 11.0,
+        "pso_set": 11.0,
+        "hud_inst": 679.0
+      },
+      "res_ref": {
+        "upload_kb": 1007.5,
+        "up_tex": 93.0,
+        "vram_mb": 216.0,
+        "vram_cap": 11347.0,
+        "rss_mb": 701.0
+      }
+    },
+    "s6_steady": {
+      "p50_ms": 0.609,
+      "tol_pct": 10.0,
+      "steady": {
+        "n": 800.0,
+        "mean": 3.431,
+        "p50": 0.609,
+        "p90": 1.081,
+        "p95": 1.309,
+        "p99": 1.84,
+        "p999": 475.576,
+        "max": 475.576,
+        "ge16": 6.0,
+        "ge33": 6.0,
+        "burst": 1.0,
+        "std": 32.016
+      },
+      "gpu_ref": {
+        "scene": 0.929,
+        "post": 2.264,
+        "bloom": 0.048,
+        "hud": 0.046,
+        "total": 3.23,
+        "total_max": 95.708
+      },
+      "cpu_ref": {
+        "build_tiles": 6.121,
+        "build_steady": 0.08047899159663864,
+        "bodies": 0.024,
+        "build_hud": 0.074,
+        "deco": 0.032,
+        "vfx": 5.754,
+        "vfx_steady": 0.007521008403360237,
+        "cold_build": 728.466,
+        "cold_vfx": 689.585,
+        "emit_scan": 0.0,
+        "emit_pemit": 0.0
+      },
+      "counters": {
+        "deco_tex": 0.0,
+        "text_tex": 7.0,
+        "mask_rt": 0.0,
+        "grab_copy": 0.0,
+        "drawn": 14.0,
+        "inst_draw": 21.0,
+        "spr_draw": 11.0,
+        "pso_set": 11.0,
+        "hud_inst": 673.0
+      },
+      "res_ref": {
+        "upload_kb": 1007.5,
+        "up_tex": 93.0,
+        "vram_mb": 216.0,
+        "vram_cap": 11347.0,
+        "rss_mb": 701.0
+      }
+    },
+    "cost": {
+      "bloom_ms": 0.041,
+      "filter_ms": 0.081
+    },
+    "s1_meta": {
+      "width": 1920,
+      "height": 1080,
+      "frames": 120,
+      "skip": 30,
+      "start": 6.0,
+      "probe": "temp\\perf\\perf_probe.adofai"
+    },
+    "s2_meta": {
+      "width": 1600,
+      "height": 900,
+      "frames": 120,
+      "skip": 30,
+      "start": 20.0,
+      "probe": "temp\\perf\\stress_probe.adofai（300 砖 + 粒子 + 文字 + AddObject）"
+    },
+    "s3_meta": {
+      "width": 1600,
+      "height": 900,
+      "frames": 120,
+      "skip": 30,
+      "start": 30.0,
+      "probe": "charts\\N by 土豆(original ver.)\\N by 土豆(original ver.)\\level.adofai（任务谱 1917 砖 / 1801 事件）"
+    },
+    "s4_meta": {
+      "width": 1600,
+      "height": 900,
+      "frames": 240,
+      "skip": 60,
+      "start": 6.0,
+      "probe": "perf_probe + HYPERORBIT_NOBLOOM=1"
+    },
+    "s5_meta": {
+      "width": 1600,
+      "height": 900,
+      "frames": 240,
+      "skip": 60,
+      "start": 6.0,
+      "probe": "perf_probe + HYPERORBIT_NOFILTER=1"
+    },
+    "s6_meta": {
+      "width": 1600,
+      "height": 900,
+      "frames": 4800,
+      "skip": 4000,
+      "start": 6.0,
+      "probe": "perf_probe（稳态：跳过 4000 帧，显卡已提到高频档）"
+    }
+  }
+}

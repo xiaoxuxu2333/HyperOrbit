@@ -2500,6 +2500,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     draw_decos(vfx_.fg_decos, "fg", part_fg_begin, vfx_.particles.size(), fg_text_draws_,
                op_fg_begin, vfx_.obj_planets.size(), ob_fg_begin, vfx_.obj_bubbles.size());
 
+    gpu_mark(GS_SCENE_END);   // 6.677：世界/砖块/装饰全部录完
 }
 
 // record_post —— 旧 render.inl 5563-6042

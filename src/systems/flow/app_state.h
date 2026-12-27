@@ -44,6 +44,10 @@ struct AppState {
     std::vector<int> pending_release_keys;   // 待消费的抬键（顺序 = 抬起顺序）
     bool pending_any_key = false;     // Fail2/Won 页的"任意键重开"
     bool want_restart = false;        // R 键
+    // 6.677 测量模式（--smoke）锁输入：滚轮/方向键会改 user_zoom 与限帧，一帧之后帧时就不
+    //   可比了（2026-12-27 现场：手滑滚一下滚轮，p50 从 6.32 跳到 9+）。锁住后窗口过程
+    //   只放行尺寸/关闭/Esc 退出，鼠标键盘一律不参与。
+    bool input_locked = false;
 };
 
 

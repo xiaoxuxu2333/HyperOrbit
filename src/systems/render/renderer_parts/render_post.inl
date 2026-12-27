@@ -19,6 +19,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     auto set_root = [&](ID3D12RootSignature* r) { if (r != cur_root) { cmd_->SetGraphicsRootSignature(r); cur_root = r; } };
 
     // Pass 2: Post-process scene_rt_ -> backbuffer (只在需要后处理时执行)
+    gpu_mark(GS_POST_BEGIN);   // 6.677：后处理入口（need_post=false 时与 GS_POST_END 相邻，post≈0）
     if (need_post) {
     // 6.176 两段后处理：Arcade 开启时两段（VideoBloom 吃 Arcade 抬亮后的输出）；
     // 6.453 路径2 探针：存在回采型 B 段（Chroma2 / Dream2）时也两段——单 PS 内位移段
@@ -546,6 +547,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     };
 
     if (use_bloom_rt && (!seq_env || post_split || multi_split)) {
+        gpu_mark(GS_BLOOM_BEGIN);   // 6.677：泛光亮部趟起点（乒乓链紧跟其后）
         if (bloom_in_srv_) {
             D3D12_RESOURCE_BARRIER back{};
             back.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -604,6 +606,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         bloom_in_srv_ = true;
         // 6.532：亮部靶写好之后立刻跑模糊乒乓链（B/D），供下面的合成段采样 t26/t27
         run_bloom_chain();
+        gpu_mark(GS_BLOOM_END);   // 6.677：泛光链结束
     }
 
     cmd_->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
@@ -804,6 +807,24 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                 };
                 return key(a.first) < key(b.first);
             });
+            // 6.682 归因：post 是最贵的一段，但"几趟 × 每趟多少"一直没人量过。
+            //   这里把趟数与其中能走迷你入口的趟数记进 [Prof]，report 时按 gpu_post 除出单趟成本。
+            g_prof.seq_passes += static_cast<long long>(chain.size());
+            g_prof.seq_last = static_cast<int>(chain.size());
+            if (g_prof.seq_last > g_prof.seq_max) g_prof.seq_max = g_prof.seq_last;
+            for (const auto& it : chain) {
+                if (post_single_op_of(it.first) != 0u) ++g_prof.seq_single;
+            }
+            // 逐趟打点用的"本帧链长 + 各趟 id"（回读在 ts_harvest，晚 FRAME_COUNT 帧）
+            static_assert(kGpuSeqMax >= std::size(kPostSeqDefs),
+                          "kGpuSeqMax 小于顺序链表的条目数 ⇒ 逐趟归因会被静默截断，先把 renderer.h 的槽位加上去");
+            if (g_prof.on) {
+                ts_seq_len_[frame_idx] =
+                    static_cast<unsigned char>(std::min<size_t>(chain.size(), kGpuSeqMax));
+                for (size_t i = 0; i < chain.size() && i < kGpuSeqMax; ++i) {
+                    g_prof.seq_ids[i] = static_cast<int>(chain[i].first);
+                }
+            }
             int mode = 0;              // 0 = 合成场景（gScene over gSceneBg）
             if (EngineConfig::get().raw("HYPERORBIT_SEQMODE")) mode = std::atoi(EngineConfig::get().raw("HYPERORBIT_SEQMODE"));   // 调试：强制末段取样源
             if (EngineConfig::get().raw("HYPERORBIT_SEQDBG")) {
@@ -832,6 +853,10 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             D3D12_RESOURCE_STATES st_w1 = st_of(w1_in_srv_);
             D3D12_RESOURCE_STATES st_w2 = st_of(w2_in_srv_);
             D3D12_RESOURCE_STATES st_bloom = st_of(bloom_in_srv_);
+            // 6.683：Blur_Movie 趟要往 half_rt_ 写一版（见下面 movie_half 分支），状态同样按局部记账
+            D3D12_RESOURCE_STATES st_half = st_of(half_in_srv_);
+            // 6.686：movie 那趟还会先往 half2_rt_ 写一版"降采样源"
+            D3D12_RESOURCE_STATES st_half2 = st_of(half2_in_srv_);
             auto to_state = [&](ID3D12Resource* res, D3D12_RESOURCE_STATES& cur,
                                 D3D12_RESOURCE_STATES want) {
                 if (res == nullptr || cur == want) return;
@@ -861,6 +886,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             for (const auto& it : chain) {
                 const bool is_bloom = (it.first == kBloomId);
                 const bool is_last_direct = tail_identity && (pass + 1 == chain_len);
+                if (pass < static_cast<int>(kGpuSeqMax)) gpu_mark(GS_SEQ0 + pass);   // 6.682：本趟起点（时长 = 到下一趟起点）
                 // 这一趟只跑目标这一支：其余表内滤镜的 filter_val 归中性、布尔开关关掉；
                 //   辅助参数（cp_*、rgbc 上下限、颜色矩阵…）整份留着——它们只在各自分支里被读。
                 VfxPostScalars one = static_cast<const VfxPostScalars&>(vfx_);
@@ -978,6 +1004,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                 drtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 6 + wi) * rtv_inc_;
                 if (is_last_direct) drtv = rtv;
                 if (is_bloom) {
+                    gpu_mark(GS_BLOOM_BEGIN);   // 6.677：顺序链里的亮部趟（非 seq 路径已打过点）
                     // 6.457 亮部 pass：源 = 链上当前那张图（src_mode），2×2 子采样降采样 + 二值门限
                     to_state(bloom_rt_, st_bloom, D3D12_RESOURCE_STATE_RENDER_TARGET);
                     D3D12_CPU_DESCRIPTOR_HANDLE brtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
@@ -1006,6 +1033,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                     to_state(bloom_rt_, st_bloom, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
                     // 6.532：顺序链里的亮部趟之后同样要跑 blur 乒乓链（B/D），否则合成段 t26/t27 是空的
                     run_bloom_chain();
+                    gpu_mark(GS_BLOOM_END);   // 6.677
                 }
                 cmd_->OMSetRenderTargets(1, &drtv, FALSE, nullptr);
                 cmd_->RSSetViewports(1, &vp);
@@ -1031,27 +1059,36 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                 static const bool kSeqDbgOn = EngineConfig::get().raw("HYPERORBIT_SEQDBG") != nullptr;
                 uint32_t single_op = 0u;
                 ID3D12PipelineState* chosen_pso = post_pso_;
+                // 6.682：纯色/纯 uv 的滤镜趟不再拖着 3200 行的巨型 PostPS 跑。
+                //   PostSingleFilterPS 只有十来行，同一趟的像素成本掉一个数量级（见台账 6.682 的逐趟表）。
+                //   只接 op 表里的 9 支：它们的语义是"读一次源 → 算颜色/uv → 输出"，与链上其它段无交互。
+                static const char* kSingleEnv = EngineConfig::get().raw("HYPERORBIT_SINGLE");
+                const bool single_ok = !(kSingleEnv != nullptr && std::atoi(kSingleEnv) == 0);
                 if (!kShowBloomOn && !kSeqDbgOn && !(pass == 0 && mode == 0 && vfx_.er_on)) {
                     if (is_bloom && post_bloom_combine_pso_) {
                         chosen_pso = post_bloom_combine_pso_;
-                    } else if (false && it.first == static_cast<size_t>(FilterType::MotionBlur) && post_mb_pso_) {
-                        chosen_pso = post_mb_pso_;
-                    } else if (false && post_single_pso_) {
-                        if (it.first == static_cast<size_t>(FilterType::Contrast)) single_op = 1u;
-                        else if (it.first == static_cast<size_t>(FilterType::Grayscale)) single_op = 2u;
-                        else if (it.first == static_cast<size_t>(FilterType::Sepia)) single_op = 3u;
-                        else if (it.first == static_cast<size_t>(FilterType::Aberration)) single_op = 4u;
-                        else if (it.first == static_cast<size_t>(FilterType::Fisheye)) single_op = 5u;
-                        else if (it.first == static_cast<size_t>(FilterType::Invert)) single_op = 6u;
-                        else if (it.first == static_cast<size_t>(FilterType::ColorsBrightness)) single_op = 7u;
-                        else if (it.first == static_cast<size_t>(FilterType::BleachBypass)) single_op = 8u;
-                        else if (it.first == kScreenTileId || it.first == kScreenScrollId) single_op = 9u;
+                    } else if (single_ok && post_single_pso_ != nullptr) {
+                        single_op = post_single_op_of(it.first);
+                        // 调试闸：HYPERORBIT_SINGLESKIP=<op> 让某一支退回巨型 PostPS，
+                        //   用来二分"哪一支的迷你实现与 PostPS 不一致"（固定时刻对拍定位用）。
+                        static const char* kSingleSkip = EngineConfig::get().raw("HYPERORBIT_SINGLESKIP");
+                        if (single_op != 0u && kSingleSkip != nullptr &&
+                            std::atoi(kSingleSkip) == static_cast<int>(single_op))
+                            single_op = 0u;
                         if (single_op != 0u) chosen_pso = post_single_pso_;
                     }
                 }
                 set_pso(chosen_pso);
                 set_root(post_root_sig_);
                 cmd_->SetDescriptorHeaps(1, heaps);
+                // 6.683：这一趟是不是 Blur_Movie、且能按 1/FastFilter 分辨率跑（要 half 靶 + op15 的 PSO 都在）。
+                //   use_half 已含 FastFilter>=1.5 与 HYPERORBIT_NOHALF 开关，这里不再重复判断。
+                const bool movie_half = (it.first == kBlurMovieId) && use_half &&
+                                        (half_rt_ != nullptr) && (half2_rt_ != nullptr) && (post_single_pso_ != nullptr);
+                if (EngineConfig::get().raw("HYPERORBIT_SINGLEDBG"))
+                    std::fprintf(stderr, "[Seq] mini p%d id=%zu op=%u pso=%s\n", pass, it.first, single_op,
+                                 (chosen_pso == post_single_pso_) ? "single"
+                                     : ((chosen_pso == post_bloom_combine_pso_) ? "bloomcombine" : "post"));
                 if (EngineConfig::get().raw("HYPERORBIT_SEQDBG"))
                     std::fprintf(stderr, "[Seq] genpass p%d id=%zu gk=%.1f gt=%.3f gtex=%.0f gp0=%.4f\n",
                                  pass, it.first, static_cast<double>(p.gen_kind),
@@ -1098,10 +1135,69 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                                  static_cast<double>(p.grain), static_cast<double>(p.bloom_int),
                                  static_cast<double>(p.bloom_thresh), static_cast<double>(p.copy_mode),
                                  static_cast<double>(p.ws_flags), static_cast<double>(p.src_mode));
-                bind_post_cb(p);
-                cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
-                set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                cmd_->DrawInstanced(3, 1, 0, 0);
+                if (!movie_half) {
+                    bind_post_cb(p);
+                    cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+                    set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    cmd_->DrawInstanced(3, 1, 0, 0);
+                } else {
+                    // 6.683 + 6.686：Blur_Movie 按原版在 1/FastFilter 分辨率上跑（IL：GetTemporary(w/ff, h/ff) → 糊 → 再放大）。
+                    //   一趟拆成三次 draw（6.686 多了第 ① 步，让那 100 tap 读半分辨率图而不是全分辨率图）：
+                    //   ① op16 把这一趟的源（SceneColAt 看到的那张 = 链上上游）双线性降采样写进 half2_rt_；
+                    //   ② 巨型 PS 只开 movie 支、src_mode=3 读 half2_rt_、写 half_rt_；
+                    //   ③ op15 把 half_rt_ 双线性放大回这一趟原本的靶。
+                    //   pixel 账：与原版「先 Blit 进 1/ff 临时靶，再糊那张小图」逐步对应（比 6.683 更贴原版，
+                    //   6.683 是"在半分辨率网格上直接采全分辨率源"，省光栅但不省采样带宽）。
+                    const UINT hw = static_cast<UINT>(std::max(1, width_ / 2));
+                    const UINT hh = static_cast<UINT>(std::max(1, height_ / 2));
+                    D3D12_VIEWPORT hvp{0.0f, 0.0f, static_cast<float>(hw), static_cast<float>(hh), 0.0f, 1.0f};
+                    D3D12_RECT hsc{0, 0, static_cast<LONG>(hw), static_cast<LONG>(hh)};
+                    set_root(post_root_sig_);
+                    cmd_->SetDescriptorHeaps(1, heaps);
+                    // ① 降采样：源 = 链上上游（src_mode 不动），靶 = half2
+                    to_state(half2_rt_, st_half2, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                    D3D12_CPU_DESCRIPTOR_HANDLE h2rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+                    h2rtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 12) * rtv_inc_;
+                    cmd_->OMSetRenderTargets(1, &h2rtv, FALSE, nullptr);
+                    cmd_->RSSetViewports(1, &hvp);
+                    cmd_->RSSetScissorRects(1, &hsc);
+                    set_pso(post_single_pso_);
+                    uint32_t ds_op = 16u;
+                    PostConstants pds = p;
+                    std::memcpy(&pds.gen_kind, &ds_op, sizeof(uint32_t));
+                    bind_post_cb(pds);
+                    cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+                    set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    cmd_->DrawInstanced(3, 1, 0, 0);
+                    to_state(half2_rt_, st_half2, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                    // ② movie：源 = half2（src_mode=3），靶 = half_rt_
+                    to_state(half_rt_, st_half, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                    D3D12_CPU_DESCRIPTOR_HANDLE hrtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+                    hrtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 1) * rtv_inc_;
+                    cmd_->OMSetRenderTargets(1, &hrtv, FALSE, nullptr);
+                    cmd_->RSSetViewports(1, &hvp);
+                    cmd_->RSSetScissorRects(1, &hsc);
+                    set_pso(post_movie_pso_ ? post_movie_pso_ : post_pso_);   // 6.687：movie 专属 /Od 小体积入口
+                    PostConstants pm = p;      // p 里 movie 的参数是原值（blur_tex_x/step/gain 都不改）
+                    pm.src_mode = 3.0f;        // SceneColAt 走 gHalf2
+                    bind_post_cb(pm);
+                    cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+                    set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    cmd_->DrawInstanced(3, 1, 0, 0);
+                    to_state(half_rt_, st_half, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                    // ③ 放大：目标 = 这一趟原本的靶（可能是 backbuffer），源 = half_rt_（t1 = gBlur）
+                    cmd_->OMSetRenderTargets(1, &drtv, FALSE, nullptr);
+                    cmd_->RSSetViewports(1, &vp);
+                    cmd_->RSSetScissorRects(1, &scissor);
+                    set_pso(post_single_pso_);
+                    uint32_t up_op = 15u;
+                    PostConstants pu = p;
+                    std::memcpy(&pu.gen_kind, &up_op, sizeof(uint32_t));
+                    bind_post_cb(pu);
+                    cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+                    set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    cmd_->DrawInstanced(3, 1, 0, 0);
+                }
                 if (!is_last_direct) {
                     to_state(dst, dst_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
                     mode = wi + 1;          // 下一趟从"刚写好的这张"取样
@@ -1289,6 +1385,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         feedback_valid_ = true;
     }
 
+    gpu_mark(GS_POST_END);   // 6.677：后处理（含末段上屏）全部录完
 }
 
 // record_hud_present —— 旧 render.inl 6043-6316

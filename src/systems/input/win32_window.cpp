@@ -16,6 +16,17 @@
 
 LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* app = reinterpret_cast<AppState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    // 6.677 测量模式：鼠标/键盘整段吞掉（只留 Esc 退出）。滚轮会走 adjust_user_zoom、
+    //   方向键也会改缩放，按键还会切 vsync / 限帧 —— 任何一条都让这一趟帧时不可比。
+    if (app && app->input_locked &&
+        ((msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) ||
+         (msg >= WM_KEYFIRST && msg <= WM_KEYLAST))) {
+        if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
+            app->quit = true;
+            PostQuitMessage(0);
+        }
+        return 0;
+    }
     switch (msg) {
     case WM_SIZE:
         if (app && app->renderer && wp != SIZE_MINIMIZED) {

@@ -162,6 +162,29 @@ inline int post_seq_edge_kind(size_t id) {
     return 0;
 }
 
+// 6.682：单算子迷你入口（post.hlsl 的 PostSingleFilterPS）能接的 op 编号；0 = 走巨型 PostPS。
+//   同一张表同时喂"选 PSO"和"[Prof] seq 的 single-eligible 计数"——两处各写一份必然漂移。
+inline unsigned post_single_op_of(size_t id) {
+    if (id == static_cast<size_t>(FilterType::Contrast)) return 1u;
+    if (id == static_cast<size_t>(FilterType::Grayscale)) return 2u;
+    if (id == static_cast<size_t>(FilterType::Sepia)) return 3u;
+    if (id == static_cast<size_t>(FilterType::Aberration)) return 4u;
+    if (id == static_cast<size_t>(FilterType::Fisheye)) return 5u;
+    if (id == static_cast<size_t>(FilterType::Invert)) return 6u;
+    if (id == static_cast<size_t>(FilterType::ColorsBrightness)) return 7u;
+    if (id == static_cast<size_t>(FilterType::BleachBypass)) return 8u;
+    if (id == kScreenTileId || id == kScreenScrollId) return 9u;
+    // 6.682 第二批：多抽头模糊与颗粒——这几支是把巨型 PostPS 单独跑一遍最亏的（见逐趟表）
+    if (id == static_cast<size_t>(FilterType::Blur)) return 10u;          // Blur_Blurry 3×3
+    if (id == static_cast<size_t>(FilterType::BlurGaussian)) return 11u;  // 5×5 盒
+    if (id == static_cast<size_t>(FilterType::BlurFocus)) return 12u;     // 32 tap 拖尾
+    if (id == static_cast<size_t>(FilterType::Grain)) return 13u;         // Film_Grain
+    // kBlurMovieId 故意**不**映射：10×10 对角双环的加权和（w = 1+gain·c³，逐通道）对 fxc 的
+    //   指令选择极敏感，迷你版与巨型 PostPS 在 1600×900 上有 3 个像素差 1 LSB（maxΔ1），
+    //   而它单独跑只省 0.13 ms（3.571→3.446）—— 不值这份像素账（6.682 实测，见台账）。
+    return 0u;
+}
+
 // 一支滤镜是否在链上（参数非中性 或 自己的布尔开关为真）
 inline bool post_seq_filter_on(const VfxState& v, const PostSeqDef& d) {
     const float val = v.filter_val[d.id];

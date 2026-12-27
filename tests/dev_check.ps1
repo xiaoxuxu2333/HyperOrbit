@@ -1,10 +1,14 @@
-# HyperOrbit 一键开发自检（构建 + 滤镜门禁 + PostCB + shader 同步 + 谱面守卫 + 注释指针 + --snap 烟测）
+# HyperOrbit 一键开发自检（构建 + 滤镜门禁 + PostCB + shader 同步 + 谱面守卫 + 注释指针 + 结构门禁 + 全系统回归 + --snap 烟测）
 #   .\tests\dev_check.ps1            Fast -NoEmbed 快速自检
 #   .\tests\dev_check.ps1 -Release   Release 完整嵌入包自检
 #   .\tests\dev_check.ps1 -NoBuild   跳过编译直接复测
+#   .\tests\dev_check.ps1 -Perf      追加帧时门禁（tests\perf_check.ps1，开真交换链 ~8 s，默认不跑）
+#   .\tests\dev_check.ps1 -Perf -Stress  帧时门禁再加两个场景（1920x1080 / 300 砖绘制压力，约 +16 s）
 param(
     [switch]$Release,
-    [switch]$NoBuild
+    [switch]$NoBuild,
+    [switch]$Perf,
+    [switch]$Stress
 )
 
 $ErrorActionPreference = 'Stop'
@@ -53,6 +57,17 @@ try {
         & '.\tests\run_sys_gates.ps1'
     }
     if ($LASTEXITCODE -ne 0) { throw 'run_sys_gates failed' }
+
+    # 6.677/6.679：帧时门禁（opt-in）。开真交换链 + 150 帧，约 8 s，还跟机器/驱动绑定，
+    #   所以不进默认路径；判据与口径见 tests\perf_check.ps1 头注释（p50 + 尾部/卡顿 + GPU 逐趟 +
+    #   CPU 稳态段 + 每帧结构计数器）。-Stress 再补 1080p 与 300 砖绘制压力两跑。
+    if ($Perf) {
+        $perfArgs = @{}
+        if ($Release) { $perfArgs.Release = $true }
+        if ($Stress) { $perfArgs.Stress = $true }
+        & '.\tests\perf_check.ps1' @perfArgs
+        if ($LASTEXITCODE -ne 0) { throw 'perf_check failed: 帧时/结构量回退（看超限项名字定位）' }
+    }
 
     $exe = if ($Release) { 'build\HyperOrbit.exe' } else { 'build\HyperOrbit_fast.exe' }
     if (-not (Test-Path $exe)) { throw "missing exe: $exe" }

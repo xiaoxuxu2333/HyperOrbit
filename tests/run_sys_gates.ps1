@@ -1,6 +1,10 @@
-# HyperOrbit 全系统回归门禁（无硬上限静态检查 + 10 大系统单元测试 + 综合渲染确定性检查）
+# HyperOrbit 全系统回归门禁（无硬上限静态检查 + 10 大系统单元测试 + 综合渲染确定性 + 冻结帧像素基线）
+#   .\tests\run_sys_gates.ps1             用 build\HyperOrbit_fast.exe
+#   .\tests\run_sys_gates.ps1 -Release    用 build\HyperOrbit.exe
+#   .\tests\run_sys_gates.ps1 -UpdateHash 重冻 tests\render_hash.txt（只在确认过画面该变之后用）
 param(
-    [switch]$Release
+    [switch]$Release,
+    [switch]$UpdateHash
 )
 
 $ErrorActionPreference = 'Stop'
@@ -56,8 +60,13 @@ try {
     & $sysGateExe
     if ($LASTEXITCODE -ne 0) { throw 'sys_gate unit tests failed' }
 
-    # 3. 综合渲染端到端与确定性门禁（两次同刻 --snap 必须逐字节一致）
+    # 3. 综合渲染端到端：同一 build 连跑两次，同刻 --snap 必须逐字节一致（无非确定性）
+    # 4. 6.677 冻结帧像素基线：把哈希钉进 tests\render_hash.txt。
+    #    只做"自己跟自己"比的话，性能优化里最常见的降精度 / 近似 / 少跑一趟全部静默通过；
+    #    探针谱因此带上滤镜链（灰化 + 宽屏 + 电影模糊 + Invert）和一发泛光，正好覆盖会被动的那层。
+    #    适配器 / 分辨率 / 预设对不上时这一项跳过并提示重冻（哈希跟 GPU 与驱动走，不是到处都成立）。
     $exe = if ($Release) { 'build\HyperOrbit.exe' } else { 'build\HyperOrbit_fast.exe' }
+    $preset = if ($Release) { 'release' } else { 'fast' }
     $tmpDir = Join-Path $root 'temp\sys_gate'
     New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
     $probeChart = Join-Path $tmpDir 'render_probe.adofai'
@@ -70,7 +79,11 @@ try {
         { "floor": 1, "eventType": "MoveDecorations", "duration": 4, "tag": "ov", "positionOffset": [6, 0], "opacity": 50, "angleOffset": 0, "ease": "Linear" },
         { "floor": 1, "eventType": "MoveDecorations", "duration": 4, "tag": "ov", "positionOffset": [12, 0], "angleOffset": 180, "ease": "Linear", "imageSmoothing": false },
         { "floor": 1, "eventType": "EmitParticle", "tag": "ptc", "count": 64, "angleOffset": 0 },
-        { "floor": 1, "eventType": "SetFilter", "filter": "Invert", "enabled": true, "intensity": 100, "angleOffset": 0 }
+        { "floor": 1, "eventType": "SetFilter", "filter": "Invert", "enabled": true, "intensity": 100, "angleOffset": 0 },
+        { "floor": 1, "eventType": "SetFilter", "filter": "Grayscale", "enabled": true, "intensity": 100, "angleOffset": 0 },
+        { "floor": 1, "eventType": "SetFilterAdvanced", "filter": "CameraFilterPack_TV_WideScreenHorizontal", "enabled": true, "disableOthers": false, "duration": 0, "ease": "Linear", "targetType": "Camera", "plane": "Foreground", "targetTag": "", "filterProperties": "\"filter_Size\": 53.45, \"filter_Smooth\": 0", "angleOffset": 0, "eventTag": "" },
+        { "floor": 1, "eventType": "SetFilterAdvanced", "filter": "CameraFilterPack_Blur_Movie", "enabled": true, "disableOthers": false, "duration": 0, "ease": "Linear", "targetType": "Camera", "plane": "Foreground", "targetTag": "", "filterProperties": "\"filter_Radius\": 200000, \"filter_Factor\": 20000, \"filter_FastFilter\": 2", "angleOffset": 0, "eventTag": "" },
+        { "floor": 1, "eventType": "Bloom", "enabled": true, "threshold": 5, "intensity": 100, "color": "ffffff", "duration": 0, "ease": "Linear", "angleOffset": 0, "eventTag": "" }
     ],
     "decorations": [
         { "floor": 1, "eventType": "AddText", "decText": "<b><i><u><s><color=#f00><alpha=#80>Gate</alpha></color></s></u></i></b>", "position": [0, 2], "depth": -3 },
@@ -82,24 +95,85 @@ try {
 '@
     [System.IO.File]::WriteAllText($probeChart, $probeJson, [System.Text.UTF8Encoding]::new($false))
 
-    $out1 = Join-Path $tmpDir 'snap_a'
-    $out2 = Join-Path $tmpDir 'snap_b'
+    $times = '1.25,2.00'
+    $env:HYPERORBIT_W = '1600'
+    $env:HYPERORBIT_H = '900'
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    & $exe --snap $probeChart 1.25 $out1 *> $null
+    $out1 = Join-Path $tmpDir 'snap_a'
+    $log1 = Join-Path $tmpDir 'snap_a.log'
+    & $exe --snap $probeChart $times $out1 *> $log1
     $e1 = $LASTEXITCODE
-    & $exe --snap $probeChart 1.25 $out2 *> $null
+    $out2 = Join-Path $tmpDir 'snap_b'
+    $log2 = Join-Path $tmpDir 'snap_b.log'
+    & $exe --snap $probeChart $times $out2 *> $log2
     $e2 = $LASTEXITCODE
     $ErrorActionPreference = $prevEap
     if ($e1 -ne 0 -or $e2 -ne 0) { throw "render determinism snap failed (exits: $e1, $e2)" }
 
-    $ppm1 = Join-Path $out1 'snap_0.ppm'
-    $ppm2 = Join-Path $out2 'snap_0.ppm'
-    if (-not (Test-Path $ppm1) -or -not (Test-Path $ppm2)) { throw 'render determinism snap missing ppm output' }
-    $h1 = (Get-FileHash $ppm1 -Algorithm SHA256).Hash
-    $h2 = (Get-FileHash $ppm2 -Algorithm SHA256).Hash
-    if ($h1 -ne $h2) { throw "render determinism check failed: $h1 != $h2" }
-    Write-Host ("OK: 渲染端到端与确定性门禁通过 (SHA256={0})" -f $h1.Substring(0, 12)) -ForegroundColor Green
+    $adapter = ''
+    $bootTxt = Get-Content $log1 -Raw
+    $am = [regex]::Match($bootTxt, '\[Snap\] GPU=(.+?)\s+(\d+)x(\d+)')
+    if ($am.Success) { $adapter = $am.Groups[1].Value.Trim() }
+    if (-not $am.Success) { throw 'snap 输出里没有 [Snap] GPU= 标识行（app_render.cpp 的打印被删了？）' }
+
+    $hashes = [ordered]@{}
+    $i = 0
+    foreach ($t in $times.Split(',')) {
+        $ppm1 = Join-Path $out1 ("snap_{0}.ppm" -f $i)
+        $ppm2 = Join-Path $out2 ("snap_{0}.ppm" -f $i)
+        if (-not (Test-Path $ppm1) -or -not (Test-Path $ppm2)) { throw "render determinism snap missing ppm output (t=$t)" }
+        $h1 = (Get-FileHash $ppm1 -Algorithm SHA256).Hash
+        $h2 = (Get-FileHash $ppm2 -Algorithm SHA256).Hash
+        if ($h1 -ne $h2) { throw "render determinism check failed at t=$t : $h1 != $h2" }
+        $hashes[$t] = $h1
+        $i++
+    }
+    Write-Host ("OK: 渲染确定性门禁通过（两次同刻逐字节一致，{0} 帧，SHA256={1}）" -f `
+        $hashes.Count, ($hashes[$times.Split(',')[0]].Substring(0, 12))) -ForegroundColor Green
+
+    $hashFile = Join-Path $PSScriptRoot 'render_hash.txt'
+    if ($UpdateHash) {
+        $sb = [System.Text.StringBuilder]::new()
+        [void]$sb.AppendLine('# 6.677 冻结帧像素基线（tests\run_sys_gates.ps1 断言，-UpdateHash 重冻）')
+        [void]$sb.AppendLine('# 探针谱 = temp\sys_gate\render_probe.adofai（8 砖 + 文字 + 粒子 + AddObject + Invert/灰化/宽屏/电影模糊/Bloom）')
+        [void]$sb.AppendLine('# 哈希跟 GPU、驱动、分辨率、编译预设走：对不上时门禁跳过这一项并提示重冻，不算红')
+        [void]$sb.AppendLine("adapter=$adapter")
+        [void]$sb.AppendLine('size=1600x900')
+        [void]$sb.AppendLine("preset=$preset")
+        foreach ($k in $hashes.Keys) { [void]$sb.AppendLine("t=$k sha256=$($hashes[$k])") }
+        [System.IO.File]::WriteAllText($hashFile, $sb.ToString(), [System.Text.UTF8Encoding]::new($false))
+        Write-Host ("OK: 冻结帧基线已重冻 -> tests\render_hash.txt（{0} 帧）" -f $hashes.Count) -ForegroundColor Green
+    } elseif (-not (Test-Path $hashFile)) {
+        throw '缺少 tests\render_hash.txt（先跑一次 .\tests\run_sys_gates.ps1 -UpdateHash）'
+    } else {
+        $pinned = @{}
+        $padapter = ''
+        $psize = ''
+        $ppreset = ''
+        foreach ($ln in Get-Content $hashFile) {
+            if ($ln -match '^adapter=(.*)$') { $padapter = $Matches[1].Trim() }
+            elseif ($ln -match '^size=(.*)$') { $psize = $Matches[1].Trim() }
+            elseif ($ln -match '^preset=(.*)$') { $ppreset = $Matches[1].Trim() }
+            elseif ($ln -match '^t=([0-9.]+)\s+sha256=([0-9A-Fa-f]+)$') { $pinned[$Matches[1]] = $Matches[2].ToUpperInvariant() }
+        }
+        if ($padapter -ne $adapter -or $psize -ne '1600x900' -or $ppreset -ne $preset) {
+            Write-Host ("SKIP: 冻结帧基线与本次口径不同（基线 {0} {1} {2}，本次 {3} 1600x900 {4}）" -f `
+                $padapter, $psize, $ppreset, $adapter, $preset) -ForegroundColor Yellow
+            Write-Host 'SKIP: 这一项不断言（确认画面无误后跑 .\tests\run_sys_gates.ps1 -UpdateHash 重冻）' -ForegroundColor Yellow
+        } else {
+            foreach ($k in $hashes.Keys) {
+                if (-not $pinned.ContainsKey($k)) {
+                    throw "冻结帧基线缺 t=$k 这一帧（画面口径变了？确认后用 -UpdateHash 重冻）"
+                }
+                if ($pinned[$k] -ne $hashes[$k]) {
+                    throw ("冻结帧像素变了 t={0}: 基线 {1} != 本次 {2}（不是确定性抖动：两次自比是一致的）" -f `
+                        $k, $pinned[$k].Substring(0, 12), $hashes[$k].Substring(0, 12))
+                }
+            }
+            Write-Host ("OK: 冻结帧像素基线通过（{0} 帧与 tests\render_hash.txt 一致）" -f $hashes.Count) -ForegroundColor Green
+        }
+    }
 } finally {
     $tmpDir = Join-Path $root 'temp\sys_gate'
     if (Test-Path $tmpDir) { Remove-Item -Force -Recurse $tmpDir -ErrorAction SilentlyContinue }

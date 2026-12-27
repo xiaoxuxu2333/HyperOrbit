@@ -3,48 +3,47 @@
 > 接手动作、自检命令、三档判据、五条禁止见根 `HANDOFF.md`；文档地图见 `docs\目录索引.md`。
 
 ## 当前状态（最新五步，行末为台账锚点）
-- **6.668–6.671 全量结构门禁（2026-12-27）**：`tests\check_total.py` 14 条纯静态检查（T01–T14：include / `$srcs`↔磁盘 / 文件头 / 编码卫生 / 台账编号 /
-  TODO 欠账 / shader 包含图 / 事件 TU / 目录非空 / 总表自洽 / 警告棘轮 / 死概念哨兵 / 空 Mods 哨兵 / 调试产物哨兵）已挂进 `dev_check`；`--snap`/`--render`/bloom 回读/overview 烘焙产物统一落 `temp\`，`src` 内盘符字面量已清零。
-- **6.665–6.667 结构拆分（2026-12-27）**：`chart.cpp` 5077 → 3481 行，拆出 `chart_util`（工具）/ `chart_filter_map`（滤镜名）/
-  `chart_events`（原始事件 → 运行时结构，30 个 `std::vector&` 的 `ChartRawEvents` 视图接线）；`main.cpp` 1331 → 709 行，
-  拆出 `input\win32_window.cpp`（窗口过程）与 `flow\app_state.h` / `app_render.cpp` / `app_bench.cpp`。三步各自过门禁、`SHA256` 不变；
-  建砖循环（时间轴/轨道/行星交错）刻意未动，属阶段 3 重写而非搬迁。
-- **6.663 输入系统收尾（2026-12-26）**：`consecMultipressCounter` 改由「本帧主键数 = 1」清零（`Flow::note_press_count()`，
-  `main.cpp` 在消费 keyTimes 之前每帧报数，真值 `scrPlayer.cs:525-536`）；`Press.multipress` = 进 multipress 通道即为真
-  （轻档也算，0.35 只在 flag6 吃，`scrPlanet.cs:843-844`）；`multipress_geometry` 中旋跳过改回单格 `if`（`:1318-1348`）。`sys_gate` 用例 21。
-- **6.662 输入系统第二轮（2026-12-26）**：任何键都是主键 —— `systems\input\keymap.{h,cpp}` 把「键 → 主键/target」收成一张表
-  （主键 = 任意键 − 排除表；**Space 只属 Confirm，不属 Action1**），`main.cpp` 按任意主键入队/抬起；8 target 派发
-  （`Flow::input_event_targets` 按 Any→Action1→Action2→Confirm→Up→Down→Left→Right 取最近事件，Down `handleAll:false`、Up `true`，
-  `Press.targets` 位掩码 → `Renderer::input_event`）；multipress 两档（轻档 `consec++`、重档 flag6 +0.35，`consec>8` 直死）；判定时钟改 DSP `songposition`（反推引擎帧 + 墙钟外推，设备不可用回退旧推算）。
-- **6.661 玩法层收口（2026-12-26）**：中旋砖免费过砖 + `HitMargin.Midspin` 记账；`Stats` 只对 `IsCounted(None)` 记九档
-  （Midspin/Multipress/Fail* 单列，`percentAcc` 分母 = `Count + GetDeaths()`）；Hold 全链路（`_holdMargin` 时间域、早松判死 / 非严格
-  `CancelHold` + `LockInput(0.4/pitch)`）；漏砖 `CheckPostHoldFail`（**6.660「不按不会死」作废**）；multipress 0.35 + 每拍衰减 0.2 / 6 拍清零 + key limiter；
-  `SetInputEvent.ignoreInput` 生效；`WM_KEYDOWN` 滤 `0x40000000`、暂停吞输入。`sys_gate` 新增 6 例。
-- **6.660 流程系统（2026-12-26，除暂停菜单/选歌）**：`systems\flow\flow.{h,cpp}` 八态状态机 + 判定接线 + 失败条 + 死亡重开，
-  `--play` 才启用，旁观路径一字不动；详见台账。
-- 三步共同基线：**`DEV_CHECK PASS`、`SYS_GATE PASS (10 systems verified)`、确定性 `SHA256=5E187F5A66C1` 不变**；实机机器人 `Won @5.505`（acc 100.08%）。
+- **6.689 帧时门禁去假红（2026-12-27）**：GPU 逐趟 `post` 只判翻倍级（1.6×/+0.45，段内夹 CPU 空隙、同机相邻趟实测 0.39↔1.15），
+  `total` 判 1.25×；超限复跑改"最多两次共三趟"逐字段取小；`-Stress` 逐场景只判 `total`。`DEV_CHECK PASS 115.08s`（31+39 全绿）。
+- **6.688 逐砖 getenv → 静态（2026-12-27）**：`apply_tile_vfx` 里三处逐砖 `std::getenv`（TILEPOS/TILECOL）合并成一次性 `static`，
+  任务谱 `tiles` **0.674 → 0.111 ms**（`tile_loop` 0.588→0.024），S3 p50 1.108→**0.877**（1,140 fps）、build 0.852→0.288。撤回两处诊断改动。
+- **6.687 movie 专属入口 + 门禁加"稳态"（2026-12-27）**：`PostMoviePS` 用与巨型 PS 同级的 `/Od` 编译（像素 maxΔ0），冷机段 p50 1.09→**0.87**；
+  `perf_check` 加 **S6 稳态**（skip 4000 量 4800）。查清测量坑：**前 10–15 s 显卡在低频档** ⇒ 稳态 p50 **0.62**（≈1600 fps），movie 100 tap = 0.22 ms、基底 0.39 ms。
+- **6.686 性能优化第四批（2026-12-27）**：Blur_Movie 改"先 op16 双线性降采样进第二张半靶 `half2_rt_`（t31 / RTV `FRAME_COUNT+12`），
+  巨型 PS movie 支 `src_mode=3` 读半靶做 100 tap，再 op15 放大"（= 原版 IL 的 `GetTemporary(w/ff,h/ff)`）；100 tap 的源选择提到循环外。
+  post 3.0→**2.6**、movie 2.43→**1.9**；半/全 maxΔ13、>8 仅 0.003%；`/O3` 专用 PSO 更慢已撤。
+- **6.685 帧时门禁去误报（2026-12-27）**：稳态窗口 150/40→**240/60**（n=180，p99 才不是"次大值"）；p50/p90/p99 任一超限即复跑、逐字段取小值；
+  冻结时五场景各跑三趟、逐字段取稳健值（中位数，离散 >1.4× 取最大）；`gpu.scene/hud/bloom` 判据放宽到 1.6×/+0.20（±20% 是噪声）。
+- **6.682–6.684（2026-12-27）**：`PostSingleFilterPS` 迷你入口（13 支，任务谱 post 4.05→1.07）+ Blur_Movie 按 `1/FastFilter` 分辨率（3.52→2.43）+
+  任何 `--xxx` 开关即"藏控制台 + 藏窗口 + 静音"（`HYPERORBIT_SHOW=1` 强制显示）。
 
 ## 代码分层
-- `src\systems\` 十目录：audio camera flow input judge planet post render time track；`events\`、`filters\` 按要求留 `src\` 根（一事件/一滤镜一 TU）。
-- `track\`：`chart.cpp`（读 → 摆砖/时间轴 → 登录）、`chart_events.cpp`（事件换算）、`chart_util.cpp`、`chart_filter_map.cpp`、`chart_internal.h`、`chart_raw.h`。
-- `flow\`：`main.cpp`（入口 + 主循环）、`app_state.h`（跨 TU 状态）、`app_render.cpp`（snap/render）、`app_bench.cpp`、`flow.{h,cpp}`（八态）；窗口过程在 `input\win32_window.cpp`。
-- 拍长唯一式 `ho::time::beat_s/beat_ns/pitch_mul`（6.640）：砖时轴、事件角度与时长、动画 lead/dur、倒计时冲击、相机跟拍、hold 中段音全走它。
-- `judge\` 窗口公式纯算术（6.659）；`flow\`、`input\` 零 GPU/窗口/音频依赖，`sys_gate` 直接单测。
+- `src\systems\` 十目录：audio camera flow input judge planet post render time track；`events\`、`filters\` 按要求留 `src\` 根。
+- `track\`：`chart.cpp`（读 → 摆砖/时间轴 → 登录）、`chart_events.cpp`、`chart_util.cpp`、`chart_filter_map.cpp`、`chart_internal.h`、`chart_raw.h`。
+- `flow\`：`main.cpp`（入口 + 主循环）、`app_state.h`、`app_render.cpp`、`app_bench.cpp`、`flow.{h,cpp}`（八态）。
+- 渲染三 TU：`renderer.cpp`（设备/资源）、`renderer_build.cpp`（CPU 帧构建）、`renderer_record.cpp`（GPU 录制），共享 `renderer_parts\renderer_shared.h`。
+- 拍长唯一式 `ho::time::beat_s/beat_ns/pitch_mul`（6.640）；`judge\` 窗口公式纯算术（6.659）；`flow\`/`input\` 零 GPU/窗口/音频依赖，`sys_gate` 直接单测。
 
 ## 验收口径与门禁
-- 目检刺激图 + 参数真值（`docs\工程记忆.md` §59）。门禁总表 `docs\门禁总表.md`；`tests\dev_check.ps1` 串起：全量结构门禁 T01–T11（include/TU/文件头/
-  卫生/台账编号/欠账/shader 图/事件 TU/目录/总表/警告棘轮）+ 滤镜登记 + `PostConstants`↔`post.hlsl` + 生成物 + 谱面不可改 + 注释指针 + 全系统回归（`check.ps1`、`verify4.ps1` 已停用）。
+- 目检刺激图 + 参数真值（`docs\工程记忆.md` §59）。`tests\dev_check.ps1` 串起 T01–T14 + 滤镜登记 + `PostConstants`↔`post.hlsl` + 生成物 +
+  谱面不可改 + 注释指针 + 全系统回归（`SHA256` 自比 + 冻结帧基线）；帧时门禁要开真交换链，`-Perf` 显式拉起。
 - 对拍三档：A 确定性算术（meanΔ≤2 且 >8% 列 0）/ B 锁 `_TimeX` 再比 / C hash·Random·粒子只比类型与统计量。
   现状 `PASS_A:109 / PASS_B:63 / PASS_C:37 / REVIEW:1 / INVALID_CHART:4`。
+- 像素对照**必须** `--snap <谱> <时刻csv> <目录>`；`HYPERORBIT_SNAPAFTER` 是"第 N 帧"，`filmGrain` 随 t 变（6.682 坑①）。A/B 实验一律 `HIDDEN=1 MUTE=1` 且 `--smoke` 不可省（6.683 坑①②）。
 
-## 实测基线（RTX 3060 / 1600×900 / Fast，去前 60 帧）
-- t=120 p50 5.224 ms（191 FPS）｜t=139 1.798 ms（556）｜t=205 5.017 ms（199）｜t=350 2.039 ms（490）｜对照 NOFILTER+NOBLOOM 0.141 ms（1706）。
+## 实测基线（RTX 3060 / 1600×900 / Fast，去前 20 帧）
+- 任务谱 S3（`--start 30`）：p50 **0.877 ms**（1,140 fps）｜CPU build 0.288（6.688 前是 0.852）｜budget 达成 109–115%。
+- 任务谱重段（t≈98，段内事件全开）：p50 **1.79 ms**（558 fps，连跑三趟才稳）｜`tiles split` 的 `vfx 0.45` = `eval_all` 每帧从头折 1801 条事件。
+- 探针（`--start 6.0`）：p50 **0.62**（稳态，≈1600 fps）｜movie 100 tap 0.22 / 其余基底 0.39 / 四趟 post + HUD + present。
+- 帧时门禁基线：`tests\perf_baseline.json` p50 **0.977 ms**（240 帧 skip 60）+ p90 1.602 / p99 2.198 /
+  gpu.post 1.784 / gpu.total 2.449 / **S6 稳态 p50 0.609**（skip 4000 量 4800）/ upload 1008 KB/f·vram 216 MB·rss 701 MB·boot 5868 ms·bench 0.114 us/f。
 
 ## 瓶颈与下一步
-- GPU wait 主导（每趟都跑巨型 `PostPS`）：滤镜链 ≈72% 帧时间、bloom ≈18%。路线：① MotionBlur 速度场预计算 240×135；② 纯变换型走 O3 迷你入口；③ Bloom 趟数与分辨率复核。
-- 未完成：Release 全量 `.\build.ps1`、刺激图目检、任务谱（1916 砖 / 1801 事件）对标 ~1000 fps **未达标**；逐趟 GPU 成本不可测（无时间戳查询，`[Prof]` 只到整帧五段）。
+- CPU 侧：`filters\eval.cpp` 的 `eval_all` 仍"每帧从头折全部已发生事件"（O(事件数)，1801 事件 ≈ 0.45 ms）⇒ 下一批做"游标 + 快照"增量折叠，
+  但要逐条核对累加器类滤镜（`bliz_acc_ns`/`led_acc_ns`/`tv_seen`）的时基语义。
+- GPU 侧：Blur_Movie 100 tap 已到取样吞吐底（`/O3` 无效）/ BlurGaussian 0.46，泛光 0.06–0.13；下一步 ① 泛光 combine 拆独立 PS ② MotionBlur 速度场 240×135 ③ movie 减抽头（= 改像素，需另立台账 + 目检）。
+- 已过：`DEV_CHECK PASS`（fast 115.08s，p50 0.991 ≤ 1.075，31+39 全绿，S6 稳态 0.569 / 1,757 fps），像素基线 `SHA256=97E1D2EBC2A8` 未变。
 
 ## 历史锚点（只留编号，正文见台账）
-- 相机 6.655/6.656（运镜一致到 1%，取景基值仍 36/11 属刻意像素口径）｜后处理链序 6.657｜背景逐组件链 6.658｜判定 6.659｜
-  音频 6.650–6.654（混音总线 / 采样与 Hold 抑制 / fastTakeoff / 事件名归一化）｜轨道 6.641–6.649｜事件审计 6.648｜
-  第四层滤镜 6.591–6.631｜无上限原则 + 行星环/粒子 6.632–6.639｜60 fps 基线 6.567。
+- 相机 6.655/6.656｜后处理链序 6.657｜背景逐组件链 6.658｜判定 6.659｜音频 6.650–6.654｜轨道 6.641–6.649｜事件审计 6.648｜
+  第四层滤镜 6.591–6.631｜无上限原则 + 行星环/粒子 6.632–6.639｜玩法与输入 6.661–6.663｜60 fps 基线 6.567。

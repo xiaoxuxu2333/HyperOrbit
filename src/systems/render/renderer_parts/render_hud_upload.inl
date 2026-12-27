@@ -1,4 +1,40 @@
 // render_hud_upload.inl — HUD 文字贴图上传与排版句柄。
+
+// HUD 谱名清洗（UTF-8 保留）：剥掉 TextMeshPro 富文本标签（`<color=#RRGGBB>` / `</color>` /
+// `<size=…>` 这类在谱面 settings.song 里是常态化写法），再去首尾空白。CJK 原样保留——
+// 上屏走 ensure_text_texture 的 GDI 真字体（带 CJK 字体链接），不再折成 '?'。
+static std::string hud_plain_title(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '<') {
+            const size_t close = s.find('>', i + 1);
+            if (close != std::string::npos && close - i <= 64) { i = close; continue; }
+        }
+        out.push_back(s[i]);
+    }
+    const size_t b = out.find_first_not_of(" \t\r\n");
+    const size_t e = out.find_last_not_of(" \t\r\n");
+    return (b == std::string::npos) ? std::string() : out.substr(b, e - b + 1);
+}
+
+// 谱名贴图路失败时的兜底：hud_font 图集只有 Lucida Console 的单字节 ASCII 字形（0x20..0x7E），
+// 只放行可打印 ASCII，非 ASCII 每「一个字符」折成一个 '?'（UTF-8 续字节 0x80..0xBF 跳过）。
+static std::string hud_ascii_title(const std::string& s, size_t max_chars) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size() && out.size() < max_chars; ++i) {
+        const unsigned char ch = static_cast<unsigned char>(s[i]);
+        if (ch == '<') {
+            const size_t close = s.find('>', i + 1);
+            if (close != std::string::npos && close - i <= 64) { i = close; continue; }
+        }
+        if (ch >= 0x20 && ch <= 0x7E) out.push_back(static_cast<char>(ch));
+        else if (ch >= 0xC0) out.push_back('?');
+    }
+    return out;
+}
+
 void D3D12Renderer::build_hud_insts(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
     auto& prof = c.prof;
     auto& t_hE = c.t_hE;
@@ -183,6 +219,87 @@ c.hud_inst_begin = instances_.size();
 
         // 1) Top-Left Telemetry (no background)
         {
+            // 0) 谱名（HUD 第一行）：settings.song（原版关卡名，原始 UTF-8）为空则退到 .adofai
+            //    文件名（chart.file_stem）。整行交给 ensure_text_texture 用 GDI 真字体光栅化——
+            //    CJK 歌名也能画，非 ASCII 不再折成 '?'；这一行在记录端单独一次 draw、换绑自己的
+            //    SRV（见 render_present.inl 的 HUD 尾段）。贴图路失败才退回 hud_font 的 ASCII 行。
+            c.hud_title_begin = 0;
+            c.hud_title_count = 0;
+            c.hud_title_srv_slot = 0;
+            const std::string raw_title =
+                !chart.settings.song_title.empty() ? chart.settings.song_title : chart.file_stem;
+            const std::string title_utf8 = hud_plain_title(raw_title);
+            // 第一行（谱名）占的高度：遥测从 hud_row1_y 起排（贴图比字模行高时整块让位一下）
+            float hud_row1_y = 14.0f + line_step;
+            if (!title_utf8.empty()) {
+                const float title_pad = 16.0f;                 // 贴图内自带 2px 边，视觉上跟遥测 x=18 对齐
+                const float title_avail = std::max(60.0f, W - 2.0f * (title_pad + 2.0f));
+                int title_px = std::max(9, static_cast<int>(std::lround(hud_h)));
+                UINT tw = 0, th = 0;
+                int title_slot = ensure_text_texture(title_utf8, title_px, c.frame_idx, &tw, &th);
+                float title_scale = 1.0f;
+                if (title_slot >= 0 && tw > 0 && static_cast<float>(tw) > title_avail) {
+                    // 太长就把字号降一档重排（比直接缩一张大字贴图清晰），仍放不下再等比缩。
+                    const int fit_px = std::max(8, static_cast<int>(std::lround(
+                        static_cast<double>(title_px) * title_avail / static_cast<double>(tw))));
+                    if (fit_px < title_px) {
+                        title_px = fit_px;
+                        title_slot = ensure_text_texture(title_utf8, title_px, c.frame_idx, &tw, &th);
+                    }
+                    if (title_slot >= 0 && tw > 0) {
+                        title_scale = std::min(1.0f, title_avail / static_cast<float>(tw));
+                    }
+                }
+                if (title_slot >= 0 && tw > 0 && th > 0 && instances_.size() + tile_span + 2 < inst_cap_) {
+                    const float half_w = static_cast<float>(tw) * title_scale * 0.5f;
+                    const float half_h = static_cast<float>(th) * title_scale * 0.5f;
+                    const float title_cy = 14.0f + half_h;      // 贴图顶边贴住 14，行高按实际图高算
+                    InstanceData sh{};
+                    sh.x = title_pad + half_w + 1.0f;
+                    sh.y = title_cy + 1.0f;
+                    sh.half_w = half_w;
+                    sh.half_h = half_h;
+                    sh.shape_type = 7.0f;
+                    sh.r = 0.0f; sh.g = 0.0f; sh.b = 0.0f; sh.a = 0.55f;
+                    sh.br = 0.0f; sh.bg = 0.0f; sh.bb = 1.0f; sh.ba = 1.0f;
+                    c.hud_title_begin = instances_.size();
+                    instances_.push_back(sh);
+                    InstanceData ti{};
+                    ti.x = title_pad + half_w;
+                    ti.y = title_cy;
+                    ti.half_w = half_w;
+                    ti.half_h = half_h;
+                    ti.shape_type = 7.0f;
+                    ti.r = 0.62f; ti.g = 0.95f; ti.b = 1.00f; ti.a = 1.0f;
+                    ti.br = 0.0f; ti.bg = 0.0f; ti.bb = 1.0f; ti.ba = 1.0f;
+                    instances_.push_back(ti);
+                    c.hud_title_count = 2;
+                    c.hud_title_srv_slot = static_cast<UINT>(title_slot);
+                    hud_row1_y = 14.0f + std::max(line_step, half_h * 2.0f + 3.0f);
+                } else {
+                    const size_t max_chars = static_cast<size_t>(
+                        std::max(6.0f, std::floor(std::max(60.0f, W - 36.0f) / std::max(2.0f, hud_w))));
+                    std::string name = hud_ascii_title(chart.settings.song_title, max_chars);
+                    bool has_alnum = false;
+                    for (char ch2 : name) {
+                        if ((ch2 >= '0' && ch2 <= '9') || (ch2 >= 'a' && ch2 <= 'z') || (ch2 >= 'A' && ch2 <= 'Z')) {
+                            has_alnum = true;
+                            break;
+                        }
+                    }
+                    if (!has_alnum) name = hud_ascii_title(chart.file_stem, max_chars);
+                    const size_t nb = name.find_first_not_of(' ');
+                    const size_t ne = name.find_last_not_of(' ');
+                    name = (nb == std::string::npos) ? std::string() : name.substr(nb, ne - nb + 1);
+                    std::string title = "Chart | " + name;
+                    if (title.size() > max_chars) {
+                        title.resize(max_chars > 3 ? max_chars - 3 : max_chars);
+                        title += "...";
+                    }
+                    draw_text(18.0f, 14.0f, title.c_str(), hud_w, hud_h, hud_w, 0.62f, 0.95f, 1.00f, 1.0f);
+                }
+            }
+
             char l1[64], l2[80], l3[64], l4[64], l5[96];
             char t_cur[16], t_tot[16];
             fmt_time(hud.time_sec, t_cur, sizeof(t_cur));
@@ -346,7 +463,7 @@ c.hud_inst_begin = instances_.size();
                 static_cast<int>(std::lround(low_val)),
                 static_cast<int>(std::lround(ms_val * 100.0)),
                 static_cast<int>(std::lround(cap_val)),
-                width_ * 2 + (hud_font_ready_ ? 1 : 0)
+                width_ * 2 + (hud_font_ready_ ? 1 : 0) + 4 * static_cast<int>(std::lround(hud_row1_y))
             };
             bool fps_dirty = false;
             for (int ki = 0; ki < 6; ++ki) {
@@ -373,7 +490,7 @@ c.hud_inst_begin = instances_.size();
                                       fps_key[0], fps_key[3] * 0.01);
                     }
                 }
-                pack_cached_text(hud_fps_insts_, 18.0f, 14.0f + 5.0f * line_step, l5, hud_w, hud_h, hud_w, 0.45f, 1.00f, 0.58f, 0.95f);
+                pack_cached_text(hud_fps_insts_, 18.0f, hud_row1_y + 5.0f * line_step, l5, hud_w, hud_h, hud_w, 0.45f, 1.00f, 0.58f, 0.95f);
             }
 
             const double cpu_val = (std::isfinite(hud.cpu_pct) && hud.cpu_pct >= 0.0) ? std::clamp(hud.cpu_pct, 0.0, 100.0) : -1.0;
@@ -386,7 +503,7 @@ c.hud_inst_begin = instances_.size();
                 (gpu_val >= 0.0) ? static_cast<int>(std::lround(gpu_val)) : -1,
                 (ram_mb_val >= 0.0) ? static_cast<int>(std::lround(ram_mb_val)) : -1,
                 (ram_pct_val >= 0.0) ? static_cast<int>(std::lround(ram_pct_val)) : -1,
-                width_ * 2 + (hud_font_ready_ ? 1 : 0)
+                width_ * 2 + (hud_font_ready_ ? 1 : 0) + 4 * static_cast<int>(std::lround(hud_row1_y))
             };
             bool sys_dirty = false;
             for (int ki = 0; ki < 5; ++ki) {
@@ -411,7 +528,7 @@ c.hud_inst_begin = instances_.size();
                     std::snprintf(ram_s, sizeof(ram_s), "N/A");
                 }
                 std::snprintf(l5_sys, sizeof(l5_sys), "SYS | CPU %s  GPU %s  RAM %s", cpu_s, gpu_s, ram_s);
-                pack_cached_text(hud_sys_insts_, 18.0f, 14.0f + 6.0f * line_step, l5_sys, hud_w, hud_h, hud_w, 0.52f, 0.92f, 0.88f, 0.92f);
+                pack_cached_text(hud_sys_insts_, 18.0f, hud_row1_y + 6.0f * line_step, l5_sys, hud_w, hud_h, hud_w, 0.52f, 0.92f, 0.88f, 0.92f);
             }
 
             char l5b[96];
@@ -432,11 +549,11 @@ c.hud_inst_begin = instances_.size();
                 std::snprintf(l6, sizeof(l6), "Drawn | %zu%s", dbg_tiles_, dbg_ov_ ? " OV" : "");
             }
 
-            draw_text(18.0f, 14.0f + 0.0f * line_step, l1, hud_w, hud_h, hud_w, 0.96f, 0.97f, 1.00f, 1.0f);
-            draw_text(18.0f, 14.0f + 1.0f * line_step, l2, hud_w, hud_h, hud_w, 0.72f, 0.92f, 1.00f, 1.0f);
-            draw_text(18.0f, 14.0f + 2.0f * line_step, l3, hud_w, hud_h, hud_w, 1.00f, 0.84f, 0.30f, 1.0f);
-            draw_text(18.0f, 14.0f + 3.0f * line_step, l3b, hud_w, hud_h, hud_w, 0.80f, 0.86f, 0.95f, 0.90f);
-            draw_text(18.0f, 14.0f + 4.0f * line_step, l4, hud_w, hud_h, hud_w, 0.94f, 0.96f, 1.00f, 1.0f);
+            draw_text(18.0f, hud_row1_y + 0.0f * line_step, l1, hud_w, hud_h, hud_w, 0.96f, 0.97f, 1.00f, 1.0f);
+            draw_text(18.0f, hud_row1_y + 1.0f * line_step, l2, hud_w, hud_h, hud_w, 0.72f, 0.92f, 1.00f, 1.0f);
+            draw_text(18.0f, hud_row1_y + 2.0f * line_step, l3, hud_w, hud_h, hud_w, 1.00f, 0.84f, 0.30f, 1.0f);
+            draw_text(18.0f, hud_row1_y + 3.0f * line_step, l3b, hud_w, hud_h, hud_w, 0.80f, 0.86f, 0.95f, 0.90f);
+            draw_text(18.0f, hud_row1_y + 4.0f * line_step, l4, hud_w, hud_h, hud_w, 0.94f, 0.96f, 1.00f, 1.0f);
             for (const auto& inst : hud_fps_insts_) {
                 if (instances_.size() + tile_span >= inst_cap_) break;
                 instances_.push_back(inst);
@@ -445,9 +562,9 @@ c.hud_inst_begin = instances_.size();
                 if (instances_.size() + tile_span >= inst_cap_) break;
                 instances_.push_back(inst);
             }
-            draw_text(18.0f, 14.0f + 7.0f * line_step, l5c, hud_w, hud_h, hud_w, 0.55f, 0.80f, 1.00f, 0.88f);
-            draw_text(18.0f, 14.0f + 8.0f * line_step, l5b, hud_w, hud_h, hud_w, 0.65f, 0.70f, 0.78f, 0.85f);
-            draw_text(18.0f, 14.0f + 9.0f * line_step, l6, hud_w, hud_h, hud_w, 0.65f, 0.78f, 0.95f, 0.85f);
+            draw_text(18.0f, hud_row1_y + 7.0f * line_step, l5c, hud_w, hud_h, hud_w, 0.55f, 0.80f, 1.00f, 0.88f);
+            draw_text(18.0f, hud_row1_y + 8.0f * line_step, l5b, hud_w, hud_h, hud_w, 0.65f, 0.70f, 0.78f, 0.85f);
+            draw_text(18.0f, hud_row1_y + 9.0f * line_step, l6, hud_w, hud_h, hud_w, 0.65f, 0.78f, 0.95f, 0.85f);
             // 用户缩放读数（滚轮 / ↑↓ / HYPERORBIT_ZOOM 的生效值）。1e-4 ~ 1e4 全段都要读得出，
             // 所以按量级换格式；整谱俯视（Z）开着时标 FIT。
             {
@@ -460,7 +577,7 @@ c.hud_inst_begin = instances_.size();
                 } else {
                     std::snprintf(l_zoom, sizeof(l_zoom), "Zoom | %.5fx%s", user_zoom, fit_tag);
                 }
-                draw_text(18.0f, 14.0f + 11.0f * line_step, l_zoom, hud_w, hud_h, hud_w, 0.65f, 0.78f, 0.95f, 0.85f);
+                draw_text(18.0f, hud_row1_y + 11.0f * line_step, l_zoom, hud_w, hud_h, hud_w, 0.65f, 0.78f, 0.95f, 0.85f);
             }
             // 轨道动画（F7）状态单独占一行：它改变的是画面本身，不该混在上面的灰字里。
             // 关掉时用琥珀色，一眼能看出"现在看到的不是动画本来的样子"。
@@ -468,9 +585,9 @@ c.hud_inst_begin = instances_.size();
                 char l7[40];
                 std::snprintf(l7, sizeof(l7), "Anim | %s  (F7)", track_anim_on_ ? "ON" : "OFF");
                 if (track_anim_on_) {
-                    draw_text(18.0f, 14.0f + 10.0f * line_step, l7, hud_w, hud_h, hud_w, 0.65f, 0.70f, 0.78f, 0.85f);
+                    draw_text(18.0f, hud_row1_y + 10.0f * line_step, l7, hud_w, hud_h, hud_w, 0.65f, 0.70f, 0.78f, 0.85f);
                 } else {
-                    draw_text(18.0f, 14.0f + 10.0f * line_step, l7, hud_w, hud_h, hud_w, 1.00f, 0.78f, 0.30f, 0.95f);
+                    draw_text(18.0f, hud_row1_y + 10.0f * line_step, l7, hud_w, hud_h, hud_w, 1.00f, 0.78f, 0.30f, 0.95f);
                 }
             }
         }

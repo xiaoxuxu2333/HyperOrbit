@@ -595,6 +595,10 @@ std::vector<HoldEv> holds;
                     sc.skip_ws_only();
 
                     if (key == "songFilename") sc.read_string(out.settings.song_filename);
+                    // settings.song / settings.artist：原版 LevelData.song / artist（关卡名与作者）。
+                    // 原样存 UTF-8，HUD 第一行显示谱名（清洗在渲染端，见 6.675）。
+                    else if (key == "song") { if (sc.peek() == '"') sc.read_string(out.settings.song_title); else sc.skip_value(); }
+                    else if (key == "artist") { if (sc.peek() == '"') sc.read_string(out.settings.artist); else sc.skip_value(); }
                     else if (key == "volume") out.settings.song_volume = static_cast<float>(std::clamp(sc.read_number(), 0.0, 200.0) * 0.01);
                     else if (key == "pitch") out.settings.song_pitch = static_cast<float>(std::max(1e-4, sc.read_number()) * 0.01);
                     else if (key == "hitsoundVolume") out.settings.hitsound_volume = static_cast<float>(std::clamp(sc.read_number(), 0.0, 200.0) * 0.01);
@@ -2760,6 +2764,17 @@ std::vector<HoldEv> holds;
     }
 
     std::fclose(fp);
+
+    // HUD 谱名：`settings.song` 是原版关卡名（渲染端清洗后显示）；探针谱大多数留空，
+    // 这里同时记一份文件名兜底（去目录、去扩展名）。两者都用原始 UTF-8 存，
+    // 非 ASCII 的折叠/取舍交给渲染端（hud_font 图集只有 ASCII 字形）。
+    {
+        const size_t slash = adofai_path.find_last_of("/\\");
+        std::string base = (slash != std::string::npos) ? adofai_path.substr(slash + 1) : adofai_path;
+        const size_t dot = base.find_last_of('.');
+        if (dot != std::string::npos && dot > 0) base.resize(dot);
+        out.file_stem = std::move(base);
+    }
 
     if (raw_angles.empty()) return false;
     // 6.305：不再在末尾补"终点砖"。原版 scrLevelMaker.InstantiateFloatFloors L488-547 建的是

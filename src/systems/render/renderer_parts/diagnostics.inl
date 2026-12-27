@@ -1,4 +1,22 @@
 // renderer_parts/diagnostics.inl — 读回 buffer、Bloom 读回、render_and_capture、shutdown（来源 renderer.cpp 原 9738-9916 行）
+#include <psapi.h>
+
+void D3D12Renderer::sample_device_mem(FrameProf& prof) {
+    if (adapter3_) {
+        DXGI_QUERY_VIDEO_MEMORY_INFO vi{};
+        if (SUCCEEDED(adapter3_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vi))) {
+            prof.vram_mb = static_cast<double>(vi.CurrentUsage) / 1048576.0;
+            prof.vram_budget_mb = static_cast<double>(vi.Budget) / 1048576.0;
+        }
+    }
+    // 主机侧工作集：显存看不见的那一半（谱面 tiles、贴图 CPU 副本、粒子/弹字向量）全在这里。
+    //   显存稳、RSS 一路涨，就是纯 CPU 侧泄漏，那种回退在帧时上只会表现为"跑久了才卡"。
+    PROCESS_MEMORY_COUNTERS_EX pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) {
+        prof.rss_mb = static_cast<double>(pmc.WorkingSetSize) / 1048576.0;
+    }
+}
+
 bool D3D12Renderer::ensure_readback_buf() {
     UINT row_pitch = ((static_cast<UINT>(width_) * 4u) + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1u);
     UINT64 needed = static_cast<UINT64>(row_pitch) * static_cast<UINT64>(height_);
@@ -66,6 +84,12 @@ void D3D12Renderer::shutdown() {
     for (int i = 0; i < 4; ++i) hud_sys_key_[i] = -2;
     hud_sys_key_[4] = -1;
     wait_for_gpu();
+    // 6.677：GPU 计时环随渲染器一起释放（wait_for_gpu 之后才动，避免还在飞的顶层命令）
+    if (ts_readback_) { ts_readback_->Release(); ts_readback_ = nullptr; }
+    if (ts_heap_) { ts_heap_->Release(); ts_heap_ = nullptr; }
+    ts_cap_ = 0;
+    ts_freq_ = 0;
+    ts_ready_ = false;
     release_bg_video();
     release_tile_cache();
     if (quad_ib_) { quad_ib_->Release(); quad_ib_ = nullptr; }
@@ -257,4 +281,5 @@ void D3D12Renderer::shutdown() {
     if (swapchain_) { swapchain_->Release(); swapchain_ = nullptr; }
     if (queue_) { queue_->Release(); queue_ = nullptr; }
     if (device_) { device_->Release(); device_ = nullptr; }
+    if (adapter3_) { adapter3_->Release(); adapter3_ = nullptr; }
 }

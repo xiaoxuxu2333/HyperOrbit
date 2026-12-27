@@ -32,6 +32,7 @@ inline double prof_now_ms() {
         .count();
 }
 
+// 6.677 逐趟 GPU 计时的槽位枚举在 renderer.h（GpuSeg）；本头只放累加字段与打印。
 struct FrameProf {
     bool on = false;
     bool inited = false;
@@ -58,6 +59,23 @@ struct FrameProf {
     long long counters[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     int vfx_slow = 0, build_slow = 0;
     int frames = 0;
+    // ---- 6.677 GPU 逐趟（timestamp query 回读；HYPERORBIT_PROF=1 且后端建出 query 堆才累加）----
+    double gpu_scene = 0, gpu_post = 0, gpu_bloom = 0, gpu_hud = 0, gpu_total = 0;
+    double gpu_total_max = 0, gpu_post_max = 0;
+    long long gpu_frames = 0;
+    // ---- 6.680 资源侧：显存占用 + 贴图上传字节。帧时门禁判的是"快了没"，
+    //      这一行判的是"代价是多少"，贴图/RT 无声膨胀只能从这里看出来。----
+    unsigned long long up_bytes = 0, up_tex = 0;   // 上窗内由 CPU 传给 GPU 的贴图字节 / 张数
+    double vram_mb = 0, vram_budget_mb = 0;        // 由 sample_device_mem() 在 report 前填
+    double rss_mb = 0;                             // 主机侧工作集（谱面/贴图 CPU 副本/vfx 向量）
+    // ---- 6.682 顺序链趟数：post 是最大一块开销，但"几趟 × 每趟多少"从来没人量过。
+    //      有了这行，post/N 才是每趟成本，优化前后能说清是"趟数少了"还是"单趟便宜了"。----
+    long long seq_passes = 0;                      // 累计整屏趟数（每趟一次全屏 draw）
+    long long seq_single = 0;                      // 其中"单算子迷你入口"能接的趟数
+    int seq_max = 0, seq_last = 0;                 // 单帧最多几趟 / 最后一帧几趟
+    double seq_ms[kGpuSeqMax] = {};                // 第 i 趟的累计 GPU 毫秒（按序号，不是按滤镜）
+    long long seq_cnt[kGpuSeqMax] = {};            // 第 i 趟被计量的帧数
+    int seq_ids[kGpuSeqMax] = {};                  // 最后一帧第 i 趟的链 id（report 时对名字用）
 
     void init() {
         if (inited) return;
@@ -72,6 +90,13 @@ struct FrameProf {
         std::fprintf(stderr,
                      "[Prof] %d frames | wait %.3f  build %.3f  upload %.3f  record %.3f  submit %.3f  (ms/frame)  t=%.2f\n",
                      frames, wait_ms / n, build_ms / n, upload_ms / n, record_ms / n, submit_ms / n, last_t);
+        if (gpu_frames > 0) {
+            const double g = static_cast<double>(gpu_frames);
+            std::fprintf(stderr,
+                         "[Prof]   gpu       | scene %.3f  post %.3f (bloom %.3f)  hud %.3f  total %.3f  max total %.3f  (%lld frames, ms/frame)\n",
+                         gpu_scene / g, gpu_post / g, gpu_bloom / g, gpu_hud / g, gpu_total / g,
+                         gpu_total_max, gpu_frames);
+        }
         std::fprintf(stderr,
                      "[Prof]   build split | tiles %.3f  bodies %.3f  hud %.3f  deco %.3f\n",
                      seg_tiles / n, seg_bodies / n, seg_hud / n, seg_deco / n);
@@ -93,7 +118,25 @@ struct FrameProf {
                      mask_rt_ms / n, mask_rt_max, mask_rt_cnt,
                      grab_copy_cnt / std::max<long long>(1, frames));
         std::fprintf(stderr,
+                     "[Prof]   resources | upload %.1f MB (%.1f KB/f, %llu tex)  vram %.0f / %.0f MB  rss %.0f MB\n",
+                     static_cast<double>(up_bytes) / 1048576.0,
+                     static_cast<double>(up_bytes) / 1024.0 / n,
+                     up_tex, vram_mb, vram_budget_mb, rss_mb);
+        std::fprintf(stderr,
                      "[Prof]   submit split | exec %.3f  present %.3f\n", seg_exec / n, seg_present / n);
+        if (gpu_frames > 0 && seq_passes > 0) {
+            const double s = static_cast<double>(seq_passes);
+            const double gf = static_cast<double>(gpu_frames);
+            std::fprintf(stderr,
+                         "[Prof]   seq       | passes %.2f/frame (max %d, last %d)  single-eligible %.2f/frame  => per-pass %.3f ms (post/gpu)\n",
+                         s / gf, seq_max, seq_last, static_cast<double>(seq_single) / gf,
+                         (gpu_post / gf) / std::max(1.0, s / gf));
+            for (unsigned i = 0; i < kGpuSeqMax && seq_cnt[i] > 0; ++i) {
+                const double per = seq_ms[i] / static_cast<double>(seq_cnt[i]);
+                std::fprintf(stderr, "[Prof]     pass%d   | id %d  %.3f ms  (x%lld)\n",
+                             i, seq_ids[i], per, seq_cnt[i]);
+            }
+        }
         std::fprintf(stderr,
                      "[Prof]   tiles | scanned %.0f/frame  drawn %.0f/frame  blocks %.0f (skip %.0f)\n",
                      counters[0] / n, counters[1] / n, counters[2] / n, counters[3] / n);
@@ -133,6 +176,10 @@ struct FrameProf {
         counters[6] = counters[7] = counters[8] = counters[9] = 0;
         vfx_slow = build_slow = 0;
         frames = 0;
+        gpu_scene = gpu_post = gpu_bloom = gpu_hud = gpu_total = 0.0;
+        gpu_total_max = gpu_post_max = 0.0;
+        gpu_frames = 0;
+        up_bytes = up_tex = 0;
     }
 };
 inline FrameProf g_prof;
@@ -737,6 +784,12 @@ struct D3D12Renderer::FrameCtx {
     D3D12_GPU_DESCRIPTOR_HANDLE tilenone_h;   // 旧 render.inl:4268
     D3D12_GPU_DESCRIPTOR_HANDLE gem_h;        // 6.506: t6 = Gems 整砖 sprite（gem_floorMesh.png）
     D3D12_GPU_DESCRIPTOR_HANDLE hud_font_h;   // t7 = HUD 预烘焙字体图集（Lucida Console 13pt）
+    // 6.676 HUD 谱名：整行谱名走 ensure_text_texture 的 GDI 真字体贴图（CJK 可画），
+    //   [hud_title_begin, hud_title_begin + hud_title_count) 是它在 HUD 段里的实例区间，
+    //   记录端就这一个区间换绑 hud_title_srv_slot 的 SRV 表，其余 HUD 仍绑 hud_font 图集。
+    size_t hud_title_begin;
+    size_t hud_title_count;   // 0 = 本帧没有谱名
+    UINT hud_title_srv_slot;
     ID3D12DescriptorHeap* heaps[1];   // 旧 render.inl:4279
     // ---- 原 render() 内的函数级 static（每帧 clear() 一次，放进 FrameCtx 等价）----
     // 点亮光晕（topGlow）：带所属砖下标，绘制时按 sortingOrder = 砖 + 10 插进砖流

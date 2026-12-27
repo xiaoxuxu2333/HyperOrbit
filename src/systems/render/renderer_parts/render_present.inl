@@ -177,7 +177,33 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
     };
     if (inst_total > post_slot(fg_flash_end) && !EngineConfig::get().raw("HYPERORBIT_NOHUDTAIL")) {
         // inst_total 已经是"含砖块段"的逻辑末尾，不能再走 inst_slot_b 换算
-        draw_slot_range(post_slot(fg_flash_end), inst_total);
+        const size_t hud_b = post_slot(fg_flash_end);
+        const size_t tb = post_slot(c.hud_title_begin);
+        const size_t te = tb + c.hud_title_count;
+        // 6.676 谱名：整行是一张 GDI 真字体贴图（CJK 可画），它这两个实例（阴影+字）
+        // 单独一次 draw、把 t7 换成自己的 SRV；其余 HUD 仍走 Lucida 图集。
+        if (c.hud_title_count >= 2 && c.hud_title_srv_slot > 0 && tb >= hud_b && te <= inst_total) {
+            draw_slot_range(hud_b, tb);
+            set_pso(pso_);
+            set_root(root_sig_);
+            cmd_->SetGraphicsRoot32BitConstants(0, sizeof(FrameConstants) / 4, &fc, 0);
+            cmd_->SetGraphicsRootShaderResourceView(1, inst_upload_->GetGPUVirtualAddress() + offset_bytes +
+                                                           tb * sizeof(InstanceData));
+            cmd_->SetGraphicsRootShaderResourceView(3, ident_slots_->GetGPUVirtualAddress());
+            cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_h);
+            cmd_->SetGraphicsRootDescriptorTable(6, tilenone_h);
+            cmd_->SetGraphicsRootDescriptorTable(7, gem_h);
+            D3D12_GPU_DESCRIPTOR_HANDLE title_h = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+            title_h.ptr += static_cast<SIZE_T>(c.hud_title_srv_slot) * srv_inc_;
+            cmd_->SetGraphicsRootDescriptorTable(8, title_h);
+            bind_color_lut(false, 0);
+            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            cmd_->DrawInstanced(4, static_cast<UINT>(c.hud_title_count), 0, 0);
+            if (prof) ++g_prof.c_inst_draw;
+            draw_slot_range(te, inst_total);
+        } else {
+            draw_slot_range(hud_b, inst_total);
+        }
     }
 
     if (capture_dst_ && ensure_readback_buf()) {
@@ -274,6 +300,8 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
         cmd_->ResourceBarrier(1, &bb);
     }
 
+    gpu_mark(GS_HUD_END);        // 6.677：HUD / 抓帧拷贝之后、Close 之前
+    ts_resolve(cur_frame_idx_);  // 把本帧 7 个时间点解析进 READBACK 片（下一圈回读）
     cmd_->Close();
     const double t_record = prof ? prof_now_ms() : 0.0;
     ID3D12CommandList* lists[] = {cmd_};
@@ -483,7 +511,7 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
             }
         }
         g_prof.frames++;
-        if (g_prof.frames >= 120) g_prof.report();
+        if (g_prof.frames >= 120) { sample_device_mem(g_prof); g_prof.report(); }
     }
 }
 

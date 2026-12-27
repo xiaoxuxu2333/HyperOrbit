@@ -106,6 +106,8 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
         return 1;
     }
     renderer.set_sync_tex(true);
+    // 6.677：冻结帧像素基线要知道哈希属于哪块卡/哪个尺寸（跨机器、跨驱动会变），这里打一行标识
+    std::fprintf(stderr, "[Snap] GPU=%s %dx%d\n", renderer.adapter_name(), W, H);
 
     CameraController cam;
     cam.init(chart);

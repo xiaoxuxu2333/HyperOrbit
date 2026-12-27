@@ -206,6 +206,9 @@ bool D3D12Renderer::load_png_to_gpu(const std::wstring& wpath, UINT srv_slot, UI
 
     if (!use_ring) upload_trash_[frame_idx].push_back(up_buf);
 
+    g_prof.up_bytes += total_bytes;
+    ++g_prof.up_tex;
+
     gt.orig_w = orig_w;
     gt.orig_h = orig_h;
     gt.srv_slot = srv_slot;
@@ -375,6 +378,9 @@ bool D3D12Renderer::upload_rgba_texture(const uint8_t* rgba, UINT w, UINT h, UIN
     }
 
     if (!use_ring) upload_trash_[frame_idx].push_back(up_buf);
+
+    g_prof.up_bytes += total_bytes;
+    ++g_prof.up_tex;
 
     gt.orig_w = w;
     gt.orig_h = h;

@@ -1096,6 +1096,10 @@ void AudioEngine::audio_thread_func() {
             out[i * 2 + 1] = std::clamp(r, -1.0f, 1.0f);
         }
 
+        // 6.678：静默——清零输出，但混音状态与写游标照常推进，帧时/判定口径与有声跑完全一致
+        if (muted_.load(std::memory_order_relaxed)) {
+            std::memset(out, 0, static_cast<size_t>(avail) * CHANNELS * sizeof(float));
+        }
         render->ReleaseBuffer(avail, 0);
         fill_calls_.fetch_add(1, std::memory_order_relaxed);
         cum_written += static_cast<int64_t>(avail);

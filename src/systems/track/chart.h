@@ -1159,6 +1159,9 @@ struct MoveDecoEvent {
 
 struct ChartSettings {
     std::string song_filename;
+    // settings.song / settings.artist（原版 LevelData.song / artist：关卡名与作者，HUD 谱名用）
+    std::string song_title;
+    std::string artist;
     std::string chart_dir;
     float song_volume = 1.0f;        // SongSettings.volume / 100 (default 100 -> 1.0)
     float song_pitch = 1.0f;         // SongSettings.pitch / 100 (default 100 -> 1.0)
@@ -1398,6 +1401,9 @@ struct Chart {
     int64_t countdown_ns = 0;
     int64_t total_duration_ns = 0;
     double parse_ms = 0.0;
+    // HUD 谱名的兜底：.adofai 文件名（不含目录与扩展名）。settings.song 为空、
+    // 或清洗后没有任何 ASCII 字母数字（纯 CJK/韩文歌名，hud_font 画不出来）时用它。
+    std::string file_stem;
 
     // 可玩（可判定）砖数 = 全部砖（6.305 起不再补"终点砖"，tiles 就是 angleData 的 N 块，
     // 每块都要踩、都要发声；原版多出来的那一块是**起始砖/pad**，目前还没复刻，见台账 6.305）。

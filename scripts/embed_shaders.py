@@ -30,7 +30,9 @@ CRLF = b'\r\n'
 OPEN = b'R"HLSL('
 CLOSE = b')HLSL"'
 
-# PostPS 预编译目标：入口 / target / 优化级别。/Od 与运行时 D3DCOMPILE_SKIP_OPTIMIZATION 等价。
+# PostPS 预编译目标：入口 / target / 优化级别。
+#   ⚠ 必须是 /Od：6.682 实测 /O3 会把同一帧改到 maxΔ108（fxc 非严格 IEEE 下做近似/重排），
+#   像素基线（tests\render_hash.txt）与逐滤镜对拍立刻整体飘。改动这行前先跑 render_hash 门禁。
 POST_PS_ENTRY = 'PostPS'
 POST_PS_TARGET = 'ps_5_1'
 POST_PS_OPTIM = '/Od'
@@ -127,6 +129,7 @@ def dxbc_header_text(dxbc, md5):
     lines = [
         '// 自动生成，请勿手改。源 = src/shaders/post.hlsl (%s, fxc %s 预编译 dxbc)。' % (POST_PS_ENTRY, POST_PS_OPTIM),
         '// src-md5: %s' % md5,
+        '// optim: %s' % POST_PS_OPTIM,
         '#pragma once',
         'static const unsigned char POST_PS_DXBC[] = {',
     ]
@@ -146,10 +149,16 @@ def dxbc_src_md5():
 def dxbc_header_fresh(have, md5):
     if not have:
         return False
+    # 优化级别也算进"新鲜度"：只比 src-md5 时，改 POST_PS_OPTIM 会被判成"没变"，
+    #   于是 /O3 这个改法会静默地不生效（6.682 实测踩过）。
+    want = {'src-md5': md5, 'optim': POST_PS_OPTIM}
+    got = {}
     for line in have.decode('utf-8', 'replace').splitlines():
         if line.startswith('// src-md5:'):
-            return line.split(':', 1)[1].strip() == md5
-    return False
+            got['src-md5'] = line.split(':', 1)[1].strip()
+        elif line.startswith('// optim:'):
+            got['optim'] = line.split(':', 1)[1].strip()
+    return got.get('src-md5') == want['src-md5'] and got.get('optim') == want['optim']
 
 
 def main(argv):

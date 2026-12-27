@@ -112,6 +112,8 @@ c.t_begin = prof ? prof_now_ms() : 0.0;
     }
     flush_retired_textures(frame_idx);
     ++tex_frame_counter_;
+    // 6.677：这一圈（FRAME_COUNT 帧前）的 GPU 时间已经落盘，回读进 [Prof] 的 gpu 行
+    ts_harvest(frame_idx);
 c.t_fence = prof ? prof_now_ms() : 0.0;
 
     // 全谱概览层：只在缩得很远（砖不足约 1.2px）时作为"底图"出现，
@@ -175,6 +177,8 @@ c.t_prevfx = 0.0;
 
     allocators_[frame_idx]->Reset();
     cmd_->Reset(allocators_[frame_idx], pso_);
+    // 6.677：帧起点时间戳（任何绘制之前），后面按趟打点，差分成 scene/post/bloom/hud
+    ts_begin_frame(frame_idx);
     // 拓扑也是持久状态：一帧两万多个精灵，逐个重设同一个 TRIANGLESTRIP 纯属浪费。
     // 只在真的换拓扑时下发（砖/精灵用 STRIP，两处圆头用 LIST），渲染结果逐位不变。
 c.cur_topo = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;

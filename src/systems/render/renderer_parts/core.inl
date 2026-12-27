@@ -221,6 +221,13 @@ bool D3D12Renderer::init(HWND hwnd, int width, int height) {
             adapter = nullptr;
         }
     }
+    // 6.680：留一份 adapter 的 IDXGIAdapter3，用来查进程显存占用 / 预算。
+    //   资源侧判断"还能不能再压"必须看得见显存，否则贴图/RT 膨胀只会以"越来越卡"出现。
+    if (adapter && !adapter3_) {
+        if (FAILED(adapter->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&adapter3_)))) {
+            adapter3_ = nullptr;
+        }
+    }
     if (adapter) adapter->Release();
 
     if (!device_) {
@@ -267,7 +274,7 @@ bool D3D12Renderer::init(HWND hwnd, int width, int height) {
     }
 
     D3D12_DESCRIPTOR_HEAP_DESC rtv_hd{};
-    rtv_hd.NumDescriptors = FRAME_COUNT + 12;   // +1 half / +2 bloom / +3 bg / +4 post / +5 mask / +6 w1 / +7 w2 / +8..+11 bloom 多级(B/D/P/Q)
+    rtv_hd.NumDescriptors = FRAME_COUNT + 13;   // +1 half / +2 bloom / +3 bg / +4 post / +5 mask / +6 w1 / +7 w2 / +8..+11 bloom 多级(B/D/P/Q) / +12 half2
     rtv_hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     if (FAILED(device_->CreateDescriptorHeap(&rtv_hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&rtv_heap_)))) {
         return false;
@@ -444,6 +451,19 @@ bool D3D12Renderer::create_scene_rt() {
 
     // Blur_Movie 的低分辨率靶（post 的 t1）
     create_srv_at(HALF_SRV_SLOT, half_rt_, &srvd);
+
+    // 6.686：再开一张同尺寸的"半靶源"。Blur_Movie 的 100 tap 要**读**一张半分辨率图才省带宽：
+    //   先 op16 把链上源（SceneColAt 看到的那张）双线性降采样写进这里，movie 支再读它、写 half_rt_，
+    //   最后 op15 把 half_rt_ 放大回这一趟的靶 —— 与原版「先 Blit 进 1/ff 临时靶，再在那张小图上糊」一致。
+    if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &hrd,
+            D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr,
+            __uuidof(ID3D12Resource), reinterpret_cast<void**>(&half2_rt_)))) {
+        return false;
+    }
+    D3D12_CPU_DESCRIPTOR_HANDLE h2rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+    h2rtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 12) * rtv_inc_;
+    device_->CreateRenderTargetView(half2_rt_, nullptr, h2rtv);
+    create_srv_at(HALF2_SRV_SLOT, half2_rt_, &srvd);
 
     // VideoBloom 亮部靶：高固定 198（VideoBloom.cs `num = 198/height`），宽按同比例。
     // 原版这里是两次硬件降采样（w→w/大量 像素平均），我们用一个 bright-pass 里 3×3 盒平均近似。
@@ -786,7 +806,7 @@ bool D3D12Renderer::create_pipeline() {
 bool D3D12Renderer::create_post_pipeline() {
     // 四个 SRV：t0 = scene，t1 = Blur_Movie 低分辨率靶，t2 = Noise_TV_3 的噪点贴图，
     // t3 = VideoBloom 亮部靶（352×198）
-    D3D12_DESCRIPTOR_RANGE ranges[19]{};
+    D3D12_DESCRIPTOR_RANGE ranges[20]{};
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[0].NumDescriptors = 1;
     ranges[0].BaseShaderRegister = 0;      // t0 = scene
@@ -899,6 +919,13 @@ bool D3D12Renderer::create_post_pipeline() {
     ranges[18].RegisterSpace = 0;
     ranges[18].OffsetInDescriptorsFromTableStart = BLOOM_PONG_SRV_SLOT;
 
+    // 6.686：t31 = Blur_Movie 的"降采样源"半靶（HALF2_SRV_SLOT）。单槽 range，既有 19 个 range 一字不动。
+    ranges[19].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[19].NumDescriptors = 1;
+    ranges[19].BaseShaderRegister = 31;    // t31 = half2（Blur_Movie 的 100 tap 读它）
+    ranges[19].RegisterSpace = 0;
+    ranges[19].OffsetInDescriptorsFromTableStart = HALF2_SRV_SLOT;
+
     D3D12_ROOT_PARAMETER params[2]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[0].Descriptor.ShaderRegister = 0;
@@ -906,7 +933,7 @@ bool D3D12Renderer::create_post_pipeline() {
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[1].DescriptorTable.NumDescriptorRanges = 19;
+    params[1].DescriptorTable.NumDescriptorRanges = 20;
     params[1].DescriptorTable.pDescriptorRanges = ranges;
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
@@ -1020,10 +1047,28 @@ bool D3D12Renderer::create_post_pipeline() {
             pb->Release();
         } else if (eb) { eb->Release(); }
         pb = nullptr; eb = nullptr;
-        if (SUCCEEDED(compile_shader_cached("post_single", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostSingleFilterPS", "ps_5_1", nullptr, kPostExactFlags, &pb, &eb))) {
+        // 6.682：单算子迷你入口的编译级别由环境变量切换（默认 kPostExactFlags = /Od）。
+        //   实测 /O3 下 Blur_Movie 的 `acc += c*w` 链被收缩成 FMA，末位差 1（probe 固定时刻对拍 9 字节 maxΔ1）；
+        //   /Od 与巨型 PostPS（embed_shaders.py 的 POST_PS_OPTIM=/Od）同源，才能做到逐字节一致。
+        //   收益来自"小身子"（无巨型寄存器压力/分支机），不是 /O3 —— 见台账 6.682。
+        static const bool kSingleO3 = EngineConfig::get().raw("HYPERORBIT_SINGLE_O3") != nullptr;
+        const UINT single_flags = kSingleO3 ? kPostOptFlags : kPostExactFlags;
+        if (SUCCEEDED(compile_shader_cached("post_single", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostSingleFilterPS", "ps_5_1", nullptr, single_flags, &pb, &eb))) {
             pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
             pso_desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
             device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_single_pso_));
+            pb->Release();
+        } else if (eb) { eb->Release(); }
+        pb = nullptr; eb = nullptr;
+        // 6.687：Blur_Movie 专属 PSO（入口 PostMoviePS）。编译级别**与巨型 PostPS 一致**（kPostExactFlags = /Od + IEEE），
+        //   所以算式与逐条指令顺序不变；收益只来自"小身子"—— 巨型 PS 里整条链的分支与寄存器压力让 movie 这一趟
+        //   有约 1.0 ms 的固定开销（100 tap 1.9 ms／25 tap 1.2 ms，几乎与抽头数无关），拆小后这部分才消失。
+        //   HYPERORBIT_MOVIEOFF=1 退回巨型 PS（A/B 与像素对照用）。
+        if (EngineConfig::get().raw("HYPERORBIT_MOVIEOFF") == nullptr &&
+            SUCCEEDED(compile_shader_cached("post_movie", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostMoviePS", "ps_5_1", nullptr, kPostExactFlags, &pb, &eb))) {
+            pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
+            pso_desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+            device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_movie_pso_));
             pb->Release();
         } else if (eb) { eb->Release(); }
     }

@@ -403,3 +403,115 @@ void D3D12Renderer::resize(int width, int height) {
     create_rtvs();
     create_scene_rt();
 }
+
+// ---- 6.677 逐趟 GPU 计时（timestamp query）----
+//   为什么不是 CPU 计时：滤镜链是一串全屏 DrawInstanced(3,1)，CPU 侧只花几十微秒就录完了，
+//   真正的成本全在 GPU 上；[Prof] 的 record/submit 两段对"滤镜链占 72%"没有任何分辨力。
+//   为什么回读晚 FRAME_COUNT 帧：不额外插 fence、不 stall 流水线，取到的正是本帧 fence 已完成
+//   的那一圈数据；统计的是平均值，滞后三帧无影响。
+bool D3D12Renderer::ensure_ts_heap(UINT need) {
+    if (need == 0 || device_ == nullptr) return false;
+    if (ts_heap_ != nullptr && ts_cap_ >= need) return true;
+    // 扩容按 2 倍走（起始 8 槽），不设硬顶：新增打点只要 < GS_COUNT 就永远够用
+    UINT cap = ts_cap_ != 0 ? ts_cap_ * 2u : 8u;
+    while (cap < need) cap *= 2u;
+    if (ts_readback_ != nullptr) { ts_readback_->Release(); ts_readback_ = nullptr; }
+    if (ts_heap_ != nullptr) { ts_heap_->Release(); ts_heap_ = nullptr; }
+    ts_cap_ = 0;
+    D3D12_QUERY_HEAP_DESC qh{};
+    qh.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+    qh.Count = cap * FRAME_COUNT;
+    qh.NodeMask = 0;
+    if (FAILED(device_->CreateQueryHeap(&qh, IID_PPV_ARGS(&ts_heap_)))) return false;
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = static_cast<UINT64>(cap) * FRAME_COUNT * sizeof(UINT64);
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.Format = DXGI_FORMAT_UNKNOWN;
+    rd.SampleDesc = {1, 0};
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+                                                D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                IID_PPV_ARGS(&ts_readback_)))) {
+        ts_heap_->Release();
+        ts_heap_ = nullptr;
+        return false;
+    }
+    ts_cap_ = cap;
+    if (ts_freq_ == 0 && queue_ != nullptr) queue_->GetTimestampFrequency(&ts_freq_);
+    for (bool& live : ts_slice_live_) live = false;
+    return ts_freq_ != 0;
+}
+
+void D3D12Renderer::ts_begin_frame(UINT frame_idx) {
+    for (bool& m : ts_marked_) m = false;
+    ts_ready_ = g_prof.on && cmd_ != nullptr && ensure_ts_heap(GS_COUNT);
+    if (ts_ready_) gpu_mark(GS_START);
+    (void)frame_idx;
+}
+
+void D3D12Renderer::gpu_mark(UINT slot) {
+    if (!ts_ready_ || slot >= GS_COUNT) return;
+    if (ts_marked_[slot]) return;                  // 同一槽位只认第一次（泛光有两条路径）
+    if (slot == GS_BLOOM_END && !ts_marked_[GS_BLOOM_BEGIN]) return;
+    ts_marked_[slot] = true;
+    cmd_->EndQuery(ts_heap_, D3D12_QUERY_TYPE_TIMESTAMP,
+                   static_cast<UINT>(cur_frame_idx_ * ts_cap_ + slot));
+}
+
+void D3D12Renderer::ts_resolve(UINT frame_idx) {
+    if (!ts_ready_ || ts_readback_ == nullptr) return;
+    if (ts_marked_[GS_HUD_END] == false) return;
+    const UINT base = static_cast<UINT>(frame_idx * ts_cap_);
+    cmd_->ResolveQueryData(ts_heap_, D3D12_QUERY_TYPE_TIMESTAMP, base, GS_COUNT, ts_readback_,
+                           static_cast<UINT64>(base) * sizeof(UINT64));
+    ts_slice_live_[frame_idx] = true;
+}
+
+void D3D12Renderer::ts_harvest(UINT frame_idx) {
+    if (!ts_slice_live_[frame_idx] || ts_readback_ == nullptr || ts_freq_ == 0) return;
+    ts_slice_live_[frame_idx] = false;
+    const SIZE_T off = static_cast<SIZE_T>(frame_idx * ts_cap_) * sizeof(UINT64);
+    D3D12_RANGE rr{off, off + sizeof(UINT64) * GS_COUNT};
+    void* mapped = nullptr;
+    if (FAILED(ts_readback_->Map(0, &rr, &mapped))) return;
+    UINT64 ts[GS_COUNT]{};
+    std::memcpy(ts, static_cast<const uint8_t*>(mapped) + off, sizeof(UINT64) * GS_COUNT);
+    D3D12_RANGE wr{0, 0};
+    ts_readback_->Unmap(0, &wr);
+
+    auto ms = [&](UINT a, UINT b) -> double {
+        if (ts[a] == 0 || ts[b] == 0 || ts[b] < ts[a]) return 0.0;
+        return static_cast<double>(ts[b] - ts[a]) * 1000.0 / static_cast<double>(ts_freq_);
+    };
+    const double scene = ms(GS_START, GS_SCENE_END);
+    const double post = ms(GS_POST_BEGIN, GS_POST_END);
+    const double bloom = ms(GS_BLOOM_BEGIN, GS_BLOOM_END);
+    const double hud = ms(GS_POST_END, GS_HUD_END);
+    const double total = ms(GS_START, GS_HUD_END);
+    // 6.682：顺序链逐趟时长 = 本趟起点 到 下一趟起点（最后一趟到 GS_POST_END）。
+    //   起点数是录制时记下的 ts_seq_len_，回读晚 FRAME_COUNT 帧也照样对得上。
+    const UINT seq_n = std::min<UINT>(ts_seq_len_[frame_idx], kGpuSeqMax);
+    for (UINT i = 0; i < seq_n; ++i) {
+        const UINT a = GS_SEQ0 + i;
+        const UINT b = (i + 1 < seq_n) ? (GS_SEQ0 + i + 1) : GS_POST_END;
+        const double d = ms(a, b);
+        if (d > 0.0) {
+            g_prof.seq_ms[i] += d;
+            ++g_prof.seq_cnt[i];
+        }
+    }
+    if (total <= 0.0) return;
+    g_prof.gpu_scene += scene;
+    g_prof.gpu_post += post;
+    g_prof.gpu_bloom += bloom;
+    g_prof.gpu_hud += hud;
+    g_prof.gpu_total += total;
+    if (post > g_prof.gpu_post_max) g_prof.gpu_post_max = post;
+    if (total > g_prof.gpu_total_max) g_prof.gpu_total_max = total;
+    ++g_prof.gpu_frames;
+}

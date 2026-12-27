@@ -405,6 +405,8 @@ Texture2D gBloomMed : register(t27);    // B = MediumBloom（w×h）
 Texture2D gBloomLrg : register(t28);    // D = LargeBloom（w×h，LargeAmount=0 时 dormant）
 Texture2D gBloomPing : register(t29);   // P/Q 乒乓 A（source W×H）
 Texture2D gBloomPong : register(t30);   // P/Q 乒乓 B（source W×H）
+// 6.686：Blur_Movie 的"降采样源"半靶（HALF2_SRV_SLOT）。src_mode=3 时 SceneColAt 取它。
+Texture2D gHalf2 : register(t31);
 SamplerState gSamp : register(s0);
 SamplerState gNoiseSamp : register(s1);
 SamplerState gFlySamp : register(s2);   // 6.447
@@ -439,6 +441,11 @@ float2 ErotUv(float2 p) {
 float3 SceneColAt(float2 p) {
     // 6.453 顺序链：原版每支滤镜都是一次独立 Blit，输入 = 上一支的输出。
     //   src_mode 非 0 时取样源换成链上工作靶（已合成好的画面，不再叠 bg、不再套 ER——ER 自己在链里）。
+    // 6.686：src_mode=3 = Blur_Movie 专用的"半分辨率源"（op16 预先降采样进 half2），
+    //   让那一趟的 100 tap 在半分辨率图上相邻取样 —— 原版就是在 1/FastFilter 的临时靶上糊的。
+    if (src_mode > 2.5) {
+        return gHalf2.SampleLevel(gSamp, clamp(p, 0.0, 1.0), 0.0).rgb;
+    }
     if (src_mode > 0.5) {
         float2 q = clamp(p, 0.0, 1.0);
         return (src_mode > 1.5) ? gWork2.SampleLevel(gSamp, q, 0.0).rgb
@@ -880,6 +887,35 @@ float3 BhSrcAt(float2 u) {
     if (bloom_src_sel < 0.5) return SceneColAt(c);
     if (bloom_src_sel < 1.5) return gBloomPing.SampleLevel(gSamp, c, 0.0).rgb;
     return gBloomPong.SampleLevel(gSamp, c, 0.0).rgb;
+}
+
+// 6.686：Blur_Movie 的核心（原版 11x11 双环 = 100 tap），从巨型 PostPS 里抽成独立函数。
+//   抽出来的原因：源选择/权重参数在这次 draw 里都不变，抽成函数后可以在循环外把"源选择"算一次，
+//   也让这趟的 100 tap 单独成块、好读。**不要**顺手把它改成 /O3 专用入口：实测 /O3 反而更慢
+//   （100 tap 的瓶颈是取样吞吐，不是 ALU；见台账 6.686 的对照表）。
+float3 BlurMovieCore(float2 uv) {
+    float3 acc = float3(0.0, 0.0, 0.0);
+    float3 wsumc = float3(0.0, 0.0, 0.0);
+    float gain = blur_gain;
+    // 源选择是**逐趟常量**（ws_flags / copy_mode 都不随 tap 变）：显式提到循环外。
+    const bool src_blur_tex = fmod(ws_flags, 8.0) > 3.5;
+    const bool src_w2 = (!src_blur_tex) && (copy_mode > 8.5);
+    [loop] for (int i = -5; i < 5; ++i) {
+        [loop] for (int j = -5; j < 5; ++j) {
+            float2 off = float2(float(i + j) * blur_tex_x, float(i - j) * blur_tex_y) * blur_step;
+            // 必须显式 clamp：Radius 极大时 off 会跨出好几屏，一旦采样器 wrap 就把整帧
+            // 复制成一格格的网格（intro t=3 曾因此出现满屏 8×8 日期）。原版 Blit 用 Clamp。
+            float2 suv = clamp(uv + off, float2(0.0, 0.0), float2(1.0, 1.0));
+            float3 c = src_blur_tex ? gBlur.SampleLevel(gSamp, suv, 0.0).rgb
+                                    : (src_w2 ? gWork2.SampleLevel(gSamp, suv, 0.0).rgb
+                                              : SceneColAt(suv));
+            float3 c2 = c * c;
+            float3 w = c2 * c * gain + 1.0;
+            acc += c * w;
+            wsumc += w;
+        }
+    }
+    return acc / max(wsumc, float3(1e-4, 1e-4, 1e-4));
 }
 
 float4 PostPS(PostVSOut i) : SV_TARGET {
@@ -1869,25 +1905,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         // 原 shader：11x11 双环（i+j, i-j）取样，权重 w_c = 1 + gain*c_c^3（逐通道），
         // 输出 = sum(c*w)/sum(w)。参数来自类字段：_Radius=Radius/FastFilter、_Factor=Factor，
         // 且整个 pass 在 1/FastFilter 分辨率上做（见 IL 的 RenderTexture.GetTemporary）。
-        float3 acc = float3(0.0, 0.0, 0.0);
-        float3 wsumc = float3(0.0, 0.0, 0.0);
-        float gain = blur_gain;
-        [loop] for (int i = -5; i < 5; ++i) {
-            [loop] for (int j = -5; j < 5; ++j) {
-                float2 off = float2(float(i + j) * blur_tex_x, float(i - j) * blur_tex_y) * blur_step;
-                // 必须显式 clamp：Radius 极大时 off 会跨出好几屏，一旦采样器 wrap 就把整帧
-                // 复制成一格格的网格（intro t=3 曾因此出现满屏 8×8 日期）。原版 Blit 用 Clamp。
-                float2 suv = clamp(uv + off, float2(0.0, 0.0), float2(1.0, 1.0));
-                float3 c = (fmod(ws_flags, 8.0) > 3.5) ? gBlur.SampleLevel(gSamp, suv, 0.0).rgb
-                                                         : ((copy_mode > 8.5) ? gWork2.SampleLevel(gSamp, suv, 0.0).rgb
-                                                                              : SceneColAt(suv));
-                float3 c2 = c * c;
-                float3 w = c2 * c * gain + 1.0;
-                acc += c * w;
-                wsumc += w;
-            }
-        }
-        col = acc / max(wsumc, float3(1e-4, 1e-4, 1e-4));
+        col = BlurMovieCore(uv);
     } else if (blur_amt > 0.001 || blur_gauss > 0.001 || focus_tmax > 0.001) {
         // SRC: temp\evidence\shaders\blur_blurry_1.asm / blur_gaussianblur_1.asm / blur_focus_1.asm
         // 6.354：三支 Legacy Blur 各按各的指令复刻，不再共用 8+8 点近似（此前原版
@@ -5998,6 +6016,61 @@ float4 PostMotionBlurPS(PostVSOut i) : SV_TARGET {
     return float4(saturate(acc / max(wsum, 1e-4)), 1.0);
 }
 
+// ---- 6.682 顺序链的"小身子"出口：常用滤镜段单跑，不再拖着巨型 PostPS ----
+//   为什么值：PostPS 是 3200 行巨型 PS（fxc /Od、60+ 个分支块、寄存器压力极大）。实测一条
+//   "只做一次 dot"的灰度趟也要 0.81 ms（1600×900 ≈ 2 Gpixel/s），换成十来行的独立 PS 只要 0.05 ms；
+//   顺序链本来就是"一支滤镜一次 Blit"（每趟只开一支），天然适合按支单跑。
+//   ⚠ 这里的算式必须与 PostPS 里对应块**逐字一致**（是复制，不是重写）。改任何一边都要同时改另一边，
+//     并用 `--snap <谱> <时刻csv>` 固定时刻对拍 —— 用"第 N 帧"快照会误报（filmGrain 随 t 变）。
+//   为什么是"复制"而不是抽成公共函数：抽函数要动 PostPS 本体（66 个 include 区域的字节等价性），
+//   收益只是省重复；真正防止两边漂移的是固定时刻对拍 + 台账登记。
+float3 SingleFxLegacyBlur(float3 col, float2 uv) {
+    const float2 txl = float2(inv_w, inv_h);
+    // 门控必须与 PostPS 的 `else if (blur_amt > 0.001 || blur_gauss > 0.001 || focus_tmax > 0.001)` 整块一致：
+    //   外层是"三支任一开着"，内层按 Blurry → Gaussian → Focus 优先级只吃一支。
+    //   漏掉门控会多算一趟"伪 3×3"（blur_amt=0 时 9 次乘加，末位差 1）—— 6.682 首轮对拍就栽在这里。
+    if (blur_amt > 0.001) {
+        // Blur_Blurry：3×3 核 [[1,2,1],[2,4,2],[1,2,1]]/16，步长 = _Amount 像素（同 PostPS）
+        float3 acc = float3(0.0, 0.0, 0.0);
+        [unroll] for (int bi = -1; bi <= 1; ++bi) {
+            [unroll] for (int bj = -1; bj <= 1; ++bj) {
+                float wi = (bi == 0) ? 2.0 : 1.0;
+                float wj = (bj == 0) ? 2.0 : 1.0;
+                acc += SceneColAt(uv + txl * float2(float(bj), float(bi)) * blur_amt) * (wi * wj);
+            }
+        }
+        return acc * 0.0625;
+    }
+    if (blur_gauss > 0.001) {
+        // Blur_GaussianBlur：两趟 5-tap 可分离 ≡ 5×5 盒 ×0.04（同 PostPS）
+        float3 acc = float3(0.0, 0.0, 0.0);
+        [unroll] for (int gy = -2; gy <= 2; ++gy) {
+            [unroll] for (int gx = -2; gx <= 2; ++gx) {
+                acc += SceneColAt(uv + txl * float2(float(gx), float(gy)) * blur_gauss);
+            }
+        }
+        return acc * 0.04;
+    }
+    if (focus_tmax <= 0.001) return col;
+    // Blur_Focus：sd²·sd·t 方向拖尾，t = 0.1k，k < focus_n 且 t ≤ focus_tmax（同 PostPS）
+    float2 sd = uv - 0.5;
+    float sd2 = dot(sd, sd);
+    float3 acc = float3(0.0, 0.0, 0.0);
+    float cnt = 0.0;
+    [loop] for (int fk = 0; fk < 32; ++fk) {
+        if (float(fk) >= focus_n) break;
+        float ft = 0.1 * float(fk);
+        if (ft > focus_tmax + 1e-5) break;
+        acc += SceneColAt(uv + sd2 * sd * ft);
+        cnt += 1.0;
+    }
+    return acc / max(cnt, 1.0);
+}
+
+// ⚠ 这里**没有** Blur_Movie（10×10 对角双环）的迷你版：它的加权和（w = 1+gain·c³，逐通道）
+//   与巨型 PostPS 在 1600×900 上差 3 个像素 1 LSB（maxΔ1），而单跑只省 0.13 ms —— 见台账 6.682。
+//   该支继续走巨型 PostPS（post_single_op_of 对它返回 0），像素逐字节一致优先。
+
 float4 PostSingleFilterPS(PostVSOut i) : SV_TARGET {
     uint op = asuint(gen_kind);
     float2 uv = i.uv;
@@ -6041,6 +6114,26 @@ float4 PostSingleFilterPS(PostVSOut i) : SV_TARGET {
     if (op == 4u) {
         return float4(saturate(SceneColAber(uv)), 1.0);
     }
+    // 6.683：Blur_Movie 半分辨率那一趟的"放大"（原版 Blit(1/ff 临时靶 → 全屏) 的默认双线性过滤）。
+    //   只做一次 gBlur 采样（t1 = half_rt_），无其它算术。
+    if (op == 15u) {
+        return float4(gBlur.SampleLevel(gSamp, uv, 0.0).rgb, 1.0);
+    }
+    // 6.686：op16 = 把"这一趟的源"（SceneColAt 看到的那张，即链上上游）双线性降采样进半靶 half2。
+    //   只采样一次、不做任何算术；写进 half2 之后，movie 支的 src_mode=3 才读得到半分辨率源。
+    if (op == 16u) {
+        return float4(SceneColAt(uv), 1.0);
+    }
+    // 多抽头模糊：源与目标都是"链上当前那张图"，与 PostPS 的同名块逐字一致（含三支共用的门控）
+    if (op == 10u || op == 11u || op == 12u) {
+        return float4(saturate(SingleFxLegacyBlur(SceneColAt(uv), uv)), 1.0);
+    }
+    if (op == 13u) {
+        // Film_Grain：整幅 saturate(col + filmGrain(uv))（同 PostPS 的 Grain 段）
+        float3 gc = SceneColAt(uv);
+        if (abs(grain) > 0.001) gc = saturate(gc + filmGrain(uv));
+        return float4(saturate(gc), 1.0);
+    }
     float3 col = SceneColAt(uv);
     if (op == 1u) {
         if (contrast > 0.001) col = saturate((col - 0.5) * (1.0 + contrast) + 0.5);
@@ -6068,5 +6161,13 @@ float4 PostSingleFilterPS(PostVSOut i) : SV_TARGET {
         }
     }
     return float4(saturate(col), 1.0);
+}
+
+// 6.687：Blur_Movie 专用入口。整条链只有 movie 这一趟用它（render_post.inl 的 movie_half 分支第 ② 步）。
+//   编译级别与巨型 PostPS 一致（embed 的 POST_PS_OPTIM=/Od + IEEE 严格），差别只在**体积**：
+//   巨型 PS 有整条链的分支与寄存器压力，实测这一趟的固定开销约 1.0 ms 与抽头数几乎无关
+//   （100 tap 1.9 ms ／ 25 tap 1.2 ms），拆成小身子后固定开销才消失。
+float4 PostMoviePS(PostVSOut i) : SV_TARGET {
+    return float4(BlurMovieCore(i.uv), 1.0);
 }
 )HLSL"
