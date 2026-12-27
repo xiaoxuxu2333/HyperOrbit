@@ -19,7 +19,7 @@
 #     ⑤ 每帧结构计数器 decoTex / textTex / maskRt / grabCopy / instDraw / sprDraw / psoSet / drawn / hudInst
 #        —— 机器无关，专抓"每帧多干一点"的隐性回退（6.632 环带预取 +20 块那类）。
 #
-#   -Stress（额外三跑，各约 8–12 s，opt-in）：
+#   -Stress（额外七跑，opt-in；6.690 起单趟总墙钟 ~3 min）：
 #     S1 perf_probe 换 1920x1080 —— 分辨率敏感度；
 #     S2 temp\perf\stress_probe.adofai（300 砖 + 粒子 + 文字 + AddObject，GPU 只留灰化/反色）
 #        —— CPU 构建与绘制调用主导的路径，p50 只记录，判据看计数器和 CPU 段。
@@ -28,6 +28,15 @@
 #     S6 稳态（6.687）：同一探针，跳过 **4000** 帧再量 4800 帧 —— 前 10–15 s 显卡还在低频档，
 #        主块（240/60）量到的 p50 里有一大半是"钟没提上来"（实测冷 1.15 / 稳态 0.62 ms）。
 #        不单独量稳态，真优化会被低频段的噪声吞掉，门禁也会被冻在低频档上。
+#     S7 EX4096（6.690）：charts\ex4096\EX4096.adofai —— 67,096,670 砖 / 4,136 事件 / angleData 192 MB。
+#        它是唯一能把"每砖发射"这一项顶到 300 ms 量级的谱（探针 64 砖、任务谱 1917 砖都看不见这段：
+#        vfx 0.005 / 0.05 ms）。现在只有 2.7 fps，所以 p50 只当**上限**判；真正判的是 build/vfx 稳态、
+#        RSS（12 GB 量级）与加载时长 —— 砖侧任何"每砖多干一点"都只会在这张谱上现形。
+#     S8 滤镜谱（6.690）：charts\filters\all_filters.adofai（246 砖 / 20 种滤镜每 24 砖轮换）。
+#        三个时刻 t=66 MotionBlur / t=152 GaussianBlur / t=236 VHS。这张谱的成本全在 GPU 滤镜趟
+#        （scene 0.46–1.28 / post 1.29–1.61 ms），砖侧只有 0.06 ms —— 判它是为了在改砖侧/发射代码时
+#        确认"没顺手把滤镜趟拖慢"，与 S7 正好互为对照组。判据是 gpu.total / build / 结构性计数；
+#        p50 在这个尺度上被 GPU 队列时有时无放大到 3–4×（6.691 实测），只记录，滤镜链成本由 costFilter 兜。
 #
 #   6.680 补的三类（"够不够快"之外还得回答"代价多大 / 还能不能再压"）：
 #     ⑥ 资源侧 resources：upload KB/f（贴图上传量）、tex（上传张数）、vram（进程显存 / 预算）
@@ -64,6 +73,12 @@ $stressProbe = Join-Path $tmpDir 'stress_probe.adofai'
 #   路径含全角括号与空格，凡是给 Start-Process 之类用，放参数表里加引号。
 $taskChart = 'charts\N by 土豆(original ver.)\N by 土豆(original ver.)\level.adofai'
 $taskStart = 30.0
+# 6.690：S7/S8 两张谱互为对照 —— 前者砖数爆炸（67M）、GPU 空转；后者砖只有 246、成本全在滤镜趟。
+#   缺文件就 SKIP（EX4096 有 192 MB，别人 clone 下来不一定带）。
+$exChart = 'charts\ex4096\EX4096.adofai'
+$exStart = 10.0
+$filterChart = 'charts\filters\all_filters.adofai'
+$filterStarts = @(66.0, 152.0, 236.0)   # MotionBlur / GaussianBlur / VHS（见该谱 20 种滤镜的轮换顺序）
 
 $probeJson = @'
 {
@@ -424,7 +439,7 @@ try {
     }
 
     $stressRun = $null
-    $s1 = $null; $s2 = $null; $s3 = $null; $s6 = $null
+    $s1 = $null; $s2 = $null; $s3 = $null; $s6 = $null; $s7 = $null; $s8 = @()
     if ($Stress) {
         $s1 = Invoke-PerfRun 's1' 1920 1080 $probe 120 30 6.0
         Write-Host ("perf: S1 1920x1080 p50 {0:N3} ms  gpu total {1:N3}" -f $s1.steady.p50,
@@ -448,13 +463,39 @@ try {
         $s6 = Invoke-PerfRun 's6' 1600 900 $probe 4800 4000 $Start
         Write-Host ("perf: S6 稳态 p50 {0:N3} ms（{1:N0} fps，跳过 4000 帧后量 4800 帧）" -f `
             $s6.steady.p50, (1000.0 / [math]::Max(0.001, $s6.steady.p50)))
+        # S7 EX4096（6.690）：砖侧的唯一放大镜。120 帧是因为 [Prof] 每 120 帧才吐一次块，
+        #   少于 120 帧拿不到 build/vfx/gpu 分解；120 帧 × 0.38 s ≈ 46 s + 加载 13 s。
+        if (Test-Path (Join-Path $root $exChart)) {
+            $s7 = Invoke-PerfRun 's7' 1600 900 $exChart 120 20 $exStart
+            Write-Host ("perf: S7 EX4096 p50 {0:N1} ms（{1:N1} fps）  build {2:N1}  vfx {3:N1}  RSS {4} MB  boot {5} ms" -f `
+                $s7.steady.p50, (1000.0 / [math]::Max(0.001, $s7.steady.p50)),
+                $(if ($s7.cpu) { $s7.cpu.build_steady } else { 0 }),
+                $(if ($s7.cpu) { $s7.cpu.vfx_steady } else { 0 }),
+                $(if ($s7.res) { $s7.res.rss_mb } else { 0 }), $(if ($s7.boot_ms) { $s7.boot_ms } else { 0 }))
+        } else {
+            Write-Host ("SKIP: 缺 {0}，S7 不跑（该谱 192 MB，不进仓库）" -f $exChart) -ForegroundColor Yellow
+        }
+        # S8 滤镜谱（6.690）：三个时刻各跑 120 帧。判 GPU 滤镜趟 / build / 结构性计数（p50 只记录，见下方断言段说明），
+        #   与 S7 的砖侧互不重叠 —— 改砖侧代码时这一组必须一动不动。
+        if (Test-Path (Join-Path $root $filterChart)) {
+            for ($i = 0; $i -lt $filterStarts.Count; ++$i) {
+                $r = Invoke-PerfRun ("s8_" + [int]$filterStarts[$i]) 1600 900 $filterChart 120 30 $filterStarts[$i]
+                $s8 += $r
+                Write-Host ("perf: S8 滤镜谱 t={0,5:N0} s p50 {1:N3} ms（{2:N0} fps）  gpu scene {3:N3}  post {4:N3}  build {5:N3}" -f `
+                    $filterStarts[$i], $r.steady.p50, (1000.0 / [math]::Max(0.001, $r.steady.p50)),
+                    $(if ($r.gpu) { $r.gpu.scene } else { 0 }), $(if ($r.gpu) { $r.gpu.post } else { 0 }),
+                    $(if ($r.cpu) { $r.cpu.build_steady } else { 0 }))
+            }
+        } else {
+            Write-Host ("SKIP: 缺 {0}，S8 不跑" -f $filterChart) -ForegroundColor Yellow
+        }
         Write-Host ("perf: 代价分解 | 全开 {0:N3}  关泛光 {1:N3}  关滤镜 {2:N3} → 泛光 {3:N3} ms  滤镜链 {4:N3} ms" -f `
             $r1.steady.p50, $s4.steady.p50, $s5.steady.p50, $costBloom, $costFilter)
         # 6.685：冻结时五个场景各再跑两趟（共三趟），逐字段取稳健值。
         #   单趟冻结会把门禁冻在"运气最好的那一趟"（S3 的 gpu.post 三趟 0.53/0.72/1.34 就是实例）。
-        $b1 = $null; $b2 = $null; $b3 = $null; $b4 = $null; $b5 = $null; $b6 = $null
+        $b1 = $null; $b2 = $null; $b3 = $null; $b4 = $null; $b5 = $null; $b6 = $null; $b7 = $null; $b8 = @()
         if ($UpdateBaseline) {
-            Write-Host 'perf: -Stress 冻结：六个场景各再跑两趟（共三趟），逐字段取稳健值…'
+            Write-Host 'perf: -Stress 冻结：八个场景各再跑两趟（共三趟），逐字段取稳健值…'
             $g1 = @($s1, (Invoke-PerfRun 's1b' 1920 1080 $probe 120 30 6.0), (Invoke-PerfRun 's1c' 1920 1080 $probe 120 30 6.0))
             $g2 = @($s2, (Invoke-PerfRun 's2b' 1600 900 $stressProbe 120 30 20.0 -Fit), (Invoke-PerfRun 's2c' 1600 900 $stressProbe 120 30 20.0 -Fit))
             $g3 = @($s3, (Invoke-PerfRun 's3b' 1600 900 $taskChart 120 30 $taskStart), (Invoke-PerfRun 's3c' 1600 900 $taskChart 120 30 $taskStart))
@@ -463,6 +504,21 @@ try {
             $g6 = @($s6, (Invoke-PerfRun 's6b' 1600 900 $probe 4800 4000 $Start), (Invoke-PerfRun 's6c' 1600 900 $probe 4800 4000 $Start))
             $b1 = New-RobustBlock $g1 $TolPct; $b2 = New-RobustBlock $g2 $TolPct; $b3 = New-RobustBlock $g3 $TolPct
             $b4 = New-RobustBlock $g4 $TolPct; $b5 = New-RobustBlock $g5 $TolPct; $b6 = New-RobustBlock $g6 $TolPct
+            # S7/S8（6.690）：同样三趟取稳健值。S7 一趟 ~58 s，冻结时多花三分钟；
+            #   这两组量的都是"砖侧 vs 滤镜趟"的量级差，单趟冻结会把 12 GB RSS / 0.4 ms 滤镜趟冻在运气上。
+            if ($null -ne $s7) {
+                $g7 = @($s7, (Invoke-PerfRun 's7b' 1600 900 $exChart 120 20 $exStart), (Invoke-PerfRun 's7c' 1600 900 $exChart 120 20 $exStart))
+                $b7 = New-RobustBlock $g7 $TolPct
+            }
+            if ($s8.Count -gt 0) {
+                for ($i = 0; $i -lt $s8.Count; ++$i) {
+                    $tag = "s8_" + [int]$filterStarts[$i]
+                    $gx = @($s8[$i],
+                            (Invoke-PerfRun ($tag + 'b') 1600 900 $filterChart 120 30 $filterStarts[$i]),
+                            (Invoke-PerfRun ($tag + 'c') 1600 900 $filterChart 120 30 $filterStarts[$i]))
+                    $b8 += (New-RobustBlock $gx $TolPct)
+                }
+            }
             # 代价分解跟着稳健值走，别一边取三趟最小值、一边取单趟
             $costBloom = $r1.steady.p50 - $b4.steady.p50
             $costFilter = $r1.steady.p50 - $b5.steady.p50
@@ -477,6 +533,8 @@ try {
             s4_nobloom = $b4
             s5_nofilter = $b5
             s6_steady = $b6
+            s7_ex4096 = $b7
+            s8_filters = $b8
             cost    = [ordered]@{ bloom_ms = [math]::Round($costBloom, 3); filter_ms = [math]::Round($costFilter, 3) }
             s1_meta = [ordered]@{ width = 1920; height = 1080; frames = 120; skip = 30; start = 6.0; probe = 'temp\perf\perf_probe.adofai' }
             s2_meta = [ordered]@{ width = 1600; height = 900; frames = 120; skip = 30; start = 20.0; probe = 'temp\perf\stress_probe.adofai（300 砖 + 粒子 + 文字 + AddObject）' }
@@ -484,6 +542,8 @@ try {
             s4_meta = [ordered]@{ width = 1600; height = 900; frames = $Frames; skip = $Skip; start = $Start; probe = 'perf_probe + HYPERORBIT_NOBLOOM=1' }
             s5_meta = [ordered]@{ width = 1600; height = 900; frames = $Frames; skip = $Skip; start = $Start; probe = 'perf_probe + HYPERORBIT_NOFILTER=1' }
             s6_meta = [ordered]@{ width = 1600; height = 900; frames = 4800; skip = 4000; start = $Start; probe = 'perf_probe（稳态：跳过 4000 帧，显卡已提到高频档）' }
+            s7_meta = [ordered]@{ width = 1600; height = 900; frames = 120; skip = 20; start = $exStart; probe = $exChart + '（EX4096：67,096,670 砖 / 4,136 事件 / angleData 192 MB）' }
+            s8_meta = [ordered]@{ width = 1600; height = 900; frames = 120; skip = 30; start = ($filterStarts -join ','); probe = $filterChart + '（滤镜谱：246 砖 / 20 种滤镜轮换）' }
         }
     }
 
@@ -543,7 +603,7 @@ try {
         }
         ($base | ConvertTo-Json -Depth 8) | Set-Content -Path $baselinePath -Encoding utf8
         Write-Host ("OK: 基线已重冻 p50={0:N3} ms -> tests\perf_baseline.json" -f $r1.steady.p50) -ForegroundColor Green
-        if ($stressRun) { Write-Host 'OK: -Stress 六个场景的基线一并冻结（s1_1080 / s2_cpu / s3_task / s4_nobloom / s5_nofilter / s6_steady + cost）' -ForegroundColor Green }
+        if ($stressRun) { Write-Host 'OK: -Stress 八个场景的基线一并冻结（s1_1080 / s2_cpu / s3_task / s4_nobloom / s5_nofilter / s6_steady / s7_ex4096 / s8_filters + cost）' -ForegroundColor Green }
         exit 0
     }
 
@@ -564,14 +624,17 @@ try {
     #   现在三项都触发复跑，且**逐字段取两趟的小值**（噪声只往上加，取小不会掩盖真回退：
     #   真回退两趟都慢，min 仍超限）。gpu/cpu/计数器跟随 p50 较小的那趟，避免混用两趟的组件量。
     $p50Limit = [double]$b.p50_ms * (1.0 + [double]$b.tol_pct / 100.0)
-    $p99Limit = [math]::Max([double]$b.steady.p99 * 1.20, [double]$b.steady.p99 + 0.6)
+    # 6.690：p99 的绝对余量 0.6 → 1.0 ms。n=180 时 p99 就是"次大值"，任何一个 3 ms 级系统 stutter 都能顶上去：
+    #   同一 build 连跑实测 p99 2.09 / 2.21 / 2.96 / 6.43 / 7.53（前两个是稳态，后三个都是单帧），
+    #   而 p50 全程 0.95–0.99 一动不动。1.20× 那一侧不动（真回退是整体抬升），只放宽绝对值这一侧。
+    $p99Limit = [math]::Max([double]$b.steady.p99 * 1.20, [double]$b.steady.p99 + 1.0)
     $p90Limit = if ($null -ne $b.steady.p90) { [math]::Max([double]$b.steady.p90 * 1.20, [double]$b.steady.p90 + 0.4) } else { [double]::MaxValue }
     # 6.688：GPU 逐趟（scene/post/total）也纳入"复跑取小"。这几项是 timestamp 相减，
     #   设 1.25× 门限是为了抓"翻倍级"真回退，可实测单趟就能 0.48 ↔ 1.04（后台一个剪辑/浏览器
     #   在跑就够），一次判红等于把噪声当回退。噪声只会往上加，取两趟的逐字段小值不会掩盖真回退。
     $GpuLim = {
         param($k, $gb)
-        if ($k -eq 'total') { return $gb * 1.25 }
+        if ($k -eq 'total') { return [math]::Max($gb * 1.25, $gb + 0.90) }
         if ($k -eq 'post') { return [math]::Max($gb * 1.6, $gb + 0.45) }
         return [math]::Max($gb * 1.6, $gb + 0.20)
     }
@@ -642,8 +705,8 @@ try {
         foreach ($k in @('scene', 'post', 'bloom', 'hud', 'total')) {
             $gb = [double]$b.gpu_ref[$k]
             # 6.688：post 也按"翻倍级"判（1.6×/+0.45）。段内夹 CPU 空隙 ⇒ 同机同 exe 相邻两趟
-            #   实测 1.39 / 2.35 / 2.58 / 2.68（1.9×），1.25× 天天误报；真回退由 gpu.total（1.25×）+ 逐趟 pass 兜底。
-            $lim = if ($k -eq 'total') { $gb * 1.25 }
+            #   实测 1.39 / 2.35 / 2.58 / 2.68（1.9×），1.25× 天天误报；真回退由 gpu.total（1.25×，6.691 起带 +0.90 绝对余量）+ 逐趟 pass 兜底。
+            $lim = if ($k -eq 'total') { [math]::Max($gb * 1.25, $gb + 0.90) }
                    elseif ($k -eq 'post') { [math]::Max($gb * 1.6, $gb + 0.45) }
                    else { [math]::Max($gb * 1.6, $gb + 0.20) }
             Add-Check $checks ("gpu." + $k) $r1.gpu[$k] $gb $lim '这一趟变贵了'
@@ -703,7 +766,29 @@ try {
     $stressFail = @()
     if ($Stress -and $b.stress) {
         $sc = [System.Collections.ArrayList]::new()
-        foreach ($pair in @(@('S1-1080', $s1, $b.stress.s1_1080, $true), @('S2-cpu', $s2, $b.stress.s2_cpu, $false), @('S3-task', $s3, $b.stress.s3_task, $true), @('S6-steady', $s6, $b.stress.s6_steady, $true))) {
+        # 6.691：S 场景的 p50 也要"超限复跑一次取小" —— 6.689 那套复跑只覆盖主块。
+        #   S3 实测 0.877 / 0.891 / 0.916 / 0.927 / 1.760（单趟 2×，build 0.31→0.38、gpu.total 同期正常），
+        #   一次离群不该判红；真回退复跑还是慢，取小也挡不住。
+        if ($b.stress.s1_1080 -and $s1 -and $s1.steady.p50 -gt ([double]$b.stress.s1_1080.p50_ms * 1.30)) {
+            $s1r = Invoke-PerfRun 's1r' 1920 1080 $probe 120 30 6.0
+            if ($s1r.steady.p50 -lt $s1.steady.p50) { $s1 = $s1r }
+            Write-Host ("perf: S1 p50 超限，复跑取小后 {0:N3} ms" -f $s1.steady.p50) -ForegroundColor Yellow
+        }
+        if ($b.stress.s3_task -and $s3 -and $s3.steady.p50 -gt ([double]$b.stress.s3_task.p50_ms * 1.30)) {
+            $s3r = Invoke-PerfRun 's3r' 1600 900 $taskChart 120 30 $taskStart
+            if ($s3r.steady.p50 -lt $s3.steady.p50) { $s3 = $s3r }
+            Write-Host ("perf: S3 p50 超限，复跑取小后 {0:N3} ms" -f $s3.steady.p50) -ForegroundColor Yellow
+        }
+        # 6.690：S7（EX4096 = 砖侧放大镜）与 S8（滤镜谱 = GPU 滤镜趟）互为对照组；
+        #   缺该谱或基线里没这一组就跳过（EX4096 有 192 MB，不一定随仓库带）。
+        $pairs = @(
+            @('S1-1080', $s1, $b.stress.s1_1080, $true),
+            @('S2-cpu', $s2, $b.stress.s2_cpu, $false),
+            @('S3-task', $s3, $b.stress.s3_task, $true),
+            @('S6-steady', $s6, $b.stress.s6_steady, $true)
+        )
+        if ($null -ne $s7 -and $null -ne $b.stress.s7_ex4096) { $pairs += ,@('S7-ex4096', $s7, $b.stress.s7_ex4096, $true) }
+        foreach ($pair in $pairs) {
             $tag = $pair[0]; $run = $pair[1]; $ref = $pair[2]; $judgeP50 = $pair[3]
             if ($null -eq $ref) { continue }
             # S2 的 p50 不判：fit-all 小场景连着 1080p 那趟跑，实测 1.36 / 1.47 / 2.03 / 2.17（±50%），
@@ -718,22 +803,68 @@ try {
                 #   段内夹着 draw 之间的 CPU 空隙 —— CPU 一侧变快/变慢时同一天同一份 exe 的
                 #   S2.gpu.post 实测 0.394 / 0.614 / 1.154（3×），而 gpu.total 同期只在 1.6–2.0 之间晃。
                 #   只判 post 等于拿"空隙怎么分摊"当回退；total 才是真趟价。S2 连 p50 都不判，同理。
-                Add-Check $sc ($tag + '.gpu.total') $run.gpu.total $ref.gpu_ref.total ([double]$ref.gpu_ref.total * 1.30) 'GPU 整帧变贵'
+                # 6.691：total 也吃到这份空隙（同一 build 实测 S1 2.965 / 3.669、S6 2.727 / 3.165，基线 3.093 / 2.572，
+                #   1.30× 只剩 0.03–0.07 ms 余量，两趟都是贴边绿）→ 统一 max(1.40×, +0.60)，真回退仍是翻倍级。
+                Add-Check $sc ($tag + '.gpu.total') $run.gpu.total $ref.gpu_ref.total ([math]::Max([double]$ref.gpu_ref.total * 1.40, [double]$ref.gpu_ref.total + 0.60)) 'GPU 整帧变贵'
                 if ($null -ne $run.gpu.post) {
                     Write-Host ("  ~  {0,-10} gpu.post {1,6:N3} ms（只记录，不判：段内夹 CPU 空隙，实测 3× 抖动）" -f $tag, $run.gpu.post) -ForegroundColor DarkGray
                 }
             }
             if ($run.cpu -and $ref.cpu_ref) {
-                Add-Check $sc ($tag + '.build') $run.cpu.build_steady $ref.cpu_ref.build_steady ([double]$ref.cpu_ref.build_steady * 1.35) 'CPU 稳态摆砖变贵'
+                # 6.691：稳态 build 在这些小场景上是 0.05–0.09 ms 量级，1.35× 相对项只有 0.01–0.02 ms 的窗口
+                #   （S3-task.build 实测 0.303 / 0.392，基线 0.311 → 上限 0.420 贴边）→ 相对放到 1.50×，并给 +0.05 绝对余量。
+                Add-Check $sc ($tag + '.build') $run.cpu.build_steady $ref.cpu_ref.build_steady ([math]::Max([double]$ref.cpu_ref.build_steady * 1.50, [double]$ref.cpu_ref.build_steady + 0.05)) 'CPU 稳态摆砖变贵'
             }
             if ($run.counters -and $ref.counters) {
-                Add-Check $sc ($tag + '.drawn') $run.counters.drawn $ref.counters.drawn ([double]$ref.counters.drawn * 1.20 + 2) '每帧绘制砖数变多'
-                Add-Check $sc ($tag + '.instDraw') $run.counters.inst_draw $ref.counters.inst_draw ([double]$ref.counters.inst_draw * 1.20 + 2) '实例绘制调用变多'
-                Add-Check $sc ($tag + '.sprDraw') $run.counters.spr_draw $ref.counters.spr_draw ([double]$ref.counters.spr_draw * 1.20 + 2) '精灵绘制调用变多'
+                # 6.691：EX4096 的 drawn/instDraw/sprDraw 不可判 —— 这张谱只有 2.7 fps，120 帧窗口在谱内跨 40+ s，
+                #   4,126 个 Twirl 让"视口里有多少砖"在窗口里翻几倍（同一 build 实测 3/11/1 ↔ 16/17/6）。
+                #   这一场判的是**每砖成本**（p50/build/rss），绘制调用数只记录。
+                if ($tag -eq 'S7-ex4096') {
+                    Write-Host ("  ~  {0,-10} drawn {1,5:N0} / instDraw {2,4:N0} / sprDraw {3,3:N0}（只记录，不判：2.7 fps 下 120 帧跨 40+ s 谱内时间，Twirl 让视口内容翻几倍）" -f `
+                        $tag, $run.counters.drawn, $run.counters.inst_draw, $run.counters.spr_draw) -ForegroundColor DarkGray
+                } else {
+                    Add-Check $sc ($tag + '.drawn') $run.counters.drawn $ref.counters.drawn ([double]$ref.counters.drawn * 1.20 + 2) '每帧绘制砖数变多'
+                    Add-Check $sc ($tag + '.instDraw') $run.counters.inst_draw $ref.counters.inst_draw ([double]$ref.counters.inst_draw * 1.20 + 2) '实例绘制调用变多'
+                    Add-Check $sc ($tag + '.sprDraw') $run.counters.spr_draw $ref.counters.spr_draw ([double]$ref.counters.spr_draw * 1.20 + 2) '精灵绘制调用变多'
+                }
                 Add-Check $sc ($tag + '.ge16') $run.steady.ge16 $ref.steady.ge16 ([double]$ref.steady.ge16 + 3) '卡顿帧变多'
             }
             if ($run.res -and $ref.res_ref) {
                 Add-Check $sc ($tag + '.vram') $run.res.vram_mb $ref.res_ref.vram_mb ([double]$ref.res_ref.vram_mb * 1.15 + 32) '这个场景的显存涨了'
+            }
+            # 6.690：EX4096 的 RSS 是"每砖驻留字节 × 67M"的直接读数（现在 12.3 GB）。
+            #   砖侧任何新加的每砖数组都会在这里翻倍级现形，只在这一场判（别的场景量级太小，噪声占比高）。
+            if ($tag -eq 'S7-ex4096' -and $run.res -and $ref.res_ref.rss_mb) {
+                Add-Check $sc ($tag + '.rss') $run.res.rss_mb $ref.res_ref.rss_mb ([double]$ref.res_ref.rss_mb * 1.15) 'EX4096 的每砖驻留涨了（67M 砖 × 结构体，RSS 12 GB 量级）'
+            }
+        }
+        # S8 滤镜谱（6.690 / 6.691 定稿）：三个时刻各一组，判 gpu.total / build / 结构性计数，p50 只记录。
+        #   它是"改砖侧代码时不该动的那一侧"的证据：滤镜谱砖侧只有 0.06 ms，任何变化都说明动到了共用路径。
+        if ($null -ne $b.stress.s8_filters -and $s8.Count -gt 0) {
+            for ($i = 0; $i -lt $s8.Count -and $i -lt $b.stress.s8_filters.Count; ++$i) {
+                $ref = $b.stress.s8_filters[$i]
+                if ($null -eq $ref) { continue }
+                $r8 = $s8[$i]
+                $nm = 'S8-t' + [int]$filterStarts[$i]
+                # 6.691：这一场的 p50 不可判。滤镜谱只有 246 砖、帧时 0.4–0.9 ms，GPU 队列时有时无，
+                #   同一份 exe 实测 t66 0.438 / 0.474 / 1.305、t152 0.660 / 0.701 / 0.342（3–4×），
+                #   只有 t236（VHS，post 固定 1.1 ms 压住帧时）稳定 0.906–0.924。
+                #   滤镜链到底多贵由 costFilter（主场景"全开 vs 关滤镜"）负责，那项实测 0.077 / 0.086，稳得多。
+                Write-Host ("  ~  {0,-10} p50 {1,6:N3} ms（只记录，不判：GPU 队列时有时无，实测 3–4× 抖动；成本看 costFilter）" -f $nm, $r8.steady.p50) -ForegroundColor DarkGray
+                if ($r8.gpu -and $ref.gpu_ref) {
+                    # 6.691：滤镜谱的 gpu.total 同样夹 CPU 空隙（同一 build 实测 1.35 / 2.13 / 2.74 / 2.84）→ max(1.50×, +0.60)。
+                    Add-Check $sc ($nm + '.gpu.total') $r8.gpu.total $ref.gpu_ref.total ([math]::Max([double]$ref.gpu_ref.total * 1.50, [double]$ref.gpu_ref.total + 0.60)) '滤镜趟变贵（这一侧本该一动不动）'
+                }
+                if ($r8.cpu -and $ref.cpu_ref) {
+                    Add-Check $sc ($nm + '.build') $r8.cpu.build_steady $ref.cpu_ref.build_steady ([math]::Max([double]$ref.cpu_ref.build_steady * 1.60, [double]$ref.cpu_ref.build_steady + 0.03)) 'CPU 摆砖变贵'
+                }
+                # 结构性计数（整数、噪声为零）：滤镜谱的砖侧只有 0.06 ms，动到共用绘制路径时这里先现形。
+                if ($r8.counters -and $ref.counters) {
+                    Add-Check $sc ($nm + '.drawn') $r8.counters.drawn $ref.counters.drawn ([double]$ref.counters.drawn * 1.20 + 2) '每帧绘制砖数变多（共用路径被改动）'
+                    Add-Check $sc ($nm + '.instDraw') $r8.counters.inst_draw $ref.counters.inst_draw ([double]$ref.counters.inst_draw * 1.20 + 2) '实例绘制调用变多'
+                    Add-Check $sc ($nm + '.sprDraw') $r8.counters.spr_draw $ref.counters.spr_draw ([double]$ref.counters.spr_draw * 1.20 + 2) '精灵绘制调用变多'
+                    Add-Check $sc ($nm + '.ge16') $r8.steady.ge16 $ref.steady.ge16 ([double]$ref.steady.ge16 + 3) '卡顿帧变多'
+                }
             }
         }
         # 代价分解（6.681）：同一探针"关泛光/关滤镜"的 p50 差 = 那一层真实成本。

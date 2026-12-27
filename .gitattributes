@@ -1,2 +1,6 @@
 src/shaders/gen/** linguist-generated=true -diff
 docs/archive/** -diff
+
+# gen/** 是 embed_shaders.py 逐字节比对的生成物：不能走 autocrlf 的 LF→CRLF 转换，
+# 否则 git checkout/merge 之后 `embed_shaders.py --check` 会立刻报"生成物过期"（6.690 坑）。
+src/shaders/gen/** -text

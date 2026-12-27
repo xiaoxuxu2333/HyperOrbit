@@ -1092,7 +1092,7 @@ c.n_tiles = chart.tiles.size();
                     // 6.498：改为读关卡设置 miscSettings.floorIconOutlines（LevelData.cs:327 → scnGame.cs:319/645
                     //   `floor4.outline = tempOutline` → scrFloor.cs:1050 `outlineSprite.enabled = outline`）。
                     //   以前是 HYPERORBIT_ICONOUTLINE 环境变量，设置面板等于不生效。
-                    //   现有谱面默认写 false（charts\1_midspin.adofai:75），与我方既有观感一致。
+                    //   现有谱面默认写 false（charts\Midspin\0deg.adofai:75），与我方既有观感一致。
                     static const bool icon_outline_env = EngineConfig::get().raw("HYPERORBIT_ICONOUTLINE") != nullptr;
                     const bool icon_outline = icon_outline_env || t.icon_outline != 0;
                     // 同一块砖多个事件：并排且互不叠压，整体超宽就等比缩小
