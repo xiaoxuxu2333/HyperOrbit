@@ -34,7 +34,17 @@ void ev_move_track(EvCtx& c) {
         has_one_shot_mt = true;
         break;
     }
-    if (out.cached_chart != &chart || t_ns < out.prev_eval_t_ns) {
+    if (chart.move_track_events.empty()) {
+        if (!out.settled_tile_moves.empty()) {
+            std::vector<VfxState::SettledTileMove>().swap(out.settled_tile_moves);
+        }
+        out.settled_move_track_idx = 0;
+        out.settled_move_max_pad = 0.0;
+        out.settled_move_min_floor = INT32_MAX;
+        out.settled_move_max_floor = INT32_MIN;
+        out.has_settled_tile_moves = false;
+    } else if (out.cached_chart != &chart || t_ns < out.prev_eval_t_ns ||
+               out.settled_tile_moves.size() != chart.tiles.size()) {
         out.settled_tile_moves.assign(chart.tiles.size(), VfxState::SettledTileMove{});
         out.settled_move_track_idx = 0;
         out.settled_move_max_pad = 0.0;

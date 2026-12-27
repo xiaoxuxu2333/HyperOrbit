@@ -134,6 +134,81 @@ void synth_click(std::vector<float>& out, double freq, double dur_sec, float amp
     }
 }
 
+constexpr size_t kPartLen = 1024;
+constexpr size_t kFftN = 2048;
+
+struct Fft2048Plan {
+    uint16_t bitrev[kFftN]{};
+    float tw_fwd_re[kFftN]{};
+    float tw_fwd_im[kFftN]{};
+    float tw_inv_re[kFftN]{};
+    float tw_inv_im[kFftN]{};
+
+    Fft2048Plan() {
+        for (size_t i = 0; i < kFftN; ++i) {
+            size_t x = i, r = 0;
+            for (int b = 0; b < 11; ++b) {
+                r = (r << 1) | (x & 1u);
+                x >>= 1;
+            }
+            bitrev[i] = static_cast<uint16_t>(r);
+        }
+        constexpr double kPi = 3.14159265358979323846;
+        size_t off = 0;
+        for (size_t len = 2; len <= kFftN; len <<= 1) {
+            const size_t half = len >> 1;
+            const double ang = -2.0 * kPi / static_cast<double>(len);
+            for (size_t j = 0; j < half; ++j) {
+                const double c = std::cos(ang * static_cast<double>(j));
+                const double s = std::sin(ang * static_cast<double>(j));
+                tw_fwd_re[off + j] = static_cast<float>(c);
+                tw_fwd_im[off + j] = static_cast<float>(s);
+                tw_inv_re[off + j] = static_cast<float>(c);
+                tw_inv_im[off + j] = static_cast<float>(-s);
+            }
+            off += half;
+        }
+    }
+
+    void exec(float* re, float* im, bool inverse) const {
+        for (size_t i = 0; i < kFftN; ++i) {
+            const size_t j = bitrev[i];
+            if (i < j) {
+                std::swap(re[i], re[j]);
+                std::swap(im[i], im[j]);
+            }
+        }
+        const float* tw_re = inverse ? tw_inv_re : tw_fwd_re;
+        const float* tw_im = inverse ? tw_inv_im : tw_fwd_im;
+        size_t off = 0;
+        for (size_t len = 2; len <= kFftN; len <<= 1) {
+            const size_t half = len >> 1;
+            for (size_t i = 0; i < kFftN; i += len) {
+                for (size_t j = 0; j < half; ++j) {
+                    const size_t u_idx = i + j;
+                    const size_t v_idx = u_idx + half;
+                    const float wr = tw_re[off + j];
+                    const float wi = tw_im[off + j];
+                    const float vr = re[v_idx] * wr - im[v_idx] * wi;
+                    const float vi = re[v_idx] * wi + im[v_idx] * wr;
+                    re[v_idx] = re[u_idx] - vr;
+                    im[v_idx] = im[u_idx] - vi;
+                    re[u_idx] += vr;
+                    im[u_idx] += vi;
+                }
+            }
+            off += half;
+        }
+        if (inverse) {
+            constexpr float inv_n = 1.0f / static_cast<float>(kFftN);
+            for (size_t i = 0; i < kFftN; ++i) {
+                re[i] *= inv_n;
+                im[i] *= inv_n;
+            }
+        }
+    }
+};
+
 } // namespace
 
 AudioEngine::~AudioEngine() {
@@ -641,7 +716,7 @@ bool AudioEngine::init(const Chart& chart) {
     audible_frame_.store(start_f, std::memory_order_relaxed);
     audible_wall_ns_.store(0, std::memory_order_relaxed);
     last_time_ns_.store(0, std::memory_order_relaxed);
-    paused_.store(false, std::memory_order_relaxed);
+    paused_.store(true, std::memory_order_relaxed);
     dsp_live_.store(false, std::memory_order_relaxed);   // 6.662：设备时钟下一趟 fill 才有效
     dsp_frame_.store(start_f, std::memory_order_relaxed);
     dsp_wall_ns_.store(0, std::memory_order_relaxed);
@@ -680,7 +755,9 @@ void AudioEngine::play() {
     // 6.640：恢复播放时把"外推基准"刷新到此刻。audible_wall_ns_ 只在 fill 里更新，
     //   暂停期间不外推；不刷新的话恢复首帧的 dt = now - 暂停前的 t0，被 clamp 成 40 ms，
     //   且 last_time_ns_ 单调锁死 ⇒ 每暂停一次视频就永久比音频超前 ~40 ms。
-    audible_wall_ns_.store(ho::time::now_ns(), std::memory_order_relaxed);
+    const int64_t now = ho::time::now_ns();
+    audible_wall_ns_.store(now, std::memory_order_release);
+    dsp_wall_ns_.store(now, std::memory_order_release);
     paused_.store(false, std::memory_order_relaxed);
 }
 void AudioEngine::pause() { paused_.store(true, std::memory_order_relaxed); }
@@ -688,12 +765,19 @@ void AudioEngine::toggle_pause() {
     // 6.640：空格起播/暂停走的是这一条（不是 play()），恢复时同样要刷新外推基准，
     //   否则恢复首帧 dt 被 clamp 到 40 ms，视频永久超前音频（见 play() 注释）。
     const bool was_paused = paused_.load(std::memory_order_relaxed);
-    if (was_paused) audible_wall_ns_.store(ho::time::now_ns(), std::memory_order_relaxed);
+    if (was_paused) {
+        const int64_t now = ho::time::now_ns();
+        audible_wall_ns_.store(now, std::memory_order_release);
+        dsp_wall_ns_.store(now, std::memory_order_release);
+    }
     paused_.store(!was_paused, std::memory_order_relaxed);
 }
 void AudioEngine::restart() {
     // fastTakeoff（自动播放）没有倒计时 ⇒ 重播同样从砖 0 起（scrConductor.cs:700-703 的 dspTimeSong 位移）
     const int64_t start_f = fast_takeoff_ ? countdown_frames_ : 0;
+    dsp_live_.store(false, std::memory_order_release);
+    dsp_frame_.store(start_f, std::memory_order_release);
+    dsp_wall_ns_.store(0, std::memory_order_release);
     play_frame_.store(start_f, std::memory_order_relaxed);
     audible_frame_.store(start_f, std::memory_order_relaxed);
     audible_wall_ns_.store(0, std::memory_order_relaxed);
@@ -705,6 +789,9 @@ void AudioEngine::toggle_hitsound() { hitsound_on_.store(!hitsound_on_.load(std:
 void AudioEngine::seek_delta_sec(double delta_sec) {
     int64_t cur = play_frame_.load(std::memory_order_relaxed);
     int64_t nxt = std::max<int64_t>(0, cur + static_cast<int64_t>(delta_sec * SAMPLE_RATE));
+    dsp_live_.store(false, std::memory_order_release);
+    dsp_frame_.store(nxt, std::memory_order_release);
+    dsp_wall_ns_.store(0, std::memory_order_release);
     play_frame_.store(nxt, std::memory_order_relaxed);
     audible_frame_.store(nxt, std::memory_order_relaxed);
     last_time_ns_.store((nxt * 1000000000LL) / SAMPLE_RATE, std::memory_order_relaxed);
@@ -841,9 +928,47 @@ void AudioEngine::audio_thread_func() {
         float rate = 1.0f;       // 每输出帧前进的采样帧数（PlaySound 的 pitch）
         int64_t end_f = -1;      // >=0：到引擎帧就停（hold loop / PlaySound 的 playDuration）
         bool loop = false;
+        int64_t start_f = 0;     // 起始引擎帧（块内稀疏长尾延迟起播用）
     };
     std::vector<ActiveVoice> voices;
     voices.reserve(32);   // 只是预分配：不设声部上限（AGENTS「禁止设人为上限」）
+
+    Fft2048Plan fft_plan;
+    size_t ola_cap = 16384;
+    size_t ola_mask = ola_cap - 1;
+    size_t ola_head = 0;
+    std::vector<float> ola_ring(ola_cap * CHANNELS, 0.0f);
+    auto ensure_ola_cap = [&](size_t need) {
+        if (need <= ola_cap) return;
+        size_t new_cap = ola_cap;
+        while (new_cap < need) new_cap <<= 1;
+        std::vector<float> new_ring(new_cap * CHANNELS, 0.0f);
+        const size_t tail = ola_cap - ola_head;
+        std::memcpy(new_ring.data(), ola_ring.data() + ola_head * CHANNELS, tail * CHANNELS * sizeof(float));
+        if (ola_head > 0) {
+            std::memcpy(new_ring.data() + tail * CHANNELS, ola_ring.data(), ola_head * CHANNELS * sizeof(float));
+        }
+        ola_ring.swap(new_ring);
+        ola_cap = new_cap;
+        ola_mask = new_cap - 1;
+        ola_head = 0;
+    };
+
+    struct PartitionedSpec {
+        size_t n_frames = 0;
+        std::vector<float> part_re;
+        std::vector<float> part_im;
+    };
+    std::unordered_map<const std::vector<float>*, PartitionedSpec> spec_cache;
+    struct BlockImp {
+        const std::vector<float>* pcm = nullptr;
+        float imp[kPartLen]{};
+        uint16_t nz_idx[kPartLen]{};
+        uint16_t nz_cnt = 0;
+    };
+    std::vector<std::unique_ptr<BlockImp>> block_imps;
+    std::vector<float> fft_x_re(kFftN, 0.0f), fft_x_im(kFftN, 0.0f);
+    std::vector<float> fft_y_re(kFftN, 0.0f), fft_y_im(kFftN, 0.0f);
 
     int64_t last_seen_frame = -1;
     size_t ready_idx = 0;
@@ -868,6 +993,9 @@ void AudioEngine::audio_thread_func() {
     float dc_x1 = 0.0f, dc_y1 = 0.0f;
     float lp_x1 = 0.0f, lp_x2 = 0.0f, lp_y1 = 0.0f, lp_y2 = 0.0f;
     float env_peak = 0.25f;
+    float hs_dc_x1_l = 0.0f, hs_dc_y1_l = 0.0f;
+    float hs_dc_x1_r = 0.0f, hs_dc_y1_r = 0.0f;
+    float hs_env = 0.75f;
 
     while (running_.load(std::memory_order_relaxed)) {
         UINT32 padding = 0;
@@ -904,8 +1032,12 @@ void AudioEngine::audio_thread_func() {
         // Handle seek / restart
         if (last_seen_frame < 0 || cur_f < last_seen_frame || (cur_f - last_seen_frame) > SAMPLE_RATE / 2) {
             voices.clear();
+            std::fill(ola_ring.begin(), ola_ring.end(), 0.0f);
+            ola_head = 0;
             dc_x1 = dc_y1 = lp_x1 = lp_x2 = lp_y1 = lp_y2 = 0.0f;
             env_peak = 0.25f;
+            hs_dc_x1_l = hs_dc_y1_l = hs_dc_x1_r = hs_dc_y1_r = 0.0f;
+            hs_env = 0.75f;
             ready_idx = static_cast<size_t>(std::lower_bound(ready_frames_.begin(), ready_frames_.end(), cur_f) - ready_frames_.begin());
             hit_idx = static_cast<size_t>(std::lower_bound(hit_frames_.begin(), hit_frames_.end(), cur_f) - hit_frames_.begin());
             extra_idx = static_cast<size_t>(std::lower_bound(extra_frames_.begin(), extra_frames_.end(), cur_f) - extra_frames_.begin());
@@ -917,86 +1049,57 @@ void AudioEngine::audio_thread_func() {
         }
 
         bool hs = hitsound_on_.load(std::memory_order_relaxed);
-
-        for (UINT32 i = 0; i < avail; ++i) {
-            int64_t f = cur_f + i;
-            float l = 0.0f, r = 0.0f;
-
-            // 音乐文件位置 = 引擎帧 - 倒计时 + offset。6.303 修正。
-            // 引擎帧 0 = 倒计时开始 = 原版 dspTimeSong；砖 0 在 countdown 结束那一刻。
-            // SRC（scrConductor.cs StartMusicCo 686-730）：倒计时 hi-hat 排在
-            //   `dspTimeSong + i*crotchet`（GetCountdownTime，674 行），而
-            //   `num = dspTimeSong + (separateCountdownTime ? crotchet*adjustedCountdownTicks : 0)`
-            //   才是 `song.PlayScheduled(num); song.time = 0f` —— 即**音频文件 0 号位置落在倒计时结束**，
-            //   不是引擎帧 0。以前写 `mf = f`，音乐整整提前了一个倒计时（bpm60 时 4 拍）先响，
-            //   听感就是"开局干等好几拍、之后每一击都晚"。
-            // offset：`dspTimeSongPosZero = dspTimeSong + addoffset/pitch`（263 行）⇒ 文件位置 offset
-            //   对应歌曲时间 0 ⇒ 补 +offset。
-            if (std::abs(song_pitch_ - 1.0f) <= 1e-4f) {
-                int64_t mf = f - music_start_frames_ + offset_frames_;
-                if (mf >= 0 && static_cast<size_t>(mf) < music_frames) {
-                    l += music_pcm_[static_cast<size_t>(mf) * 2 + 0] * song_gain_;
-                    r += music_pcm_[static_cast<size_t>(mf) * 2 + 1] * song_gain_;
-                }
-            } else if (music_frames > 1) {
-                const double mf = static_cast<double>(f - music_start_frames_) * static_cast<double>(song_pitch_) +
-                                  static_cast<double>(offset_frames_);
-                if (mf >= 0.0 && mf < static_cast<double>(music_frames - 1)) {
-                    const size_t i0 = static_cast<size_t>(mf);
-                    const float frac = static_cast<float>(mf - static_cast<double>(i0));
-                    const float l0 = music_pcm_[i0 * 2 + 0], l1 = music_pcm_[(i0 + 1) * 2 + 0];
-                    const float r0 = music_pcm_[i0 * 2 + 1], r1 = music_pcm_[(i0 + 1) * 2 + 1];
-                    l += (l0 + (l1 - l0) * frac) * song_gain_;
-                    r += (r0 + (r1 - r0) * frac) * song_gain_;
-                }
+        auto add_std_hit = [&](const std::vector<float>* pcm, uint32_t off, float gain) {
+            if (!pcm || pcm->empty() || gain == 0.0f) return;
+            BlockImp* target = nullptr;
+            for (auto& up : block_imps) {
+                if (up->pcm == pcm) { target = up.get(); break; }
             }
+            if (!target) {
+                block_imps.push_back(std::make_unique<BlockImp>());
+                target = block_imps.back().get();
+                target->pcm = pcm;
+            }
+            if (target->imp[off] == 0.0f) {
+                target->nz_idx[target->nz_cnt++] = static_cast<uint16_t>(off);
+            }
+            target->imp[off] += gain;
+        };
+
+        for (UINT32 done = 0; done < avail; ) {
+            const UINT32 chunk = std::min<UINT32>(avail - done, static_cast<UINT32>(kPartLen));
+            const int64_t blk_f = cur_f + done;
+            const int64_t blk_end = blk_f + chunk;
 
             if (hs) {
                 // 倒计时踩点 = 原版 sndHat（scrConductor.cs:657 `AudioManager.Play("sndHat", …, hitSoundVolume)`）
-                while (ready_idx < ready_frames_.size() && ready_frames_[ready_idx] <= f) {
-                    if (ready_frames_[ready_idx] == f && !hihat_pcm_.empty()) {
-                        voices.push_back({&hihat_pcm_, 0.0, hit_mix_gain_});
+                while (ready_idx < ready_frames_.size() && ready_frames_[ready_idx] < blk_end) {
+                    const int64_t rf = ready_frames_[ready_idx];
+                    if (rf >= blk_f && !hihat_pcm_.empty()) {
+                        add_std_hit(&hihat_pcm_, static_cast<uint32_t>(rf - blk_f), hit_mix_gain_);
                     }
                     ready_idx++;
                 }
                 // 6.648：Pause 的 countdownTicks 倒数击打（scrConductor.cs:442-455；音色/音量见 :840，同为 sndHat）
-                while (tick_idx < tick_frames_.size() && tick_frames_[tick_idx] <= f) {
-                    if (tick_frames_[tick_idx] == f && !hihat_pcm_.empty()) {
+                while (tick_idx < tick_frames_.size() && tick_frames_[tick_idx] < blk_end) {
+                    const int64_t tf = tick_frames_[tick_idx];
+                    if (tf >= blk_f && !hihat_pcm_.empty()) {
                         const float g = (tick_idx < tick_gain_.size()) ? tick_gain_[tick_idx] : hit_mix_gain_;
-                        voices.push_back({&hihat_pcm_, 0.0, g});
+                        add_std_hit(&hihat_pcm_, static_cast<uint32_t>(tf - blk_f), g);
                     }
                     tick_idx++;
                 }
                 // 结束镲 sndCymbalCrash（scrConductor.cs:661-663）：末砖 entry 一下
-                if (!cym_done && cymbal_frame_ >= 0 && f >= cymbal_frame_) {
+                if (!cym_done && cymbal_frame_ >= 0 && cymbal_frame_ < blk_end) {
                     cym_done = true;
-                    if (!cymbal_pcm_.empty()) voices.push_back({&cymbal_pcm_, 0.0, hit_mix_gain_});
-                }
-                if (pseudo_bgm_mode_) {
-                    int hits = 0;
-                    while (hit_idx < hit_frames_.size() && hit_frames_[hit_idx] <= f) {
-                        if (hit_frames_[hit_idx] == f) ++hits;
-                        hit_idx++;
+                    if (!cymbal_pcm_.empty() && cymbal_frame_ >= blk_f) {
+                        add_std_hit(&cymbal_pcm_, static_cast<uint32_t>(cymbal_frame_ - blk_f), hit_mix_gain_);
                     }
-                    float x = static_cast<float>(hits);
-                    float dc = x - dc_x1 + 0.996f * dc_y1;
-                    dc_x1 = x;
-                    dc_y1 = dc;
-
-                    float y = lp_b0 * dc + lp_b1 * lp_x1 + lp_b2 * lp_x2 - lp_a1 * lp_y1 - lp_a2 * lp_y2;
-                    lp_x2 = lp_x1; lp_x1 = dc;
-                    lp_y2 = lp_y1; lp_y1 = y;
-
-                    float ay = std::abs(y);
-                    env_peak = (ay > env_peak) ? (env_peak * 0.98f + ay * 0.02f)
-                                               : (env_peak * 0.99992f + ay * 0.00008f);
-                    float g = 0.72f / std::max(env_peak, 0.05f);
-                    float s = std::tanh(y * g);
-                    l += s;
-                    r += s;
-                } else {
-                    while (hit_idx < hit_frames_.size() && hit_frames_[hit_idx] <= f) {
-                        if (hit_frames_[hit_idx] == f) {
+                }
+                if (!pseudo_bgm_mode_) {
+                    while (hit_idx < hit_frames_.size() && hit_frames_[hit_idx] < blk_end) {
+                        const int64_t hf = hit_frames_[hit_idx];
+                        if (hf >= blk_f) {
                             float g = hits_bus_ * (hit_idx < hit_gain_.size() ? hit_gain_[hit_idx] : 1.0f);
                             const std::vector<float>* pcm = &hit_pcm_;
                             if (hit_idx < hit_sound_.size()) {
@@ -1010,12 +1113,13 @@ void AudioEngine::audio_thread_func() {
                                     pcm = nullptr;   // HitSound.None：这一下不出声
                                 }
                             }
-                            if (pcm && !pcm->empty()) voices.push_back({pcm, 0.0, g});
+                            if (pcm && !pcm->empty()) add_std_hit(pcm, static_cast<uint32_t>(hf - blk_f), g);
                         }
                         hit_idx++;
                     }
-                    while (extra_idx < extra_frames_.size() && extra_frames_[extra_idx] <= f) {
-                        if (extra_frames_[extra_idx] == f) {
+                    while (extra_idx < extra_frames_.size() && extra_frames_[extra_idx] < blk_end) {
+                        const int64_t ef = extra_frames_[extra_idx];
+                        if (ef >= blk_f) {
                             const uint16_t bk = extra_bank_[extra_idx];
                             int8_t hsi = (extra_idx < extra_hs_.size()) ? extra_hs_[extra_idx] : -1;
                             const std::vector<float>* pcm = &hit_pcm_;
@@ -1028,72 +1132,238 @@ void AudioEngine::audio_thread_func() {
                                 pcm = nullptr;
                             }
                             if (pcm && !pcm->empty()) {
-                                ActiveVoice av{pcm, 0.0, extra_gain_[extra_idx]};
-                                av.rate = (extra_idx < extra_pitch_.size()) ? extra_pitch_[extra_idx] : 1.0f;
+                                const float rate = (extra_idx < extra_pitch_.size()) ? extra_pitch_[extra_idx] : 1.0f;
                                 const int64_t skip = (extra_idx < extra_skip_.size()) ? extra_skip_[extra_idx] : 0;
-                                av.pos = static_cast<double>(std::max<int64_t>(0, skip));
                                 const int64_t dur_f = (extra_idx < extra_dur_.size()) ? extra_dur_[extra_idx] : 0;
-                                if (dur_f > 0) av.end_f = f + static_cast<int64_t>(std::llround(dur_f / std::max(1e-3f, av.rate)));
-                                voices.push_back(av);
+                                if (std::abs(rate - 1.0f) <= 1e-5f && skip <= 0 && dur_f <= 0) {
+                                    add_std_hit(pcm, static_cast<uint32_t>(ef - blk_f), extra_gain_[extra_idx]);
+                                } else {
+                                    ActiveVoice av{pcm, 0.0, extra_gain_[extra_idx]};
+                                    av.rate = rate;
+                                    av.pos = static_cast<double>(std::max<int64_t>(0, skip));
+                                    if (dur_f > 0) av.end_f = ef + static_cast<int64_t>(std::llround(dur_f / std::max(1e-3f, av.rate)));
+                                    av.start_f = ef;
+                                    voices.push_back(av);
+                                }
                             }
                         }
                         extra_idx++;
                     }
-                    while (veh_idx < veh_frames_.size() && veh_frames_[veh_idx] <= f) {
-                        if (veh_frames_[veh_idx] == f) {
+                    while (veh_idx < veh_frames_.size() && veh_frames_[veh_idx] < blk_end) {
+                        const int64_t vf = veh_frames_[veh_idx];
+                        if (vf >= blk_f) {
                             const int8_t vhs = (veh_idx < veh_hs_.size()) ? veh_hs_[veh_idx] : -1;
                             if (vhs >= 0 && vhs < static_cast<int8_t>(hs_samples_.size()) &&
                                 !hs_samples_[static_cast<size_t>(vhs)].empty()) {
-                                voices.push_back({&hs_samples_[static_cast<size_t>(vhs)], 0.0,
-                                                  veh_gain_[veh_idx]});
+                                add_std_hit(&hs_samples_[static_cast<size_t>(vhs)],
+                                            static_cast<uint32_t>(vf - blk_f), veh_gain_[veh_idx]);
                             }
                         }
                         veh_idx++;
                     }
-                    while (hold_idx < hold_cues_.size() && hold_cues_[hold_idx].start_f <= f) {
+                    while (hold_idx < hold_cues_.size() && hold_cues_[hold_idx].start_f < blk_end) {
                         const auto& hc = hold_cues_[hold_idx];
-                        if (hc.start_f == f && hc.kind < 5 && !hold_sfx_[hc.kind].empty()) {
-                            voices.push_back({&hold_sfx_[hc.kind], 0.0, hc.gain, 1.0f, hc.end_f, hc.end_f >= 0});
+                        if (hc.start_f >= blk_f && hc.kind < 5 && !hold_sfx_[hc.kind].empty()) {
+                            voices.push_back({&hold_sfx_[hc.kind], 0.0, hc.gain, 1.0f, hc.end_f, hc.end_f >= 0, hc.start_f});
                         }
                         hold_idx++;
                     }
                 }
 
-                for (size_t v = 0; v < voices.size();) {
-                    auto& vc = voices[v];
-                    const size_t v_frames = vc.pcm->size() / 2;
-                    if (vc.end_f >= 0 && f >= vc.end_f) {
-                        voices[v] = voices.back();
-                        voices.pop_back();
-                        continue;
+                for (auto& up : block_imps) {
+                    BlockImp& bi = *up;
+                    if (bi.nz_cnt == 0) continue;
+                    const size_t M = bi.pcm->size() / 2;
+                    if (M > 0) {
+                        if (static_cast<size_t>(bi.nz_cnt) * M <= 65536) {
+                            ensure_ola_cap(chunk + M);
+                            const float* sp = bi.pcm->data();
+                            for (uint16_t k = 0; k < bi.nz_cnt; ++k) {
+                                const uint16_t off = bi.nz_idx[k];
+                                const float g = bi.imp[off];
+                                if (g == 0.0f) continue;
+                                for (size_t j = 0; j < M; ++j) {
+                                    const size_t idx = (ola_head + off + j) & ola_mask;
+                                    ola_ring[idx * 2 + 0] += sp[j * 2 + 0] * g;
+                                    ola_ring[idx * 2 + 1] += sp[j * 2 + 1] * g;
+                                }
+                            }
+                        } else if (bi.nz_cnt < 16) {
+                            for (uint16_t k = 0; k < bi.nz_cnt; ++k) {
+                                const uint16_t off = bi.nz_idx[k];
+                                const float g = bi.imp[off];
+                                if (g == 0.0f) continue;
+                                voices.push_back({bi.pcm, 0.0, g, 1.0f, -1, false, blk_f + off});
+                            }
+                        } else {
+                            ensure_ola_cap(chunk + M);
+                            PartitionedSpec& sp = spec_cache[bi.pcm];
+                            const size_t n_parts = (M + kPartLen - 1) / kPartLen;
+                            if (sp.n_frames != M) {
+                                sp.n_frames = M;
+                                sp.part_re.assign(n_parts * kFftN, 0.0f);
+                                sp.part_im.assign(n_parts * kFftN, 0.0f);
+                                const float* src = bi.pcm->data();
+                                for (size_t p = 0; p < n_parts; ++p) {
+                                    float* pre = sp.part_re.data() + p * kFftN;
+                                    float* pim = sp.part_im.data() + p * kFftN;
+                                    const size_t s0 = p * kPartLen;
+                                    const size_t cnt = std::min(kPartLen, M - s0);
+                                    for (size_t t = 0; t < cnt; ++t) {
+                                        pre[t] = src[(s0 + t) * 2 + 0];
+                                        pim[t] = src[(s0 + t) * 2 + 1];
+                                    }
+                                    fft_plan.exec(pre, pim, false);
+                                }
+                            }
+                            std::fill(fft_x_re.begin(), fft_x_re.end(), 0.0f);
+                            std::fill(fft_x_im.begin(), fft_x_im.end(), 0.0f);
+                            std::memcpy(fft_x_re.data(), bi.imp, chunk * sizeof(float));
+                            fft_plan.exec(fft_x_re.data(), fft_x_im.data(), false);
+                            for (size_t p = 0; p < n_parts; ++p) {
+                                const float* hre = sp.part_re.data() + p * kFftN;
+                                const float* him = sp.part_im.data() + p * kFftN;
+                                for (size_t t = 0; t < kFftN; ++t) {
+                                    const float xr = fft_x_re[t], xi = fft_x_im[t];
+                                    const float hr_v = hre[t], hi_v = him[t];
+                                    fft_y_re[t] = xr * hr_v - xi * hi_v;
+                                    fft_y_im[t] = xr * hi_v + xi * hr_v;
+                                }
+                                fft_plan.exec(fft_y_re.data(), fft_y_im.data(), true);
+                                const size_t dst_off = p * kPartLen;
+                                const size_t valid = std::min<size_t>(kFftN, chunk + M - dst_off);
+                                for (size_t t = 0; t < valid; ++t) {
+                                    const size_t idx = (ola_head + dst_off + t) & ola_mask;
+                                    ola_ring[idx * 2 + 0] += fft_y_re[t];
+                                    ola_ring[idx * 2 + 1] += fft_y_im[t];
+                                }
+                            }
+                        }
                     }
-                    if (v_frames == 0) {
-                        voices[v] = voices.back();
-                        voices.pop_back();
-                        continue;
+                    for (uint16_t k = 0; k < bi.nz_cnt; ++k) {
+                        bi.imp[bi.nz_idx[k]] = 0.0f;
                     }
-                    if (vc.loop && vc.pos >= static_cast<double>(v_frames)) {
-                        vc.pos = std::fmod(vc.pos, static_cast<double>(v_frames));
-                    }
-                    if (vc.pos < static_cast<double>(v_frames)) {
-                        const size_t i0 = static_cast<size_t>(vc.pos);
-                        const size_t i1 = std::min(i0 + 1, v_frames - 1);
-                        const float fr = static_cast<float>(vc.pos - static_cast<double>(i0));
-                        const float a0 = (*vc.pcm)[i0 * 2 + 0], a1 = (*vc.pcm)[i1 * 2 + 0];
-                        const float b0 = (*vc.pcm)[i0 * 2 + 1], b1 = (*vc.pcm)[i1 * 2 + 1];
-                        l += (a0 + (a1 - a0) * fr) * vc.gain;
-                        r += (b0 + (b1 - b0) * fr) * vc.gain;
-                        vc.pos += static_cast<double>(vc.rate);
-                        ++v;
-                    } else {
-                        voices[v] = voices.back();
-                        voices.pop_back();
-                    }
+                    bi.nz_cnt = 0;
                 }
             }
 
-            out[i * 2 + 0] = std::clamp(l, -1.0f, 1.0f);
-            out[i * 2 + 1] = std::clamp(r, -1.0f, 1.0f);
+            for (UINT32 i = 0; i < chunk; ++i) {
+                int64_t f = blk_f + i;
+                float l = 0.0f, r = 0.0f;
+
+                // 音乐文件位置 = 引擎帧 - 倒计时 + offset。6.303 修正。
+                // 引擎帧 0 = 倒计时开始 = 原版 dspTimeSong；砖 0 在 countdown 结束那一刻。
+                // SRC（scrConductor.cs StartMusicCo 686-730）：倒计时 hi-hat 排在
+                //   `dspTimeSong + i*crotchet`（GetCountdownTime，674 行），而
+                //   `num = dspTimeSong + (separateCountdownTime ? crotchet*adjustedCountdownTicks : 0)`
+                //   才是 `song.PlayScheduled(num); song.time = 0f` —— 即**音频文件 0 号位置落在倒计时结束**，
+                //   不是引擎帧 0。以前写 `mf = f`，音乐整整提前了一个倒计时（bpm60 时 4 拍）先响，
+                //   听感就是"开局干等好几拍、之后每一击都晚"。
+                // offset：`dspTimeSongPosZero = dspTimeSong + addoffset/pitch`（263 行）⇒ 文件位置 offset
+                //   对应歌曲时间 0 ⇒ 补 +offset。
+                if (std::abs(song_pitch_ - 1.0f) <= 1e-4f) {
+                    int64_t mf = f - music_start_frames_ + offset_frames_;
+                    if (mf >= 0 && static_cast<size_t>(mf) < music_frames) {
+                        l += music_pcm_[static_cast<size_t>(mf) * 2 + 0] * song_gain_;
+                        r += music_pcm_[static_cast<size_t>(mf) * 2 + 1] * song_gain_;
+                    }
+                } else if (music_frames > 1) {
+                    const double mf = static_cast<double>(f - music_start_frames_) * static_cast<double>(song_pitch_) +
+                                      static_cast<double>(offset_frames_);
+                    if (mf >= 0.0 && mf < static_cast<double>(music_frames - 1)) {
+                        const size_t i0 = static_cast<size_t>(mf);
+                        const float frac = static_cast<float>(mf - static_cast<double>(i0));
+                        const float l0 = music_pcm_[i0 * 2 + 0], l1 = music_pcm_[(i0 + 1) * 2 + 0];
+                        const float r0 = music_pcm_[i0 * 2 + 1], r1 = music_pcm_[(i0 + 1) * 2 + 1];
+                        l += (l0 + (l1 - l0) * frac) * song_gain_;
+                        r += (r0 + (r1 - r0) * frac) * song_gain_;
+                    }
+                }
+
+                if (hs) {
+                    float hs_l = 0.0f, hs_r = 0.0f;
+                    if (pseudo_bgm_mode_) {
+                        int hits = 0;
+                        while (hit_idx < hit_frames_.size() && hit_frames_[hit_idx] <= f) {
+                            if (hit_frames_[hit_idx] == f) ++hits;
+                            hit_idx++;
+                        }
+                        float x = static_cast<float>(hits);
+                        float dc = x - dc_x1 + 0.996f * dc_y1;
+                        dc_x1 = x;
+                        dc_y1 = dc;
+
+                        float y = lp_b0 * dc + lp_b1 * lp_x1 + lp_b2 * lp_x2 - lp_a1 * lp_y1 - lp_a2 * lp_y2;
+                        lp_x2 = lp_x1; lp_x1 = dc;
+                        lp_y2 = lp_y1; lp_y1 = y;
+
+                        float ay = std::abs(y);
+                        env_peak = (ay > env_peak) ? (env_peak * 0.98f + ay * 0.02f)
+                                                   : (env_peak * 0.99992f + ay * 0.00008f);
+                        float g = 0.72f / std::max(env_peak, 0.05f);
+                        float s = std::tanh(y * g);
+                        hs_l += s;
+                        hs_r += s;
+                    }
+
+                    hs_l += ola_ring[ola_head * 2 + 0];
+                    hs_r += ola_ring[ola_head * 2 + 1];
+                    ola_ring[ola_head * 2 + 0] = 0.0f;
+                    ola_ring[ola_head * 2 + 1] = 0.0f;
+                    ola_head = (ola_head + 1) & ola_mask;
+
+                    for (size_t v = 0; v < voices.size();) {
+                        auto& vc = voices[v];
+                        if (f < vc.start_f) {
+                            ++v;
+                            continue;
+                        }
+                        const size_t v_frames = vc.pcm->size() / 2;
+                        if (vc.end_f >= 0 && f >= vc.end_f) {
+                            voices[v] = voices.back();
+                            voices.pop_back();
+                            continue;
+                        }
+                        if (v_frames == 0) {
+                            voices[v] = voices.back();
+                            voices.pop_back();
+                            continue;
+                        }
+                        if (vc.loop && vc.pos >= static_cast<double>(v_frames)) {
+                            vc.pos = std::fmod(vc.pos, static_cast<double>(v_frames));
+                        }
+                        if (vc.pos < static_cast<double>(v_frames)) {
+                            const size_t i0 = static_cast<size_t>(vc.pos);
+                            const size_t i1 = std::min(i0 + 1, v_frames - 1);
+                            const float fr = static_cast<float>(vc.pos - static_cast<double>(i0));
+                            const float a0 = (*vc.pcm)[i0 * 2 + 0], a1 = (*vc.pcm)[i1 * 2 + 0];
+                            const float b0 = (*vc.pcm)[i0 * 2 + 1], b1 = (*vc.pcm)[i1 * 2 + 1];
+                            hs_l += (a0 + (a1 - a0) * fr) * vc.gain;
+                            hs_r += (b0 + (b1 - b0) * fr) * vc.gain;
+                            vc.pos += static_cast<double>(vc.rate);
+                            ++v;
+                        } else {
+                            voices[v] = voices.back();
+                            voices.pop_back();
+                        }
+                    }
+
+                    const float dcl = hs_l - hs_dc_x1_l + 0.998f * hs_dc_y1_l;
+                    hs_dc_x1_l = hs_l; hs_dc_y1_l = dcl;
+                    const float dcr = hs_r - hs_dc_x1_r + 0.998f * hs_dc_y1_r;
+                    hs_dc_x1_r = hs_r; hs_dc_y1_r = dcr;
+                    const float hs_pk = std::max(std::abs(dcl), std::abs(dcr));
+                    hs_env = std::max(hs_pk, hs_env * 0.9998f);
+                    if (hs_env < 0.75f) hs_env = 0.75f;
+                    const float hs_scale = 0.75f / hs_env;
+                    l += dcl * hs_scale;
+                    r += dcr * hs_scale;
+                }
+
+                out[(done + i) * 2 + 0] = std::clamp(l, -1.0f, 1.0f);
+                out[(done + i) * 2 + 1] = std::clamp(r, -1.0f, 1.0f);
+            }
+            done += chunk;
         }
 
         // 6.678：静默——清零输出，但混音状态与写游标照常推进，帧时/判定口径与有声跑完全一致

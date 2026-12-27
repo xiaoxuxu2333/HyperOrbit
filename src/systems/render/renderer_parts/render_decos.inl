@@ -56,7 +56,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
         }
 
         // HORB0075：Hold 摆线丝带顶点生成（ADOFAI/HoldShader + scrHoldRenderer.cs）
-        if (!tiles_off && builtin_sprites_[BS_HOLD_TEX].res && n_tiles >= 2) {
+        if (!tiles_off && builtin_sprites_[BS_HOLD_TEX].res && n_tiles >= 2 && !hold_tile_idx_.empty()) {
             const int64_t now_ns = static_cast<int64_t>(hud.time_sec * 1e9);
             const size_t h_lo = (n_tiles <= 2048) ? 0 : start;
             const size_t h_hi = (n_tiles <= 2048) ? (n_tiles - 1) : std::min(end, n_tiles - 1);
@@ -72,9 +72,11 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                 float tg = 1.0f; bool vr = false;
                 apply_tile_vfx(vfx_, static_cast<int32_t>(ti), ox, oy, osc, oop, tc, ts, &tg, &vr, orot);
             };
-            for (size_t idx = h_lo; idx < h_hi; ++idx) {
+            auto hit_it = std::lower_bound(hold_tile_idx_.begin(), hold_tile_idx_.end(), static_cast<uint32_t>(h_lo));
+            for (; hit_it != hold_tile_idx_.end(); ++hit_it) {
+                const size_t idx = static_cast<size_t>(*hit_it);
+                if (idx >= h_hi) break;
                 const Tile& st = chart.tiles[idx];
-                if (st.hold_length < 0 || st.is_midspin) continue;
                 const Tile& hd = chart.tiles[idx > 0 ? idx - 1 : 0];
                 const Tile& tl = chart.tiles[idx + 1];
 
@@ -216,7 +218,9 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             uint32_t pcol = ptile.track_color;
             uint8_t psty = ptile.track_style;
             apply_tile_vfx(vfx_, static_cast<int32_t>(p_idx), pdx, pdy, psc, pop, pcol, psty);
-            if (pop > 0.001f && psc > 0.001f) {
+            if (pop > 0.001f && psc > 0.001f &&
+                std::abs(pdx - cam_x) <= cull_hx + 2.0 &&
+                std::abs(pdy - cam_y) <= cull_hy + 2.0) {
             const float ex = static_cast<float>(pdx);
             const float ey = static_cast<float>(pdy);
             if (builtin_sprites_[BS_PORTAL_GLOW].res) {
@@ -806,6 +810,41 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             last_judge_tile_ = ap.cur_tile;
             last_judge_time_ = hud.time_sec;
         }
+        auto push_popup = [&](float jpx, float jpy, double jt, uint8_t gr) {
+            const size_t alive_now = popup_alive();
+            if (alive_now + 513u > popup_xy_ring_cap_ || !popup_xy_ring_mapped_) {
+                ensure_popup_xy_ring_capacity(alive_now + 1u);
+            }
+            if (popup_xy_ring_cap_ == 0) return;
+            const uint64_t idx = popup_tail_;
+            const size_t slot = static_cast<size_t>(idx & static_cast<uint64_t>(popup_xy_ring_cap_ - 1u));
+            popup_xy_cpu_[slot * 2u + 0u] = jpx;
+            popup_xy_cpu_[slot * 2u + 1u] = jpy;
+            if (popup_xy_ring_mapped_) {
+                popup_xy_ring_mapped_[slot * 2u + 0u] = jpx;
+                popup_xy_ring_mapped_[slot * 2u + 1u] = jpy;
+            }
+            popup_g_ring_[slot] = gr;
+            const size_t cmask = (popup_xy_ring_cap_ >> 8) - 1u;
+            const size_t ch = static_cast<size_t>(idx >> 8) & cmask;
+            PopupChunk& ck = popup_chunks_ring_[ch];
+            if ((idx & 255u) == 0u) {
+                ck = {jpx, jpx, jpy, jpy};
+            } else {
+                if (jpx < ck.minx) ck.minx = jpx;
+                if (jpx > ck.maxx) ck.maxx = jpx;
+                if (jpy < ck.miny) ck.miny = jpy;
+                if (jpy > ck.maxy) ck.maxy = jpy;
+            }
+            if (!popup_batches_.empty() && popup_batches_.back().t == jt && popup_batches_.back().end == idx) {
+                PopupBatch& b = popup_batches_.back();
+                b.end = idx + 1u;
+                if (b.single_g != gr) b.single_g = 255;
+            } else {
+                popup_batches_.push_back({idx, idx + 1u, jt, gr});
+            }
+            ++popup_tail_;
+        };
         if (hud.flow_play) {
             // 6.660：玩家模式。弹字与 9 档计数都只由「按键命中」驱动（scrPlanet.cs:948-957 ShowHitText
             // 是按键那一下弹的，不是越砖弹的）。越砖只把游标推到当前砖，切回自动播放时不会补一屏。
@@ -825,10 +864,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                                        static_cast<int32_t>(ph.tile))) continue;
                 const Tile& pt = chart.tiles[ph.tile];
                 const TileMoveEval jmv = eval_tile_move_at(chart, static_cast<int32_t>(ph.tile), pt.t_ns);
-                popup_x_.push_back(static_cast<float>(pt.x + jmv.dx));
-                popup_y_.push_back(static_cast<float>(pt.y + jmv.dy));
-                popup_t_.push_back(hud.time_sec);
-                popup_g_.push_back(pgr);
+                push_popup(static_cast<float>(pt.x + jmv.dx), static_cast<float>(pt.y + jmv.dy), hud.time_sec, pgr);
             }
             player_hits_.clear();
             if (last_play_gr >= 0) last_grade_ = static_cast<uint8_t>(last_play_gr);
@@ -836,46 +872,119 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             size_t lo = last_judge_tile_ + 1;
             size_t hi = ap.cur_tile;
             int last_gr = -1;
-            if (hi >= lo) {
+            const bool count_this_frame = !seek_frame && (hi >= lo) && (hi - lo + 1) <= 20000;
+            if (hi >= lo && count_this_frame) {
                 if (hi >= N) hi = N - 1;
-                // 一帧跨几十万块只可能是跳转（这里只防御 seek_epoch 没覆盖到的病态跨度），
-                // 正常播放哪怕 10fps × 100000BPM（一帧 166 块）也照实计入。
-                const bool count_this_frame = !seek_frame && (hi - lo + 1) <= 20000;
                 int gh[5] = {0, 0, 0, 0, 0};
                 double dt_ms = 0.0;
                 // 原版直接除 conductor.song.pitch（song.pitch 下限已是 0.1），只在 0 值上兜底防除零
                 const double song_pitch_raw = static_cast<double>(chart.settings.song_pitch);
                 const double song_pitch = (song_pitch_raw > 0.0) ? song_pitch_raw : 1.0;
-                for (size_t k = lo; k <= hi; ++k) {
-                    const Tile& jt = chart.tiles[k];
-                    if (k > 0 && chart.tiles[k - 1].is_midspin) continue; // 中旋后 0 时长自动补击不弹判定字
-                    // 判定用的 bpm = 「进这块砖时」生效的那个：原版判定发生在 MoveToNextFloor 之前，
-                    // 那一刻 planetarySystem.speed 还是上一块的速度（scrPlanet.cs:642 判 → :901 AddHit
-                    // → :943 MoveToNextFloor → :1157 才换 speed）。Tile::bpm 带方向符号，取 |·|（6.659）。
-                    const double bpm_abs = std::abs(chart.tiles[k > 0 ? k - 1 : k].bpm);
-                    const uint8_t gr = judge_grade_for(jt, hud.time_sec, song_pitch, bpm_abs, &dt_ms);
-                    last_gr = gr;
-                    if (count_this_frame) {
-                        judge_count_[gr]++;
-                        // 顶部 Timing Scale 那 9 个计数（TooEarly…Perfect…TooLate）跟判定同源
-                        // 原版这里就是 9 个 margin 的直方图；我们之前两边写死 "0"，所以永远"周围 0 计数"。
-                        margin_count_[margin_index(dt_ms, jt, song_pitch, bpm_abs)]++;
+                const bool has_moves = !chart.move_track_events.empty();
+                const bool has_hide = !chart.hide_judge_floors.empty();
+                ensure_popup_xy_ring_capacity(popup_alive() + (hi - lo + 1u));
+                if (popup_xy_ring_cap_ > 0) {
+                    const uint64_t rmask = static_cast<uint64_t>(popup_xy_ring_cap_ - 1u);
+                    const uint64_t cmask = static_cast<uint64_t>((popup_xy_ring_cap_ >> 8) - 1u);
+                    float* cpu_xy = popup_xy_cpu_.data();
+                    uint8_t* g_ring = popup_g_ring_.data();
+                    PopupChunk* ch_ring = popup_chunks_ring_.data();
+                    uint64_t tail = popup_tail_;
+                    const uint64_t batch_begin = tail;
+                    uint8_t batch_single_g = 254;
+                    uint64_t l_jc[5] = {0, 0, 0, 0, 0};
+                    uint64_t l_mc[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+                    float cminx = 1e30f, cmaxx = -1e30f, cminy = 1e30f, cmaxy = -1e30f;
+                    if ((tail & 255u) != 0u && popup_tail_ > popup_head_) {
+                        const PopupChunk& cur_ck = ch_ring[static_cast<size_t>((tail >> 8) & cmask)];
+                        cminx = cur_ck.minx; cmaxx = cur_ck.maxx;
+                        cminy = cur_ck.miny; cmaxy = cur_ck.maxy;
                     }
-                    if (pgdbg) gh[gr]++;
-                    // Hide.hideJudgment：只不弹字，判定照记 ——
-                    // 原版 AddHit 是无条件的（scrPlanet.cs:901），"不弹字"的闸在 scrHitTextManager（:948）。
-                    if (!chart.hide_judge_floors.empty() &&
-                        std::binary_search(chart.hide_judge_floors.begin(), chart.hide_judge_floors.end(),
-                                           static_cast<int32_t>(k))) continue;
-                    const TileMoveEval jmv = eval_tile_move_at(chart, static_cast<int32_t>(k), jt.t_ns);
-                    const float jpx = static_cast<float>(jt.x + jmv.dx);
-                    const float jpy = static_cast<float>(jt.y + jmv.dy);
-                    popup_x_.push_back(jpx);
-                    popup_y_.push_back(jpy);
-                    popup_t_.push_back(hud.time_sec);
-                    popup_g_.push_back(gr);
-                    if (popup_old) {   // 只为 A/B 参照维护一份 deque，默认不开
-                        judge_popups_.push_back({jpx, jpy, hud.time_sec});
+                    double w_bpm = -1.0;
+                    float w_ms = -1.0f;
+                    ho::judge::Windows w_cur{};
+                    const Tile* prev_t = &chart.tiles[lo > 0 ? lo - 1 : lo];
+                    for (size_t k = lo; k <= hi; ++k) {
+                        const Tile& jt = chart.tiles[k];
+                        if (k > 0 && prev_t->is_midspin) { prev_t = &jt; continue; }
+                        const double bpm_abs = std::abs(prev_t->bpm);
+                        prev_t = &jt;
+                        if (bpm_abs != w_bpm || jt.margin_scale != w_ms) {
+                            w_bpm = bpm_abs;
+                            w_ms = jt.margin_scale;
+                            w_cur = tile_judge_windows(jt, song_pitch, bpm_abs);
+                        }
+                        dt_ms = (hud.time_sec - static_cast<double>(jt.t_ns) * 1e-9) * 1000.0;
+                        int m = 4;
+                        uint8_t gr = 0;
+                        if (!(dt_ms > -w_cur.xp && dt_ms <= w_cur.xp)) {
+                            m = ho::judge::margin_of(dt_ms, w_cur);
+                            gr = static_cast<uint8_t>(ho::judge::grade_of_margin(m));
+                        }
+                        last_gr = gr;
+                        l_jc[gr]++;
+                        l_mc[m]++;
+                        if (pgdbg) gh[gr]++;
+                        if (has_hide &&
+                            std::binary_search(chart.hide_judge_floors.begin(), chart.hide_judge_floors.end(),
+                                               static_cast<int32_t>(k))) continue;
+                        float jpx = static_cast<float>(jt.x);
+                        float jpy = static_cast<float>(jt.y);
+                        if (has_moves) {
+                            const TileMoveEval jmv = eval_tile_move_at(chart, static_cast<int32_t>(k), jt.t_ns);
+                            jpx = static_cast<float>(jt.x + jmv.dx);
+                            jpy = static_cast<float>(jt.y + jmv.dy);
+                        }
+                        const size_t slot = static_cast<size_t>(tail & rmask);
+                        cpu_xy[slot * 2u + 0u] = jpx;
+                        cpu_xy[slot * 2u + 1u] = jpy;
+                        g_ring[slot] = gr;
+                        if ((tail & 255u) == 0u) {
+                            cminx = jpx; cmaxx = jpx; cminy = jpy; cmaxy = jpy;
+                        } else {
+                            if (jpx < cminx) cminx = jpx;
+                            if (jpx > cmaxx) cmaxx = jpx;
+                            if (jpy < cminy) cminy = jpy;
+                            if (jpy > cmaxy) cmaxy = jpy;
+                        }
+                        if ((tail & 255u) == 255u) {
+                            ch_ring[static_cast<size_t>((tail >> 8) & cmask)] = {cminx, cmaxx, cminy, cmaxy};
+                        }
+                        if (batch_single_g == 254) batch_single_g = gr;
+                        else if (batch_single_g != gr) batch_single_g = 255;
+                        ++tail;
+                        if (popup_old) {
+                            judge_popups_.push_back({jpx, jpy, hud.time_sec});
+                        }
+                    }
+                    if (tail > batch_begin && (tail & 255u) != 0u) {
+                        ch_ring[static_cast<size_t>((tail >> 8) & cmask)] = {cminx, cmaxx, cminy, cmaxy};
+                    }
+                    for (int gi = 0; gi < 5; ++gi) judge_count_[gi] += l_jc[gi];
+                    for (int mi = 0; mi < 9; ++mi) margin_count_[mi] += l_mc[mi];
+                    if (tail > batch_begin) {
+                        popup_tail_ = tail;
+                        if (!popup_batches_.empty() && popup_batches_.back().t == hud.time_sec &&
+                            popup_batches_.back().end == batch_begin) {
+                            PopupBatch& b = popup_batches_.back();
+                            b.end = tail;
+                            if (b.single_g != batch_single_g) b.single_g = 255;
+                        } else {
+                            popup_batches_.push_back({batch_begin, tail, hud.time_sec, batch_single_g});
+                        }
+                        if (popup_xy_ring_mapped_) {
+                            const size_t cnt = static_cast<size_t>(tail - batch_begin);
+                            const size_t b_slot = static_cast<size_t>(batch_begin & rmask);
+                            const size_t first = std::min(cnt, popup_xy_ring_cap_ - b_slot);
+                            std::memcpy(popup_xy_ring_mapped_ + b_slot * 2u,
+                                        cpu_xy + b_slot * 2u,
+                                        first * 2u * sizeof(float));
+                            if (cnt > first) {
+                                std::memcpy(popup_xy_ring_mapped_,
+                                            cpu_xy,
+                                            (cnt - first) * 2u * sizeof(float));
+                            }
+                        }
                     }
                 }
                 if (pgdbg) {
@@ -891,27 +1000,12 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
         }
         // 弹字寿命：原版 TMP 先停 0.5 s 再 0.7 s 淡出（scrHitTextMesh.cs:~170 FadeOut/MoveUp），合计 ~1.2 s
         constexpr double kJudgeLife = 1.2;
-        while (popup_x_.size() > popup_head_ && (hud.time_sec - popup_t_[popup_head_]) > kJudgeLife) {
-            ++popup_head_;
+        while (!popup_batches_.empty() && (hud.time_sec - popup_batches_.front().t) > kJudgeLife) {
+            popup_head_ = popup_batches_.front().end;
+            popup_batches_.pop_front();
         }
         while (popup_old && !judge_popups_.empty() && (hud.time_sec - judge_popups_.front().time_sec) > kJudgeLife) {
             judge_popups_.pop_front();
-        }
-        // 过期的都堆在数组头部，攒到一半就整体前移一次（每帧 8000 条，纯 push 会让数组一直涨）。
-        // 只挪数据、不改数值，弹字的先后顺序不受影响。
-        if (popup_head_ >= 65536 && popup_head_ * 2 >= popup_x_.size()) {
-            const size_t keep = popup_x_.size() - popup_head_;
-            if (keep > 0) {
-                std::memmove(popup_x_.data(), popup_x_.data() + popup_head_, keep * sizeof(float));
-                std::memmove(popup_y_.data(), popup_y_.data() + popup_head_, keep * sizeof(float));
-                std::memmove(popup_t_.data(), popup_t_.data() + popup_head_, keep * sizeof(double));
-                std::memmove(popup_g_.data(), popup_g_.data() + popup_head_, keep * sizeof(uint8_t));
-            }
-            popup_x_.resize(keep);
-            popup_y_.resize(keep);
-            popup_t_.resize(keep);
-            popup_g_.resize(keep);
-            popup_head_ = 0;
         }
 
         t_seg_bodies = prof ? prof_now_ms() : 0.0;
@@ -1022,6 +1116,12 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
         // （≤20 px）⇒ 它本来就一个像素都画不到，可见画面完全不变。
         const double popup_lim_w = 1.15 * units_half_w;
         const double popup_lim_h = 1.15 * units_half_h;
+        const double bound_x = std::abs(cam_cos) * popup_lim_w + std::abs(cam_sin) * popup_lim_h;
+        const double bound_y = std::abs(cam_sin) * popup_lim_w + std::abs(cam_cos) * popup_lim_h;
+        const float bmin_x = static_cast<float>(cam_x - bound_x);
+        const float bmax_x = static_cast<float>(cam_x + bound_x);
+        const float bmin_y = static_cast<float>(cam_y - bound_y);
+        const float bmax_y = static_cast<float>(cam_y + bound_y);
         const double t_hA = prof ? prof_now_ms() : 0.0;
         if (popup_old) {
             size_t vis = 0;
@@ -1039,45 +1139,32 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             if (need > popup_cap_) {
                 ensure_popup_capacity(need);
             }
+        } else if (popup_xy_ring_ && popup_xy_ring_mapped_ && popup_xy_ring_cap_ > 0 && !popup_batches_.empty()) {
+            c.popup_direct_ring = true;
         } else {
             popup_hits_.clear();
-            const size_t pn = popup_x_.size();
-            const float* px = popup_x_.data();
-            const float* py = popup_y_.data();
-            const size_t n0 = popup_head_;
-            const size_t cnt = (pn > n0) ? (pn - n0) : 0;
-            // 存活量在压力谱上是几十万条：单线程扫一遍要 0.5ms+。这里按区间切成几段并行扫，
-            // 每段顺序不变、最后按段序拼接 ⇒ popup_hits_ 的内容与顺序跟串行完全一致。
-            if (cnt >= 65536) {
-                unsigned nt_s = std::clamp<unsigned>(
-                    std::max(1u, std::thread::hardware_concurrency()), 2u, 6u);
-                if (popup_scan_buf_.size() < nt_s) popup_scan_buf_.resize(nt_s);
-                run_parallel(nt_s, [&](unsigned t) {
-                    const size_t a = n0 + cnt * t / nt_s, b = n0 + cnt * (t + 1) / nt_s;
-                    auto& v = popup_scan_buf_[t];
-                    v.clear();
-                    for (size_t i = a; i < b; ++i) {
-                        const double wx = static_cast<double>(px[i]) - cam_x;
-                        const double wy = static_cast<double>(py[i]) - cam_y;
+            const uint64_t pn = popup_tail_;
+            const uint64_t n0 = popup_head_;
+            if (pn > n0 && popup_xy_ring_cap_ > 0) {
+                const float* pxy = popup_xy_cpu_.data();
+                const uint64_t rmask = static_cast<uint64_t>(popup_xy_ring_cap_ - 1u);
+                const uint64_t cmask = static_cast<uint64_t>((popup_xy_ring_cap_ >> 8) - 1u);
+                const uint64_t ch0 = n0 >> 8;
+                const uint64_t ch1 = ((pn - 1u) >> 8) + 1u;
+                for (uint64_t c_idx = ch0; c_idx < ch1; ++c_idx) {
+                    const PopupChunk& ch = popup_chunks_ring_[static_cast<size_t>(c_idx & cmask)];
+                    if (ch.maxx < bmin_x || ch.minx > bmax_x ||
+                        ch.maxy < bmin_y || ch.miny > bmax_y) continue;
+                    const uint64_t ilo = std::max(n0, c_idx << 8);
+                    const uint64_t ihi = std::min(pn, (c_idx + 1u) << 8);
+                    for (uint64_t i = ilo; i < ihi; ++i) {
+                        const size_t slot = static_cast<size_t>(i & rmask);
+                        const double wx = static_cast<double>(pxy[slot * 2u + 0u]) - cam_x;
+                        const double wy = static_cast<double>(pxy[slot * 2u + 1u]) - cam_y;
                         if (std::abs(wx * cam_cos + wy * cam_sin) > popup_lim_w) continue;
                         if (std::abs(-wx * cam_sin + wy * cam_cos) > popup_lim_h) continue;
-                        v.push_back(static_cast<uint32_t>(i));
+                        popup_hits_.push_back(i);
                     }
-                });
-                size_t tot = 0;
-                for (unsigned t = 0; t < nt_s; ++t) tot += popup_scan_buf_[t].size();
-                popup_hits_.reserve(tot);
-                for (unsigned t = 0; t < nt_s; ++t) {
-                    popup_hits_.insert(popup_hits_.end(), popup_scan_buf_[t].begin(),
-                                       popup_scan_buf_[t].end());
-                }
-            } else {
-                for (size_t i = n0; i < pn; ++i) {
-                    const double wx = static_cast<double>(px[i]) - cam_x;
-                    const double wy = static_cast<double>(py[i]) - cam_y;
-                    if (std::abs(wx * cam_cos + wy * cam_sin) > popup_lim_w) continue;
-                    if (std::abs(-wx * cam_sin + wy * cam_cos) > popup_lim_h) continue;
-                    popup_hits_.push_back(static_cast<uint32_t>(i));
                 }
             }
         }
@@ -1204,64 +1291,42 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             const double pcam_sin = std::sin(prot);
             int pg_onscr = 0, pg_draw = 0;
             const size_t nh = popup_hits_.size();
-            popup_pre_.resize(nh);
             const double t_x0 = prof ? prof_now_ms() : 0.0;
-            unsigned nt = 1;
-            if (nh >= 2048) {
-                static const unsigned par_env3 = [] {
-                    const char* e = EngineConfig::get().raw("HYPERORBIT_PAR");
-                    return e ? static_cast<unsigned>(std::atoi(e)) : 0u;
-                }();
-                const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
-                nt = par_env3 ? par_env3 : std::clamp<unsigned>(hw, 2u, 6u);
-            }
-            // 阶段 A（并行）：只算 alpha / 缩放 / 字号，完全不碰纹理缓存。
-            auto do_popup_calc = [&](unsigned wi, unsigned wn) {
-                const size_t k0 = nh * wi / wn, k1 = nh * (wi + 1) / wn;
-                // 弹字的屏幕像素尺寸**不跟随用户缩放**：ppu 正比于 user_zoom
-                // （eff_zoom = max(1,cam.zoom)/user_zoom ⇒ units_half_h ∝ eff_zoom ⇒ ppu ∝ user_zoom），
-                // 所以除掉 user_zoom 就回到"用户缩放 1.0 时这张谱自己的 ppu"，即原版相机在自然取景下的像素密度。
-                // 于是滚轮/↑↓/Z 只改变可见世界范围，弹字始终是同一档像素大小（14~22px 的老口径不变）；
-                // user_zoom == 1.0 时结果与改前逐位相同（零像素差基线靠这个）。
-                const float ppu_pop_natural = static_cast<float>(px_per_unit / (user_zoom > 1e-6 ? user_zoom : 1e-6));
-                const float sz_base = std::clamp(ppu_pop_natural * 0.28f, 14.0f, 22.0f);
-                for (size_t k = k0; k < k1; ++k) {
-                    const size_t i = popup_hits_[nh - 1 - k];
-                    PopupPre& pr = popup_pre_[k];
-                    pr.slot = -1;
-                    pr.rpx = -1;
-                    const uint8_t g = (popup_g_[i] <= 4) ? popup_g_[i] : 0;
-                    const double age = std::max(0.0, hud.time_sec - popup_t_[i]);
-                    const double u = std::clamp(age / kJudgeLife, 0.0, 1.0);
-                    // 原版 scrHitTextMesh：先 0.5 s 常显，再 0.7 s 淡出（合计 ~1.2 s，见 kJudgeLife）
-                    const float alpha = static_cast<float>(std::clamp(1.0 - (age - 0.5) / 0.7, 0.0, 1.0));
-                    pr.alpha = alpha;
-                    pr.g = g;
-                    if (alpha <= 0.02f) continue;
-                    const float pop_scale = (u < 0.14) ? (0.75f + 0.35f * static_cast<float>(u / 0.14))
-                                                       : ((u < 0.28) ? (1.10f - 0.10f * static_cast<float>((u - 0.14) / 0.14)) : 1.0f);
-                    const float sz = sz_base * pop_scale;
-                    pr.sz_show = sz * 1.25f;
-                    // lround 在 -O3 下是 libcall；sz*0.65 恒为正，正数下 (int)(v+0.5f) 与
-                    // std::lround(v) 结果完全相同（像素不变），这里换成内联写法省掉调用。
-                    const int rpx = static_cast<int>(sz * 0.65f + 0.5f) * 2;
-                    pr.rpx = (rpx < 6) ? 6 : ((rpx > 300) ? 300 : rpx);
-                }
-            };
-            if (nt > 1) run_parallel(nt, [&](unsigned t) { do_popup_calc(t, nt); });
-            else do_popup_calc(0, 1);
-            const double t_x1 = prof ? prof_now_ms() : 0.0;
-            // 阶段 B（串行）：按 k 递增（= 旧实现的纹理请求顺序）解析槽位。
-            // 同一帧里 (档位, 字号) 只有 5×~20 种组合，用组合表避免两万次哈希查找；
-            // “首次遇到才真正创建”，所以纹理创建顺序、槽位分配都与旧实现一致（像素不变）。
+            const float ppu_pop_natural = static_cast<float>(px_per_unit / (user_zoom > 1e-6 ? user_zoom : 1e-6));
+            const float sz_base = std::clamp(ppu_pop_natural * 0.28f, 14.0f, 22.0f);
+            const float lift_base = -std::max(18.0f, ppu_pop_natural * 0.55f);
+            const double inv_ppu_real = 1.0 / std::max(1e-9, px_per_unit);
+            const float rot_f = static_cast<float>(prot);
             int slot_tab[5][301];
             UINT tw_tab[5][301], th_tab[5][301];
             std::memset(slot_tab, 0xFF, sizeof(slot_tab));
-            for (size_t k = 0; k < nh; ++k) {
-                PopupPre& pr = popup_pre_[k];
-                if (pr.rpx < 0) continue;
-                const uint8_t g = static_cast<uint8_t>(pr.g);
-                const int rpx = pr.rpx;
+            c.popup_rot_rad = rot_f;
+            c.popup_runs.clear();
+            c.popup_runs.reserve(256);
+            c.popup_sprite_total = 0;
+            const uint8_t* pg = popup_g_ring_.data();
+            double cache_t = -1e30;
+            uint8_t cache_g = 255;
+            bool cache_valid = false;
+            int cache_slot = -1;
+            float cache_hw = 0.0f, cache_hh = 0.0f;
+            float cache_lift_wx = 0.0f, cache_lift_wy = 0.0f;
+            float cache_a = 0.0f, cache_r = 0.0f, cache_gc = 0.0f, cache_b = 0.0f;
+            auto eval_tg = [&](double t_i, uint8_t g) {
+                if (t_i == cache_t && g == cache_g) return;
+                cache_t = t_i;
+                cache_g = g;
+                cache_valid = false;
+                const double age = std::max(0.0, hud.time_sec - t_i);
+                const float alpha = static_cast<float>(std::clamp(1.0 - (age - 0.5) / 0.7, 0.0, 1.0));
+                if (alpha <= 0.02f) return;
+                const double u = std::clamp(age / kJudgeLife, 0.0, 1.0);
+                const float pop_scale = (u < 0.14) ? (0.75f + 0.35f * static_cast<float>(u / 0.14))
+                                                   : ((u < 0.28) ? (1.10f - 0.10f * static_cast<float>((u - 0.14) / 0.14)) : 1.0f);
+                const float sz = sz_base * pop_scale;
+                const float sz_show = sz * 1.25f;
+                const int rpx_raw = static_cast<int>(sz * 0.65f + 0.5f) * 2;
+                const int rpx = (rpx_raw < 6) ? 6 : ((rpx_raw > 300) ? 300 : rpx_raw);
                 UINT tw = 0, th = 0;
                 int slot = slot_tab[g][rpx];
                 if (slot < 0) {
@@ -1273,71 +1338,152 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     tw = tw_tab[g][rpx];
                     th = th_tab[g][rpx];
                 }
-                if (slot < 0 || th == 0) { pr.rpx = -1; continue; }
-                pr.slot = slot;
-                pr.tw = tw;
-                pr.th = th;
-                ++pg_onscr;
-                ++pg_draw;
-            }
-            const double t_x2 = prof ? prof_now_ms() : 0.0;
-            if (prof) { g_prof.pop_a += t_x1 - t_x0; g_prof.pop_b += t_x2 - t_x1; }
-            // 阶段 2（并行）：只做屏幕→世界坐标与写 sprite。每条写自己的下标，
-            // 最后按原顺序压缩掉无效项，绘制顺序不变。
-            if (pg_draw > 0) {
-                const size_t base = world_sprites_.size();
-                world_sprites_.resize(base + nh);
-                BuiltinSpriteDraw* outp = world_sprites_.data() + base;
-                auto do_popup_chunk = [&](unsigned wi, unsigned wn) {
-                    const size_t k0 = nh * wi / wn, k1 = nh * (wi + 1) / wn;
-                    // 与字号同口径：抬升量也按"用户缩放回到 1.0 的 ppu"算，免得拉远/拉近时弹字跳得忽高忽低。
-                    const float px_pop_natural = static_cast<float>(px_per_unit / (user_zoom > 1e-6 ? user_zoom : 1e-6));
-                    for (size_t k = k0; k < k1; ++k) {
-                        BuiltinSpriteDraw& d = outp[k];
-                        const PopupPre& pr = popup_pre_[k];
-                        if (pr.slot < 0) { d.slot = INT_MIN; continue; }
-                        const size_t i = popup_hits_[nh - 1 - k];
-                        const double age = std::max(0.0, hud.time_sec - popup_t_[i]);
-                        const double u = std::clamp(age / kJudgeLife, 0.0, 1.0);
-                        const double wx = static_cast<double>(popup_x_[i]) - cam_x;
-                        const double wy = static_cast<double>(popup_y_[i]) - cam_y;
-                        const double ndc_x = (wx * pcam_cos + wy * pcam_sin) / units_half_w;
-                        const double ndc_y = (-wx * pcam_sin + wy * pcam_cos) / units_half_h;
-                        [[maybe_unused]] const float pop_scale = (u < 0.14) ? (0.75f + 0.35f * static_cast<float>(u / 0.14))
-                                                           : ((u < 0.28) ? (1.10f - 0.10f * static_cast<float>((u - 0.14) / 0.14)) : 1.0f);
-                        const float lift = -std::max(18.0f, static_cast<float>(px_pop_natural * 0.55))
-                                           - 26.0f * (1.0f - static_cast<float>((1.0 - u) * (1.0 - u)));
-                        const float sx = static_cast<float>((ndc_x + 1.0) * 0.5 * width_);
-                        const float sy = static_cast<float>((1.0 - ndc_y) * 0.5 * height_) + lift;
-                        // 折回世界尺寸必须用**真实投影 ppu**（屏幕 px = world_h * ppu，恒等于 sz_show）。
-                        // 旧写法这里是 max(1.0, px_per_unit)：一旦拉远到 ppu < 1（1080p 下 user_zoom ≲ 0.014），
-                        // 分母被抬到 1.0，屏幕尺寸就变成 sz_show * ppu 跟着缩水 —— 这就是"拉远时弹字还是会变小"。
-                        const double world_h = static_cast<double>(pr.sz_show) / std::max(1e-9, px_per_unit);
-                        const double world_w = world_h * static_cast<double>(pr.tw) / static_cast<double>(pr.th);
-                        double tx = 0.0, ty = 0.0;
-                        px_to_world(sx, sy, tx, ty);
-                        d.slot = pr.slot;
-                        d.x = static_cast<float>(tx);
-                        d.y = static_cast<float>(ty);
-                        d.half_w = static_cast<float>(world_w * 0.5);
-                        d.half_h = static_cast<float>(world_h * 0.5);
-                        d.rot_rad = static_cast<float>(prot);
-                        d.r = kPopupCol[pr.g][0]; d.g = kPopupCol[pr.g][1]; d.b = kPopupCol[pr.g][2];
-                        d.a = pr.alpha;
-                        d.blend_mode = 0;
+                if (slot >= 0 && th > 0) {
+                    const float lift = lift_base - 26.0f * (1.0f - static_cast<float>((1.0 - u) * (1.0 - u)));
+                    const double lift_w = static_cast<double>(lift) * inv_ppu_real;
+                    cache_lift_wx = static_cast<float>(lift_w * pcam_sin);
+                    cache_lift_wy = static_cast<float>(-lift_w * pcam_cos);
+                    const double world_h = static_cast<double>(sz_show) * inv_ppu_real;
+                    const double world_w = world_h * static_cast<double>(tw) / static_cast<double>(th);
+                    cache_slot = slot;
+                    cache_hw = static_cast<float>(world_w * 0.5);
+                    cache_hh = static_cast<float>(world_h * 0.5);
+                    cache_r = kPopupCol[g][0];
+                    cache_gc = kPopupCol[g][1];
+                    cache_b = kPopupCol[g][2];
+                    cache_a = alpha;
+                    cache_valid = true;
+                }
+            };
+            auto emit_run_slice = [&](uint32_t k_lo, uint32_t k_hi) {
+                if (!cache_valid || k_hi <= k_lo) return;
+                if (!c.popup_runs.empty()) {
+                    auto& prev = c.popup_runs.back();
+                    if (prev.k_end == k_lo &&
+                        prev.slot == cache_slot && prev.half_w == cache_hw && prev.half_h == cache_hh &&
+                        prev.lift_wx == cache_lift_wx && prev.lift_wy == cache_lift_wy &&
+                        prev.r == cache_r && prev.g == cache_gc && prev.b == cache_b && prev.a == cache_a) {
+                        prev.k_end = k_hi;
+                    } else {
+                        c.popup_runs.push_back({k_lo, k_hi, cache_slot, cache_hw, cache_hh,
+                                                cache_lift_wx, cache_lift_wy, cache_r, cache_gc, cache_b, cache_a});
+                    }
+                } else {
+                    c.popup_runs.push_back({k_lo, k_hi, cache_slot, cache_hw, cache_hh,
+                                            cache_lift_wx, cache_lift_wy, cache_r, cache_gc, cache_b, cache_a});
+                }
+                const size_t cnt = static_cast<size_t>(k_hi - k_lo);
+                c.popup_sprite_total += cnt;
+                pg_onscr += static_cast<int>(cnt);
+                pg_draw += static_cast<int>(cnt);
+            };
+            if (c.popup_direct_ring) {
+                const uint64_t rmask = static_cast<uint64_t>(popup_xy_ring_cap_ - 1u);
+                const uint64_t cmask = static_cast<uint64_t>((popup_xy_ring_cap_ >> 8) - 1u);
+                auto emit_ring_slice = [&](uint64_t s_lo, uint64_t s_hi) {
+                    if (!cache_valid || s_hi <= s_lo) return;
+                    const size_t cnt = static_cast<size_t>(s_hi - s_lo);
+                    const size_t r_lo = static_cast<size_t>(s_lo & rmask);
+                    auto push_seg = [&](uint32_t k_lo, uint32_t k_hi) {
+                        if (k_hi <= k_lo) return;
+                        if (!c.popup_runs.empty()) {
+                            auto& prev = c.popup_runs.back();
+                            if (prev.k_begin == k_hi &&
+                                prev.slot == cache_slot && prev.half_w == cache_hw && prev.half_h == cache_hh &&
+                                prev.lift_wx == cache_lift_wx && prev.lift_wy == cache_lift_wy &&
+                                prev.r == cache_r && prev.g == cache_gc && prev.b == cache_b && prev.a == cache_a) {
+                                prev.k_begin = k_lo;
+                            } else {
+                                c.popup_runs.push_back({k_lo, k_hi, cache_slot, cache_hw, cache_hh,
+                                                        cache_lift_wx, cache_lift_wy, cache_r, cache_gc, cache_b, cache_a});
+                            }
+                        } else {
+                            c.popup_runs.push_back({k_lo, k_hi, cache_slot, cache_hw, cache_hh,
+                                                    cache_lift_wx, cache_lift_wy, cache_r, cache_gc, cache_b, cache_a});
+                        }
+                        const size_t seg_cnt = static_cast<size_t>(k_hi - k_lo);
+                        c.popup_sprite_total += seg_cnt;
+                        pg_onscr += static_cast<int>(seg_cnt);
+                        pg_draw += static_cast<int>(seg_cnt);
+                    };
+                    if (r_lo + cnt <= popup_xy_ring_cap_) {
+                        push_seg(static_cast<uint32_t>(r_lo), static_cast<uint32_t>(r_lo + cnt));
+                    } else {
+                        const uint32_t hi_cnt = static_cast<uint32_t>(r_lo + cnt - popup_xy_ring_cap_);
+                        push_seg(0u, hi_cnt);
+                        push_seg(static_cast<uint32_t>(r_lo), static_cast<uint32_t>(popup_xy_ring_cap_));
                     }
                 };
-                if (nt > 1) run_parallel(nt, [&](unsigned t) { do_popup_chunk(t, nt); });
-                else do_popup_chunk(0, 1);
-                const double t_x3 = prof ? prof_now_ms() : 0.0;
-                size_t w = 0;
-                for (size_t k = 0; k < nh; ++k) {
-                    if (outp[k].slot == INT_MIN) continue;
-                    if (w != k) outp[w] = outp[k];
-                    ++w;
+                for (size_t bi = popup_batches_.size(); bi-- > 0;) {
+                    const PopupBatch& bt = popup_batches_[bi];
+                    const uint64_t b_lo = std::max(bt.begin, popup_head_);
+                    const uint64_t b_hi = bt.end;
+                    if (b_hi <= b_lo) continue;
+                    const uint64_t c_lo = b_lo >> 8;
+                    const uint64_t c_hi = ((b_hi - 1u) >> 8) + 1u;
+                    if (bt.single_g != 255) {
+                        const uint8_t g = (bt.single_g <= 4) ? bt.single_g : 0;
+                        eval_tg(bt.t, g);
+                        if (!cache_valid) continue;
+                        for (uint64_t c_idx = c_hi; c_idx-- > c_lo;) {
+                            const PopupChunk& ch = popup_chunks_ring_[static_cast<size_t>(c_idx & cmask)];
+                            if (ch.maxx < bmin_x || ch.minx > bmax_x ||
+                                ch.maxy < bmin_y || ch.miny > bmax_y) continue;
+                            const uint64_t sub_lo = std::max(b_lo, c_idx << 8);
+                            const uint64_t sub_hi = std::min(b_hi, (c_idx + 1u) << 8);
+                            emit_ring_slice(sub_lo, sub_hi);
+                        }
+                    } else {
+                        for (uint64_t c_idx = c_hi; c_idx-- > c_lo;) {
+                            const PopupChunk& ch = popup_chunks_ring_[static_cast<size_t>(c_idx & cmask)];
+                            if (ch.maxx < bmin_x || ch.minx > bmax_x ||
+                                ch.maxy < bmin_y || ch.miny > bmax_y) continue;
+                            const uint64_t sub_lo = std::max(b_lo, c_idx << 8);
+                            const uint64_t sub_hi = std::min(b_hi, (c_idx + 1u) << 8);
+                            for (uint64_t pos = sub_hi; pos-- > sub_lo;) {
+                                const uint8_t gv = pg[static_cast<size_t>(pos & rmask)];
+                                const uint8_t g = (gv <= 4) ? gv : 0;
+                                eval_tg(bt.t, g);
+                                emit_ring_slice(pos, pos + 1u);
+                            }
+                        }
+                    }
                 }
-                world_sprites_.resize(base + w);
-                if (prof) { g_prof.pop_c += t_x3 - t_x2; g_prof.pop_pack += prof_now_ms() - t_x3; }
+            } else if (nh > 0 && !popup_batches_.empty() && popup_xy_ring_cap_ > 0) {
+                const uint64_t rmask = static_cast<uint64_t>(popup_xy_ring_cap_ - 1u);
+                size_t h_cur = nh;
+                for (size_t bi = popup_batches_.size(); bi-- > 0 && h_cur > 0;) {
+                    const PopupBatch& bt = popup_batches_[bi];
+                    const uint64_t first_idx = popup_hits_[h_cur - 1];
+                    if (first_idx < bt.begin) continue;
+                    auto it = std::lower_bound(popup_hits_.begin(),
+                                               popup_hits_.begin() + static_cast<ptrdiff_t>(h_cur),
+                                               bt.begin);
+                    const size_t h_lo = static_cast<size_t>(it - popup_hits_.begin());
+                    const size_t h_hi = h_cur;
+                    h_cur = h_lo;
+                    if (h_hi <= h_lo) continue;
+                    if (bt.single_g != 255) {
+                        const uint8_t g = (bt.single_g <= 4) ? bt.single_g : 0;
+                        eval_tg(bt.t, g);
+                        const uint32_t k_lo = static_cast<uint32_t>(nh - h_hi);
+                        const uint32_t k_hi = static_cast<uint32_t>(nh - h_lo);
+                        emit_run_slice(k_lo, k_hi);
+                    } else {
+                        for (size_t pos = h_hi; pos-- > h_lo;) {
+                            const uint64_t i = popup_hits_[pos];
+                            const uint8_t gv = pg[static_cast<size_t>(i & rmask)];
+                            const uint8_t g = (gv <= 4) ? gv : 0;
+                            eval_tg(bt.t, g);
+                            const uint32_t k = static_cast<uint32_t>(nh - 1 - pos);
+                            emit_run_slice(k, k + 1);
+                        }
+                    }
+                }
+            }
+            if (prof) {
+                const double dt_ms = prof_now_ms() - t_x0;
+                g_prof.pop_a += dt_ms;
             }
             if (EngineConfig::get().raw("HYPERORBIT_PGDBG")) {
                 // sz = 弹字的屏幕像素字号。它按"用户缩放回到 1.0 的 ppu"算，所以拉远/拉近都不变；
@@ -1346,7 +1492,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                 // show = 弹字（未播动画时）真正占的屏幕像素高度 = sz_show/ppu*ppu，必须恒等于 sz*1.25。
                 const double show_dbg = (static_cast<double>(sz_dbg) * 1.25 / std::max(1e-9, px_per_unit)) * px_per_unit;
                 std::fprintf(stderr, "[GRD] t=%.3f hits=%zu onscr=%d draw=%d px=%zu sz=%.2f show=%.2f ppu=%.3f user=%.4f\n",
-                             hud.time_sec, popup_hits_.size(), pg_onscr, pg_draw, popup_x_.size(), sz_dbg, show_dbg,
+                             hud.time_sec, popup_hits_.size(), pg_onscr, pg_draw, popup_alive(), sz_dbg, show_dbg,
                              px_per_unit, user_zoom);
             }
             if (prof) g_prof.h_jpop += prof_now_ms() - t_hC;

@@ -119,6 +119,8 @@ void D3D12Renderer::shutdown() {
         inst_mapped_ = nullptr;
     }
     if (pso_) { pso_->Release(); pso_ = nullptr; }
+    if (pso_far_) { pso_far_->Release(); pso_far_ = nullptr; }
+    if (pso_far_opaque_) { pso_far_opaque_->Release(); pso_far_opaque_ = nullptr; }
     if (root_sig_) { root_sig_->Release(); root_sig_ = nullptr; }
     if (post_pso_) { post_pso_->Release(); post_pso_ = nullptr; }
     if (post_pso_half_) { post_pso_half_->Release(); post_pso_half_ = nullptr; }
@@ -159,6 +161,28 @@ void D3D12Renderer::shutdown() {
         sprite_i_mapped_ = nullptr;
     }
     sprite_i_cap_ = 0;
+    if (popup_pso_) { popup_pso_->Release(); popup_pso_ = nullptr; }
+    if (popup_root_sig_) { popup_root_sig_->Release(); popup_root_sig_ = nullptr; }
+    if (popup_pos_upload_) {
+        popup_pos_upload_->Unmap(0, nullptr);
+        popup_pos_upload_->Release();
+        popup_pos_upload_ = nullptr;
+        popup_pos_mapped_ = nullptr;
+    }
+    popup_pos_cap_ = 0;
+    if (popup_xy_ring_) {
+        popup_xy_ring_->Unmap(0, nullptr);
+        popup_xy_ring_->Release();
+        popup_xy_ring_ = nullptr;
+        popup_xy_ring_mapped_ = nullptr;
+    }
+    popup_xy_ring_cap_ = 0;
+    popup_xy_cpu_.clear();
+    popup_g_ring_.clear();
+    popup_chunks_ring_.clear();
+    popup_batches_.clear();
+    popup_head_ = 0;
+    popup_tail_ = 0;
     if (tex_trim_buf_) {
         tex_trim_buf_->Unmap(0, nullptr);
         tex_trim_buf_->Release();

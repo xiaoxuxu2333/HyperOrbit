@@ -371,19 +371,15 @@ c.hud_inst_begin = instances_.size();
                                  static_cast<unsigned long long>(hud.flow_play ? hud.flow_margins[8] : margin_count_[8]));
                 }
             }
-            std::snprintf(l3, sizeof(l3), "XAccuracy | %.2f%%", acc);
-            char l3b[112];
-            std::snprintf(l3b, sizeof(l3b), "Judge | XP %llu / P %llu / Gr %llu / Gd %llu / M %llu",
-                          static_cast<unsigned long long>(jc[0]),
-                          static_cast<unsigned long long>(jc[1]),
-                          static_cast<unsigned long long>(jc[2]),
-                          static_cast<unsigned long long>(jc[3]),
-                          static_cast<unsigned long long>(jc[4]));
-            std::snprintf(l4, sizeof(l4), "Time | %s~%s", t_cur, t_tot);
+            const uint64_t layout_tag = (static_cast<uint64_t>(width_) << 16) |
+                                        (hud_font_ready_ ? 1ull : 0ull) |
+                                        (static_cast<uint64_t>(std::lround(hud_row1_y)) << 2);
+            const uint64_t xacc_h = (static_cast<uint64_t>(std::llround(acc * 100.0)) * 1315423911ull) ^
+                                    (jc[0] * 2654435761ull) ^ (jc[1] * 2246822519ull) ^
+                                    (jc[2] * 3266489917ull) ^ (jc[3] * 668265263ull) ^ (jc[4] * 374761393ull);
 
-            auto pack_cached_text = [&](std::vector<InstanceData>& dst, float x, float y, const char* s,
-                                        float cw, float ch, float sx, float r, float g, float b, float a) {
-                dst.clear();
+            auto append_cached_text = [&](std::vector<InstanceData>& dst, float x, float y, const char* s,
+                                          float cw, float ch, float sx, float r, float g, float b, float a) {
                 if (!s || !*s) return;
                 const size_t len = std::strlen(s);
                 const bool native_13pt = hud_font_ready_ && (std::abs(ch - hud_font_cell_h_) < 0.5f);
@@ -395,7 +391,7 @@ c.hud_inst_begin = instances_.size();
                 const float cy = snap_y + ch * 0.5f;
                 float sh_off = native_13pt ? 1.0f : std::clamp(qcw * 0.2f, 0.5f, 1.6f);
                 if (!native_13pt && snap_px) sh_off = std::floor(sh_off + 0.5f);
-                dst.reserve(len * 2);
+                dst.reserve(dst.size() + len * 2);
                 for (size_t ci = 0; ci < len; ++ci) {
                     if (s[ci] == ' ') continue;
                     const float gx = start_x + static_cast<float>(ci) * pitch + qcw * 0.5f;
@@ -450,6 +446,35 @@ c.hud_inst_begin = instances_.size();
                     }
                 }
             };
+            auto pack_cached_text = [&](std::vector<InstanceData>& dst, float x, float y, const char* s,
+                                        float cw, float ch, float sx, float r, float g, float b, float a) {
+                dst.clear();
+                append_cached_text(dst, x, y, s, cw, ch, sx, r, g, b, a);
+            };
+            if (hud_xacc_insts_.empty() || hud_xacc_key_[0] != xacc_h || hud_xacc_key_[1] != layout_tag) {
+                hud_xacc_key_[0] = xacc_h;
+                hud_xacc_key_[1] = layout_tag;
+                std::snprintf(l3, sizeof(l3), "XAccuracy | %.2f%%", acc);
+                char l3b[112];
+                std::snprintf(l3b, sizeof(l3b), "Judge | XP %llu / P %llu / Gr %llu / Gd %llu / M %llu",
+                              static_cast<unsigned long long>(jc[0]),
+                              static_cast<unsigned long long>(jc[1]),
+                              static_cast<unsigned long long>(jc[2]),
+                              static_cast<unsigned long long>(jc[3]),
+                              static_cast<unsigned long long>(jc[4]));
+                pack_cached_text(hud_xacc_insts_, 18.0f, hud_row1_y + 2.0f * line_step, l3, hud_w, hud_h, hud_w, 1.00f, 0.84f, 0.30f, 1.0f);
+                append_cached_text(hud_xacc_insts_, 18.0f, hud_row1_y + 3.0f * line_step, l3b, hud_w, hud_h, hud_w, 0.80f, 0.86f, 0.95f, 0.90f);
+            }
+            const int cur_s = static_cast<int>(std::max(0.0, hud.time_sec));
+            const int tot_s = static_cast<int>(std::max(0.0, hud.total_sec));
+            const int lay_i = static_cast<int>(layout_tag & 0x7FFFFFFFull);
+            if (hud_time_insts_.empty() || hud_time_key_[0] != cur_s || hud_time_key_[1] != tot_s || hud_time_key_[2] != lay_i) {
+                hud_time_key_[0] = cur_s;
+                hud_time_key_[1] = tot_s;
+                hud_time_key_[2] = lay_i;
+                std::snprintf(l4, sizeof(l4), "Time | %s~%s", t_cur, t_tot);
+                pack_cached_text(hud_time_insts_, 18.0f, hud_row1_y + 4.0f * line_step, l4, hud_w, hud_h, hud_w, 0.94f, 0.96f, 1.00f, 1.0f);
+            }
 
             const double fps_val = (std::isfinite(hud.fps) && hud.fps >= 0.0) ? hud.fps : 0.0;
             const double avg_val = (std::isfinite(hud.fps_avg) && hud.fps_avg >= 0.0) ? hud.fps_avg : 0.0;
@@ -531,15 +556,48 @@ c.hud_inst_begin = instances_.size();
                 pack_cached_text(hud_sys_insts_, 18.0f, hud_row1_y + 6.0f * line_step, l5_sys, hud_w, hud_h, hud_w, 0.52f, 0.92f, 0.88f, 0.92f);
             }
 
-            char l5b[96];
-            std::snprintf(l5b, sizeof(l5b), "Cam:%s(F) VSync:%s(V) Hits:%s(H) HUD:F3",
-                          hud.cam_fit ? "Fit(Z)" : (hud.cam_free ? "Free" : (hud.cam_locked ? "Lock" : "Smooth")),
-                          hud.vsync ? "ON" : "OFF",
-                          hud.hitsound ? "ON" : "OFF");
-            char l5c[96];
-            std::snprintf(l5c, sizeof(l5c), "Cap | %s%s",
-                          hud.fps_limit > 0.0 ? "ON" : "OFF",
-                          hud.fps_limit > 0.0 ? "  (F4 cycle)" : "  (F4 cycle, unlimited)");
+            const uint64_t static_flags = (hud.cam_fit ? 1ull : 0ull) |
+                                          (hud.cam_free ? 2ull : 0ull) |
+                                          (hud.cam_locked ? 4ull : 0ull) |
+                                          (hud.vsync ? 8ull : 0ull) |
+                                          (hud.hitsound ? 16ull : 0ull) |
+                                          ((hud.fps_limit > 0.0) ? 32ull : 0ull) |
+                                          (track_anim_on_ ? 64ull : 0ull);
+            const uint64_t zoom_key = static_cast<uint64_t>(std::llround(user_zoom * 100000.0));
+            if (hud_static_insts_.empty() || hud_static_key_[0] != static_flags ||
+                hud_static_key_[1] != layout_tag || hud_static_key_[2] != zoom_key) {
+                hud_static_key_[0] = static_flags;
+                hud_static_key_[1] = layout_tag;
+                hud_static_key_[2] = zoom_key;
+                char l5b[96];
+                std::snprintf(l5b, sizeof(l5b), "Cam:%s(F) VSync:%s(V) Hits:%s(H) HUD:F3",
+                              hud.cam_fit ? "Fit(Z)" : (hud.cam_free ? "Free" : (hud.cam_locked ? "Lock" : "Smooth")),
+                              hud.vsync ? "ON" : "OFF",
+                              hud.hitsound ? "ON" : "OFF");
+                char l5c[96];
+                std::snprintf(l5c, sizeof(l5c), "Cap | %s%s",
+                              hud.fps_limit > 0.0 ? "ON" : "OFF",
+                              hud.fps_limit > 0.0 ? "  (F4 cycle)" : "  (F4 cycle, unlimited)");
+                char l7[40];
+                std::snprintf(l7, sizeof(l7), "Anim | %s  (F7)", track_anim_on_ ? "ON" : "OFF");
+                char l_zoom[64];
+                const char* fit_tag = hud.cam_fit ? "  FIT(Z)" : "";
+                if (user_zoom >= 1.0) {
+                    std::snprintf(l_zoom, sizeof(l_zoom), "Zoom | %.2fx%s", user_zoom, fit_tag);
+                } else if (user_zoom >= 0.01) {
+                    std::snprintf(l_zoom, sizeof(l_zoom), "Zoom | %.3fx%s", user_zoom, fit_tag);
+                } else {
+                    std::snprintf(l_zoom, sizeof(l_zoom), "Zoom | %.5fx%s", user_zoom, fit_tag);
+                }
+                pack_cached_text(hud_static_insts_, 18.0f, hud_row1_y + 7.0f * line_step, l5c, hud_w, hud_h, hud_w, 0.55f, 0.80f, 1.00f, 0.88f);
+                append_cached_text(hud_static_insts_, 18.0f, hud_row1_y + 8.0f * line_step, l5b, hud_w, hud_h, hud_w, 0.65f, 0.70f, 0.78f, 0.85f);
+                if (track_anim_on_) {
+                    append_cached_text(hud_static_insts_, 18.0f, hud_row1_y + 10.0f * line_step, l7, hud_w, hud_h, hud_w, 0.65f, 0.70f, 0.78f, 0.85f);
+                } else {
+                    append_cached_text(hud_static_insts_, 18.0f, hud_row1_y + 10.0f * line_step, l7, hud_w, hud_h, hud_w, 1.00f, 0.78f, 0.30f, 0.95f);
+                }
+                append_cached_text(hud_static_insts_, 18.0f, hud_row1_y + 11.0f * line_step, l_zoom, hud_w, hud_h, hud_w, 0.65f, 0.78f, 0.95f, 0.85f);
+            }
             char l6[64];
             // 这一行是渲染器自己的统计：本帧实际画了多少块砖（撞到硬上限时才显示分母）
             if (dbg_full_) {
@@ -551,9 +609,14 @@ c.hud_inst_begin = instances_.size();
 
             draw_text(18.0f, hud_row1_y + 0.0f * line_step, l1, hud_w, hud_h, hud_w, 0.96f, 0.97f, 1.00f, 1.0f);
             draw_text(18.0f, hud_row1_y + 1.0f * line_step, l2, hud_w, hud_h, hud_w, 0.72f, 0.92f, 1.00f, 1.0f);
-            draw_text(18.0f, hud_row1_y + 2.0f * line_step, l3, hud_w, hud_h, hud_w, 1.00f, 0.84f, 0.30f, 1.0f);
-            draw_text(18.0f, hud_row1_y + 3.0f * line_step, l3b, hud_w, hud_h, hud_w, 0.80f, 0.86f, 0.95f, 0.90f);
-            draw_text(18.0f, hud_row1_y + 4.0f * line_step, l4, hud_w, hud_h, hud_w, 0.94f, 0.96f, 1.00f, 1.0f);
+            for (const auto& inst : hud_xacc_insts_) {
+                if (instances_.size() + tile_span >= inst_cap_) break;
+                instances_.push_back(inst);
+            }
+            for (const auto& inst : hud_time_insts_) {
+                if (instances_.size() + tile_span >= inst_cap_) break;
+                instances_.push_back(inst);
+            }
             for (const auto& inst : hud_fps_insts_) {
                 if (instances_.size() + tile_span >= inst_cap_) break;
                 instances_.push_back(inst);
@@ -562,34 +625,11 @@ c.hud_inst_begin = instances_.size();
                 if (instances_.size() + tile_span >= inst_cap_) break;
                 instances_.push_back(inst);
             }
-            draw_text(18.0f, hud_row1_y + 7.0f * line_step, l5c, hud_w, hud_h, hud_w, 0.55f, 0.80f, 1.00f, 0.88f);
-            draw_text(18.0f, hud_row1_y + 8.0f * line_step, l5b, hud_w, hud_h, hud_w, 0.65f, 0.70f, 0.78f, 0.85f);
+            for (const auto& inst : hud_static_insts_) {
+                if (instances_.size() + tile_span >= inst_cap_) break;
+                instances_.push_back(inst);
+            }
             draw_text(18.0f, hud_row1_y + 9.0f * line_step, l6, hud_w, hud_h, hud_w, 0.65f, 0.78f, 0.95f, 0.85f);
-            // 用户缩放读数（滚轮 / ↑↓ / HYPERORBIT_ZOOM 的生效值）。1e-4 ~ 1e4 全段都要读得出，
-            // 所以按量级换格式；整谱俯视（Z）开着时标 FIT。
-            {
-                char l_zoom[64];
-                const char* fit_tag = hud.cam_fit ? "  FIT(Z)" : "";
-                if (user_zoom >= 1.0) {
-                    std::snprintf(l_zoom, sizeof(l_zoom), "Zoom | %.2fx%s", user_zoom, fit_tag);
-                } else if (user_zoom >= 0.01) {
-                    std::snprintf(l_zoom, sizeof(l_zoom), "Zoom | %.3fx%s", user_zoom, fit_tag);
-                } else {
-                    std::snprintf(l_zoom, sizeof(l_zoom), "Zoom | %.5fx%s", user_zoom, fit_tag);
-                }
-                draw_text(18.0f, hud_row1_y + 11.0f * line_step, l_zoom, hud_w, hud_h, hud_w, 0.65f, 0.78f, 0.95f, 0.85f);
-            }
-            // 轨道动画（F7）状态单独占一行：它改变的是画面本身，不该混在上面的灰字里。
-            // 关掉时用琥珀色，一眼能看出"现在看到的不是动画本来的样子"。
-            {
-                char l7[40];
-                std::snprintf(l7, sizeof(l7), "Anim | %s  (F7)", track_anim_on_ ? "ON" : "OFF");
-                if (track_anim_on_) {
-                    draw_text(18.0f, hud_row1_y + 10.0f * line_step, l7, hud_w, hud_h, hud_w, 0.65f, 0.70f, 0.78f, 0.85f);
-                } else {
-                    draw_text(18.0f, hud_row1_y + 10.0f * line_step, l7, hud_w, hud_h, hud_w, 1.00f, 0.78f, 0.30f, 0.95f);
-                }
-            }
         }
 
         // 2) Top-Right Telemetry (right-aligned, no background)

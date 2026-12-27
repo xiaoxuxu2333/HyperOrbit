@@ -82,8 +82,8 @@ static inline ho::judge::Windows tile_judge_windows(const Tile& tile, double pit
 }
 
 // 返回 0..4（XP / P / Gr / Gd / M），dt 可以为负（早按），档位按原版严格下界判定。
-static uint8_t judge_grade_for(const Tile& tile, double frame_sec, double pitch, double bpm,
-                               double* dt_ms_out = nullptr) {
+static inline uint8_t judge_grade_for(const Tile& tile, double frame_sec, double pitch, double bpm,
+                                      double* dt_ms_out = nullptr) {
     const ho::judge::Windows w = tile_judge_windows(tile, pitch, bpm);
     const double dt_ms = (frame_sec - static_cast<double>(tile.t_ns) * 1e-9) * 1000.0;
     if (dt_ms_out) *dt_ms_out = dt_ms;
@@ -91,6 +91,6 @@ static uint8_t judge_grade_for(const Tile& tile, double frame_sec, double pitch,
 }
 
 // 9 档下标（原版 HitMargin 枚举顺序：0 TooEarly … 4 XPerfect … 8 TooLate）
-static int margin_index(double dt_ms, const Tile& tile, double pitch, double bpm) {
+static inline int margin_index(double dt_ms, const Tile& tile, double pitch, double bpm) {
     return ho::judge::margin_of(dt_ms, tile_judge_windows(tile, pitch, bpm));
 }

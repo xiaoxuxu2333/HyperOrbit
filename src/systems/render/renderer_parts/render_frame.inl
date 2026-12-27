@@ -263,6 +263,11 @@ c.tex_tiles_end = 0;
 c.tex_mode = false;
 c.cache_parts = 0;
 c.cache_used = false;
+c.cache_runs.clear();
+c.popup_runs.clear();
+c.popup_sprite_total = 0;
+c.popup_rot_rad = 0.0f;
+c.popup_direct_ring = false;
 // 无初值字段（原局部未初始化）: cache_pending
 c.t_scan = 0.0;
 c.t_sort = 0.0;
@@ -344,8 +349,10 @@ c.N = chart.tiles.size();
                              ^ (static_cast<uint64_t>(chart.decorations.size()) << 40);
     if (twirl_sig_ != twirl_sig || twirl_n_ != N) {
         twirl_idx_.clear();
+        hold_tile_idx_.clear();
         for (size_t i = 0; i < N; ++i) {
             if (chart.tiles[i].icon_flags & ICON_TWIRL) twirl_idx_.push_back(static_cast<uint32_t>(i));
+            if (chart.tiles[i].hold_length >= 0 && !chart.tiles[i].is_midspin) hold_tile_idx_.push_back(static_cast<uint32_t>(i));
         }
         twirl_chart_ = &chart;
         twirl_n_ = N;

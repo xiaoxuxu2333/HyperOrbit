@@ -271,11 +271,10 @@ int main() {
     // 先把时钟归零再置暂停，保证画面正好停在起点（不是"加载完已经跑掉一截"）。
     if (!smoke_mode) {
         audio.restart();
+        audio.pause();
         if (play_mode) {
-            audio.play();
             boot_log("玩家模式（--play）：空格 击打 / P 暂停 / R 重开 / Esc 退出");
         } else {
-            audio.pause();
             boot_log("就绪：按 空格 开始播放（再按暂停，R 重开，方向键 +/-5s）");
         }
     } else {
@@ -513,10 +512,12 @@ int main() {
             if (held('E')) rot += 1.0;
             if (rot != 0.0) cam.free_rotate(rot * (fast ? 180.0 : 80.0) * dt_sec);
         } else {
+            const double sim_dt = (!smoke_mode && audio.is_paused()) ? 0.0 : dt_sec;
             cam.set_hold_offset(ap.hold_off_x, ap.hold_off_y);
-            cam.update(chart, t_ns, audio.is_paused() ? 0.0 : dt_sec, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
+            cam.update(chart, t_ns, sim_dt, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
         }
-        kv.update(chart, ap.cur_tile, t_ns, audio.is_paused() ? 0.0 : dt_sec, ap.bpm);
+        const double sim_dt = (!smoke_mode && audio.is_paused()) ? 0.0 : dt_sec;
+        kv.update(chart, ap.cur_tile, t_ns, sim_dt, ap.bpm);
 
         size_t total_t = chart.tiles.empty() ? 0 : chart.tiles.size() - 1;   // 最后一块角度砖的索引（6.305）
         double cbpm = std::abs(ap.bpm);
@@ -591,7 +592,7 @@ int main() {
         hud.cam_fit = cam.fit_all();
         hud.vsync = app.vsync;
         hud.hitsound = audio.hitsound_enabled();
-        hud.paused = audio.is_paused();
+        hud.paused = (!smoke_mode) && audio.is_paused();
         hud.show_hud = app.show_hud;
         hud.seek_epoch = audio.seek_epoch();   // 方向键/R 重播会让它变，渲染端据此不把跳转算判定
         hud.kv = &kv;
@@ -628,6 +629,10 @@ int main() {
         if (!boot_first_frame_logged) {
             boot_first_frame_logged = true;
             boot_log("首帧已呈现（启动→首帧时延；含滤镜链/RT/PSO 首次创建）");
+            if (!smoke_mode && play_mode) {
+                audio.restart();
+                audio.play();
+            }
         }
 
         // 验证用：跑满 N 帧后把这一帧截成 PPM（用于"缓存路径 vs 旧路径"逐字节对比，

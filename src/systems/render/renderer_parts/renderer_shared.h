@@ -725,6 +725,19 @@ struct D3D12Renderer::FrameCtx {
     bool tex_mode;   // 旧 render.inl:182
     unsigned cache_parts;   // 旧 render.inl:183
     bool cache_used;   // 旧 render.inl:184
+    struct CacheDrawRun { uint32_t base; uint32_t count; bool direct_rev; bool opaque; };
+    std::vector<CacheDrawRun> cache_runs;
+    struct PopupRun {
+        uint32_t k_begin, k_end;
+        int slot;
+        float half_w, half_h;
+        float lift_wx, lift_wy;
+        float r, g, b, a;
+    };
+    std::vector<PopupRun> popup_runs;
+    size_t popup_sprite_total;
+    float popup_rot_rad;
+    bool popup_direct_ring;
     std::vector<uint32_t> cache_pending;   // 旧 render.inl:185
     double t_scan;   // 旧 render.inl:186
     double t_sort;   // 旧 render.inl:187

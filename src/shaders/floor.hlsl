@@ -87,13 +87,16 @@ struct PSIn {
 PSIn VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     // 槽位号一律从 b1.gSlotBase 起算，不用 StartInstanceLocation：
     // 这台机器的驱动在"没有顶点缓冲、纯 SV_VertexID 出 quad"的管线上会忽略它。
-    uint slot = gSlots[iid + gSlotBase];
+    // 高位 0x80000000u 表示"直接按倒序读取常驻实例表"（无需槽位缓冲寻址）。
+    uint direct_rev = gPulseLen & 0x80000000u;
+    uint pulse_len  = gPulseLen & 0x7FFFFFFFu;
+    uint slot = (direct_rev != 0u) ? (gSlotBase - iid) : gSlots[iid + gSlotBase];
     InstanceData inst = gInstances[slot];
     // 砖海常驻缓存：half_ext.y 的负号是“颜色走色波查找表”的标记（砖的 half_ext.y 恒为正）。
     // 只有几何静态、颜色随时间变（Glow/Blink 色波）时才这样标。
-    if (inst.shape <= 0.0 && inst.half_ext.y < 0.0 && gPulseLen > 0u) {
+    if (inst.shape <= 0.0 && inst.half_ext.y < 0.0 && pulse_len > 0u) {
         inst.half_ext.y = -inst.half_ext.y;
-        uint seq = slot % gPulseLen;
+        uint seq = slot % pulse_len;
         inst.col = float4(gColLut[seq].rgb, inst.col.a);
     }
     float2 corners[4] = {
@@ -103,6 +106,28 @@ PSIn VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         float2( 1.0,  1.0)
     };
     float2 uv = corners[vid];
+    if (inst.shape < 0.5 && gFrame.px_per_unit < 4.0) {
+        int code_vs = (int)round(-inst.shape);
+        int st_vs = code_vs & 15;
+        float lenk = (st_vs == 1 || st_vs == 2 || st_vs == 3) ? 1.04 : 1.0;
+        float widk = (st_vs == 1 || st_vs == 2 || st_vs == 3 || st_vs == 5) ? 1.0909091 : 1.0;
+        float sc_vs = inst.corner_r;
+        float dden = max(0.95 * sc_vs, 1e-5);
+        float L_vs = 0.5000 * sc_vs * lenk * clamp(abs(inst.half_ext.x) / dden, 0.0, 20.0);
+        float w_vs = 0.2750 * sc_vs * widk * clamp(abs(inst.half_ext.y) / dden, 0.0, 20.0);
+        float cr2 = cos(inst.rot);
+        float sr2 = sin(inst.rot);
+        float2 loc = uv * float2(L_vs, w_vs);
+        float2 rot_p = float2(loc.x * cr2 - loc.y * sr2, loc.x * sr2 + loc.y * cr2);
+        float2 world = inst.pos + rot_p - gFrame.cam_pos;
+        float2 cam_space = float2(world.x * gFrame.cos_r + world.y * gFrame.sin_r,
+                                  -world.x * gFrame.sin_r + world.y * gFrame.cos_r);
+        PSIn o = (PSIn)0;
+        o.sv_pos = float4(cam_space * gFrame.view_scale, 0.0, 1.0);
+        o.shape = inst.shape;
+        o.col = inst.col;
+        return o;
+    }
     bool is_straight_tile = false;
     if (inst.shape < -0.5) {
         int code_vs = (int)round(-inst.shape);
@@ -213,6 +238,9 @@ float4 PSMain(PSIn i) : SV_TARGET {
     //   换的，轮廓优先）。圆角弧仍靠多边形采样保证，不靠 AA。
     float taa = max(0.0010, 0.18 / max(gFrame.px_per_unit, 1.0));
     if (i.shape < 0.5) {
+        if (gFrame.px_per_unit < 4.0) {
+            return i.col;
+        }
         int code = int(round(-i.shape));
         // 编码位（6.285）：style 低 4 位 | +16 中旋尖头砖 | +32 未踩过 | +1000 投影副本。
         // 6.284 用 +10 打"未踩"标记，正好落进 16..999 的中旋区间，把中旋砖解码成
@@ -830,4 +858,56 @@ float4 PSMain(PSIn i) : SV_TARGET {
         if (a <= 0.004) discard;
         return float4(i.col.rgb, i.col.a * a);
     }
+}
+
+struct PSInFar {
+    float4 sv_pos : SV_POSITION;
+    nointerpolation float4 col : COLOR0;
+};
+
+PSInFar VSMainFar(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    uint direct_rev = gPulseLen & 0x80000000u;
+    uint pulse_len  = gPulseLen & 0x7FFFFFFFu;
+    uint slot = (direct_rev != 0u) ? (gSlotBase - iid) : gSlots[iid + gSlotBase];
+    InstanceData inst = gInstances[slot];
+    if (inst.half_ext.y < 0.0 && pulse_len > 0u) {
+        inst.half_ext.y = -inst.half_ext.y;
+        uint seq = (direct_rev != 0u) ? asuint(inst.uvoff.x) : (slot % pulse_len);
+        inst.col = float4(gColLut[seq].rgb, inst.col.a);
+    }
+    float2 corners[4] = {
+        float2(-1.0, -1.0),
+        float2( 1.0, -1.0),
+        float2(-1.0,  1.0),
+        float2( 1.0,  1.0)
+    };
+    float2 uv = corners[vid];
+    float2 rot_p;
+    if (direct_rev != 0u) {
+        rot_p = inst.bcol.xy * uv.x + inst.bcol.zw * uv.y;
+    } else {
+        int code_vs = (int)round(-inst.shape);
+        int st_vs = code_vs & 15;
+        float lenk = (st_vs == 1 || st_vs == 2 || st_vs == 3) ? 1.04 : 1.0;
+        float widk = (st_vs == 1 || st_vs == 2 || st_vs == 3 || st_vs == 5) ? 1.0909091 : 1.0;
+        float sc_vs = inst.corner_r;
+        float dden = max(0.95 * sc_vs, 1e-5);
+        float L_vs = 0.5000 * sc_vs * lenk * clamp(abs(inst.half_ext.x) / dden, 0.0, 20.0);
+        float w_vs = 0.2750 * sc_vs * widk * clamp(abs(inst.half_ext.y) / dden, 0.0, 20.0);
+        float cr2 = cos(inst.rot);
+        float sr2 = sin(inst.rot);
+        float2 loc = uv * float2(L_vs, w_vs);
+        rot_p = float2(loc.x * cr2 - loc.y * sr2, loc.x * sr2 + loc.y * cr2);
+    }
+    float2 world = inst.pos + rot_p - gFrame.cam_pos;
+    float2 cam_space = float2(world.x * gFrame.cos_r + world.y * gFrame.sin_r,
+                              -world.x * gFrame.sin_r + world.y * gFrame.cos_r);
+    PSInFar o;
+    o.sv_pos = float4(cam_space * gFrame.view_scale, 0.0, 1.0);
+    o.col = inst.col;
+    return o;
+}
+
+float4 PSMainFar(PSInFar i) : SV_TARGET {
+    return i.col;
 }

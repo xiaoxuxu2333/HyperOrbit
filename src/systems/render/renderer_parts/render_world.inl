@@ -792,6 +792,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         const size_t est_sprite_insts =
             (vfx_.bg_decos.size() + bg_text_draws_.size()) * static_cast<size_t>(bg_iters_est) +
             vfx_.particles.size() + world_sprites_.size() +
+            (popup_pso_ ? 0u : c.popup_sprite_total) +
             overlay_sprites_.size() + planet_fx_sprites_.size() + vfx_.fg_decos.size() + fg_text_draws_.size() +
             icon_draws_.size() + layer_sprites_.size();
         ensure_sprite_inst_capacity(est_sprite_insts);
@@ -2122,8 +2123,8 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     auto inst_slot_a = [&](size_t i) { return (tile_extra > 0 && i > tile_base) ? i + tile_extra : i; };
     auto inst_slot_b = [&](size_t i) { return (tile_extra > 0 && i >= tile_base) ? i + tile_extra : i; };
     // 绑 b1（色波周期）+ t4（色波颜色表）。非砖实例把 pulseLen 绑 0，VS 里的查表分支直接不成立。
-    auto bind_color_lut = [&](bool with_lut, UINT slot_base = 0, float tex_inv = 0.0f,
-                              float tex_ratio = 0.0f) {
+        auto bind_color_lut = [&](bool with_lut, UINT slot_base = 0, float tex_inv = 0.0f,
+                              float tex_ratio = 0.0f, bool direct_rev = false) {
         UINT len = 0;
         D3D12_GPU_VIRTUAL_ADDRESS va = 0;
         if (with_lut && col_lut_up_ && col_lut_cap_ > 0) {
@@ -2131,6 +2132,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             va = col_lut_up_->GetGPUVirtualAddress() +
                  static_cast<UINT64>(frame_idx) * col_lut_cap_ * 4 * sizeof(float);
         }
+        if (direct_rev) len |= 0x80000000u;
         if (va == 0) va = ident_slots_->GetGPUVirtualAddress();   // 占位（不会被采样）
         UINT c[4] = { len, slot_base, 0u, 0u };
         std::memcpy(&c[2], &tex_inv, sizeof(float));
@@ -2175,16 +2177,31 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         const int tc_only = tc_part_env ? std::atoi(tc_part_env) : -1;
         static const char* tc_cap_env = EngineConfig::get().raw("HYPERORBIT_TC_CAP");
         const long tc_cap = tc_cap_env ? std::atol(tc_cap_env) : -1;
-        for (unsigned t = 0; t < cache_parts; ++t) {
-            if (cache_slot_cnt[t] == 0) continue;
-            if (tc_only >= 0 && static_cast<int>(t) != tc_only) continue;
-            size_t cnt = cache_slot_cnt[t];
-            if (tc_cap >= 0 && static_cast<size_t>(tc_cap) < cnt) cnt = static_cast<size_t>(tc_cap);
-            static const char* tc_sadd_env = EngineConfig::get().raw("HYPERORBIT_TC_START_ADD");
-            const long tc_sadd = tc_sadd_env ? std::atol(tc_sadd_env) : 0;
-            // 段起点走 b1.gSlotBase（不靠 StartInstanceLocation，见 VSMain 注释）
-            bind_color_lut(true, static_cast<UINT>(cache_slot_phys[t] + static_cast<size_t>(tc_sadd)));
-            cmd_->DrawInstanced(4, static_cast<UINT>(cnt), 0, 0);
+        if (!c.cache_runs.empty()) {
+            const UINT lut_len_base = (col_lut_up_ && col_lut_cap_ > 0) ? static_cast<UINT>(lut_len_) : 0u;
+            for (const auto& run : c.cache_runs) {
+                if (run.count == 0) continue;
+                ID3D12PipelineState* p = (run.direct_rev && run.opaque && pso_far_opaque_)
+                    ? pso_far_opaque_
+                    : (pso_far_ ? pso_far_ : pso_);
+                set_pso(p);
+                const UINT lut_c[4] = { lut_len_base | (run.direct_rev ? 0x80000000u : 0u), run.base, 0u, 0u };
+                cmd_->SetGraphicsRoot32BitConstants(5, 4, lut_c, 0);
+                cmd_->DrawInstanced(4, run.count, 0, 0);
+                if (prof) ++g_prof.c_inst_draw;
+            }
+        } else {
+            for (unsigned t = 0; t < cache_parts; ++t) {
+                if (cache_slot_cnt[t] == 0) continue;
+                if (tc_only >= 0 && static_cast<int>(t) != tc_only) continue;
+                size_t cnt = cache_slot_cnt[t];
+                if (tc_cap >= 0 && static_cast<size_t>(tc_cap) < cnt) cnt = static_cast<size_t>(tc_cap);
+                static const char* tc_sadd_env = EngineConfig::get().raw("HYPERORBIT_TC_START_ADD");
+                const long tc_sadd = tc_sadd_env ? std::atol(tc_sadd_env) : 0;
+                // 段起点走 b1.gSlotBase（不靠 StartInstanceLocation，见 VSMain 注释）
+                bind_color_lut(true, static_cast<UINT>(cache_slot_phys[t] + static_cast<size_t>(tc_sadd)));
+                cmd_->DrawInstanced(4, static_cast<UINT>(cnt), 0, 0);
+            }
         }
     };
     // ChangeTrack 的 trackTexture：取某段砖面贴图的描述符（0 = 原版默认砖面）
@@ -2482,6 +2499,129 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         }
     }
     draw_sprite_batch(world_sprites_);
+    if (c.popup_sprite_total > 0) {
+        const size_t nh = popup_hits_.size();
+        const float* pxy = popup_xy_cpu_.data();
+        const uint64_t pmask = (popup_xy_ring_cap_ > 0) ? static_cast<uint64_t>(popup_xy_ring_cap_ - 1u) : 0ull;
+        const bool use_ring = c.popup_direct_ring && popup_xy_ring_;
+        if (popup_pso_ && popup_root_sig_ &&
+            (use_ring || ensure_popup_pos_capacity(c.popup_sprite_total))) {
+            if (!use_ring) {
+                float* pdst = popup_pos_mapped_ + static_cast<size_t>(frame_idx) * popup_pos_cap_ * 2u;
+                for (const auto& run : c.popup_runs) {
+                    for (uint32_t k = run.k_begin; k < run.k_end; ++k) {
+                        const size_t slot = static_cast<size_t>(popup_hits_[nh - 1 - k] & pmask);
+                        pdst[0] = pxy[slot * 2u + 0u];
+                        pdst[1] = pxy[slot * 2u + 1u];
+                        pdst += 2;
+                    }
+                }
+            }
+            set_pso(popup_pso_);
+            set_root(popup_root_sig_);
+            cmd_->SetGraphicsRootShaderResourceView(
+                2, use_ring ? popup_xy_ring_->GetGPUVirtualAddress()
+                            : (popup_pos_upload_->GetGPUVirtualAddress()
+                               + static_cast<UINT64>(frame_idx) * popup_pos_cap_ * 2ull * sizeof(float)));
+            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            const D3D12_GPU_DESCRIPTOR_HANDLE heap_base = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+            const float p_cos = std::cos(c.popup_rot_rad);
+            const float p_sin = std::sin(c.popup_rot_rad);
+            struct PopupCBData {
+                float cam_x, cam_y, cam_cos, cam_sin;
+                float scale_x, scale_y, half_w, half_h;
+                float rot_cos, rot_sin, lift_x, lift_y;
+                float r, g, b, a;
+                float u0, v0, u1, v1;
+                uint32_t base, rev, pad1, pad2;
+            };
+            int last_slot = -1;
+            uint32_t base_off = 0;
+            for (const auto& run : c.popup_runs) {
+                const uint32_t cnt = run.k_end - run.k_begin;
+                if (cnt == 0) continue;
+                if (run.slot != last_slot) {
+                    D3D12_GPU_DESCRIPTOR_HANDLE th = heap_base;
+                    th.ptr += static_cast<SIZE_T>(run.slot) * srv_inc_;
+                    cmd_->SetGraphicsRootDescriptorTable(1, th);
+                    last_slot = run.slot;
+                }
+                float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+                if (tex_trim_mapped_ && static_cast<UINT>(run.slot) < tex_trim_cap_) {
+                    const float* tr = tex_trim_mapped_ + static_cast<size_t>(run.slot) * 4u;
+                    u0 = tr[0]; v0 = tr[1]; u1 = tr[2]; v1 = tr[3];
+                }
+                const uint32_t run_base = use_ring ? (run.k_end - 1u) : base_off;
+                PopupCBData pcb{
+                    fc.cam_x, fc.cam_y, fc.cos_r, fc.sin_r,
+                    fc.scale_x, fc.scale_y, run.half_w, run.half_h,
+                    p_cos, p_sin, run.lift_wx, run.lift_wy,
+                    run.r, run.g, run.b, run.a,
+                    u0, v0, u1, v1,
+                    run_base, use_ring ? 1u : 0u, 0u, 0u
+                };
+                cmd_->SetGraphicsRoot32BitConstants(0, 24, &pcb, 0);
+                cmd_->DrawInstanced(4, cnt, 0, 0);
+                if (prof) ++g_prof.c_inst_draw;
+                base_off += cnt;
+            }
+        } else if (sprite_i_ready_ && sprite_i_used + c.popup_sprite_total <= sprite_i_cap_) {
+            SpriteInst* dst = sprite_i_mapped_ + static_cast<size_t>(frame_idx) * sprite_i_cap_ + sprite_i_used;
+            const float p_cos = std::cos(c.popup_rot_rad);
+            const float p_sin = std::sin(c.popup_rot_rad);
+            for (const auto& run : c.popup_runs) {
+                SpriteInst tmp{};
+                tmp.half_w = run.half_w;
+                tmp.half_h = run.half_h;
+                tmp.cos_v = p_cos;
+                tmp.sin_v = p_sin;
+                tmp.r = run.r;
+                tmp.g = run.g;
+                tmp.b = run.b;
+                tmp.a = run.a;
+                tmp.tile_x = 1.0f;
+                tmp.tile_y = 1.0f;
+                tmp.rel_to = 0.0f;
+                tmp.pad = 0.0f;
+                tmp.uv_off_y = 0.0f;
+                tmp.tex_idx = static_cast<uint32_t>(run.slot);
+                for (uint32_t k = run.k_begin; k < run.k_end; ++k) {
+                    const size_t slot = static_cast<size_t>(popup_hits_[nh - 1 - k] & pmask);
+                    tmp.x = pxy[slot * 2u + 0u] + run.lift_wx;
+                    tmp.y = pxy[slot * 2u + 1u] + run.lift_wy;
+                    std::memcpy(dst++, &tmp, sizeof(SpriteInst));
+                }
+            }
+            const D3D12_GPU_DESCRIPTOR_HANDLE heap_base = srv_heap_->GetGPUDescriptorHandleForHeapStart();
+            SpriteInstCB cb{};
+            cb.cam_x = fc.cam_x; cb.cam_y = fc.cam_y;
+            cb.cam_cos = fc.cos_r; cb.cam_sin = fc.sin_r;
+            cb.scale_x = fc.scale_x; cb.scale_y = fc.scale_y;
+            cb.premul = 0.0f;
+            set_pso(get_sprite_inst_pso(0));
+            set_root(sprite_i_root_sig_);
+            cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteInstCB) / 4, &cb, 0);
+            cmd_->SetGraphicsRootDescriptorTable(1, heap_base);
+            cmd_->SetGraphicsRootShaderResourceView(3, tex_trim_buf_->GetGPUVirtualAddress());
+            cmd_->SetGraphicsRootShaderResourceView(
+                2, sprite_i_upload_->GetGPUVirtualAddress()
+                       + static_cast<UINT64>(frame_idx) * sprite_i_cap_ * sizeof(SpriteInst)
+                       + static_cast<UINT64>(sprite_i_used) * sizeof(SpriteInst));
+            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            cmd_->DrawInstanced(4, static_cast<UINT>(c.popup_sprite_total), 0, 0);
+            if (prof) ++g_prof.c_inst_draw;
+            sprite_i_used += c.popup_sprite_total;
+        } else {
+            for (const auto& run : c.popup_runs) {
+                for (uint32_t k = run.k_begin; k < run.k_end; ++k) {
+                    const size_t slot = static_cast<size_t>(popup_hits_[nh - 1 - k] & pmask);
+                    draw_sprite_one({run.slot, pxy[slot * 2u + 0u] + run.lift_wx, pxy[slot * 2u + 1u] + run.lift_wy,
+                                     run.half_w, run.half_h, c.popup_rot_rad,
+                                     run.r, run.g, run.b, run.a, 0});
+                }
+            }
+        }
+    }
     draw_inst_range(trail_mid, world_end);
     draw_sprite_batch(overlay_sprites_);
     // 6.639：行星 Core/Sparks 粒子画在最上（原版同 sortingOrder，注册顺序在本体之后）

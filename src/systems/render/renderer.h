@@ -436,6 +436,8 @@ private:
     ID3D12GraphicsCommandList* cmd_ = nullptr;
 
     ID3D12RootSignature* root_sig_ = nullptr;    ID3D12PipelineState* pso_ = nullptr;
+    ID3D12PipelineState* pso_far_ = nullptr;
+    ID3D12PipelineState* pso_far_opaque_ = nullptr;
     ID3D12RootSignature* post_root_sig_ = nullptr;
     ID3D12PipelineState* post_pso_ = nullptr;
     ID3D12Resource* post_cb_upload_ = nullptr;
@@ -494,6 +496,16 @@ private:
     ID3D12Resource* sprite_i_upload_ = nullptr;
     SpriteInst* sprite_i_mapped_ = nullptr;
     size_t sprite_i_cap_ = 0;
+    ID3D12RootSignature* popup_root_sig_ = nullptr;
+    ID3D12PipelineState* popup_pso_ = nullptr;
+    ID3D12Resource* popup_pos_upload_ = nullptr;
+    float* popup_pos_mapped_ = nullptr;
+    size_t popup_pos_cap_ = 0;
+    bool ensure_popup_pos_capacity(size_t need);
+    ID3D12Resource* popup_xy_ring_ = nullptr;
+    float* popup_xy_ring_mapped_ = nullptr;
+    size_t popup_xy_ring_cap_ = 0;
+    bool ensure_popup_xy_ring_capacity(size_t need_alive);
     ID3D12Resource* tex_trim_buf_ = nullptr;
     float* tex_trim_mapped_ = nullptr;
     UINT tex_trim_cap_ = 0;
@@ -524,14 +536,51 @@ private:
     ID3D12Resource* blk_stage_ = nullptr;         // UPLOAD：新砖块实例数据暂存
     uint8_t* blk_stage_mapped_ = nullptr;
     size_t blk_stage_cap_ = 0;
-    std::vector<uint8_t> blk_up_;                 // 每 4096 砖 1 字节：该块是否已上传
+    std::vector<uint8_t> blk_up_;                 // 每 4096 砖 1 字节：0=未生成, 1=已上传, 2=同步排队, 3=异步排队
     size_t blk_up_chart_ = 0;                     // blk_up_ 对应的谱面砖数（换谱时重置）
     const Chart* blk_up_chart_ptr_ = nullptr;     // blk_up_ 对应的 Chart 指针（同砖数换谱时重置）
+    // 后台异步预生成 4096 砖静态缓存块，消除镜头推进时新块同步生成脉冲
+    struct TcReadyBlock {
+        uint32_t block = 0;
+        uint64_t gen = 0;
+        uint32_t slot = UINT32_MAX;
+        std::vector<InstanceData> data;
+    };
+    static constexpr size_t TC_ASYNC_SLOTS = 64;
+    void tc_async_start(const Chart& chart, bool lut_color, bool hide_midspin, float tile_lift, size_t pulse_len);
+    void tc_async_reset(bool stop_thread);
+    void tc_async_worker();
+    static void generate_tile_cache_block(const Chart& chart, size_t block_idx, bool lut_color,
+                                          bool hide_midspin, float tile_lift, size_t pulse_len, InstanceData* dst);
+    std::thread tc_async_thread_;
+    std::mutex tc_async_mu_;
+    std::condition_variable tc_async_cv_;
+    std::condition_variable tc_async_done_cv_;
+    bool tc_async_stop_ = false;
+    bool tc_async_busy_ = false;
+    uint64_t tc_async_gen_ = 0;
+    const Chart* tc_async_chart_ = nullptr;
+    bool tc_async_lut_ = false;
+    bool tc_async_hide_midspin_ = false;
+    float tc_async_tile_lift_ = 0.0f;
+    size_t tc_async_pulse_len_ = 0;
+    ID3D12Resource* tc_async_stage_ = nullptr;
+    InstanceData* tc_async_stage_mapped_ = nullptr;
+    uint64_t tc_async_slot_fence_[TC_ASYNC_SLOTS]{};
+    uint8_t tc_async_slot_state_[TC_ASYNC_SLOTS]{};
+    size_t tc_async_used_slots_ = 0;
+    std::deque<uint32_t> tc_async_queue_;
+    std::vector<TcReadyBlock> tc_async_ready_;
+    std::vector<std::vector<InstanceData>> tc_async_pool_;
+    std::vector<uint32_t> tc_view_b2_, tc_pref_b2_;
+    struct TileCand { size_t lo, hi; float d2; bool inside; };
+    std::vector<TileCand> tc_cands_;
     // 紧凑剔除数组（槽位表那一步只做剔除，用不着 72 字节的完整 Tile）：
     // x/y 保持 double 原值（逐位一致，剔除判定不会因精度改变），标志位压成 1 字节。
     bool ensure_compact_tiles(const Chart& chart);
     std::vector<double> tc_cx_, tc_cy_;
     std::vector<uint8_t> tc_flags_;
+    std::vector<uint8_t> tc_blk_flags_;           // 每 256 砖块 1 字节：bit0=全可见, bit1=含中旋砖
     const void* tc_compact_ptr_ = nullptr;        // 这份紧凑数组对应的 tiles 数组
     size_t tc_compact_n_ = 0;
     // 诊断：把刚上传的某个大块从显存回读，和 CPU 暂存区逐字节对比
@@ -629,6 +678,7 @@ private:
     // 原版 isCCW：Twirl 事件的运行奇偶位。只存 Twirl 砖的下标（稀疏），查奇偶用二分，
     // 避免在 6709 万块的谱面上每帧建一张全量表。
     std::vector<uint32_t> twirl_idx_;
+    std::vector<uint32_t> hold_tile_idx_;
     const Chart* twirl_chart_ = nullptr;
     size_t twirl_n_ = 0;
     uint64_t twirl_sig_ = 0;
@@ -916,25 +966,32 @@ private:
         double time_sec = 0.0;
     };
     std::deque<JudgePopup> judge_popups_;
-    std::vector<float> popup_x_;
-    std::vector<float> popup_y_;
-    std::vector<double> popup_t_;
+    std::vector<float> popup_xy_cpu_;
     // 判定档位（宏行为）：0=完美(≤XPerfect) 1=PERFECT 2=GREAT 3=GOOD 4=MISS。
     // 按下时刻 = 渲染帧时刻，误差 = 帧时刻 - 砖时刻（只会「晚」），帧率越低误差越大、档位自然往下掉。
-    std::vector<uint8_t> popup_g_;
-    size_t popup_head_ = 0;
+    std::vector<uint8_t> popup_g_ring_;
+    uint64_t popup_head_ = 0;
+    uint64_t popup_tail_ = 0;
     uint64_t last_seek_epoch_ = 0;   // 上一帧看到的 seek_epoch；不同 = 这一帧是跳转
     uint8_t last_grade_ = 0;         // 最近一次判定的档位（顶部中间的判定文字用它，原版那里写的是判定结果）
-    std::vector<uint32_t> popup_hits_;   // 本帧可见弹字的下标（升序），发射时倒着走
+    std::vector<uint64_t> popup_hits_;   // 本帧可见弹字的下标（升序），发射时倒着走
     std::vector<std::vector<uint32_t>> popup_scan_buf_;   // 并行扫描的分段缓冲（跨帧保留容量）
-    size_t popup_alive() const { return popup_x_.size() - popup_head_; }
+    struct PopupChunk {
+        float minx = 1e30f, maxx = -1e30f, miny = 1e30f, maxy = -1e30f;
+    };
+    std::vector<PopupChunk> popup_chunks_ring_;
+    struct PopupBatch {
+        uint64_t begin, end;
+        double t;
+        uint8_t single_g;
+    };
+    std::deque<PopupBatch> popup_batches_;
+    size_t popup_alive() const { return static_cast<size_t>(popup_tail_ - popup_head_); }
     void popup_clear() {
         judge_popups_.clear();
-        popup_x_.clear();
-        popup_y_.clear();
-        popup_t_.clear();
-        popup_g_.clear();
+        popup_batches_.clear();
         popup_head_ = 0;
+        popup_tail_ = 0;
         // 回退/重播时档位统计一起清零（HUD 的 XAccuracy 与四档计数跟弹字同源）
         for (auto& c : judge_count_) c = 0;
         for (auto& c : margin_count_) c = 0;
@@ -950,6 +1007,12 @@ private:
     std::vector<InstanceData> hud_fps_insts_;
     int hud_sys_key_[5] = {-2, -2, -2, -2, -1};
     std::vector<InstanceData> hud_sys_insts_;
+    uint64_t hud_static_key_[3] = {0, 0, 0};
+    std::vector<InstanceData> hud_static_insts_;
+    int hud_time_key_[4] = {-1, -1, -1, -1};
+    std::vector<InstanceData> hud_time_insts_;
+    uint64_t hud_xacc_key_[2] = {0, 0};
+    std::vector<InstanceData> hud_xacc_insts_;
     VfxState vfx_;
     VfxState bg_vfx_;
     std::vector<VfxState> deco_filter_states_;

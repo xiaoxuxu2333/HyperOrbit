@@ -581,13 +581,21 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
         text_rgba_scratch_.resize(static_cast<size_t>(tw) * th);
         uint8_t* lum_buf = text_rgba_scratch_.data();
         const uint8_t* src = static_cast<const uint8_t*>(text_dib_bits_);
+        int tx0 = tw, ty0 = th, tx1 = 0, ty1 = 0;
         for (int y = 0; y < th; ++y) {
             const uint8_t* srow = src + static_cast<size_t>(y) * text_dib_w_ * 4;
             uint8_t* drow = lum_buf + static_cast<size_t>(y) * tw;
             for (int x = 0; x < tw; ++x) {
                 const size_t o = static_cast<size_t>(x) * 4;
                 const uint8_t b = srow[o + 0], g = srow[o + 1], r = srow[o + 2];
-                drow[x] = static_cast<uint8_t>((r * 77 + g * 151 + b * 28) >> 8);
+                const uint8_t lum = static_cast<uint8_t>((r * 77 + g * 151 + b * 28) >> 8);
+                drow[x] = lum;
+                if (lum > 0) {
+                    if (x < tx0) tx0 = x;
+                    if (x + 1 > tx1) tx1 = x + 1;
+                    if (y < ty0) ty0 = y;
+                    if (y + 1 > ty1) ty1 = y + 1;
+                }
             }
         }
 
@@ -606,7 +614,16 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
         tt.cache_key = key;
         if (!ensure_srv_capacity(next_srv_slot_ + 1, frame_idx)) return -1;
         const UINT slot = next_srv_slot_++;
-        if (!upload_rgba_texture(lum_buf, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, DXGI_FORMAT_R8_UNORM)) return -1;
+        float trim[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+        if (tx0 < tx1 && ty0 < ty1) {
+            const float inv_w = 1.0f / static_cast<float>(tw);
+            const float inv_h = 1.0f / static_cast<float>(th);
+            trim[0] = static_cast<float>(std::max(0, tx0 - 1)) * inv_w;
+            trim[1] = static_cast<float>(std::max(0, ty0 - 1)) * inv_h;
+            trim[2] = static_cast<float>(std::min(tw, tx1 + 1)) * inv_w;
+            trim[3] = static_cast<float>(std::min(th, ty1 + 1)) * inv_h;
+        }
+        if (!upload_rgba_texture(lum_buf, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, DXGI_FORMAT_R8_UNORM, trim)) return -1;
         text_textures_.push_back(std::move(tt));
         const size_t dst_idx = text_textures_.size() - 1;
         text_tex_idx_[key] = static_cast<int>(dst_idx);

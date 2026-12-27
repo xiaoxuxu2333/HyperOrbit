@@ -202,7 +202,32 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     // SRC: LevelData.cs:337-338 —— SetDefaultText 未触发前，标题色取 miscSettings 的默认文本色
     out.hud_title.color = chart.settings.hud_text_color;
     out.hud_title.shadow = chart.settings.hud_text_shadow;
-    if (chart.decorations.empty() && chart.hud_text_events.empty()) return;
+    if (chart.decorations.empty() && chart.hud_text_events.empty()) {
+        if (out.cached_chart != &chart) {
+            out.cached_chart = &chart;
+            out.move_targets.clear();
+            out.deco_move_events.clear();
+            out.set_text_targets.clear();
+            out.set_obj_targets.clear();
+            out.tag_vis_groups.clear();
+            out.deco_init_hidden.clear();
+            out.sorted_deco_order.clear();
+            out.base_work_decos.clear();
+            out.settled_work_decos.clear();
+            out.work_decos.clear();
+            out.dirty_decos.clear();
+            out.dirty_deco_mark.clear();
+            out.base_obj_states.clear();
+            out.settled_obj_states.clear();
+            out.obj_states.clear();
+            out.settled_depth_dirty = false;
+            out.settled_move_idx = 0;
+            out.settled_obj_idx = 0;
+            out.settled_text_idx = 0;
+        }
+        out.prev_eval_t_ns = t_ns;
+        return;
+    }
 
     static const bool eqdepth_rev = [] {
         const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_EQDEPTH");

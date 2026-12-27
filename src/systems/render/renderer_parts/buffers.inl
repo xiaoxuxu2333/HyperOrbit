@@ -132,15 +132,17 @@ bool D3D12Renderer::ensure_compact_tiles(const Chart& chart) {
     }
     tc_compact_ptr_ = nullptr;
     tc_compact_n_ = 0;
-    tc_cx_.clear(); tc_cy_.clear(); tc_flags_.clear();
+    tc_cx_.clear(); tc_cy_.clear(); tc_flags_.clear(); tc_blk_flags_.clear();
     if (n == 0) return false;
     const double t0 = prof_now_ms();
+    const size_t nblk = (n + 255) / 256;
     try {
         tc_cx_.resize(n);
         tc_cy_.resize(n);
         tc_flags_.resize(n);
+        tc_blk_flags_.resize(nblk);
     } catch (...) {
-        tc_cx_.clear(); tc_cy_.clear(); tc_flags_.clear();
+        tc_cx_.clear(); tc_cy_.clear(); tc_flags_.clear(); tc_blk_flags_.clear();
         std::fprintf(stderr, "[TileCache] 紧凑剔除数组内存不足，退回逐砖读 Tile\n");
         return false;
     }
@@ -148,19 +150,30 @@ bool D3D12Renderer::ensure_compact_tiles(const Chart& chart) {
     double* cx = tc_cx_.data();
     double* cy = tc_cy_.data();
     uint8_t* fl = tc_flags_.data();
+    uint8_t* bfl = tc_blk_flags_.data();
     run_parallel(6, [&](unsigned t) {
         g_par_worker = true;
-        const size_t chunk = (n + 5) / 6;
-        size_t lo = static_cast<size_t>(t) * chunk;
-        size_t hi = std::min(n, lo + chunk);
-        for (size_t i = lo; i < hi; ++i) {
-            const Tile& s = src[i];
-            cx[i] = s.x;
-            cy[i] = s.y;
-            uint8_t f = 0;
-            if (s.is_midspin) f |= 1u;
-            if (s.scale > 0.001f && s.opacity > 0.001f) f |= 2u;
-            fl[i] = f;
+        const size_t b_chunk = (nblk + 5) / 6;
+        const size_t b_lo = static_cast<size_t>(t) * b_chunk;
+        const size_t b_hi = std::min(nblk, b_lo + b_chunk);
+        for (size_t b = b_lo; b < b_hi; ++b) {
+            const size_t ilo = b * 256;
+            const size_t ihi = std::min(n, ilo + 256);
+            uint8_t all_vis = 1u;
+            uint8_t any_mid = 0u;
+            uint8_t all_solid = 4u;
+            for (size_t i = ilo; i < ihi; ++i) {
+                const Tile& s = src[i];
+                cx[i] = s.x;
+                cy[i] = s.y;
+                uint8_t f = 0;
+                if (s.is_midspin) { f |= 1u; any_mid = 2u; }
+                if (s.scale > 0.001f && s.opacity > 0.001f) f |= 2u;
+                else all_vis = 0u;
+                if (s.opacity < 0.999f) all_solid = 0u;
+                fl[i] = f;
+            }
+            bfl[b] = all_vis | any_mid | all_solid;
         }
     });
     tc_compact_ptr_ = static_cast<const void*>(chart.tiles.data());
@@ -233,6 +246,27 @@ bool D3D12Renderer::ensure_tile_cache(size_t n_tiles) {
             return false;
         }
     }
+    {
+        D3D12_HEAP_PROPERTIES hu{};
+        hu.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC sd = rd;
+        sd.Width = static_cast<UINT64>(TC_ASYNC_SLOTS) * 4096ull * sizeof(InstanceData);
+        if (FAILED(device_->CreateCommittedResource(&hu, D3D12_HEAP_FLAG_NONE, &sd,
+                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                __uuidof(ID3D12Resource), reinterpret_cast<void**>(&tc_async_stage_)))) {
+            release_tile_cache();
+            return false;
+        }
+        D3D12_RANGE rr{0, 0};
+        if (FAILED(tc_async_stage_->Map(0, &rr, reinterpret_cast<void**>(&tc_async_stage_mapped_))) ||
+            !tc_async_stage_mapped_) {
+            release_tile_cache();
+            return false;
+        }
+        std::memset(tc_async_slot_fence_, 0, sizeof(tc_async_slot_fence_));
+        std::memset(tc_async_slot_state_, 0, sizeof(tc_async_slot_state_));
+        tc_async_used_slots_ = 0;
+    }
 
     // 索引缓冲：一条四顶点三角带，恒为 {0,1,2,3}，实例差别全在槽位表里
     if (!ensure_quad_ib()) {
@@ -276,7 +310,248 @@ bool D3D12Renderer::ensure_quad_ib() {
     return true;
 }
 
+void D3D12Renderer::generate_tile_cache_block(const Chart& chart, size_t block_idx, bool lut_color,
+                                              bool hide_midspin, float tile_lift, size_t pulse_len,
+                                              InstanceData* dst) {
+    constexpr size_t BLK_BIG = 4096;
+    const size_t n_tiles = chart.tiles.size();
+    const size_t lo = block_idx * BLK_BIG;
+    const size_t hi = std::min(n_tiles, lo + BLK_BIG);
+    if (hi <= lo) return;
+    std::memset(dst, 0, (hi - lo) * sizeof(InstanceData));
+
+    for (size_t idx = lo; idx < hi; ++idx) {
+        const Tile& t = chart.tiles[idx];
+        if (t.is_midspin && hide_midspin) continue;
+        const float sc = t.scale;
+        const float a = t.opacity;
+        if (std::abs(sc) <= 0.001f || a <= 0.001f) continue;
+
+        float tile_col[4]{};
+        if (lut_color) {
+            tile_col[3] = a;
+        } else {
+            unpack_rgba(t.track_color, tile_col);
+        }
+
+        double out_deg = static_cast<double>(t.angle_deg);
+        double in_deg = (idx > 0) ? (static_cast<double>(chart.tiles[idx - 1].angle_deg) + 180.0) : (out_deg + 180.0);
+        if (t.is_midspin) {
+            in_deg = static_cast<double>(t.angle_deg);
+            out_deg = in_deg + 180.0;
+        }
+        const double total_drot = static_cast<double>(t.rot_deg);
+
+        InstanceData inst;
+        inst.x = static_cast<float>(t.x);
+        inst.y = static_cast<float>(t.y);
+        inst.rot_rad = static_cast<float>((out_deg + total_drot) * (PI / 180.0));
+        inst.in_rot_rad = static_cast<float>((in_deg + total_drot) * (PI / 180.0));
+
+        float dim_len = 1.0f, dim_wid = 1.0f;
+        if (!chart.dim_segs.empty()) {
+            auto dit = std::upper_bound(chart.dim_segs.begin(), chart.dim_segs.end(),
+                                        static_cast<int32_t>(idx),
+                                        [](int32_t v, const DimSeg& d) { return v < d.first; });
+            if (dit != chart.dim_segs.begin()) {
+                const DimSeg& d = *(dit - 1);
+                dim_len = d.len;
+                dim_wid = d.wid;
+            }
+        }
+        inst.half_w = 0.95f * sc * dim_len;
+        inst.half_h = lut_color ? (-0.95f * sc * dim_wid) : (0.95f * sc * dim_wid);
+
+        const int style_code = static_cast<int>(t.track_style);
+        int mt2_bit = 0;
+        if (style_code == 1 && !chart.taps.empty()) {
+            auto tp = std::lower_bound(chart.taps.begin(), chart.taps.end(),
+                                       static_cast<int32_t>(idx),
+                                       [](const TapEv& e, int32_t v) { return e.floor < v; });
+            if (tp != chart.taps.end() && tp->floor == static_cast<int32_t>(idx) && tp->taps == 2) {
+                mt2_bit = 64;
+            }
+        }
+        const bool tile_has_lit = (idx == 0);
+        if (t.is_midspin) {
+            inst.shape_type = -static_cast<float>(style_code + 16 + (tile_has_lit ? 0 : 32));
+        } else {
+            inst.shape_type = -static_cast<float>(style_code + (tile_has_lit ? 0 : 32) + mt2_bit);
+        }
+        inst.corner_r = sc;
+
+        if (chart.uv2off.size() >= (idx + 1u) * 2u) {
+            inst.uo_x = chart.uv2off[idx * 2u];
+            inst.uo_y = chart.uv2off[idx * 2u + 1u];
+        } else {
+            uint32_t h1 = static_cast<uint32_t>(idx) * 2654435761u ^ 0x9E3779B9u;
+            h1 ^= h1 >> 16; h1 *= 0x7FEB352Du; h1 ^= h1 >> 15;
+            uint32_t h2 = h1 * 0x846CA68Bu ^ 0x517CC1B7u;
+            h2 ^= h2 >> 16;
+            inst.uo_x = static_cast<float>(h1 & 0xFFFFu) * (1.0f / 65536.0f);
+            inst.uo_y = static_cast<float>(h2 & 0xFFFFu) * (1.0f / 65536.0f);
+        }
+
+        inst.r = std::min(1.0f, tile_col[0]);
+        inst.g = std::min(1.0f, tile_col[1]);
+        inst.b = std::min(1.0f, tile_col[2]);
+        if (tile_lift > 0.0f) {
+            inst.r += (1.0f - inst.r) * tile_lift;
+            inst.g += (1.0f - inst.g) * tile_lift;
+            inst.b += (1.0f - inst.b) * tile_lift;
+        }
+        inst.a = a;
+        if (lut_color && pulse_len > 0) {
+            const uint32_t seq = static_cast<uint32_t>(idx % pulse_len);
+            std::memcpy(&inst.uo_x, &seq, sizeof(seq));
+        }
+        {
+            const int st_vs = style_code & 15;
+            const float lenk = (st_vs == 1 || st_vs == 2 || st_vs == 3) ? 1.04f : 1.0f;
+            const float widk = (st_vs == 1 || st_vs == 2 || st_vs == 3 || st_vs == 5) ? 1.0909091f : 1.0f;
+            const float dden = std::max(0.95f * sc, 1e-5f);
+            const float L_vs = 0.5000f * sc * lenk * std::clamp(std::abs(inst.half_w) / dden, 0.0f, 20.0f);
+            const float w_vs = 0.2750f * sc * widk * std::clamp(std::abs(inst.half_h) / dden, 0.0f, 20.0f);
+            const float cr2 = std::cos(inst.rot_rad);
+            const float sr2 = std::sin(inst.rot_rad);
+            inst.br = L_vs * cr2;
+            inst.bg = L_vs * sr2;
+            inst.bb = -w_vs * sr2;
+            inst.ba = w_vs * cr2;
+        }
+        std::memcpy(dst + (idx - lo), &inst, sizeof(InstanceData));
+    }
+}
+
+void D3D12Renderer::tc_async_worker() {
+    for (;;) {
+        uint32_t b = 0;
+        uint64_t gen = 0;
+        const Chart* chart = nullptr;
+        bool lut = false;
+        bool hide_mid = false;
+        float lift = 0.0f;
+        size_t pulse_len = 0;
+        uint32_t slot = UINT32_MAX;
+        InstanceData* stage_mapped = nullptr;
+        std::vector<InstanceData> buf;
+        {
+            std::unique_lock<std::mutex> lk(tc_async_mu_);
+            tc_async_cv_.wait(lk, [&] { return tc_async_stop_ || !tc_async_queue_.empty(); });
+            if (tc_async_stop_) return;
+            b = tc_async_queue_.front();
+            tc_async_queue_.pop_front();
+            gen = tc_async_gen_;
+            chart = tc_async_chart_;
+            lut = tc_async_lut_;
+            hide_mid = tc_async_hide_midspin_;
+            lift = tc_async_tile_lift_;
+            pulse_len = tc_async_pulse_len_;
+            stage_mapped = tc_async_stage_mapped_;
+            if (stage_mapped && fence_) {
+                const uint64_t completed = fence_->GetCompletedValue();
+                for (size_t s = 0; s < TC_ASYNC_SLOTS; ++s) {
+                    if (tc_async_slot_state_[s] == 2 && completed >= tc_async_slot_fence_[s]) {
+                        tc_async_slot_state_[s] = 0;
+                    }
+                    if (slot == UINT32_MAX && tc_async_slot_state_[s] == 0) {
+                        tc_async_slot_state_[s] = 1;
+                        slot = static_cast<uint32_t>(s);
+                    }
+                }
+            }
+            tc_async_busy_ = true;
+            if (slot == UINT32_MAX && !tc_async_pool_.empty()) {
+                buf = std::move(tc_async_pool_.back());
+                tc_async_pool_.pop_back();
+            }
+        }
+        if (slot != UINT32_MAX && chart && stage_mapped) {
+            generate_tile_cache_block(*chart, static_cast<size_t>(b), lut, hide_mid, lift, pulse_len,
+                                      stage_mapped + static_cast<size_t>(slot) * 4096u);
+            std::lock_guard<std::mutex> lk(tc_async_mu_);
+            if (gen == tc_async_gen_ && !tc_async_stop_) {
+                tc_async_ready_.push_back({b, gen, slot, {}});
+            } else {
+                tc_async_slot_state_[slot] = 0;
+            }
+            tc_async_busy_ = false;
+        } else {
+            if (buf.size() < 4096) buf.resize(4096);
+            if (chart) {
+                generate_tile_cache_block(*chart, static_cast<size_t>(b), lut, hide_mid, lift, pulse_len,
+                                          buf.data());
+            }
+            std::lock_guard<std::mutex> lk(tc_async_mu_);
+            if (gen == tc_async_gen_ && !tc_async_stop_) {
+                tc_async_ready_.push_back({b, gen, UINT32_MAX, std::move(buf)});
+            } else {
+                tc_async_pool_.push_back(std::move(buf));
+            }
+            tc_async_busy_ = false;
+        }
+        tc_async_done_cv_.notify_all();
+    }
+}
+
+void D3D12Renderer::tc_async_start(const Chart& chart, bool lut_color, bool hide_midspin,
+                                   float tile_lift, size_t pulse_len) {
+    bool need_spawn = false;
+    {
+        std::unique_lock<std::mutex> lk(tc_async_mu_);
+        if (tc_async_chart_ != &chart || tc_async_lut_ != lut_color ||
+            tc_async_hide_midspin_ != hide_midspin || tc_async_tile_lift_ != tile_lift ||
+            tc_async_pulse_len_ != pulse_len) {
+            ++tc_async_gen_;
+            tc_async_queue_.clear();
+            for (auto& rb : tc_async_ready_) {
+                if (rb.slot != UINT32_MAX) tc_async_slot_state_[rb.slot] = 0;
+                else tc_async_pool_.push_back(std::move(rb.data));
+            }
+            tc_async_ready_.clear();
+            tc_async_done_cv_.wait(lk, [&] { return !tc_async_busy_; });
+            tc_async_chart_ = &chart;
+            tc_async_lut_ = lut_color;
+            tc_async_hide_midspin_ = hide_midspin;
+            tc_async_tile_lift_ = tile_lift;
+            tc_async_pulse_len_ = pulse_len;
+        }
+        if (!tc_async_thread_.joinable()) {
+            tc_async_stop_ = false;
+            need_spawn = true;
+        }
+    }
+    if (need_spawn) {
+        tc_async_thread_ = std::thread(&D3D12Renderer::tc_async_worker, this);
+    }
+}
+
+void D3D12Renderer::tc_async_reset(bool stop_thread) {
+    std::thread join_t;
+    {
+        std::unique_lock<std::mutex> lk(tc_async_mu_);
+        ++tc_async_gen_;
+        tc_async_queue_.clear();
+        for (auto& rb : tc_async_ready_) {
+            if (rb.slot != UINT32_MAX) tc_async_slot_state_[rb.slot] = 0;
+            else tc_async_pool_.push_back(std::move(rb.data));
+        }
+        tc_async_ready_.clear();
+        tc_async_done_cv_.wait(lk, [&] { return !tc_async_busy_; });
+        tc_async_chart_ = nullptr;
+        if (stop_thread && tc_async_thread_.joinable()) {
+            tc_async_stop_ = true;
+            join_t = std::move(tc_async_thread_);
+        }
+    }
+    if (join_t.joinable()) {
+        tc_async_cv_.notify_all();
+        join_t.join();
+    }
+}
+
 void D3D12Renderer::release_tile_cache() {
+    tc_async_reset(true);
     if (tile_cache_vram_ || tile_slots_up_ || blk_stage_) wait_for_gpu();
     tile_cache_ready_ = false;
     tile_cache_n_ = 0;
@@ -295,6 +570,15 @@ void D3D12Renderer::release_tile_cache() {
         blk_stage_mapped_ = nullptr;
     }
     blk_stage_cap_ = 0;
+    if (tc_async_stage_) {
+        tc_async_stage_->Unmap(0, nullptr);
+        tc_async_stage_->Release();
+        tc_async_stage_ = nullptr;
+        tc_async_stage_mapped_ = nullptr;
+    }
+    std::memset(tc_async_slot_fence_, 0, sizeof(tc_async_slot_fence_));
+    std::memset(tc_async_slot_state_, 0, sizeof(tc_async_slot_state_));
+    tc_async_used_slots_ = 0;
     // quad_ib_ 是通用管线资源（不属于砖缓存），由 shutdown 负责释放
     blk_up_.clear();
     blk_up_chart_ = 0;

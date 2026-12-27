@@ -97,3 +97,57 @@ float4 SpritePS(SpriteVSOut i) : SV_TARGET {
     }
     return c;
 }
+
+cbuffer PopupCB : register(b0) {
+    float2 p_cam_pos;
+    float p_cam_cos;
+    float p_cam_sin;
+    float2 p_view_scale;
+    float2 p_half_v;
+    float p_rot_cos;
+    float p_rot_sin;
+    float2 p_lift;
+    float4 p_tint;
+    float4 p_trim;
+    uint p_base;
+    uint p_rev;
+    uint2 _p_pad;
+};
+StructuredBuffer<float2> gPopupPos : register(t1);
+Texture2D gPopupTex : register(t0);
+SamplerState gPopupSamp : register(s0);
+
+struct PopupVSOut {
+    float4 pos : SV_POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+PopupVSOut PopupVS(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    uint idx = (p_rev != 0u) ? (p_base - iid) : (iid + p_base);
+    float2 pos = gPopupPos[idx] + p_lift;
+    float2 corners[4] = {
+        float2(-1.0, -1.0),
+        float2( 1.0, -1.0),
+        float2(-1.0,  1.0),
+        float2( 1.0,  1.0)
+    };
+    float2 c = corners[vid];
+    float2 t01 = c * 0.5 + 0.5;
+    float2 uv = float2(lerp(p_trim.x, p_trim.z, t01.x), lerp(p_trim.w, p_trim.y, t01.y));
+    c.x = lerp(2.0 * p_trim.x - 1.0, 2.0 * p_trim.z - 1.0, t01.x);
+    c.y = lerp(1.0 - 2.0 * p_trim.w, 1.0 - 2.0 * p_trim.y, t01.y);
+    float2 local = c * p_half_v;
+    float2 rot_local = float2(local.x * p_rot_cos - local.y * p_rot_sin,
+                              local.x * p_rot_sin + local.y * p_rot_cos);
+    float2 w = pos + rot_local - p_cam_pos;
+    float2 cam_space = float2(w.x * p_cam_cos + w.y * p_cam_sin,
+                              -w.x * p_cam_sin + w.y * p_cam_cos);
+    PopupVSOut o;
+    o.pos = float4(cam_space * p_view_scale, 0.0, 1.0);
+    o.uv = uv;
+    return o;
+}
+
+float4 PopupPS(PopupVSOut i) : SV_TARGET {
+    return gPopupTex.SampleLevel(gPopupSamp, i.uv, 0.0) * p_tint;
+}

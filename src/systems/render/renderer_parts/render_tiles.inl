@@ -434,8 +434,9 @@ c.n_tiles = chart.tiles.size();
         size_t vis_lo = 0, vis_hi = chart.tiles.size();
         static const bool vis_win_off = EngineConfig::get().raw("HYPERORBIT_NOVISWIN") != nullptr;
         bool vis_win_ok = false;
+        bool only_fade = false;
         if (!vis_win_off && anim_on && !chart.tiles.empty()) {
-            bool only_fade = true;
+            only_fade = true;
             for (const auto& s2 : chart.anim_segs) {
                 if (!((s2.type_appear == 0 || s2.type_appear == 6) &&
                       (s2.type_disp == 0 || s2.type_disp == 6))) { only_fade = false; break; }
@@ -456,37 +457,89 @@ c.n_tiles = chart.tiles.size();
                     return s3 > 0.001f && a3 > 0.001f;
                 };
                 const size_t n_t = chart.tiles.size();
-                const size_t step = std::max<size_t>(1, n_t / 4096);
-                size_t coarse_first = n_t, coarse_last = n_t;
-                for (size_t i = 0; i < n_t; i += step) {
-                    if (tile_visible(i)) { coarse_first = i; break; }
+                size_t seed = std::min(static_cast<size_t>(ap.cur_tile), n_t - 1);
+                if (!tile_visible(seed)) {
+                    if (seed + 1 < n_t && tile_visible(seed + 1)) ++seed;
+                    else if (seed > 0 && tile_visible(seed - 1)) --seed;
+                    else seed = n_t;
                 }
-                for (size_t i = (n_t > 1 ? ((n_t - 1) / step) * step : 0); ; i -= step) {
-                    if (tile_visible(i)) { coarse_last = i; break; }
-                    if (i == 0) break;
-                }
-                if (coarse_first < n_t) {
-                    size_t lo = (coarse_first >= step) ? (coarse_first - step) : 0;
-                    size_t hi_b = std::min(n_t - 1, coarse_first);
-                    while (lo < hi_b) {                     // 首个可见
-                        const size_t m = (lo + hi_b) / 2;
+                if (seed < n_t) {
+                    // 指数步进 + 二分收边（从当前砖出发，几十次探测取代全谱 4096 次 DRAM miss）
+                    size_t lo = 0, hi_b = seed;
+                    size_t step_l = 1;
+                    while (seed > step_l) {
+                        const size_t p = seed - step_l;
+                        if (!tile_visible(p)) { lo = p + 1; break; }
+                        hi_b = p;
+                        step_l <<= 1;
+                    }
+                    if (lo == 0 && hi_b > 0 && tile_visible(0)) {
+                        lo = 0; hi_b = 0;
+                    }
+                    while (lo < hi_b) {
+                        const size_t m = lo + (hi_b - lo) / 2;
                         if (tile_visible(m)) hi_b = m; else lo = m + 1;
                     }
                     const size_t vis_first = lo;
-                    size_t lo2 = coarse_last;
-                    size_t hi2 = std::min(n_t - 1, coarse_last + step);
-                    while (lo2 < hi2) {                     // 末个可见
-                        const size_t m = (lo2 + hi2 + 1) / 2;
+
+                    size_t lo2 = seed, hi2 = n_t - 1;
+                    size_t step_r = 1;
+                    while (seed + step_r < n_t) {
+                        const size_t p = seed + step_r;
+                        if (!tile_visible(p)) { hi2 = p - 1; break; }
+                        lo2 = p;
+                        step_r <<= 1;
+                    }
+                    if (hi2 == n_t - 1 && lo2 < n_t - 1 && tile_visible(n_t - 1)) {
+                        lo2 = n_t - 1; hi2 = n_t - 1;
+                    }
+                    while (lo2 < hi2) {
+                        const size_t m = lo2 + (hi2 - lo2 + 1) / 2;
                         if (tile_visible(m)) lo2 = m; else hi2 = m - 1;
                     }
                     const size_t vis_last = lo2;
                     bool bad = vis_last < vis_first;
-                    for (int k = 0; k < 64 && !bad; ++k) {  // 自检
-                        const size_t i = std::min(n_t - 1, (n_t / 64 + 1) * static_cast<size_t>(k));
-                        if (!tile_visible(i)) continue;
-                        if (i < vis_first || i > vis_last) bad = true;
+                    if (chart.anim_segs.size() != 1 || tile_vfx_active) {
+                        for (int k = 0; k < 64 && !bad; ++k) {  // 多段或 MoveTrack 时保留 64 点自检
+                            const size_t i = std::min(n_t - 1, (n_t / 64 + 1) * static_cast<size_t>(k));
+                            if (!tile_visible(i)) continue;
+                            if (i < vis_first || i > vis_last) bad = true;
+                        }
                     }
                     if (!bad) { vis_win_ok = true; vis_lo = vis_first; vis_hi = vis_last + 1; }
+                } else {
+                    const size_t step = std::max<size_t>(1, n_t / 4096);
+                    size_t coarse_first = n_t, coarse_last = n_t;
+                    for (size_t i = 0; i < n_t; i += step) {
+                        if (tile_visible(i)) { coarse_first = i; break; }
+                    }
+                    for (size_t i = (n_t > 1 ? ((n_t - 1) / step) * step : 0); ; i -= step) {
+                        if (tile_visible(i)) { coarse_last = i; break; }
+                        if (i == 0) break;
+                    }
+                    if (coarse_first < n_t) {
+                        size_t lo = (coarse_first >= step) ? (coarse_first - step) : 0;
+                        size_t hi_b = std::min(n_t - 1, coarse_first);
+                        while (lo < hi_b) {                     // 首个可见
+                            const size_t m = (lo + hi_b) / 2;
+                            if (tile_visible(m)) hi_b = m; else lo = m + 1;
+                        }
+                        const size_t vis_first = lo;
+                        size_t lo2 = coarse_last;
+                        size_t hi2 = std::min(n_t - 1, coarse_last + step);
+                        while (lo2 < hi2) {                     // 末个可见
+                            const size_t m = (lo2 + hi2 + 1) / 2;
+                            if (tile_visible(m)) lo2 = m; else hi2 = m - 1;
+                        }
+                        const size_t vis_last = lo2;
+                        bool bad = vis_last < vis_first;
+                        for (int k = 0; k < 64 && !bad; ++k) {  // 自检
+                            const size_t i = std::min(n_t - 1, (n_t / 64 + 1) * static_cast<size_t>(k));
+                            if (!tile_visible(i)) continue;
+                            if (i < vis_first || i > vis_last) bad = true;
+                        }
+                        if (!bad) { vis_win_ok = true; vis_lo = vis_first; vis_hi = vis_last + 1; }
+                    }
                 }
                 // 粗扫一块可见砖都没找到：可能是"整屏确实都淡出了"，也可能只是取样没扫到。
                 // 这两种情况从判据上分不开，所以这里不裁 —— 宁可多画，不能整屏黑。
@@ -583,6 +636,37 @@ c.n_tiles = chart.tiles.size();
             out[0] = c1[0]; out[1] = c1[1]; out[2] = c1[2]; out[3] = c1[3];   // Solid
         };
 
+        // 提到 emit_tile_core 外部：避免几十万砖/帧重复触发函数内 static guard 检查。
+        static int tdbg_lo = -2, tdbg_hi = -2;
+        if (tdbg_lo == -2) {
+            tdbg_lo = -1; tdbg_hi = -1;
+            if (const char* e = EngineConfig::get().raw("HYPERORBIT_TDBG")) {
+                int lo = 0, hi = 0;
+                if (std::sscanf(e, "%d,%d", &lo, &hi) == 2) { tdbg_lo = lo; tdbg_hi = hi; }
+                else { tdbg_lo = 15200; tdbg_hi = 15270; }
+            }
+        }
+        static int dt_lo = -2, dt_hi = -2;
+        if (dt_lo == -2) {
+            dt_lo = -1; dt_hi = -1;
+            if (const char* e = EngineConfig::get().raw("HYPERORBIT_DUMPTILE")) {
+                int lo = 0, hi = 0;
+                if (std::sscanf(e, "%d,%d", &lo, &hi) == 2) { dt_lo = lo; dt_hi = hi; }
+            }
+        }
+        static const bool litdbg = EngineConfig::get().raw("HYPERORBIT_LITDBG") != nullptr;
+        static const float tile_lift = [] {
+            const char* e = EngineConfig::get().raw("HYPERORBIT_TILELIFT");
+            return e ? static_cast<float>(std::atof(e)) : 0.0f;
+        }();
+        static const bool cdbg = EngineConfig::get().raw("HYPERORBIT_CDBG") != nullptr;
+        static const float glow_std_size = [] {
+            const char* e = EngineConfig::get().raw("HYPERORBIT_GLOW_SIZE_STD");
+            return e ? static_cast<float>(std::atof(e)) : 1.0923f;
+        }();
+        static const bool mid_dbg = EngineConfig::get().raw("HYPERORBIT_MIDDBG") != nullptr;
+        static const bool kNoTileDraw = EngineConfig::get().raw("HYPERORBIT_NOTILEDRAW") != nullptr;
+
         // force_gen：只用来"生成某砖的静态实例数据"（上传进常驻缓存），此时跳过
         // 视口剔除/预算/进度高亮——这三样都随相机或时间变，不该写进静态数据里。
         auto emit_tile_core = [&](OutBuf& out, size_t idx, bool force_gen = false, int64_t boost_idx = -1,
@@ -606,33 +690,11 @@ c.n_tiles = chart.tiles.size();
             // 但视口里 80% 的候选砖其实挪多远都进不来，没必要为它们先算一遍动画和配色。
             // 这里用原始坐标 + 一个"动画/MoveTrack 最大位移"放宽量先挡一道，
             // 放宽量算不准时（Extend 这类位移无上限的动画在场）就整体关掉预剔除。
-            // TDBG 范围：HYPERORBIT_TDBG="lo,hi" 指定砖下标区间；旧的 "1" 保留为 15200..15270
-            static int tdbg_lo = -2, tdbg_hi = -2;
-            if (tdbg_lo == -2) {
-                tdbg_lo = -1; tdbg_hi = -1;
-                const char* e = EngineConfig::get().raw("HYPERORBIT_TDBG");
-                if (e) {
-                    int lo = 0, hi = 0;
-                    if (std::sscanf(e, "%d,%d", &lo, &hi) == 2) { tdbg_lo = lo; tdbg_hi = hi; }
-                    else { tdbg_lo = 15200; tdbg_hi = 15270; }
-                }
-            }
             if (tdbg_lo >= 0 && static_cast<int>(idx) >= tdbg_lo && static_cast<int>(idx) < tdbg_hi) {
                 std::fprintf(stderr,
                              "[TileDbg] idx=%zu pos=(%.2f,%.2f) sc=%.4f op=%.4f cam=(%.2f,%.2f) cull=(%.1f,%.1f) pc_on=%d\n",
                              idx, t.x, t.y, static_cast<double>(t.scale), static_cast<double>(t.opacity),
                              cam_x, cam_y, cull_hx, cull_hy, pc_on ? 1 : 0);
-            }
-            // HYPERORBIT_DUMPTILE="lo,hi"：只读导出一段砖实际发射的实例（含投影/hold 副本），
-            // 用来查"同 idx 重复发射 / rot=0 的异常副本 / 用了 border 色的矩形"。
-            static int dt_lo = -2, dt_hi = -2;
-            if (dt_lo == -2) {
-                dt_lo = -1; dt_hi = -1;
-                const char* e = EngineConfig::get().raw("HYPERORBIT_DUMPTILE");
-                if (e) {
-                    int lo = 0, hi = 0;
-                    if (std::sscanf(e, "%d,%d", &lo, &hi) == 2) { dt_lo = lo; dt_hi = hi; }
-                }
             }
             auto dump_inst = [&](const char* kind, const InstanceData& v) {
                 if (dt_lo < 0 || static_cast<int>(idx) < dt_lo || static_cast<int>(idx) > dt_hi) return;
@@ -839,7 +901,6 @@ c.n_tiles = chart.tiles.size();
             //   即"站着的那块砖＝已点亮"，不存在晚一块。
             // SRC: scnGame.cs:1669-1676 (seqID=0 时仅点亮起始砖 floor[0]) + scrPlanet.cs:1182 (落砖时刻调用 LightUp)
             const bool tile_has_lit = (idx == 0) || (t.t_ns <= anim_now_ns);
-            static const bool litdbg = EngineConfig::get().raw("HYPERORBIT_LITDBG") != nullptr;
             if (litdbg && idx < 12) {
                 std::fprintf(stderr, "[Lit] now=%.4f idx=%zu cur=%lld t_ns=%.4f lit=%d\n",
                              static_cast<double>(anim_now_ns) / 1e9, static_cast<size_t>(idx),
@@ -854,6 +915,13 @@ c.n_tiles = chart.tiles.size();
             if (chart.uv2off.size() >= (idx + 1u) * 2u) {
                 inst.uo_x = chart.uv2off[idx * 2u];
                 inst.uo_y = chart.uv2off[idx * 2u + 1u];
+            } else if (force_gen) {
+                uint32_t h1 = static_cast<uint32_t>(idx) * 2654435761u ^ 0x9E3779B9u;
+                h1 ^= h1 >> 16; h1 *= 0x7FEB352Du; h1 ^= h1 >> 15;
+                uint32_t h2 = h1 * 0x846CA68Bu ^ 0x517CC1B7u;
+                h2 ^= h2 >> 16;
+                inst.uo_x = static_cast<float>(h1 & 0xFFFFu) * (1.0f / 65536.0f);
+                inst.uo_y = static_cast<float>(h2 & 0xFFFFu) * (1.0f / 65536.0f);
             } else {
                 const double bx = static_cast<double>(tx), by = static_cast<double>(ty);
                 double v1 = std::sin(bx * 12.9898 + by * 78.233) * 43758.5453;
@@ -869,22 +937,32 @@ c.n_tiles = chart.tiles.size();
             inst.r = std::min(1.0f, tile_col[0] * boost);
             inst.g = std::min(1.0f, tile_col[1] * boost);
             inst.b = std::min(1.0f, tile_col[2] * boost);
-            {   // 砖面"提白"：原版砖面 = 大理石(亮) × trackColor 再被白光/环境提亮，
-                // 实测原版 0deg 砖面 median(178,152,133) 明显比 trackColor 去饱和；
-                // 这里按 lift 向白色线性靠拢复现该去饱和（仅砖面，不含发光层）。
-                static const float tile_lift = [] {
-                    const char* e = EngineConfig::get().raw("HYPERORBIT_TILELIFT");
-                    return e ? static_cast<float>(std::atof(e)) : 0.0f;
-                }();
-                if (tile_lift > 0.0f) {
-                    inst.r += (1.0f - inst.r) * tile_lift;
-                    inst.g += (1.0f - inst.g) * tile_lift;
-                    inst.b += (1.0f - inst.b) * tile_lift;
-                }
+            if (tile_lift > 0.0f) {
+                inst.r += (1.0f - inst.r) * tile_lift;
+                inst.g += (1.0f - inst.g) * tile_lift;
+                inst.b += (1.0f - inst.b) * tile_lift;
             }
             inst.a = a;
-            inst.br = tile_col[0] * 0.42f; inst.bg = tile_col[1] * 0.42f; inst.bb = tile_col[2] * 0.42f; inst.ba = a;
-            static const bool cdbg = EngineConfig::get().raw("HYPERORBIT_CDBG") != nullptr;
+            if (force_gen) {
+                if (lut_color_ok && lut_len_ > 0) {
+                    const uint32_t seq = static_cast<uint32_t>(idx % lut_len_);
+                    std::memcpy(&inst.uo_x, &seq, sizeof(seq));
+                }
+                const int st_vs = style_code & 15;
+                const float lenk = (st_vs == 1 || st_vs == 2 || st_vs == 3) ? 1.04f : 1.0f;
+                const float widk = (st_vs == 1 || st_vs == 2 || st_vs == 3 || st_vs == 5) ? 1.0909091f : 1.0f;
+                const float dden = std::max(0.95f * sc, 1e-5f);
+                const float L_vs = 0.5000f * sc * lenk * std::clamp(std::abs(inst.half_w) / dden, 0.0f, 20.0f);
+                const float w_vs = 0.2750f * sc * widk * std::clamp(std::abs(inst.half_h) / dden, 0.0f, 20.0f);
+                const float cr2 = std::cos(inst.rot_rad);
+                const float sr2 = std::sin(inst.rot_rad);
+                inst.br = L_vs * cr2;
+                inst.bg = L_vs * sr2;
+                inst.bb = -w_vs * sr2;
+                inst.ba = w_vs * cr2;
+            } else {
+                inst.br = tile_col[0] * 0.42f; inst.bg = tile_col[1] * 0.42f; inst.bb = tile_col[2] * 0.42f; inst.ba = a;
+            }
             if (cdbg && idx < 40) {
                 std::fprintf(stderr, "[Col] idx=%zu col=%.2f,%.2f,%.2f track_col=%08X style=%d seg=%d sc=%.2f\n",
                              static_cast<size_t>(idx), static_cast<double>(tile_col[0]),
@@ -919,10 +997,6 @@ c.n_tiles = chart.tiles.size();
             //   ⇒ 半边 = 3.277/2/1.5 = 1.0923（sprite 空间 1 单位 = 164 px ⇒ 179 px 半边 = 358 px 盘），
             //     alpha = 0.8 × glowMult(1.0) × 砖 alpha。
             //   6.281/6.302 的 `min(1.00)` + `×0.56` 是当年发光盘还画在砖下面时的补偿，撤销。
-            static const float glow_std_size = [] {
-                const char* e = EngineConfig::get().raw("HYPERORBIT_GLOW_SIZE_STD");
-                return e ? static_cast<float>(std::atof(e)) : 1.0923f;
-            }();
             const bool std_style = (tile_style == 0);
             const float glow_base = std_style ? std::min(glow_size_env, glow_std_size) : glow_size_env;
             const float glow_half_x = glow_base * std::abs(sc);
@@ -951,7 +1025,6 @@ c.n_tiles = chart.tiles.size();
             // 中旋砖：原版把整张砖贴图换成 arrMidspin（尖头砖），砖的质感、边框、轨道色都不变。
             // 我们是程序化砖，等价做法是让砖体本身走尖头形状分支（style 码高位置位），砖色纹理
             // 全部沿用，和邻砖同色。它和普通砖一样按自己的索引排队，不再延后绘制。
-            static const bool mid_dbg = EngineConfig::get().raw("HYPERORBIT_MIDDBG") != nullptr;
             if (t.is_midspin) {
                 // 6.285：中旋位是第 4 位（+16），"未踩"是第 5 位（+32），两位可以并存
                 inst.shape_type = -static_cast<float>(style_code + 16 + (tile_has_lit ? 0 : 32));
@@ -960,8 +1033,6 @@ c.n_tiles = chart.tiles.size();
                                  idx, tx, ty, out_deg, in_deg);
                 }
             }
-            // 调试：HYPERORBIT_NOTILEDRAW=1 不画砖（定位"整层白/整层黑"是不是砖本身造成的）
-            static const bool kNoTileDraw = EngineConfig::get().raw("HYPERORBIT_NOTILEDRAW") != nullptr;
             if (!kNoTileDraw) { out.push_back(inst); dump_inst("tile", inst); }
 
             // 事件图标：紧跟在自己这块砖之后入队 → 后画的砖块(更靠近当前进度)会真的压住
@@ -1092,7 +1163,7 @@ c.n_tiles = chart.tiles.size();
                     // 6.498：改为读关卡设置 miscSettings.floorIconOutlines（LevelData.cs:327 → scnGame.cs:319/645
                     //   `floor4.outline = tempOutline` → scrFloor.cs:1050 `outlineSprite.enabled = outline`）。
                     //   以前是 HYPERORBIT_ICONOUTLINE 环境变量，设置面板等于不生效。
-                    //   现有谱面默认写 false（charts\Midspin\0deg.adofai:75），与我方既有观感一致。
+                    //   现有谱面默认写 false（charts\filters\all_filters.adofai:1），与我方既有观感一致。
                     static const bool icon_outline_env = EngineConfig::get().raw("HYPERORBIT_ICONOUTLINE") != nullptr;
                     const bool icon_outline = icon_outline_env || t.icon_outline != 0;
                     // 同一块砖多个事件：并排且互不叠压，整体超宽就等比缩小
@@ -1344,9 +1415,10 @@ c.dbg_est = 0;
             // 候选块 = 所有与视口相交的块（不再按“离当前砖索引的距离”提前 break）。
             // 螺旋谱在同一个视口里会叠很多圈，如果只收索引上靠近当前砖的块，
             // 屏幕上就只剩当前所在的那一条带子，上下两侧全是黑的。
-            struct Cand { size_t lo, hi; float d2; };
-            std::vector<Cand> cands;
-            cands.reserve(1024);
+            using Cand = TileCand;
+            auto& cands = tc_cands_;
+            cands.clear();
+            if (cands.capacity() < 1024) cands.reserve(1024);
             // 饱和分支专用：按 d2 的精确升序做两趟 16 位计数排序（O(n)，等价 std::sort）。
             // d2 是非负 float，其 IEEE 位模式对非负数就是数值序，所以直接拿位模式当 key。
             auto radix_sort_by_d2 = [](std::vector<Cand>& v) {
@@ -1379,9 +1451,12 @@ c.dbg_est = 0;
             // 预取环是为了把显存上传摊平：只补视口内的块，相机动得快时某一帧会突然
             // 冒出几十上百个新块（一帧几百 MB 的 PCIe 拷贝 + CPU 写映射内存），
             // 那一帧能卡 20ms 以上，声音都会断。提前按环带补，每帧的量就基本恒定。
-            std::vector<uint32_t> view_b2, pref_b2;
-            view_b2.reserve(1024);
-            pref_b2.reserve(2048);
+            std::vector<uint32_t>& view_b2 = tc_view_b2_;
+            std::vector<uint32_t>& pref_b2 = tc_pref_b2_;
+            view_b2.clear();
+            pref_b2.clear();
+            if (view_b2.capacity() < 1024) view_b2.reserve(1024);
+            if (pref_b2.capacity() < 2048) pref_b2.reserve(2048);
             // 候选块 = 所有与视口相交的块（不再按“离当前砖索引的距离”提前 break）。
             // 螺旋谱在同一个视口里会叠很多圈，如果只收索引上靠近当前砖的块，
             // 屏幕上就只剩当前所在的那一条带子，上下两侧全是黑的。
@@ -1402,7 +1477,13 @@ c.dbg_est = 0;
             const double pmin_x = cam_x - (cull_hx + blk_pad) * tc_pref_k;
             const double pmax_y = cam_y + (cull_hy + blk_pad) * tc_pref_k;
             const double pmin_y = cam_y - (cull_hy + blk_pad) * tc_pref_k;
-            for (size_t b2 = 0; b2 < nblk2; ++b2) {
+            const bool win_slice = vis_win_ok && vis_lo < vis_hi && tc_pref_k <= 1.0;
+            const size_t blk2_span = BS * SUB;
+            const size_t b2_lo = win_slice ? (vis_lo / blk2_span) : 0;
+            const size_t b2_hi = win_slice ? std::min(nblk2, (vis_hi - 1) / blk2_span + 1) : nblk2;
+            const size_t blk_lo = win_slice ? (vis_lo / BS) : 0;
+            const size_t blk_hi = win_slice ? std::min(nblk, (vis_hi - 1) / BS + 1) : nblk;
+            for (size_t b2 = b2_lo; b2 < b2_hi; ++b2) {
                 const Chart::TileBlock& p2 = chart.tile_blocks2[b2];
                 if (p2.maxx < bmin_x || p2.minx > bmax_x ||
                     p2.maxy < bmin_y || p2.miny > bmax_y) {
@@ -1415,8 +1496,8 @@ c.dbg_est = 0;
                     continue;
                 }
                 view_b2.push_back(static_cast<uint32_t>(b2));
-                const size_t sub_lo = b2 * SUB;
-                const size_t sub_hi = std::min(nblk, sub_lo + SUB);
+                const size_t sub_lo = std::max(b2 * SUB, blk_lo);
+                const size_t sub_hi = std::min(std::min(nblk, b2 * SUB + SUB), blk_hi);
                 for (size_t b = sub_lo; b < sub_hi; ++b) {
                     const Chart::TileBlock& bb = chart.tile_blocks[b];
                     if (bb.maxx < bmin_x || bb.minx > bmax_x ||
@@ -1434,7 +1515,9 @@ c.dbg_est = 0;
                     if (hi <= lo) continue;
                     const float dx = static_cast<float>(0.5 * (bb.minx + bb.maxx) - cam_x);
                     const float dy = static_cast<float>(0.5 * (bb.miny + bb.maxy) - cam_y);
-                    cands.push_back({ lo, hi, dx * dx + dy * dy });
+                    const bool inside = (bb.minx >= cam_x - cull_hx && bb.maxx <= cam_x + cull_hx &&
+                                         bb.miny >= cam_y - cull_hy && bb.maxy <= cam_y + cull_hy);
+                    cands.push_back({ lo, hi, dx * dx + dy * dy, inside });
                     est += hi - lo;
                 }
             }
@@ -1643,7 +1726,8 @@ c.dbg_est = 0;
                                      color_wave ? 1 : 0, tile_vfx_active ? 1 : 0, anim_on ? 1 : 0);
                     }
                     if (!tc_off && tile_cache_ready_ && tile_lod_simple && !icons_on &&
-                        (!color_wave || lut_color_ok) && !tile_vfx_active && !anim_on && !seg_mode) {
+                        (!color_wave || lut_color_ok) && !tile_vfx_active &&
+                        (!anim_on || (only_fade && vis_win_ok)) && !seg_mode) {
                         // 紧凑数组在换谱后的第一帧就建好了（见 n_tiles 定义处），这里只确认可用
                         compact_ok = (tc_compact_n_ == n_tiles && tc_cx_.size() == n_tiles);
                         const size_t BLK_BIG = BS * SUB;   // 4096 砖一个大块（= 256KB 实例数据）
@@ -1653,11 +1737,27 @@ c.dbg_est = 0;
                             blk_up_chart_ = n_tiles;
                             blk_up_chart_ptr_ = &chart;
                         }
+                        const bool tc_lut = lut_color_ok && lut_len_ > 0;
+                        tc_async_start(chart, tc_lut, hide_midspin, tile_lift, tc_lut ? lut_len_ : 0);
+
+                        // 0) 消费后台线程已经预生成好的大块（主线程只做 memcpy + CopyBufferRegion）
+                        std::vector<TcReadyBlock> drained;
+                        uint64_t cur_gen = 0;
+                        {
+                            std::lock_guard<std::mutex> lk(tc_async_mu_);
+                            cur_gen = tc_async_gen_;
+                            if (!tc_async_ready_.empty()) {
+                                const size_t take = std::min<size_t>(tc_async_ready_.size(), 8u);
+                                drained.reserve(take);
+                                for (size_t i = 0; i < take; ++i) {
+                                    drained.push_back(std::move(tc_async_ready_[i]));
+                                }
+                                tc_async_ready_.erase(tc_async_ready_.begin(),
+                                                      tc_async_ready_.begin() + static_cast<ptrdiff_t>(take));
+                            }
+                        }
+
                         // 1) 上传队列：视口内的块最优先，其次预取环。
-                        //    两种情况分开处理，避免"边补块边退回旧路径"把一帧的活干两份：
-                        //    · 视口缺的块本帧一次补得完（<= tc_up_cap）：全补掉，本帧直接用缓存画；
-                        //    · 补不完（刚跳进一个新区域，要补几百块）：本帧只补一小批（tc_up_fill），
-                        //      整帧退回旧路径照常出图。这样新区域是"smooth 地填"，不是三帧 25ms 的尖峰。
                         static const size_t tc_up_cap = [] {
                             const char* s = EngineConfig::get().raw("HYPERORBIT_TC_UPBLK");
                             if (!s) return static_cast<size_t>(256);
@@ -1674,6 +1774,81 @@ c.dbg_est = 0;
                             if (v > 4096) v = 4096;
                             return static_cast<size_t>(v);
                         }();
+                        auto tc_trans = [&](D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
+                            D3D12_RESOURCE_BARRIER tb{};
+                            tb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                            tb.Transition.pResource = tile_cache_vram_;
+                            tb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                            tb.Transition.StateBefore = a;
+                            tb.Transition.StateAfter = b;
+                            cmd_->ResourceBarrier(1, &tb);
+                        };
+
+                        const UINT64 stage_off = static_cast<UINT64>(frame_idx) *
+                                                 (blk_stage_cap_ + 1) * 4096ull * sizeof(InstanceData);
+                        uint8_t* stage_slice = blk_stage_mapped_ + stage_off;
+                        size_t stage_used = 0;
+                        bool need_srv_restore = false;
+
+                        if (!drained.empty()) {
+                            std::vector<std::vector<InstanceData>> recycle;
+                            recycle.reserve(drained.size());
+                            std::vector<uint32_t> free_slots;
+                            free_slots.reserve(drained.size());
+                            for (auto& rb : drained) {
+                                const size_t b = rb.block;
+                                if (rb.slot != UINT32_MAX && tc_async_stage_) {
+                                    if (rb.gen == cur_gen && b < blk_up_.size() && blk_up_[b] != 1) {
+                                        if (!need_srv_restore) {
+                                            tc_trans(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                                     D3D12_RESOURCE_STATE_COPY_DEST);
+                                            need_srv_restore = true;
+                                        }
+                                        const size_t lo = b * BLK_BIG;
+                                        const size_t hi = std::min(n_tiles, lo + BLK_BIG);
+                                        const size_t bytes = (hi - lo) * sizeof(InstanceData);
+                                        cmd_->CopyBufferRegion(tile_cache_vram_, lo * sizeof(InstanceData),
+                                                               tc_async_stage_,
+                                                               static_cast<UINT64>(rb.slot) * 4096ull * sizeof(InstanceData),
+                                                               bytes);
+                                        blk_up_[b] = 1;
+                                        tc_async_slot_state_[rb.slot] = 3;
+                                        ++tc_async_used_slots_;
+                                    } else {
+                                        free_slots.push_back(rb.slot);
+                                    }
+                                    continue;
+                                }
+                                if (rb.gen == cur_gen && b < blk_up_.size() && blk_up_[b] != 1 &&
+                                    stage_used < blk_stage_cap_ && rb.data.size() >= BLK_BIG) {
+                                    if (!need_srv_restore) {
+                                        tc_trans(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                                 D3D12_RESOURCE_STATE_COPY_DEST);
+                                        need_srv_restore = true;
+                                    }
+                                    const size_t lo = b * BLK_BIG;
+                                    const size_t hi = std::min(n_tiles, lo + BLK_BIG);
+                                    const size_t bytes = (hi - lo) * sizeof(InstanceData);
+                                    std::memcpy(stage_slice + stage_used * BLK_BIG * sizeof(InstanceData),
+                                                rb.data.data(), bytes);
+                                    cmd_->CopyBufferRegion(tile_cache_vram_, lo * sizeof(InstanceData),
+                                                           blk_stage_,
+                                                           stage_off + static_cast<UINT64>(stage_used) * BLK_BIG * sizeof(InstanceData),
+                                                           bytes);
+                                    blk_up_[b] = 1;
+                                    ++stage_used;
+                                } else if (rb.gen == cur_gen && b < blk_up_.size() && blk_up_[b] != 1) {
+                                    blk_up_[b] = 0;
+                                }
+                                recycle.push_back(std::move(rb.data));
+                            }
+                            if (!recycle.empty() || !free_slots.empty()) {
+                                std::lock_guard<std::mutex> lk(tc_async_mu_);
+                                for (auto& v : recycle) tc_async_pool_.push_back(std::move(v));
+                                for (uint32_t s : free_slots) tc_async_slot_state_[s] = 0;
+                            }
+                        }
+
                         cache_pending.clear();
                         size_t view_need = 0;
                         for (uint32_t b : view_b2) {
@@ -1690,68 +1865,48 @@ c.dbg_est = 0;
                         }
                         for (uint32_t b : pref_b2) {
                             if (cache_pending.size() >= tc_up_cap) break;
-                            if (b >= blk_up_.size() || blk_up_[b] != 0) continue;
+                            if (b >= blk_up_.size() || blk_up_[b] == 1 || blk_up_[b] == 2) continue;
                             blk_up_[b] = 2;
                             cache_pending.push_back(b);
                         }
-                        // 2) 一帧最多补 blk_stage_cap_ 块：超了就整帧退回旧路径（宁可慢，不许缺砖）
-                        auto tc_trans = [&](D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
-                            D3D12_RESOURCE_BARRIER tb{};
-                            tb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-                            tb.Transition.pResource = tile_cache_vram_;
-                            tb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-                            tb.Transition.StateBefore = a;
-                            tb.Transition.StateAfter = b;
-                            cmd_->ResourceBarrier(1, &tb);
-                        };
-                        // 显存里的实例平时是 VS 的 SRV，本帧要往里写就得先转成 COPY_DEST
-                        tc_trans(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                                 D3D12_RESOURCE_STATE_COPY_DEST);
-                        // 本帧要补的块只要能全部塞进暂存区，本帧就能直接用缓存绘制：
-                        // CopyBufferRegion 记在绘制之前，同一条命令列表里先拷后画，数据是有效的。
-                        // （之前要求"本帧没有新块"才敢用，结果相机一动就永远命中不了。）
-                        // 视口内的块只要本帧全都排进了上传队列（拷贝记在绘制之前，同一条
-                        // 命令列表里先拷后画，数据一定有效），本帧就能直接用缓存绘制。
-                        // 视口块装不进本帧限额（急速甩镜头）才退回旧路径，宁可慢一帧也不缺砖。
-                        bool ok = (view_queued == view_need) && cache_pending.size() <= blk_stage_cap_;
+                        // 2) 一帧最多补 blk_stage_cap_ - stage_used 块：超了就整帧退回旧路径（宁可慢，不许缺砖）
+                        const size_t stage_rem = (blk_stage_cap_ > stage_used) ? (blk_stage_cap_ - stage_used) : 0;
+                        bool ok = (view_queued == view_need) && cache_pending.size() <= stage_rem;
                         if (EngineConfig::get().raw("HYPERORBIT_TCDBG")) {
-                            std::fprintf(stderr, "[TCache] pending=%zu cap=%zu view=%zu/%zu ok=%d\n",
-                                         cache_pending.size(), blk_stage_cap_, view_queued,
+                            std::fprintf(stderr, "[TCache] async=%zu pending=%zu rem=%zu view=%zu/%zu ok=%d\n",
+                                         stage_used, cache_pending.size(), stage_rem, view_queued,
                                          view_need, ok ? 1 : 0);
                         }
-                        // 装不下就只补前 blk_stage_cap_ 块（本帧仍走旧路径，下一帧接着补）；
-                        // 装得下就一次补完，本帧直接用缓存画。
                         {
                             const unsigned nb = static_cast<unsigned>(
-                                std::min<size_t>(cache_pending.size(), blk_stage_cap_));
+                                std::min<size_t>(cache_pending.size(), stage_rem));
                             for (size_t i = nb; i < cache_pending.size(); ++i) {
                                 blk_up_[cache_pending[i]] = 0;
                             }
                             cache_pending.resize(nb);
                         }
-                        // 暂存区按帧切片：这一帧写自己那片，GPU 还在拷上一帧那片也不会被覆盖
-                        const UINT64 stage_off = static_cast<UINT64>(frame_idx) *
-                                                 (blk_stage_cap_ + 1) * 4096ull * sizeof(InstanceData);
-                        uint8_t* stage_slice = blk_stage_mapped_ + stage_off;
                         if (!cache_pending.empty()) {
+                            if (!need_srv_restore) {
+                                tc_trans(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                         D3D12_RESOURCE_STATE_COPY_DEST);
+                                need_srv_restore = true;
+                            }
                             const unsigned nb = static_cast<unsigned>(cache_pending.size());
-                            const unsigned w = std::min<unsigned>(nb, 6u);                            run_parallel(w, [&](unsigned t) {
+                            const unsigned w = std::min<unsigned>(nb, 6u);
+                            run_parallel(w, [&](unsigned t) {
                                 g_par_worker = true;
                                 for (unsigned i = t; i < nb; i += w) {
                                     const size_t b = cache_pending[i];
                                     const size_t lo = b * BLK_BIG;
                                     const size_t hi = std::min(n_tiles, lo + BLK_BIG);
                                     InstanceData* dst = reinterpret_cast<InstanceData*>(
-                                        stage_slice + static_cast<size_t>(i) * BLK_BIG * sizeof(InstanceData));
+                                        stage_slice + (stage_used + static_cast<size_t>(i)) * BLK_BIG * sizeof(InstanceData));
                                     std::memset(dst, 0, (hi - lo) * sizeof(InstanceData));
-                                    // 槽位 = 砖下标，所以每条必须写到自己的固定位置：
-                                    // emit 会跳过中旋隐藏/透明砖，顺序写会让后面所有砖整体错位。
-                                    // （远景路径 tile_lod_simple 恒真，一块砖最多产出一条实例。）
                                     for (size_t idx = lo; idx < hi; ++idx) {
                                         OutBuf gb;
                                         gb.p = dst + (idx - lo);
                                         gb.e = gb.p + 1;
-                                        emit_tile_core(gb, idx, true, -1, lut_color_ok && lut_len_ > 0);
+                                        emit_tile_core(gb, idx, true, -1, tc_lut);
                                     }
                                 }
                             });
@@ -1761,129 +1916,137 @@ c.dbg_est = 0;
                                 const size_t hi = std::min(n_tiles, lo + BLK_BIG);
                                 cmd_->CopyBufferRegion(tile_cache_vram_, lo * sizeof(InstanceData),
                                                        blk_stage_,
-                                                       stage_off + static_cast<UINT64>(i) * BLK_BIG * sizeof(InstanceData),
+                                                       stage_off + (stage_used + static_cast<UINT64>(i)) * BLK_BIG * sizeof(InstanceData),
                                                        (hi - lo) * sizeof(InstanceData));
                                 blk_up_[b] = 1;
                             }
-                            // 诊断：留一份"应该出现在显存里"的字节，帧末回读对比
                             static const bool tc_verify = EngineConfig::get().raw("HYPERORBIT_TC_VERIFY") != nullptr;
                             if (tc_verify && !tc_verify_done_) {
                                 const size_t b0 = cache_pending[0];
                                 const size_t lo0 = b0 * BLK_BIG;
                                 const size_t hi0 = std::min(n_tiles, lo0 + BLK_BIG);
                                 tc_verify_block_ = b0;
-                                tc_verify_bytes_.assign(stage_slice,
-                                    stage_slice + (hi0 - lo0) * sizeof(InstanceData));
+                                tc_verify_bytes_.assign(
+                                    stage_slice + stage_used * BLK_BIG * sizeof(InstanceData),
+                                    stage_slice + stage_used * BLK_BIG * sizeof(InstanceData) + (hi0 - lo0) * sizeof(InstanceData));
                             }
                         }
-                        // 3) 进度高亮（1.25 倍）只有当前这一块砖有，写进静态槽会留到永远：
-                        //    每帧单独重写这一条，离开时把上一条恢复成 1.0。
-                        const size_t boost_base = static_cast<size_t>(blk_stage_cap_) * BLK_BIG;
-                        auto rewrite_one = [&](size_t idx, int64_t boost_idx, size_t stage_slot) {
-                            if (idx >= n_tiles) return;
-                            const size_t b = idx / BLK_BIG;
-                            if (b >= blk_up_.size() || blk_up_[b] != 1) return;
-                            InstanceData* dst = reinterpret_cast<InstanceData*>(
-                                stage_slice + stage_slot * sizeof(InstanceData));
-                            OutBuf gb;
-                            gb.p = dst;
-                            gb.e = dst + 1;
-                            emit_tile_core(gb, idx, true, boost_idx, lut_color_ok && lut_len_ > 0 && boost_idx < 0);
-                            if (gb.n == 1) {
-                                cmd_->CopyBufferRegion(tile_cache_vram_, idx * sizeof(InstanceData),
-                                                       blk_stage_,
-                                                       stage_off + static_cast<UINT64>(stage_slot) * sizeof(InstanceData),
-                                                       sizeof(InstanceData));
-                            }
-                        };
-                        const int64_t cur_t = (ap.cur_tile < n_tiles)
-                                                  ? static_cast<int64_t>(ap.cur_tile) : -1;
-                        if (boost_slot_prev_ >= 0 && boost_slot_prev_ != cur_t) {
-                            rewrite_one(static_cast<size_t>(boost_slot_prev_), -1, boost_base);
+                        if (need_srv_restore) {
+                            tc_trans(D3D12_RESOURCE_STATE_COPY_DEST,
+                                     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
                         }
-                        if (cur_t >= 0) rewrite_one(static_cast<size_t>(cur_t), cur_t, boost_base + 1);
-                        boost_slot_prev_ = cur_t;
-                        tc_trans(D3D12_RESOURCE_STATE_COPY_DEST,
-                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-                        // 4) 槽位表：砖块段的发射只剩"剔除 + 记下标"
+                        // 3) 前瞻异步预生成：沿轨道前进方向提前 64 个大块入队后台生成
+                        {
+                            size_t front_b2 = 0;
+                            if (!view_b2.empty()) {
+                                for (uint32_t b : view_b2) front_b2 = std::max(front_b2, static_cast<size_t>(b));
+                            } else if (vis_win_ok && vis_hi > 0) {
+                                front_b2 = (vis_hi - 1) / BLK_BIG;
+                            }
+                            const size_t q_lo = front_b2 + 1;
+                            const size_t q_hi = std::min(n_big, q_lo + 64);
+                            bool pushed = false;
+                            if (q_lo < q_hi) {
+                                std::lock_guard<std::mutex> lk(tc_async_mu_);
+                                for (size_t b = q_lo; b < q_hi; ++b) {
+                                    if (blk_up_[b] == 0) {
+                                        blk_up_[b] = 3;
+                                        tc_async_queue_.push_back(static_cast<uint32_t>(b));
+                                        pushed = true;
+                                    }
+                                }
+                            }
+                            if (pushed) tc_async_cv_.notify_one();
+                        }
+
+                        // 4) 槽位表：整块在视口内且全不透明时直接按区间倒序绘制，零槽位写入；仅边界/混杂块走槽位表
                         if (ok) {
-                            unsigned nt2 = 1;
-                            if (cands.size() > 64 && est > 20000) {
-                                const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
-                                nt2 = std::clamp<unsigned>(hw, 2u, 6u);
-                                if (nt2 > static_cast<unsigned>(cands.size() / 16)) {
-                                    nt2 = std::max(1u, static_cast<unsigned>(cands.size() / 16));
-                                }
-                                if (nt2 > NT_MAX) nt2 = NT_MAX;
-                            }
-                            std::vector<size_t> bnd(nt2 + 1, 0);
-                            {
-                                size_t total = 0;
-                                for (const auto& c : cands) total += c.hi - c.lo;
-                                size_t acc = 0, seg = 0;
-                                for (size_t i = 0; i < cands.size() && seg < nt2; ++i) {
-                                    acc += cands[i].hi - cands[i].lo;
-                                    if (acc >= total * (seg + 1) / nt2) bnd[++seg] = i + 1;
-                                }
-                                while (seg < nt2) bnd[++seg] = cands.size();
-                            }
-                            std::vector<size_t> need2(nt2, 0);
-                            size_t reserve2 = 0;
-                            for (unsigned t = 0; t < nt2; ++t) {
-                                size_t n = 0;
-                                for (size_t i = bnd[t]; i < bnd[t + 1]; ++i) n += cands[i].hi - cands[i].lo;
-                                need2[t] = n;
-                                reserve2 += n;
-                            }
-                            if (reserve2 <= tile_slots_cap_) {
-                                uint32_t* slots_base = tile_slots_mapped_ +
-                                                       static_cast<size_t>(frame_idx) * tile_slots_cap_;
-                                size_t acc = 0;
-                                for (unsigned t = 0; t < nt2; ++t) {
-                                    cache_slot_phys[t] = acc;
-                                    acc += need2[t];
-                                }
-                                const double t_slot0 = prof ? prof_now_ms() : 0.0;
-                                run_parallel(nt2, [&](unsigned t) {
-                                    g_par_worker = true;
-                                    SlotBuf sb;
-                                    sb.p = slots_base + cache_slot_phys[t];
-                                    sb.e = sb.p + need2[t];
-                                    for (size_t i = bnd[t]; i < bnd[t + 1]; ++i) {
-                                        for (size_t k = cands[i].hi; k-- > cands[i].lo;) {
-                                            emit_slot_core(sb, k);
+                            const double t_slot0 = prof ? prof_now_ms() : 0.0;
+                            c.cache_runs.clear();
+                            c.cache_runs.reserve(256);
+                            size_t slots_written = 0;
+                            cache_total = 0;
+                            for (const auto& cd : cands) {
+                                if (cd.hi <= cd.lo) continue;
+                                const size_t blk_id = cd.lo / BS;
+                                const bool blk_whole_ok = compact_ok &&
+                                    blk_id == ((cd.hi - 1) / BS) && blk_id < tc_blk_flags_.size() &&
+                                    ((tc_blk_flags_[blk_id] & 1u) != 0) &&
+                                    (!hide_midspin || (tc_blk_flags_[blk_id] & 2u) == 0);
+                                if (blk_whole_ok) {
+                                    size_t cnt = cd.hi - cd.lo;
+                                    if (cache_total + cnt > tile_budget) {
+                                        cnt = (tile_budget > cache_total) ? (tile_budget - cache_total) : 0;
+                                        budget_blocked = true;
+                                    }
+                                    if (cnt > 0) {
+                                        const uint32_t top = static_cast<uint32_t>(cd.hi - 1);
+                                        const bool blk_solid = (tc_blk_flags_[blk_id] & 4u) != 0;
+                                        if (!c.cache_runs.empty() && c.cache_runs.back().direct_rev &&
+                                            c.cache_runs.back().opaque == blk_solid &&
+                                            (c.cache_runs.back().base - c.cache_runs.back().count) == top) {
+                                            c.cache_runs.back().count += static_cast<uint32_t>(cnt);
+                                        } else {
+                                            c.cache_runs.push_back({ top, static_cast<uint32_t>(cnt), true, blk_solid });
+                                        }
+                                        cache_total += cnt;
+                                    }
+                                } else {
+                                    const size_t max_add = cd.hi - cd.lo;
+                                    if (slots_written + max_add > tile_slots_cap_) {
+                                        if (!ensure_tile_slots_capacity(slots_written + max_add)) {
+                                            budget_blocked = true;
+                                            break;
                                         }
                                     }
-                                    cache_slot_cnt[t] = sb.n;
-                                });
-                                if (prof) {
-                                    dbg_slot_ms_ = prof_now_ms() - t_slot0;
-                                    dbg_par_emit_ = dbg_slot_ms_;
-                                    dbg_par_merge_ = 0.0;
-                                }
-                                cache_slot_end = acc;
-                                cache_parts = nt2;
-                                cache_total = 0;
-                                for (unsigned t = 0; t < nt2; ++t) cache_total += cache_slot_cnt[t];
-                                if (EngineConfig::get().raw("HYPERORBIT_TCDBG")) {
-                                    for (unsigned t = 0; t < nt2; ++t) {
-                                        const uint32_t* s = slots_base + cache_slot_phys[t];
-                                        std::fprintf(stderr,
-                                                     "[TCache] part%u phys=%zu cnt=%zu slot0=%u slotN=%u\n",
-                                                     t, cache_slot_phys[t], cache_slot_cnt[t],
-                                                     cache_slot_cnt[t] ? s[0] : 0u,
-                                                     cache_slot_cnt[t] ? s[cache_slot_cnt[t] - 1] : 0u);
+                                    uint32_t* slots_base = tile_slots_mapped_ +
+                                                           static_cast<size_t>(frame_idx) * tile_slots_cap_;
+                                    SlotBuf sb;
+                                    sb.p = slots_base + slots_written;
+                                    sb.e = sb.p + max_add;
+                                    for (size_t k = cd.hi; k-- > cd.lo;) {
+                                        if (cache_total + sb.n >= tile_budget) {
+                                            budget_blocked = true;
+                                            break;
+                                        }
+                                        emit_slot_core(sb, k);
+                                    }
+                                    if (sb.n > 0) {
+                                        const uint32_t base = static_cast<uint32_t>(slots_written);
+                                        if (!c.cache_runs.empty() && !c.cache_runs.back().direct_rev &&
+                                            (c.cache_runs.back().base + c.cache_runs.back().count) == base) {
+                                            c.cache_runs.back().count += static_cast<uint32_t>(sb.n);
+                                        } else {
+                                            c.cache_runs.push_back({ base, static_cast<uint32_t>(sb.n), false, false });
+                                        }
+                                        slots_written += sb.n;
+                                        cache_total += sb.n;
                                     }
                                 }
-                                cache_used = true;
-                                tile_extra = 0;
-                                tile_parts_used = 0;
-                                tile_phys_end = tile_base;
-                                tile_span = 0;
-                                tile_direct = false;
-                                dbg_par_ = static_cast<int>(nt2);
+                                if (budget_blocked) break;
                             }
+                            if (prof) {
+                                dbg_slot_ms_ = prof_now_ms() - t_slot0;
+                                dbg_par_emit_ = dbg_slot_ms_;
+                                dbg_par_merge_ = 0.0;
+                            }
+                            cache_slot_phys[0] = 0;
+                            cache_slot_cnt[0] = cache_total;
+                            cache_slot_end = slots_written;
+                            cache_parts = 1;
+                            if (EngineConfig::get().raw("HYPERORBIT_TCDBG")) {
+                                std::fprintf(stderr,
+                                             "[TCache] runs=%zu slots=%zu total=%zu\n",
+                                             c.cache_runs.size(), slots_written, cache_total);
+                            }
+                            cache_used = true;
+                            tile_extra = 0;
+                            tile_parts_used = 0;
+                            tile_phys_end = tile_base;
+                            tile_span = 0;
+                            tile_direct = false;
+                            dbg_par_ = 1;
                         }
                     }
                 }

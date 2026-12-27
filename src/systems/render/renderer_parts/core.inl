@@ -799,8 +799,30 @@ bool D3D12Renderer::create_pipeline() {
     hr = device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&pso_));
     vs_blob->Release();
     ps_blob->Release();
-    if (FAILED(hr)) std::fprintf(stderr, "[Init] tile PSO failed hr=0x%08lX\n", static_cast<unsigned long>(hr));
-    return SUCCEEDED(hr);
+    if (FAILED(hr)) {
+        std::fprintf(stderr, "[Init] tile PSO failed hr=0x%08lX\n", static_cast<unsigned long>(hr));
+        return false;
+    }
+    {
+        ID3DBlob* fvs = nullptr;
+        ID3DBlob* fps = nullptr;
+        if (SUCCEEDED(compile_shader_cached("floor", floor_src.c_str(), floor_src.size(), "VSMainFar", "vs_5_1", nullptr, 0, &fvs, &err_blob)) &&
+            SUCCEEDED(compile_shader_cached("floor", floor_src.c_str(), floor_src.size(), "PSMainFar", "ps_5_1", nullptr, 0, &fps, &err_blob))) {
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC fd = pso_desc;
+            fd.VS = {fvs->GetBufferPointer(), fvs->GetBufferSize()};
+            fd.PS = {fps->GetBufferPointer(), fps->GetBufferSize()};
+            device_->CreateGraphicsPipelineState(&fd, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&pso_far_));
+            fd.BlendState.RenderTarget[0].BlendEnable = FALSE;
+            device_->CreateGraphicsPipelineState(&fd, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&pso_far_opaque_));
+        } else if (err_blob) {
+            std::fprintf(stderr, "[Init] floor_far shader error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer()));
+            err_blob->Release();
+            err_blob = nullptr;
+        }
+        if (fvs) fvs->Release();
+        if (fps) fps->Release();
+    }
+    return true;
 }
 
 bool D3D12Renderer::create_post_pipeline() {
@@ -1619,6 +1641,92 @@ bool D3D12Renderer::create_sprite_inst_pipeline() {
         ensure_tex_trim_capacity(srv_heap_cap_);
     }
     sprite_i_ready_ = SUCCEEDED(hr) && tex_trim_buf_ != nullptr;
+
+    // 专属弹字管线（单绑定 t0 + 8 字节 float2 位置流 + 无各向异性过滤）
+    if (sprite_i_ready_) {
+        D3D12_DESCRIPTOR_RANGE prange{};
+        prange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        prange.NumDescriptors = 1;
+        prange.BaseShaderRegister = 0;   // t0 = gPopupTex
+        prange.RegisterSpace = 0;
+        prange.OffsetInDescriptorsFromTableStart = 0;
+
+        D3D12_ROOT_PARAMETER pparams[3]{};
+        pparams[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        pparams[0].Constants.ShaderRegister = 0;   // b0 = PopupCB (24 DWORDs)
+        pparams[0].Constants.Num32BitValues = 24;
+        pparams[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+        pparams[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        pparams[1].DescriptorTable.NumDescriptorRanges = 1;
+        pparams[1].DescriptorTable.pDescriptorRanges = &prange;
+        pparams[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+        pparams[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        pparams[2].Descriptor.ShaderRegister = 1;   // t1 = gPopupPos
+        pparams[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+
+        D3D12_STATIC_SAMPLER_DESC psamp{};
+        psamp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        psamp.MaxAnisotropy = 1;
+        psamp.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        psamp.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        psamp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        psamp.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+        psamp.MaxLOD = D3D12_FLOAT32_MAX;
+        psamp.ShaderRegister = 0;
+        psamp.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+        D3D12_ROOT_SIGNATURE_DESC prsd{};
+        prsd.NumParameters = 3;
+        prsd.pParameters = pparams;
+        prsd.NumStaticSamplers = 1;
+        prsd.pStaticSamplers = &psamp;
+        prsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+
+        ID3DBlob* psig = nullptr;
+        if (SUCCEEDED(D3D12SerializeRootSignature(&prsd, D3D_ROOT_SIGNATURE_VERSION_1, &psig, &err_blob))) {
+            if (SUCCEEDED(device_->CreateRootSignature(0, psig->GetBufferPointer(), psig->GetBufferSize(),
+                    __uuidof(ID3D12RootSignature), reinterpret_cast<void**>(&popup_root_sig_)))) {
+                ID3DBlob* pvs = nullptr;
+                ID3DBlob* pps = nullptr;
+                if (SUCCEEDED(compile_shader_cached("sprite_inst", SPRITE_INST_SHADER_SRC, std::strlen(SPRITE_INST_SHADER_SRC), "PopupVS", "vs_5_1", nullptr, 0, &pvs, &err_blob)) &&
+                    SUCCEEDED(compile_shader_cached("sprite_inst", SPRITE_INST_SHADER_SRC, std::strlen(SPRITE_INST_SHADER_SRC), "PopupPS", "ps_5_1", nullptr, 0, &pps, &err_blob))) {
+                    D3D12_GRAPHICS_PIPELINE_STATE_DESC ppd{};
+                    ppd.pRootSignature = popup_root_sig_;
+                    ppd.VS = {pvs->GetBufferPointer(), pvs->GetBufferSize()};
+                    ppd.PS = {pps->GetBufferPointer(), pps->GetBufferSize()};
+                    ppd.BlendState.RenderTarget[0].BlendEnable = TRUE;
+                    ppd.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_SRC_ALPHA;
+                    ppd.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+                    ppd.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
+                    ppd.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
+                    ppd.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+                    ppd.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
+                    ppd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+                    ppd.SampleMask = UINT_MAX;
+                    ppd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+                    ppd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+                    ppd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+                    ppd.NumRenderTargets = 1;
+                    ppd.RTVFormats[0] = scene_format_;
+                    ppd.SampleDesc.Count = 1;
+                    device_->CreateGraphicsPipelineState(&ppd, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&popup_pso_));
+                } else if (err_blob) {
+                    std::fprintf(stderr, "[Init] popup shader error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer()));
+                    err_blob->Release();
+                    err_blob = nullptr;
+                }
+                if (pvs) pvs->Release();
+                if (pps) pps->Release();
+            }
+            psig->Release();
+        } else if (err_blob) {
+            std::fprintf(stderr, "[Init] PopupRS error: %s\n", static_cast<const char*>(err_blob->GetBufferPointer()));
+            err_blob->Release();
+            err_blob = nullptr;
+        }
+    }
     return sprite_i_ready_;
 }
 
@@ -1754,6 +1862,113 @@ bool D3D12Renderer::ensure_sprite_inst_capacity(size_t need) {
     if (FAILED(sprite_i_upload_->Map(0, &read_range, reinterpret_cast<void**>(&sprite_i_mapped_)))) {
         sprite_i_cap_ = 0;
         return false;
+    }
+    return true;
+}
+
+bool D3D12Renderer::ensure_popup_pos_capacity(size_t need) {
+    if (popup_pos_upload_ && popup_pos_mapped_ && need <= popup_pos_cap_) return true;
+    size_t cap = (popup_pos_cap_ > 0) ? popup_pos_cap_ : 8192u;
+    while (cap < need) cap *= 2u;
+    cap = (cap + 4095u) & ~static_cast<size_t>(4095u);
+    if (popup_pos_upload_) {
+        retire_upload(popup_pos_upload_);
+        popup_pos_mapped_ = nullptr;
+    }
+    popup_pos_cap_ = cap;
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = static_cast<UINT64>(FRAME_COUNT) * cap * 2ull * sizeof(float);
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+            __uuidof(ID3D12Resource), reinterpret_cast<void**>(&popup_pos_upload_)))) {
+        popup_pos_cap_ = 0;
+        return false;
+    }
+    D3D12_RANGE rr{0, 0};
+    if (FAILED(popup_pos_upload_->Map(0, &rr, reinterpret_cast<void**>(&popup_pos_mapped_))) || !popup_pos_mapped_) {
+        popup_pos_cap_ = 0;
+        return false;
+    }
+    return true;
+}
+
+bool D3D12Renderer::ensure_popup_xy_ring_capacity(size_t need_alive) {
+    if (popup_xy_ring_cap_ >= need_alive + 512u && popup_xy_ring_ && popup_xy_ring_mapped_) return true;
+    const size_t old_cap = popup_xy_ring_cap_;
+    size_t cap = (old_cap > 0) ? old_cap : 262144u;
+    while (cap < need_alive + 512u) cap *= 2u;
+    if (cap > old_cap || popup_xy_cpu_.size() < cap * 2u) {
+        std::vector<float> new_xy(cap * 2u);
+        std::vector<uint8_t> new_g(cap);
+        std::vector<PopupChunk> new_ch(cap >> 8);
+        if (popup_tail_ > popup_head_ && old_cap > 0) {
+            const uint64_t old_rmask = static_cast<uint64_t>(old_cap - 1u);
+            const uint64_t new_rmask = static_cast<uint64_t>(cap - 1u);
+            for (uint64_t idx = popup_head_; idx < popup_tail_; ++idx) {
+                const size_t os = static_cast<size_t>(idx & old_rmask);
+                const size_t ns = static_cast<size_t>(idx & new_rmask);
+                new_xy[ns * 2u + 0u] = popup_xy_cpu_[os * 2u + 0u];
+                new_xy[ns * 2u + 1u] = popup_xy_cpu_[os * 2u + 1u];
+                new_g[ns] = popup_g_ring_[os];
+            }
+            const uint64_t old_cmask = static_cast<uint64_t>((old_cap >> 8) - 1u);
+            const uint64_t new_cmask = static_cast<uint64_t>((cap >> 8) - 1u);
+            const uint64_t c0 = popup_head_ >> 8;
+            const uint64_t c1 = (popup_tail_ - 1u) >> 8;
+            for (uint64_t c_idx = c0; c_idx <= c1; ++c_idx) {
+                new_ch[static_cast<size_t>(c_idx & new_cmask)] =
+                    popup_chunks_ring_[static_cast<size_t>(c_idx & old_cmask)];
+            }
+        }
+        popup_xy_cpu_.swap(new_xy);
+        popup_g_ring_.swap(new_g);
+        popup_chunks_ring_.swap(new_ch);
+    }
+    if (popup_xy_ring_) {
+        retire_upload(popup_xy_ring_);
+        popup_xy_ring_mapped_ = nullptr;
+    }
+    popup_xy_ring_cap_ = cap;
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = static_cast<UINT64>(cap) * 2ull * sizeof(float);
+    rd.Height = 1;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+            __uuidof(ID3D12Resource), reinterpret_cast<void**>(&popup_xy_ring_)))) {
+        return false;
+    }
+    D3D12_RANGE rr{0, 0};
+    if (FAILED(popup_xy_ring_->Map(0, &rr, reinterpret_cast<void**>(&popup_xy_ring_mapped_))) || !popup_xy_ring_mapped_) {
+        return false;
+    }
+    if (popup_tail_ > popup_head_) {
+        const uint64_t rmask = static_cast<uint64_t>(cap - 1u);
+        const size_t alive = static_cast<size_t>(popup_tail_ - popup_head_);
+        const size_t h_slot = static_cast<size_t>(popup_head_ & rmask);
+        const size_t first = std::min(alive, cap - h_slot);
+        std::memcpy(popup_xy_ring_mapped_ + h_slot * 2u,
+                    popup_xy_cpu_.data() + h_slot * 2u,
+                    first * 2u * sizeof(float));
+        if (alive > first) {
+            std::memcpy(popup_xy_ring_mapped_,
+                        popup_xy_cpu_.data(),
+                        (alive - first) * 2u * sizeof(float));
+        }
     }
     return true;
 }

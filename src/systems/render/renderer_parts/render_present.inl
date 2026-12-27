@@ -376,6 +376,16 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
     const uint64_t fv = next_fence_++;
     queue_->Signal(fence_, fv);
     fence_values_[frame_idx] = fv;
+    if (tc_async_used_slots_ > 0) {
+        std::lock_guard<std::mutex> lk(tc_async_mu_);
+        for (size_t s = 0; s < TC_ASYNC_SLOTS; ++s) {
+            if (tc_async_slot_state_[s] == 3) {
+                tc_async_slot_fence_[s] = fv;
+                tc_async_slot_state_[s] = 2;
+            }
+        }
+        tc_async_used_slots_ = 0;
+    }
 
     // 诊断（HYPERORBIT_TC_VERIFY=1）：把刚上传的大块从显存回读，与 CPU 写的字节对比。
     // 只跑一次：确认 "槽位→实例数据" 这条链路上，显存里到底是不是我们写进去的东西。

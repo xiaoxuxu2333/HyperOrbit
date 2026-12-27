@@ -3,19 +3,13 @@
 > 接手动作、自检命令、三档判据、五条禁止见根 `HANDOFF.md`；文档地图见 `docs\目录索引.md`。
 
 ## 当前状态（最新五步，行末为台账锚点）
-- **6.691 门禁去假红二轮（2026-12-27）**：同 exe 连跑三趟的分布证明"S8 滤镜谱 p50"不可判（0.34↔1.31，3–4×）⇒ S8 的 `p50` 只记录，
-  改判 `gpu.total` max(1.50×,+0.60)/`build` max(1.60×,+0.03)/结构性计数；`-Stress` 通用 `gpu.total`→max(1.40×,+0.60)、`build`→max(1.50×,+0.05)、主块 `gpu.total` 带 +0.90。
-  `-Stress` 断言 50→**59 项**（S8 加结构性计数、S7 计数只记录、S1/S3 的 p50 超限复跑一次取小）。
-- **6.690 门禁补 S7 EX4096 + S8 滤镜谱（2026-12-27）**：`-Stress` 加两张互为对照的谱 —— EX4096（67,096,670 砖 / `angleData` 192 MB / RSS 12.3 GB）
-  实测 p50 **363 ms（2.8 fps）**、`tiles split: vfx` **331 ms** 占 90%+（纯 CPU 每砖发射）；滤镜谱 246 砖 p50 0.44/0.66/0.92（1,100–2,300 fps），成本全在 GPU 滤镜趟。
-- **6.689 帧时门禁去假红（2026-12-27）**：GPU 逐趟 `post` 只判翻倍级（1.6×/+0.45，段内夹 CPU 空隙、同机相邻趟实测 0.39↔1.15），
-  `total` 判 1.25×（6.691 再补 +0.90 绝对余量）；超限复跑改"最多两次共三趟"逐字段取小；`-Stress` 逐场景只判 `total`。`DEV_CHECK PASS 115.08s`（31+39 全绿）。
-- **6.688 逐砖 getenv → 静态（2026-12-27）**：`apply_tile_vfx` 里三处逐砖 `std::getenv`（TILEPOS/TILECOL）合并成一次性 `static`，
-  任务谱 `tiles` **0.674 → 0.111 ms**（`tile_loop` 0.588→0.024），S3 p50 1.108→**0.877**（1,140 fps）、build 0.852→0.288。撤回两处诊断改动。
-- **6.687 movie 专属入口 + 门禁加"稳态"（2026-12-27）**：`PostMoviePS` 用与巨型 PS 同级的 `/Od` 编译（像素 maxΔ0），冷机段 p50 1.09→**0.87**；
-  `perf_check` 加 **S6 稳态**（skip 4000 量 4800）。查清测量坑：**前 10–15 s 显卡在低频档** ⇒ 稳态 p50 **0.62**（≈1600 fps），movie 100 tap = 0.22 ms、基底 0.39 ms。
-- **6.682–6.686（2026-12-27）**：`PostSingleFilterPS` 迷你入口（13 支，任务谱 post 4.05→1.07）+ Blur_Movie 先 op16 降采样进 `half2_rt_`（t31）再做 100 tap、op15 放大
-  （post 3.0→2.6、movie 2.43→1.9，半/全 maxΔ13）+ 任何 `--xxx` 开关即"藏控制台 + 藏窗口 + 静音"（`HYPERORBIT_SHOW=1` 强制显示）。
+- **EX4096 环形弹字 + 异步上传环 + HUD 静态缓存（2026-12-27）**：`popup_xy_cpu_`/`popup_g_ring_`/`popup_chunks_ring_` 2^N O(1) 环形缓冲 + `popup_xy_ring_` GPU 直读（`p_rev=1`）消掉 `memmove` 尖峰（`build max` 7.67→**1.24 ms**、`bodies` 0.348→**0.208 ms**）；`floor_far_pso_` 预烘焙 `bcol` 半轴与 `uvoff.x` LUT 索引、`tc_async_stage_` 64 槽直写免二次拷贝、`hud_static_insts_`/`hud_time_insts_`/`hud_xacc_insts_` 缓存。`t=28s` 240 帧稳态：100% 弹字 `build` 0.669→**0.372 ms**、`record` 0.100→**0.054 ms**、`p50` **0.887 ms (1,127.6 FPS)**；`HYPERORBIT_NOPOPUP=1` 下 `p50` **0.449 ms (2,229.7 FPS)**、`mean` **0.488 ms**、`gpu` **0.202 ms**。
+- **EX4096 100% 无损双专用 GPU 管线升级（2026-12-27）**：新增 `floor_far_pso_` / `floor_far_opaque_pso_`（`PSInFar` 16B、`tc_blk_flags_` 全不透明块关混合）、`popup_pso_`（8B `float2` 位置流 + `R8_UNORM` 透明裁剪）与 `PopupBatch` 批索引；`t=28s` 100% 弹字 `gpu scene` 2.013→**0.416 ms**、`p50` 1.570→**0.909 ms**。
+- **EX4096 `inside` 快路径 + 去超订（2026-12-27）**：`render_tiles.inl` 给 `Cand` 加 `inside`（整块只读 1B `tc_flags_`）、单线程阈值 `est > 150000`、`tc_async_ready_` 消费上限提至 8 块 / 前瞻 64 块。
+- **音频高密度击打音与启播同步（2026-12-27）**：`audio.cpp` 引入 2048 点分区 FFT Overlap-Add + 隔直/限幅消除卡顿静音；`init` 默认暂停、`restart`/`seek` 重置 `dsp_*` 消除抢跑。
+- **EX4096 `vfx` 332ms 根因消除（2026-12-27）**：`vfx.cpp` 无装饰早退补写 `cached_chart`/`prev_eval_t_ns`，`MoveTrack.cpp` 零事件释放 `settled_tile_moves` ⇒ RSS 12,349→**9,838 MB**。
+- **6.689–6.691 门禁去假红（2026-12-27）**：S8 `p50` 只记录，改判 `gpu.total` max(1.50×,+0.60)/`build` max(1.60×,+0.03)/结构性计数；`-Stress` 断言 50→**59 项**（S1/S3 p50 超限复跑取小）。
+- **6.682–6.688（2026-12-27）**：`apply_tile_vfx` `getenv` 静态化 + `PostMoviePS` `/Od` + `PostSingleFilterPS` + `Blur_Movie` 半分辨率（`half2_rt_`）。
 
 ## 代码分层
 - `src\systems\` 十目录：audio camera flow input judge planet post render time track；`events\`、`filters\` 按要求留 `src\` 根。
@@ -35,15 +29,13 @@
 - 任务谱 S3（`--start 30`）：p50 **0.877 ms**（1,140 fps）｜CPU build 0.288（6.688 前是 0.852）｜budget 达成 109–115%。
 - 任务谱重段（t≈98，段内事件全开）：p50 **1.79 ms**（558 fps，连跑三趟才稳）｜`tiles split` 的 `vfx 0.45` = `eval_all` 每帧从头折 1801 条事件。
 - 探针（`--start 6.0`）：p50 **0.62**（稳态，≈1600 fps）｜movie 100 tap 0.22 / 其余基底 0.39 / 四趟 post + HUD + present。
-- 帧时门禁基线：`tests\perf_baseline.json` p50 **0.998 ms**（240/60）+ p90 1.511 / p99 2.217 / gpu.post 2.295 / gpu.total 2.790 /
-  **S6 稳态 0.635**（skip 4000 量 4800）/ upload 1008 KB/f·vram 216 MB·rss 701 MB·boot 5757 ms·bench 0.113 us/f｜**S7 EX4096 363 ms·build 333·vfx 332·RSS 12,349 MB**｜**S8 0.438/0.660/0.924**。
+- 帧时门禁基线：`tests\perf_baseline.json`（待重冻 S7）p50 **0.998 ms** + S6 稳态 0.635 / S8 0.438·0.660·0.924；EX4096 `--start 28.0`（13 万砖 + 100% `65.6万` 弹字）**p50 0.887 ms (1,127.6 FPS)** / `build 0.372` / `record 0.054` / `RSS 10,196 MB`；`HYPERORBIT_NOPOPUP=1` 下 **p50 0.449 ms (2,229.7 FPS)**（`mean 0.488` / `gpu 0.202`）。
 
 ## 瓶颈与下一步
-- CPU 侧：**EX4096（67M 砖）`vfx` 332 ms/帧 = 每砖发射 ~0.7 µs × 视口 50 万候选**（S7 已挂门禁，363 ms 只当上限）；`eval_all` 每帧从头折 1801 事件（0.45 ms）仍在
-  ⇒ 下一批 ① 每砖发射瘦身（并行分段/槽位/vis 窗口） ② "游标 + 快照"增量折叠（需逐条核对 `bliz_acc_ns`/`led_acc_ns`/`tv_seen` 时基）。
+- CPU 侧：`eval_all` 每帧从头折 1801 事件（0.45 ms）；EX4096 `build_steady` **0.8 ms**（每帧扫描 16,397 个大块；首帧 `compact` 496 ms）
+  ⇒ 下一批 ① `eval_all` "游标 + 快照"增量折叠（核对 `bliz_acc_ns`/`led_acc_ns`/`tv_seen` 时基） ② 超大谱四叉树/BVH 块裁剪。
 - GPU 侧：Blur_Movie 100 tap 已到取样吞吐底（`/O3` 无效）/ BlurGaussian 0.46，泛光 0.06–0.13；下一步 ① 泛光 combine 拆独立 PS ② MotionBlur 速度场 240×135 ③ movie 减抽头（= 改像素，需另立台账 + 目检）。
-- 已过：`DEV_CHECK PASS`（fast 210.99s，p50 1.014 ≤ 1.098，31+59 全绿，S7 372 ms / S8 `gpu.total` 1.71·1.62·2.41 / `costFilter` 0.126），像素基线 `SHA256=97E1D2EBC2A8` 未变；
-  **v0.1.0-pre.7 已发**（tag `02048f9` / main `7c925fe`，资产 `HyperOrbit.exe` 52.91 MB，digest `64a79b65…949520`）。
+- 已过：`check_total`（T01–T14）+ `run_sys_gates`（10 系统 + `SHA256=97E1D2EBC2A8`）+ `perf_check -Stress` 实测（主块 p50 0.995 / S1 1.436 / S3 0.887 / S6 0.569 / S7 1.1 / `costFilter` 0.116）+ `--snap` 烟测。**v0.1.0-pre.7 已发**（tag `02048f9` / main `7c925fe`）。
 
 ## 历史锚点（只留编号，正文见台账）
 - 相机 6.655/6.656｜后处理链序 6.657｜背景逐组件链 6.658｜判定 6.659｜音频 6.650–6.654｜轨道 6.641–6.649｜事件审计 6.648｜
