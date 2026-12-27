@@ -208,10 +208,14 @@ c.n_tiles = chart.tiles.size();
         }();
         double pc_anim_pad = 0.0;
         bool pc_anim_ok = true;
+        bool has_disp_reorder = false;
         for (const auto& s : chart.anim_segs) {
             const uint8_t ta = s.type_appear, td = s.type_disp;
             if (ta == 3 || td == 3) { pc_anim_ok = false; break; }
             if (ta == 1 || ta == 2 || ta == 7 || ta == 8 || td == 1 || td == 2) pc_anim_pad = 8.0;
+        }
+        for (const auto& s : chart.anim_segs) {
+            if (s.type_disp == 1 || s.type_disp == 2 || s.type_disp == 3) { has_disp_reorder = true; break; }
         }
         double pc_move_pad = vfx_.has_settled_tile_moves ? vfx_.settled_move_max_pad : 0.0;
         if (pc_anim_ok && tile_vfx_active) {
@@ -283,7 +287,7 @@ c.n_tiles = chart.tiles.size();
         //   所以这里把位移算到 u=1（完整量），再乘以 (1-u_move)：起跑瞬间权重 1、位移等于完整散开量，
         //   随 MoveTrack 推进线性归零 —— 砖最后落在 MoveTrack 的绝对目标上，不会永久带着散开偏移。
         auto apply_tile_anim = [&](size_t idx, double& x, double& y, float& sc, float& a,
-                                   double& drot, double own_w) -> bool {
+                                   double& drot, double own_w, int* disp_ord_mode = nullptr) -> bool {
             const AnimSeg* s = anim_seg_of(idx);
             if (!s) return true;
             const Tile& t = chart.tiles[idx];
@@ -314,10 +318,12 @@ c.n_tiles = chart.tiles.size();
             // 6.539 动画位移的量纲：原版 Assemble ±4/±8、Assemble_Far ±8、Drop/Rise ±8、Scatter ±4/±8
             //   全是直接加在 floor.transform.position 上的 **Unity 世界单位**
             //   （ffxFloorAppearPlus.cs:144-170、ffxFloorDisappearPlus.cs:57-68）。
-            //   而这里的 x/y 是 HO 砖距单位：1 HO = tileSize = LongDimensions.x*2 = 0.75*2 = 1.5 世界
+            //   而这里的 x/y 是 HO 砖距单位：1 HO = tileSize = baseFloorDimensions.x*2（Long 默认 1.5）
             //   （scrFloor.cs:19 + scrController.cs:379，对映 render_world.inl:281 kUnitScale）。
-            //   ⇒ 世界单位的位移必须 ÷1.5 才能当 HO 用，否则散开/落下距离放大 1.5 倍（实测 t=15 已放大）。
-            constexpr double kWorldToHO = 1.0 / 1.5;
+            //   ⇒ 世界单位的位移必须 ÷tileSize 才能当 HO 用。
+            // 6.702：原来这里写死 1.5，Short(1.0)/Custom 谱上散开/落下距离就差了 tileSize 倍。
+            const double kWorldToHO = 1.0 / static_cast<double>(
+                (chart.settings.tile_size > 1e-3f) ? chart.settings.tile_size : 1.5f);
 
             if (s->type_appear != 0) {
                 const bool heavy = (s->type_appear == 7 || s->type_appear == 8); // Drop / Rise
@@ -379,6 +385,10 @@ c.n_tiles = chart.tiles.size();
                     // rota≡0、位置全在基准格；仅 MoveTrack 把它们推走）。若照旧套 u=1 的终态，
                     // 没被 MoveTrack 接管的砖会永久停在 ±4 格的散开位相上（6.554 残留的两块游离砖）。
                     if (startD + dur_norm > 0.0) {
+                    if (disp_ord_mode && now >= startD) {
+                        if (s->type_disp == 1 || s->type_disp == 2) *disp_ord_mode = 1;
+                        else if (s->type_disp == 3) *disp_ord_mode = 2;
+                    }
                     double u_raw = (dur_norm > 0.0) ? (now - startD) / dur_norm : 1.0;
                     u_raw = std::clamp(u_raw, 0.0, 1.0);
                     const bool owned = (own_w >= 0.0);
@@ -450,8 +460,11 @@ c.n_tiles = chart.tiles.size();
                         static_cast<int32_t>(i) <= vfx_.move_max_floor) {
                         uint32_t dc = chart.tiles[i].track_color;
                         uint8_t ds = chart.tiles[i].track_style;
+                        // 6.694：这里以前把 `dbg_now_ns` 传成 0 ⇒ 预剔除的"这砖现在可见吗"按 t=0 判定，
+                        //   凡是靠出现/消失动画决定可见性的砖都被当成"动画还没开始"：真实谱里会漏剔
+                        //   （多发）或错剔（少发）。同一函数的发射路径（:771）一直传的是 anim_now_ns。
                         apply_tile_vfx(vfx_, static_cast<int32_t>(i), x, y, s3, a3, dc, ds,
-                                       nullptr, nullptr, nullptr, nullptr, 0, &own_w);
+                                       nullptr, nullptr, nullptr, nullptr, anim_now_ns, &own_w);
                     }
                     apply_tile_anim(i, x, y, s3, a3, dr, static_cast<double>(own_w));
                     return s3 > 0.001f && a3 > 0.001f;
@@ -636,6 +649,33 @@ c.n_tiles = chart.tiles.size();
             out[0] = c1[0]; out[1] = c1[1]; out[2] = c1[2]; out[3] = c1[3];   // Solid
         };
 
+        // 6.698：谱面级 trackColorType 不是 Single 时，原版**每块砖都走一遍 scrFloor.ColorFloor**：
+        //   scnGame.cs:318 取 `startOfColorChange = floors[0].seqID`（= 0），:624-643 把 settings 的
+        //   color1/color2/type/animDur/pulse/pulseLength 灌进每块砖自己的 ffxChangeTrack，
+        //   ffxChangeTrack.PrepFloor（:41-47）再调 ColorFloor。所以谱面级 Stripes/Rainbow/Volume
+        //   和事件里的同号类型是**同一套算法、同一个相位基**，这里直接复用 seg_color，
+        //   不再对这 3 种类型退化成"取砖底色"。旧代码只覆盖了 Glow/Blink/Switch（color_wave），
+        //   谱面级 Stripes 全是单色、Rainbow/Volume 完全没动。
+        ColorSeg g_set_seg{};
+        g_set_seg.first = 0;
+        g_set_seg.start_of_change = 0;                     // floors[0].seqID = 0
+        g_set_seg.color1 = chart.settings.track_color;
+        g_set_seg.color2 = chart.settings.sec_track_color;
+        g_set_seg.anim_dur = static_cast<float>(chart.settings.track_anim_dur);
+        g_set_seg.pulse_len = static_cast<float>(chart.settings.track_pulse_len);
+        g_set_seg.type = chart.settings.track_color_type;
+        g_set_seg.pulse = chart.settings.track_pulse_type;
+        g_set_seg.style = static_cast<uint8_t>(chart.settings.track_style);
+        g_set_seg.tex_index = chart.settings.track_tex_index;
+        g_set_seg.tex_scale = chart.settings.track_tex_scale;
+        g_set_seg.glow = static_cast<float>(chart.settings.track_glow_intensity);
+        // 逐帧变：Glow/Blink/Switch/Rainbow/Volume；Stripes 不随时间变，但**随砖号奇偶**变
+        //   （scrFloor.cs:1271 一类同族公式里 `(seqID - startOfColorChange)` 的奇偶）⇒ 常驻砖缓存
+        //   只烘焙 `t.track_color`（= color1，见 buffers.inl:330-335），装不下交替色。6.706：Stripes
+        //   也纳入 color_anim，把带 Stripes 的砖挡在静态缓存外（远景 LOD 的平涂只对真静态砖成立）。
+        const bool color_anim = (ct_mode == 1 || ct_mode == 2 || ct_mode == 3 || ct_mode == 4 ||
+                                 ct_mode == 5 || ct_mode == 6);
+
         // 提到 emit_tile_core 外部：避免几十万砖/帧重复触发函数内 static guard 检查。
         static int tdbg_lo = -2, tdbg_hi = -2;
         if (tdbg_lo == -2) {
@@ -670,7 +710,7 @@ c.n_tiles = chart.tiles.size();
         // force_gen：只用来"生成某砖的静态实例数据"（上传进常驻缓存），此时跳过
         // 视口剔除/预算/进度高亮——这三样都随相机或时间变，不该写进静态数据里。
         auto emit_tile_core = [&](OutBuf& out, size_t idx, bool force_gen = false, int64_t boost_idx = -1,
-                                  bool lut_color = false) {
+                                  bool lut_color = false, int* out_ord = nullptr) {
             // 6.306：这里原来有一道 `if (idx + 1 >= n_tiles) return;`，是 6.305 之前为了藏掉
             //   末尾那块**假的终点砖**（画出来会顶在中旋尖头后面）。6.305 已经把那块删了，
             //   现在 n_tiles-1 就是**真的最后一格角度砖**（= 原版终点门所在那格），
@@ -730,6 +770,10 @@ c.n_tiles = chart.tiles.size();
             bool vfx_recolored = false;
             float move_drot = 0.0f;
             float move_own_w = -1.0f;   // 6.554：MoveTrack 接管权重（1-u），<0 = 本砖没有 MoveTrack
+            // 6.699：本砖此刻生效的 RecolorTrack trackTexture（0 = 没有事件带贴图，用段/谱面默认）
+            // 6.715：scale 初值 0.0f = 本事件未改 scale，独立于 tex_index 门控
+            int32_t tile_tex_idx = 0;
+            float tile_tex_scale = 0.0f;
             if (tile_vfx_active) {
                 if (cseg && static_cast<int32_t>(idx) >= vfx_.recolor_min_floor &&
                     static_cast<int32_t>(idx) <= vfx_.recolor_max_floor) {
@@ -739,7 +783,7 @@ c.n_tiles = chart.tiles.size();
                     tile_col_u32 = (q8(sc0[0]) << 24) | (q8(sc0[1]) << 16) | (q8(sc0[2]) << 8) | q8(sc0[3]);
                 }
                 const uint32_t prev_seg = tile_seg;
-                apply_tile_vfx(vfx_, static_cast<int32_t>(idx), tx, ty, sc, a, tile_col_u32, tile_style, &tile_glow_gain, &vfx_recolored, &move_drot, &tile_seg, anim_now_ns, &move_own_w, &sc_y);
+                apply_tile_vfx(vfx_, static_cast<int32_t>(idx), tx, ty, sc, a, tile_col_u32, tile_style, &tile_glow_gain, &vfx_recolored, &move_drot, &tile_seg, anim_now_ns, &move_own_w, &sc_y, &tile_tex_idx, &tile_tex_scale);
                 if (tile_seg != prev_seg) {
                     cseg = (tile_seg > 0 && static_cast<size_t>(tile_seg) <= chart.color_segs.size())
                         ? &chart.color_segs[static_cast<size_t>(tile_seg - 1)] : nullptr;
@@ -755,12 +799,18 @@ c.n_tiles = chart.tiles.size();
                              t.is_midspin ? 1 : 0);
 
             double anim_drot = 0.0;
+            int disp_ord_mode = 0;
             if (anim_on && !force_gen) {
                 const float sc_before = sc;
-                apply_tile_anim(idx, tx, ty, sc, a, anim_drot, static_cast<double>(move_own_w));
+                apply_tile_anim(idx, tx, ty, sc, a, anim_drot, static_cast<double>(move_own_w), &disp_ord_mode);
                 if (std::abs(sc_before) > 1e-6f) sc_y *= (sc / sc_before);
                 else sc_y = sc;
             }
+            // 6.726：消失动画 sortingOrder 覆写（scrFloor.cs:1749-1769：Scatter→97, Retract→order-15）
+            int eff_ord = draw_order::floor_order(static_cast<int>(idx), static_cast<int>(n_tiles));
+            if (disp_ord_mode == 1)      eff_ord = 97;
+            else if (disp_ord_mode == 2) eff_ord -= 15;
+            if (out_ord) *out_ord = eff_ord;
 
             if (std::abs(sc) <= 0.001f || std::abs(sc_y) <= 0.001f || a <= 0.001f) return;
             // Hold 砖本体常常在视口外（它自己的锚点在起点），但它的长条会伸进画面，
@@ -826,6 +876,10 @@ c.n_tiles = chart.tiles.size();
                 tile_col[1] = kByteToUnit.v[q(lg)];
                 tile_col[2] = kByteToUnit.v[q(lb)];
                 tile_col[3] = kByteToUnit.v[q(c1[3])];
+            } else if (ct_mode == 1 || ct_mode == 5 || ct_mode == 6) {
+                // 6.698：谱面级 Stripes / Rainbow / Volume —— 与原版 scrFloor.ColorFloor 同一套语义
+                //   （见上面 g_set_seg 的注释）。旧代码在这三种类型上直接落到底色。
+                seg_color(g_set_seg, idx, tile_col);
             } else {
                 unpack_rgba(tile_col_u32, tile_col);
             }
@@ -845,6 +899,18 @@ c.n_tiles = chart.tiles.size();
             }
 
             const double total_drot = static_cast<double>(t.rot_deg) + anim_drot + static_cast<double>(move_drot);
+            // 6.693：逐砖全链路诊断（HYPERORBIT_TILEPOS=lo,hi），打印**真正要发射**的值：世界坐标
+            //   （tx·tileSize ≈ ×1.5，与真值 tiles.csv 的 worldx/worldy 同单位）、朝向、缩放、透明度。
+            //   放在这里而不是 apply_tile_vfx 里面，因为出现/消失动画（apply_tile_anim）之后的位移
+            //   才是画出来的值；而旧打印只在"无事件早退"那一支，真实谱里几乎每块砖都带事件 ⇒ 取不到数。
+            if (tile_diag_pos_hit(static_cast<int32_t>(idx))) {
+                const double tsz = (chart.settings.tile_size > 1e-3f)
+                                       ? static_cast<double>(chart.settings.tile_size) : 1.5;
+                std::fprintf(stderr, "[TileEmit] %zu %.4f %.4f rot=%.2f sc=%.4f sy=%.4f a=%.4f t=%.4f\n",
+                             idx, tx * tsz, ty * tsz, out_deg + total_drot,
+                             static_cast<double>(sc), static_cast<double>(sc_y), static_cast<double>(a),
+                             static_cast<double>(anim_now_ns) * 1e-9);
+            }
             // 16 个字段下面全都要写，别用 {} 先清零（每块砖白写 64 字节）
             InstanceData inst;
             inst.x = static_cast<float>(tx);
@@ -949,11 +1015,14 @@ c.n_tiles = chart.tiles.size();
                     std::memcpy(&inst.uo_x, &seq, sizeof(seq));
                 }
                 const int st_vs = style_code & 15;
-                const float lenk = (st_vs == 1 || st_vs == 2 || st_vs == 3) ? 1.04f : 1.0f;
-                const float widk = (st_vs == 1 || st_vs == 2 || st_vs == 3 || st_vs == 5) ? 1.0909091f : 1.0f;
+                const float bx_vs = (chart.settings.base_floor_w > 1e-4f) ? chart.settings.base_floor_w : 0.75f;
+                const float by_vs = (chart.settings.base_floor_h > 1e-4f) ? chart.settings.base_floor_h : 0.4125f;
+                const float ts_vs = 2.0f * bx_vs;
+                const float lenk = (st_vs == 1 || st_vs == 2 || st_vs == 3) ? ((bx_vs + 0.03f) / bx_vs) : 1.0f;
+                const float widk = (st_vs == 1 || st_vs == 2 || st_vs == 3 || st_vs == 5) ? ((by_vs + 0.0375f) / by_vs) : 1.0f;
                 const float dden = std::max(0.95f * sc, 1e-5f);
                 const float L_vs = 0.5000f * sc * lenk * std::clamp(std::abs(inst.half_w) / dden, 0.0f, 20.0f);
-                const float w_vs = 0.2750f * sc * widk * std::clamp(std::abs(inst.half_h) / dden, 0.0f, 20.0f);
+                const float w_vs = (by_vs / ts_vs) * sc * widk * std::clamp(std::abs(inst.half_h) / dden, 0.0f, 20.0f);
                 const float cr2 = std::cos(inst.rot_rad);
                 const float sr2 = std::sin(inst.rot_rad);
                 inst.br = L_vs * cr2;
@@ -1016,7 +1085,7 @@ c.n_tiles = chart.tiles.size();
                 // 6.473：连所属砖下标一起带出去 —— 绘制时按 sortingOrder = 砖 + 10 插进砖流。
                 {
                     std::lock_guard<std::mutex> lk(g_lit_glow_mu);
-                    g_lit_glow_draws.emplace_back(idx, bg);
+                    g_lit_glow_draws.emplace_back(eff_ord, bg);
                 }
             }
 
@@ -1330,10 +1399,12 @@ c.n_tiles = chart.tiles.size();
             if (tex_mode) {
                 const size_t slot1 = out.size();
                 if (slot1 > slot0) {
-                    const int32_t tid = cseg ? cseg->tex_index
-                                             : (tex_mode ? chart.settings.track_tex_index : 0);
-                    const float ts = cseg ? cseg->tex_scale
-                                          : (tex_mode ? chart.settings.track_tex_scale : 1.0f);
+                    // 6.699：RecolorTrack 带下来的 trackTexture 优先于段色/谱面默认贴图
+                    // 6.715：tex_index 与 tex_scale 各自独立回落（ffxRecolorFloorPlus.cs:90-100）
+                    const int32_t tid = (tile_tex_idx > 0) ? tile_tex_idx
+                        : (cseg ? cseg->tex_index : (tex_mode ? chart.settings.track_tex_index : 0));
+                    const float ts = (tile_tex_scale > 0.0f) ? tile_tex_scale
+                        : (cseg ? cseg->tex_scale : (tex_mode ? chart.settings.track_tex_scale : 1.0f));
                     if (!tex_runs_.empty() && tex_runs_.back().e == slot0 &&
                         tex_runs_.back().tex == tid && tex_runs_.back().scale == ts) {
                         tex_runs_.back().e = static_cast<uint32_t>(slot1);
@@ -1347,16 +1418,38 @@ c.n_tiles = chart.tiles.size();
         // 单线程路径：直接写进主实例数组
         //   顺手按 draw_order.h 记下每条实例的原版 sortingOrder（与 instances_ 下标对齐，
         //   前缀实例用"比谁都小"的占位），供绘制时把飘层 sprite 按 order 插进砖流。
+        int prev_tile_ord = std::numeric_limits<int>::min();
+        bool any_order_out_of_order = false;
+        std::vector<int> icon_eff_ords;
         auto emit_tile = [&](size_t idx) {
+            if (tile_diag_pos_hit(static_cast<int32_t>(idx))) {
+                const Tile& tb = chart.tiles[idx];
+                std::fprintf(stderr,
+                             "[TileBase] %zu x=%.3f y=%.3f sc=%.3f a=%.3f mid=%d t_ns=%lld "
+                             "cam=(%.2f,%.2f) cull=(%.1f,%.1f)\n",
+                             idx, static_cast<double>(tb.x), static_cast<double>(tb.y),
+                             static_cast<double>(tb.scale), static_cast<double>(tb.opacity),
+                             tb.is_midspin ? 1 : 0, static_cast<long long>(tb.t_ns),
+                             cam_x, cam_y, cull_hx, cull_hy);
+            }
             OutBuf ob;
             ob.v = &instances_;
             const size_t b0 = instances_.size();
-            emit_tile_core(ob, idx);
-            const int ord = draw_order::floor_order(static_cast<int>(idx), static_cast<int>(n_tiles));
+            const size_t ic0 = icon_draws_.size();
+            int ord = draw_order::floor_order(static_cast<int>(idx), static_cast<int>(n_tiles));
+            emit_tile_core(ob, idx, false, -1, false, &ord);
             if (inst_order_.size() < b0) {
                 inst_order_.resize(b0, draw_order::prefix_order());
             }
-            inst_order_.insert(inst_order_.end(), instances_.size() - b0, ord);
+            const size_t emitted = instances_.size() - b0;
+            inst_order_.insert(inst_order_.end(), emitted, ord);
+            if (emitted > 0) {
+                if (ord < prev_tile_ord) any_order_out_of_order = true;
+                prev_tile_ord = ord;
+            }
+            if (has_disp_reorder && icon_draws_.size() > ic0) {
+                icon_eff_ords.insert(icon_eff_ords.end(), icon_draws_.size() - ic0, ord);
+            }
         };
 
         // 常驻缓存路径的发射：实例数据早在显存里了，这里只决定"哪些砖、按什么顺序画"，
@@ -1718,15 +1811,26 @@ c.dbg_est = 0;
                 // 槽位表（4 字节/条）。绘制顺序、每个实例的字节都和旧路径一致。
                 {
                     static const bool tc_off = EngineConfig::get().raw("HYPERORBIT_TCACHE_OFF") != nullptr;
+                    // 6.698：谱面级 Rainbow / Volume 逐帧变，静态砖缓存不能收（避开 `color_wave`
+                    //   只管 2/3/4 的旧口径）；6.706：Stripes 随砖号奇偶变，缓存只烘焙 color1 收不下，
+                    //   也一并排除（见上面 color_anim 的定义）。
                     if (EngineConfig::get().raw("HYPERORBIT_TCDBG")) {
                         std::fprintf(stderr,
-                                     "[TCache] gate off=%d ready=%d lod=%d icons=%d wave=%d vfx=%d anim=%d\n",
+                                     "[TCache] gate off=%d ready=%d lod=%d icons=%d wave=%d anim=%d vfx=%d animd=%d\n",
                                      tc_off ? 1 : 0, tile_cache_ready_ ? 1 : 0,
                                      tile_lod_simple ? 1 : 0, icons_on ? 1 : 0,
-                                     color_wave ? 1 : 0, tile_vfx_active ? 1 : 0, anim_on ? 1 : 0);
+                                     color_wave ? 1 : 0, tile_vfx_active ? 1 : 0, anim_on ? 1 : 0,
+                                     color_anim ? 1 : 0);
                     }
-                    if (!tc_off && tile_cache_ready_ && tile_lod_simple && !icons_on &&
-                        (!color_wave || lut_color_ok) && !tile_vfx_active &&
+                    // 6.706：`tex_mode`（谱面带任何自定义砖面贴图）必须排除常驻缓存 ——
+                    //   `CacheDrawRun`（renderer_shared.h:728）只有 base/count/direct_rev/opaque，
+                    //   `tc_cx_/tc_cy_/tc_flags_`（buffers.inl:135-171）不存贴图 id/scale，缓存路径
+                    //   `draw_cached_tiles`（render_world.inl:2165-2167）绑的是默认 `tile_tex_h` 且不抬
+                    //   `pad`（对比直发路径 render_world.inl:2226-2231 / render_present.inl:94-99）。
+                    //   漏这一条 ⇒ 带贴图的砖进了缓存就被画成默认砖面/平涂（并行发射 render_tiles.inl:2126
+                    //   的 `par_ok` 早就显式排除了 tex_mode，缓存路径补齐同一口径）。
+                    if (!tc_off && tile_cache_ready_ && tile_lod_simple && !icons_on && !tex_mode &&
+                        (!color_anim || lut_color_ok) && !tile_vfx_active &&
                         (!anim_on || (only_fade && vis_win_ok)) && !seg_mode) {
                         // 紧凑数组在换谱后的第一帧就建好了（见 n_tiles 定义处），这里只确认可用
                         compact_ok = (tc_compact_n_ == n_tiles && tc_cx_.size() == n_tiles);
@@ -2057,7 +2161,7 @@ c.dbg_est = 0;
                     // 砖体 vfx，每块砖就是一条互不相关的实例 —— 可以按候选块切成若干段，
                     // 各线程分别写进自己的数组，最后按原顺序拼起来。
                     // 输出顺序、每个字节都和单线程一致，只是不再一条线程算 36 万次。
-                    const bool par_ok = !tex_mode && !icons_on && !budget_blocked &&
+                    const bool par_ok = !tex_mode && !icons_on && !budget_blocked && !has_disp_reorder &&
                                     cands.size() > 64 && est > 20000 &&
                                     (tile_lod_simple ? est : est * 2 + 1024) <= tile_budget;
                 unsigned nt = 1;
@@ -2181,6 +2285,60 @@ c.dbg_est = 0;
             for (size_t k = end; k-- > start && !budget_blocked && !tiles_off;) {
                 emit_tile(k);
             }
+        }
+        // 6.726：消失动画触发 sortingOrder 重排时，按 eff_ord 稳定排序本帧砖流并将图标转入 layer_sprites_
+        if (any_order_out_of_order && path_order_ok && !cache_used && tile_extra == 0 &&
+            inst_order_.size() == instances_.size() && instances_.size() > tile_base) {
+            const size_t cnt = instances_.size() - tile_base;
+            std::vector<size_t> perm(cnt);
+            for (size_t k = 0; k < cnt; ++k) perm[k] = k;
+            std::stable_sort(perm.begin(), perm.end(), [&](size_t a, size_t b) {
+                return inst_order_[tile_base + a] < inst_order_[tile_base + b];
+            });
+            std::vector<InstanceData> tmp_inst(cnt);
+            std::vector<int> tmp_ord(cnt);
+            for (size_t k = 0; k < cnt; ++k) {
+                tmp_inst[k] = instances_[tile_base + perm[k]];
+                tmp_ord[k] = inst_order_[tile_base + perm[k]];
+            }
+            std::copy(tmp_inst.begin(), tmp_inst.end(), instances_.begin() + static_cast<ptrdiff_t>(tile_base));
+            std::copy(tmp_ord.begin(), tmp_ord.end(), inst_order_.begin() + static_cast<ptrdiff_t>(tile_base));
+            if (tex_mode && !tex_runs_.empty()) {
+                struct SlotTex { int32_t tex; float scale; };
+                std::vector<SlotTex> per_slot(cnt, {0, 1.0f});
+                for (const auto& r : tex_runs_) {
+                    const size_t rb = std::max<size_t>(r.b, tile_base) - tile_base;
+                    const size_t re = std::min<size_t>(r.e, tile_base + cnt) - tile_base;
+                    for (size_t s = rb; s < re; ++s) per_slot[s] = {r.tex, r.scale};
+                }
+                tex_runs_.clear();
+                for (size_t k = 0; k < cnt; ++k) {
+                    const auto stex = per_slot[perm[k]];
+                    const uint32_t s0 = static_cast<uint32_t>(tile_base + k);
+                    if (!tex_runs_.empty() && tex_runs_.back().e == s0 &&
+                        tex_runs_.back().tex == stex.tex && tex_runs_.back().scale == stex.scale) {
+                        tex_runs_.back().e = s0 + 1;
+                    } else {
+                        tex_runs_.push_back({s0, s0 + 1, stex.tex, stex.scale});
+                    }
+                }
+            }
+            if (!icon_draws_.empty() && icon_eff_ords.size() == icon_draws_.size()) {
+                for (size_t m = 0; m < icon_draws_.size(); ++m) {
+                    layer_sprites_.push_back({icon_eff_ords[m] + draw_order::kIcon, icon_draws_[m].second});
+                }
+                icon_draws_.clear();
+            }
+        }
+        // 6.726：末砖 AnimateTrack 旋转增量供终点传送门继承
+        c.portal_anim_drot = 0.0f;
+        if (anim_on && !chart.tiles.empty()) {
+            const size_t p_idx = chart.tiles.size() - 1;
+            const Tile& pt = chart.tiles[p_idx];
+            double px_d = pt.x, py_d = pt.y, pdrot = 0.0;
+            float psc = pt.scale, pop = pt.opacity;
+            apply_tile_anim(p_idx, px_d, py_d, psc, pop, pdrot, -1.0);
+            c.portal_anim_drot = static_cast<float>(pdrot);
         }
 }
 

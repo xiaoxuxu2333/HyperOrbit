@@ -2134,10 +2134,12 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         }
         if (direct_rev) len |= 0x80000000u;
         if (va == 0) va = ident_slots_->GetGPUVirtualAddress();   // 占位（不会被采样）
-        UINT c[4] = { len, slot_base, 0u, 0u };
-        std::memcpy(&c[2], &tex_inv, sizeof(float));
-        std::memcpy(&c[3], &tex_ratio, sizeof(float));
-        cmd_->SetGraphicsRoot32BitConstants(5, 4, c, 0);
+        UINT cb[6] = { len, slot_base, 0u, 0u, 0u, 0u };
+        std::memcpy(&cb[2], &tex_inv, sizeof(float));
+        std::memcpy(&cb[3], &tex_ratio, sizeof(float));
+        std::memcpy(&cb[4], &c.base_dim_x, sizeof(float));
+        std::memcpy(&cb[5], &c.base_dim_y, sizeof(float));
+        cmd_->SetGraphicsRoot32BitConstants(5, 6, cb, 0);
         cmd_->SetGraphicsRootShaderResourceView(4, va);
     };
     auto draw_inst_slots = [&](size_t slot, size_t count) {
@@ -2185,8 +2187,10 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                     ? pso_far_opaque_
                     : (pso_far_ ? pso_far_ : pso_);
                 set_pso(p);
-                const UINT lut_c[4] = { lut_len_base | (run.direct_rev ? 0x80000000u : 0u), run.base, 0u, 0u };
-                cmd_->SetGraphicsRoot32BitConstants(5, 4, lut_c, 0);
+                UINT lut_c[6] = { lut_len_base | (run.direct_rev ? 0x80000000u : 0u), run.base, 0u, 0u, 0u, 0u };
+                std::memcpy(&lut_c[4], &c.base_dim_x, sizeof(float));
+                std::memcpy(&lut_c[5], &c.base_dim_y, sizeof(float));
+                cmd_->SetGraphicsRoot32BitConstants(5, 6, lut_c, 0);
                 cmd_->DrawInstanced(4, run.count, 0, 0);
                 if (prof) ++g_prof.c_inst_draw;
             }
@@ -2222,7 +2226,10 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         if (tid <= 0 || static_cast<size_t>(tid) > track_textures_.size()) { draw_inst_slots(slot, count); return; }
         set_pso(pso_);
         set_root(root_sig_);
-        cmd_->SetGraphicsRoot32BitConstants(0, sizeof(FrameConstants) / 4, &fc, 0);
+        // 6.701：pad 抬到 3 = 本 run 用的是自定义砖面贴图（见 floor.hlsl 的 tex_custom）
+        FrameConstants fc_tex = fc;
+        if (fc_tex.pad < 3.0f) fc_tex.pad = 3.0f;
+        cmd_->SetGraphicsRoot32BitConstants(0, sizeof(FrameConstants) / 4, &fc_tex, 0);
         cmd_->SetGraphicsRootShaderResourceView(1, inst_upload_->GetGPUVirtualAddress() + offset_bytes + slot * sizeof(InstanceData));
         cmd_->SetGraphicsRootShaderResourceView(3, ident_slots_->GetGPUVirtualAddress());
         cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_handle(tid));

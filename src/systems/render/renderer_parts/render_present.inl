@@ -50,10 +50,12 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
                  static_cast<UINT64>(frame_idx) * col_lut_cap_ * 4 * sizeof(float);
         }
         if (va == 0) va = ident_slots_->GetGPUVirtualAddress();   // 占位（不会被采样）
-        UINT c[4] = { len, slot_base, 0u, 0u };
-        std::memcpy(&c[2], &tex_inv, sizeof(float));
-        std::memcpy(&c[3], &tex_ratio, sizeof(float));
-        cmd_->SetGraphicsRoot32BitConstants(5, 4, c, 0);
+        UINT cb[6] = { len, slot_base, 0u, 0u, 0u, 0u };
+        std::memcpy(&cb[2], &tex_inv, sizeof(float));
+        std::memcpy(&cb[3], &tex_ratio, sizeof(float));
+        std::memcpy(&cb[4], &c.base_dim_x, sizeof(float));
+        std::memcpy(&cb[5], &c.base_dim_y, sizeof(float));
+        cmd_->SetGraphicsRoot32BitConstants(5, 6, cb, 0);
         cmd_->SetGraphicsRootShaderResourceView(4, va);
     };
     auto tile_tex_handle = [&](int32_t tid) -> D3D12_GPU_DESCRIPTOR_HANDLE {
@@ -89,7 +91,11 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
         if (tid <= 0) { draw_inst_slots(slot, count); return; }
         set_pso(pso_);
         set_root(root_sig_);
-        cmd_->SetGraphicsRoot32BitConstants(0, sizeof(FrameConstants) / 4, &fc, 0);
+        // 6.701：pad 抬到 3 = 本 run 用的是**自定义**砖面贴图（t1 已换成它）。原版
+        //   scrFloor.cs:1613 对非 Standard 风格也优先 customTexture，shader 靠这个标记决定采样 t1。
+        FrameConstants fc_tex = fc;
+        if (fc_tex.pad < 3.0f) fc_tex.pad = 3.0f;
+        cmd_->SetGraphicsRoot32BitConstants(0, sizeof(FrameConstants) / 4, &fc_tex, 0);
         cmd_->SetGraphicsRootShaderResourceView(1, inst_upload_->GetGPUVirtualAddress() + offset_bytes + slot * sizeof(InstanceData));
         cmd_->SetGraphicsRootShaderResourceView(3, ident_slots_->GetGPUVirtualAddress());
         cmd_->SetGraphicsRootDescriptorTable(2, tile_tex_handle(tid));

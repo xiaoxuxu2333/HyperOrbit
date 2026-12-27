@@ -233,8 +233,9 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
             hud.kv = &kv;
         }
         if (renderer.render_and_capture(chart, cam.state(), cam.user_zoom(), ap, hud, rgba, &cam.prev_state())) {
-            std::printf("  snap %zu: t=%.2fs cam=(%.2f,%.2f,zoom=%.1f,rot=%.1f) tile=%zu decos=%zu mdecos=%zu imgs=%zu\n",
+            std::printf("  snap %zu: t=%.2fs cam=(%.2f,%.2f,zoom=%.1f,rot=%.1f) cur_tile=%zu emit_tiles=%zu decos=%zu mdecos=%zu imgs=%zu\n",
                         si, times[si], cam.state().world_x, cam.state().world_y, cam.state().zoom, cam.state().rot_deg, ap.cur_tile,
+                        renderer.last_emit_tiles(),
                         chart.decorations.size(), chart.move_deco_events.size(), chart.image_names.size());
             char out_path[512];
             std::snprintf(out_path, sizeof(out_path), "%s\\snap_%zu.ppm", out_dir.c_str(), si);

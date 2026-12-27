@@ -296,6 +296,9 @@ static void test_mid_tile_setspeed_and_pitch(const fs::path& tmp_dir) {
 
 static void test_all_systems(const fs::path& tmp_dir) {
     // 构造覆盖轨道/事件/行星/相机/装饰/粒子/对象/滤镜的综合谱面（120 BPM -> 0.5s/beat）
+    // 6.692：pulseOnFloor 的 schema 缺键默认已改为 true（LevelEditorProperties.json:4985-4987）；
+    //   本 fixture 的相机断言（zoom -> 200）测的是 MoveCamera 补间本身、不含落砖脉冲，
+    //   故显式钉 false，脉冲另有门禁覆盖。
     const std::string chart_json = R"({
         "angleData": [0, 0, 0, 0, 0, 0, 999, 0, 0, 0, 0, 0],
         "settings": {
@@ -311,7 +314,8 @@ static void test_all_systems(const fs::path& tmp_dir) {
             "bgDisplayMode": "Unscaled",
             "parallax": [50, 25],
             "showDefaultBGIfNoImage": true,
-            "zoom": 100
+            "zoom": 100,
+            "pulseOnFloor": false
         },
         "actions": [
             { "floor": 1, "eventType": "SetSpeed", "speedType": "Multiplier", "bpmMultiplier": 2.0 },
@@ -1223,6 +1227,238 @@ static void test_flow_system(const fs::path& tmp_dir) {
     }
 }
 
+static void test_track_fixes(const fs::path& tmp_dir) {
+    // 1. PositionTrack.relativeTo（6.720）：后向 ThisTile / Start / 前向 Start / justThisTile
+    {
+        const std::string js = R"({
+            "angleData": [0, 0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120, "countdownTicks": 4, "songPitch": 100},
+            "actions": [
+              {"floor": 2, "eventType": "PositionTrack", "positionOffset": [0, 2], "relativeTo": [-2, "ThisTile"], "justThisTile": false},
+              {"floor": 3, "eventType": "PositionTrack", "positionOffset": [1, 0], "relativeTo": [0, "Start"], "justThisTile": true},
+              {"floor": 4, "eventType": "PositionTrack", "positionOffset": [0, -1], "relativeTo": [5, "Start"], "justThisTile": false}
+            ],
+            "decorations": []})";
+        const fs::path p = tmp_dir / "track_pos_rel.adofai";
+        GATE_CHECK(write_text_file(p, js), "write track_pos_rel chart");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c) && c.tiles.size() == 6, "load track_pos_rel");
+        // tile 0:(0,0), tile 1:(1,0)
+        // tile 2: ref=0 (0,0), base=(2,0), vec=(0,0) -> vec2 = (0,2)+(0,0)-(2,0) = (-2,2) -> pos=(0,2), vec=(-2,2)
+        // tile 3: justThisTile, ref=0 (0,0), base=(3,0), vec=(-2,2) -> vec2 = (-2,2)+(1,0)+(0,0)-(1,2) = (-2,0) -> pos=(1,0), vec=(-2,2)
+        // tile 4: ref=5 (forward base=(5,0)), base=(4,0), vec=(-2,2) -> vec2 = (-2,2)+(0,-1)+(5,0)-(2,2) = (1,-1) -> pos=(5,-1), vec=(1,-1)
+        // tile 5: base=(5,0), vec=(1,-1) -> pos=(6,-1)
+        GATE_CHECK(std::abs(c.tiles[2].x - 0.0) < 1e-6 && std::abs(c.tiles[2].y - 2.0) < 1e-6, "PositionTrack.relativeTo backward ThisTile");
+        GATE_CHECK(std::abs(c.tiles[3].x - 1.0) < 1e-6 && std::abs(c.tiles[3].y - 0.0) < 1e-6, "PositionTrack.relativeTo justThisTile Start");
+        GATE_CHECK(std::abs(c.tiles[4].x - 5.0) < 1e-6 && std::abs(c.tiles[4].y - (-1.0)) < 1e-6, "PositionTrack.relativeTo forward Start");
+        GATE_CHECK(std::abs(c.tiles[5].x - 6.0) < 1e-6 && std::abs(c.tiles[5].y - (-1.0)) < 1e-6, "PositionTrack.relativeTo propagate after forward");
+    }
+
+    // 2. TileShape Short / Long / Custom（6.721）
+    {
+        auto load_shape = [&](const char* name, const std::string& extra) {
+            const std::string js = std::string("{\"angleData\":[0,0],\"settings\":{\"version\":15,\"bpm\":120,\"tileShape\":\"") +
+                                   name + "\"" + extra + "},\"actions\":[],\"decorations\":[]}";
+            const fs::path p = tmp_dir / (std::string("shape_") + name + ".adofai");
+            GATE_CHECK(write_text_file(p, js), "write shape chart");
+            Chart c;
+            GATE_CHECK(load_or_build_chart(p.string(), c), "load shape chart");
+            return c.settings;
+        };
+        const auto s_short = load_shape("Short", "");
+        const auto s_long = load_shape("Long", "");
+        const auto s_custom = load_shape("Custom", ",\"customFloorDimensions\":[0.6,0.3]");
+        GATE_CHECK(std::abs(s_short.base_floor_w - 0.50f) < 1e-5f && std::abs(s_short.base_floor_h - 0.413f) < 1e-5f && std::abs(s_short.tile_size - 1.0f) < 1e-5f,
+                   "TileShape Short dims");
+        GATE_CHECK(std::abs(s_long.base_floor_w - 0.75f) < 1e-5f && std::abs(s_long.base_floor_h - 0.4125f) < 1e-5f && std::abs(s_long.tile_size - 1.5f) < 1e-5f,
+                   "TileShape Long dims");
+        GATE_CHECK(std::abs(s_custom.base_floor_w - 0.60f) < 1e-5f && std::abs(s_custom.base_floor_h - 0.30f) < 1e-5f && std::abs(s_custom.tile_size - 1.20f) < 1e-5f,
+                   "TileShape Custom dims");
+    }
+
+    // 3. FreeRoam 落 midspin 砖的 dt_ns 与 countdownTicks（6.716）
+    {
+        const std::string js = R"({
+            "angleData": [0, 999, 0],
+            "settings": {"version": 15, "bpm": 120, "countdownTicks": 4},
+            "actions": [
+              {"floor": 1, "eventType": "Pause", "duration": 0, "countdownTicks": 3},
+              {"floor": 1, "eventType": "FreeRoam", "duration": 4, "countdownTicks": 0}
+            ],
+            "decorations": []})";
+        const fs::path p = tmp_dir / "freeroam_mid.adofai";
+        GATE_CHECK(write_text_file(p, js), "write freeroam_mid chart");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c) && c.tiles.size() == 4, "load freeroam_mid");
+        // bpm=120 -> 0.5s/beat -> 4 beats = 2.0s = 2_000_000_000 ns
+        GATE_CHECK(c.tiles[2].dt_ns == 2000000000LL, "FreeRoam on midspin accumulates extraBeats into next tile dt_ns");
+        GATE_CHECK(c.tiles[1].pause_ticks == 0, "FreeRoam overwrites pause_ticks=0");
+    }
+
+    // 4. ColorTrack start_of_change 仅 has_type 时更新（6.724）
+    {
+        const std::string js = R"({
+            "angleData": [0, 0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120},
+            "actions": [
+              {"floor": 1, "eventType": "ChangeTrack", "trackColorType": "Stripes", "trackColor": "ff0000", "secondaryTrackColor": "00ff00"},
+              {"floor": 3, "eventType": "ChangeTrack", "trackColor": "0000ff"}
+            ],
+            "decorations": []})";
+        const fs::path p = tmp_dir / "ct_soc.adofai";
+        GATE_CHECK(write_text_file(p, js), "write ct_soc chart");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c) && c.color_segs.size() >= 2, "load ct_soc");
+        GATE_CHECK(c.color_segs[0].start_of_change == 1 && c.color_segs[1].start_of_change == 1,
+                   "ColorTrack start_of_change preserved when trackColorType omitted");
+    }
+
+    // 5. RecolorTrack 跨 ChangeTrack 回落 + gapLength + 独立 trackTextureScale（6.715 / 6.717）
+    {
+        const std::string js = R"({
+            "angleData": [0, 0, 0, 0, 0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120},
+            "actions": [
+              {"floor": 0, "eventType": "ChangeTrack", "trackColorType": "Glow", "trackColor": "ff0000", "secondaryTrackColor": "112233"},
+              {"floor": 4, "eventType": "ChangeTrack", "trackColorType": "Glow", "trackColor": "ff0000", "secondaryTrackColor": "445566"},
+              {"floor": 1, "eventType": "RecolorTrack", "startTile": [0, "Start"], "endTile": [7, "Start"],
+               "trackColorType": "Glow", "trackColor": "ffffff", "gapLength": 1},
+              {"floor": 2, "eventType": "RecolorTrack", "startTile": [2, "Start"], "endTile": [2, "Start"],
+               "trackTextureScale": 2.5}
+            ],
+            "decorations": []})";
+        const fs::path p = tmp_dir / "rc_cross_seg.adofai";
+        GATE_CHECK(write_text_file(p, js), "write rc_cross_seg chart");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c), "load rc_cross_seg");
+        uint32_t c2_f0 = 0, c2_f4 = 0;
+        bool has_f1 = false;
+        for (const auto& ev : c.recolor_track_events) {
+            if (ev.start_floor == 0 && ev.end_floor == 0 && ev.type == 2) c2_f0 = ev.color2;
+            if (ev.start_floor == 4 && ev.end_floor == 4 && ev.type == 2) c2_f4 = ev.color2;
+            if (ev.start_floor == 1 && ev.end_floor == 1 && ev.type == 2) has_f1 = true;
+        }
+        GATE_CHECK(c2_f0 == 0xFF332211u && c2_f4 == 0xFF665544u && !has_f1,
+                   "RecolorTrack across ChangeTrack inherits per-tile secondaryTrackColor with gapLength");
+
+        VfxState vfx;
+        eval_vfx(c, c.tiles[2].t_ns + 1000LL, 0, 8, 0.0, 0.0, 16.0, 9.0, vfx);
+        double vx = 0.0, vy = 0.0; float vsc = 1.0f, vop = 1.0f;
+        uint32_t vcol = 0; uint8_t vsty = 0;
+        int32_t tid = 0; float tscale = 0.0f;
+        apply_tile_vfx(vfx, 2, vx, vy, vsc, vop, vcol, vsty, nullptr, nullptr, nullptr, nullptr,
+                       c.tiles[2].t_ns + 1000LL, nullptr, nullptr, &tid, &tscale);
+        GATE_CHECK(tid == 0 && std::abs(tscale - 2.5f) < 1e-4f,
+                   "RecolorTrack trackTextureScale-only updates scale without clearing tex_index");
+    }
+
+    // 6. RepeatEvents Floor executeOnCurrentFloor 默认 false / 显式 true + Beat >4096（6.723）
+    {
+        const std::string js = R"({
+            "angleData": [0, 0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120},
+            "actions": [
+              {"floor": 1, "eventType": "MoveCamera", "position": [1, 0], "duration": 0, "angleOffset": 0, "eventTag": "rf_def"},
+              {"floor": 1, "eventType": "RepeatEvents", "repeatType": "Floor", "floorCount": 2, "gapLength": 1, "tag": "rf_def"},
+              {"floor": 1, "eventType": "MoveCamera", "position": [2, 0], "duration": 0, "angleOffset": 0, "eventTag": "rf_cur"},
+              {"floor": 1, "eventType": "RepeatEvents", "repeatType": "Floor", "floorCount": 2, "gapLength": 1, "executeOnCurrentFloor": true, "tag": "rf_cur"},
+              {"floor": 1, "eventType": "MoveCamera", "position": [3, 0], "duration": 0, "angleOffset": 0, "eventTag": "rb_big"},
+              {"floor": 1, "eventType": "RepeatEvents", "repeatType": "Beat", "repetitions": 5000, "interval": 1, "tag": "rb_big"}
+            ],
+            "decorations": []})";
+        const fs::path p = tmp_dir / "rep_fixes.adofai";
+        GATE_CHECK(write_text_file(p, js), "write rep_fixes chart");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c), "load rep_fixes");
+        int cnt_def_fl1 = 0, cnt_cur_fl2 = 0, cnt_big = 0;
+        for (const auto& ce : c.camera_events) {
+            if (std::abs(ce.pos_x - 1.0) < 1e-4 && ce.floor == 1) ++cnt_def_fl1;
+            if (std::abs(ce.pos_x - 2.0) < 1e-4 && ce.floor == 2) ++cnt_cur_fl2;
+            if (std::abs(ce.pos_x - 3.0) < 1e-4) ++cnt_big;
+        }
+        GATE_CHECK(cnt_def_fl1 == 3 && cnt_cur_fl2 == 1,
+                   "RepeatEvents Floor defaults executeOnCurrentFloor=false (keeps floor, offsets beat)");
+        GATE_CHECK(cnt_big == 5001, "RepeatEvents Beat repetitions=5000 not capped at 4096");
+    }
+
+    // 7. 轨道事件完整 disabled 表（disabled 在被禁用键之前出现仍须生效，6.726）
+    {
+        const std::string js = R"({
+            "angleData": [0, 0, 0],
+            "settings": {"version": 15, "bpm": 120},
+            "actions": [
+              {"floor": 1, "eventType": "PositionTrack",
+               "disabled": {"positionOffset": true, "scale": true},
+               "positionOffset": [5, 5], "scale": 200},
+              {"floor": 1, "eventType": "MoveTrack", "startTile": [2, "Start"], "endTile": [2, "Start"],
+               "disabled": {"positionOffset": true, "rotationOffset": true},
+               "positionOffset": [3, 4], "rotationOffset": 45},
+              {"floor": 1, "eventType": "RecolorTrack", "startTile": [2, "Start"], "endTile": [2, "Start"],
+               "disabled": {"trackColor": true},
+               "trackColor": "123456"}
+            ],
+            "decorations": []})";
+        const fs::path p = tmp_dir / "track_disabled.adofai";
+        GATE_CHECK(write_text_file(p, js), "write track_disabled chart");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c) && c.tiles.size() == 4, "load track_disabled");
+        GATE_CHECK(std::abs(c.tiles[1].x - 1.0) < 1e-6 && std::abs(c.tiles[1].y) < 1e-6 &&
+                       std::abs(c.tiles[1].scale - 1.0f) < 1e-5f,
+                   "PositionTrack disabled positionOffset/scale ignored regardless of key order");
+        GATE_CHECK(c.move_track_events.size() == 1 && !c.move_track_events[0].has_dx &&
+                       !c.move_track_events[0].has_dy && !c.move_track_events[0].has_rot,
+                   "MoveTrack disabled positionOffset/rotationOffset ignored");
+        GATE_CHECK(c.recolor_track_events.empty(), "RecolorTrack disabled trackColor ignored");
+    }
+
+    // 8. RecolorTrack 重叠补间 Kill(complete:true)（6.727）
+    {
+        const std::string js = R"({
+            "angleData": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            "settings": {"version": 19, "bpm": 120, "countdownTicks": 4,
+                         "trackColor": "ffffff", "trackGlowIntensity": 100},
+            "actions": [
+              {"floor": 2, "eventType": "RecolorTrack", "startTile": [2, "Start"], "endTile": [6, "Start"],
+               "duration": 4, "trackColor": "0000ff", "trackColorType": "Single", "trackGlowIntensity": 0, "ease": "Linear"},
+              {"floor": 4, "eventType": "RecolorTrack", "startTile": [2, "Start"], "endTile": [6, "Start"],
+               "duration": 4, "trackColor": "ff0000", "trackColorType": "Single", "trackGlowIntensity": 50, "ease": "Linear"},
+              {"floor": 2, "eventType": "RecolorTrack", "startTile": [7, "Start"], "endTile": [9, "Start"],
+               "duration": 4, "trackColor": "0000ff", "trackColorType": "Single", "ease": "Linear"},
+              {"floor": 4, "eventType": "RecolorTrack", "startTile": [7, "Start"], "endTile": [9, "Start"],
+               "duration": 4, "trackColor": "00ff00", "secondaryTrackColor": "ff0000", "trackColorType": "Stripes", "ease": "Linear"}
+            ],
+            "decorations": []})";
+        const fs::path p = tmp_dir / "rec_kill_complete.adofai";
+        GATE_CHECK(write_text_file(p, js), "write rec_kill_complete chart");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c) && c.tiles.size() == 11, "load rec_kill_complete");
+        VfxState vfx;
+        const int64_t t4 = 4000000000LL;   // 4.00 s: A at u=0.75, B at u=0.25
+        eval_vfx(c, t4, 0, c.tiles.size(), 0.0, 0.0, 16.0, 9.0, vfx);
+        auto eval_fl = [&](int32_t fl, float& glow_out) {
+            double x = c.tiles[fl].x, y = c.tiles[fl].y;
+            float sc = c.tiles[fl].scale, op = c.tiles[fl].opacity;
+            uint32_t col = c.tiles[fl].track_color;
+            uint8_t sty = c.tiles[fl].track_style;
+            apply_tile_vfx(vfx, fl, x, y, sc, op, col, sty, &glow_out, nullptr, nullptr, nullptr, t4);
+            return col;
+        };
+        float g3 = 1.0f, g7 = 1.0f, g8 = 1.0f;
+        const uint32_t c3 = eval_fl(3, g3);
+        const uint32_t c7 = eval_fl(7, g7);
+        const uint32_t c8 = eval_fl(8, g8);
+        auto ch = [](uint32_t col, int shift) { return static_cast<int>((col >> shift) & 0xFFu); };
+        // ABGR: R=shift 0, G=shift 8, B=shift 16
+        GATE_CHECK(ch(c3, 0) >= 63 && ch(c3, 0) <= 65 && ch(c3, 8) == 0 && ch(c3, 16) >= 190 && ch(c3, 16) <= 192,
+                   "RecolorTrack Kill(complete:true) Single->Single clears green residual");
+        GATE_CHECK(std::abs(g3 - 0.125f) < 1e-4f, "RecolorTrack Kill(complete:true) Glow completes prior tween");
+        GATE_CHECK(ch(c7, 0) == 0 && ch(c7, 8) >= 63 && ch(c7, 8) <= 65 && ch(c7, 16) >= 190 && ch(c7, 16) <= 192,
+                   "RecolorTrack Kill(complete:true) Single->Stripes even tile");
+        GATE_CHECK(ch(c8, 0) >= 63 && ch(c8, 0) <= 65 && ch(c8, 8) == 0 && ch(c8, 16) >= 190 && ch(c8, 16) <= 192,
+                   "RecolorTrack Kill(complete:true) Single->Stripes odd tile");
+    }
+}
+
 int main() {
     test_time_system();
     test_judge_system();
@@ -1230,6 +1466,7 @@ int main() {
     test_mid_tile_setspeed_and_pitch(tmp_dir);
     test_all_systems(tmp_dir);
     test_flow_system(tmp_dir);
+    test_track_fixes(tmp_dir);
     std::error_code ec;
     fs::remove_all(tmp_dir, ec);
     if (g_fails > 0) {

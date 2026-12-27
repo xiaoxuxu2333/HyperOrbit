@@ -1114,15 +1114,22 @@ c.fc = FrameConstants{};
     fc.px_per_unit = static_cast<float>(height_ / (2.0 * units_half_h));
     fc.inv_w = 1.0f / static_cast<float>(std::max(1, width_));
     fc.inv_h = 1.0f / static_cast<float>(std::max(1, height_));
-    // SRC: scrFloor.cs:1652-1656 `material.SetColor("_ShadowColor", value4)`；条带 PS 的 alpha 剖面
-    //   乘的是 _ShadowColor.a、颜色是 _ShadowColor.rgb。谱面 trackShadowColor 缺键时 vfx 已按风格填好默认。
-    {
+    c.base_dim_x = (chart.settings.base_floor_w > 1e-4f) ? chart.settings.base_floor_w : 0.75f;
+    c.base_dim_y = (chart.settings.base_floor_h > 1e-4f) ? chart.settings.base_floor_h : 0.4125f;
+    // SRC: scrFloor.cs:1652-1656 `material.SetColor("_ShadowColor", value4)`；
+    // 6.722：谱面未显式设 trackShadowColor 时写 r=-1 哨兵，shader 按每块砖各自的 TrackStyle 取原版默认色。
+    if (chart.settings.has_track_shadow_color) {
         float sc[4];
         unpack_rgba(vfx_.floor_shadow_color, sc);
         fc.shadow_rgba[0] = sc[0];
         fc.shadow_rgba[1] = sc[1];
         fc.shadow_rgba[2] = sc[2];
         fc.shadow_rgba[3] = sc[3];
+    } else {
+        fc.shadow_rgba[0] = -1.0f;
+        fc.shadow_rgba[1] = 0.0f;
+        fc.shadow_rgba[2] = 0.0f;
+        fc.shadow_rgba[3] = 0.0f;
     }
     // pad 编码：0=都不启用，1=只有砖面贴图，2=砖面贴图 + perlin 大尺度明暗
     // 装饰层独立投影（台账 6.110）：原版装饰挂在 BGStaticCam/BGMovingCam/OverlayCam（ortho 5.000，

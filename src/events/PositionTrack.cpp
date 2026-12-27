@@ -18,8 +18,14 @@ void store_position_track(ParseTemps& T) {
     auto& phas_rot = T.phas_rot;
     auto& pstick = T.pstick;
     auto& phas_stick = T.phas_stick;
+    auto& phas_x = T.phas_x;
+    auto& phas_y = T.phas_y;
+    auto& pt_rel_off = T.pt_rel_off;
+    auto& pt_rel_mode = T.pt_rel_mode;
+    auto& pt_has_rel = T.pt_has_rel;
                         if (!pedit) {
-                            postracks.push_back({floor, px, py, prot, pscale, popac, pjust, pedit, phas_scale, phas_opac, phas_rot, pstick, phas_stick});
+                            const uint8_t has_pos = static_cast<uint8_t>(phas_x || phas_y);
+                            postracks.push_back({floor, px, py, prot, pscale, popac, pjust, pedit, phas_scale, phas_opac, phas_rot, pstick, phas_stick, has_pos, pt_rel_off, pt_rel_mode, pt_has_rel});
                         }
 
 }

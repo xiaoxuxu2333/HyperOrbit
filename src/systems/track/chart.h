@@ -424,6 +424,10 @@ struct Tile {
     //   原版门控 `nextfloor != null && !midSpin` 在建砖时已判，落库的都是"有效"的 Pause。
     int32_t pause_ticks = 0;
     int8_t pause_corr = -1;
+    // 6.697：FreeRoam 的命中音（scnGame.cs:1172-1173）。原版落在 floor.freeroamSoundOnBeat /
+    //   freeroamSoundOffBeat 上，是自由漫游格子的"拍上/拍间"击打音；-1 = 没写这个键。
+    int8_t fr_snd_on = -1;
+    int8_t fr_snd_off = -1;
 };
 
 struct CameraEvent {
@@ -576,8 +580,19 @@ struct RecolorTrackEvent {
     //   pulse / pulseLength 一起带下去，渲染端才能复现同一条波形。
     uint8_t pulse = 0;              // TrackColorPulse（0 None / 1 Forward / 2 Backward）
     uint8_t pad_rc2[3] = {0};
-    float anim_dur = 1.0f;          // trackColorAnimDuration（秒，已除 pitch）
+    // 6.695：trackColorAnimDuration（秒，**已除 song.pitch**）。原版 ColorFloor 收到的是
+    //   `num3 / cond.song.pitch`（ffxRecolorFloorPlus.cs:119、ffxChangeTrack.cs:43），而相位基
+    //   是**墙钟** `Time.time`（scrFloor.cs:1245）——我方 hud.time_sec 就是音频帧/采样率，同样是墙钟
+    //   （音频只按 pitch 重采样、不按 speed），所以只要解析期把 pitch 除掉，两边周期恒等。
+    //   旧注释"已除 pitch"字样在，代码却没除（pitch≠100% 时周期慢 1/pitch 倍）。
+    float anim_dur = 1.0f;
     float pulse_len = 1.0f;         // trackPulseLength（砖数，>=1）
+    // 6.699：RecolorTrack 的 trackTexture / trackTextureScale（ffxRecolorFloorPlus.cs:143-155）。
+    //   原版 StartEffect 对区间内每块砖直接 `customTexture = texture`（不补间，事件时刻同帧生效），
+    //   所以这里跟着事件走、由渲染端按"最晚一条已生效事件"取，而非烘进段色。
+    int32_t tex_index = 0;          // 0 = 不动；>0 = Chart::track_textures[k-1]
+    float tex_scale = 1.0f;
+    uint8_t has_tex = 0;
 };
 
 struct FilterEvent {
@@ -1190,12 +1205,18 @@ struct ChartSettings {
     float tile_size = 1.5f;
     uint8_t tile_shape = 1;          // 0=Short 1=Long 2=Custom
     float custom_floor_w = 0.75f;
+    float custom_floor_h = 0.4125f;
+    float base_floor_w = 0.75f;      // 6.721: Short=0.50, Long=0.75, Custom=custom_floor_w
+    float base_floor_h = 0.4125f;    // 6.721: Short=0.413, Long=0.4125, Custom=custom_floor_h
     // 原版 TrackColorType + Glow/Blink/Switch 的时间参数（scrFloor.ColorFloor / Update）
     //   0 Single, 1 Stripes, 2 Glow, 3 Blink, 4 Switch, 5 Rainbow, 6 Volume
     uint8_t track_color_type = 0;
     uint8_t track_pulse_type = 0;      // 0 None, 1 Forward, 2 Backward
-    double track_pulse_len = 1.0;      // trackPulseLength（整数，>=1）
-    double track_anim_dur = 1.0;       // trackColorAnimDuration（秒）
+    // 6.692：缺键默认值以 LevelEditorProperties.json 为准 —— trackPulseLength 默认 10（:238-243）、
+    //   trackColorAnimDuration 默认 2.0 秒（:223-228）。旧值 1.0/1.0 会让只写必要键的谱面
+    //   （本仓库 temp\orb\* 全是）色波周期短 10 倍、换色补间快一倍。
+    double track_pulse_len = 10.0;     // trackPulseLength（砖数，>=1）
+    double track_anim_dur = 2.0;       // trackColorAnimDuration（秒，设置块尾部已除 pitch）
     // 7.x（6.492 同批）：默认值必须是 100，不是 0。
     //   原版 LevelData.trackGlowIntensity 缺键即 100（scnGame.cs:327 glowMult = /100f）；
     //   实证：temp\orb\base7.adofai 里根本没这个键，探针 dumpfloor 打出
@@ -1236,8 +1257,9 @@ struct ChartSettings {
     //   bgTiling/bgLooping/bgFitScreen(=mode!=Unscaled)/scalingRatio/bgLockRot/bgSmoothing。
     //   以前这四个位置在 vfx.cpp 里被硬编码成 mode=0/lock=1/scale=1，等于设置面板不生效。
     uint8_t bg_display_mode_set = 0;   // 0 FitToScreen 1 Unscaled 2 Tiled（BgDisplayMode.cs）
-    uint8_t bg_loop_set = 1;           // loopBG，缺键 true
-    uint8_t bg_lock_rot_set = 1;       // lockRot，缺键 true
+    // 6.692：LevelEditorProperties.json:4926-4928 / :4916-4918 —— 两个键的 schema 默认都是 false
+    uint8_t bg_loop_set = 0;           // loopBG，缺键 false
+    uint8_t bg_lock_rot_set = 0;       // lockRot，缺键 false
     float bg_scaling_set = 1.0f;       // scalingRatio / 100
     float bg_parallax_x = 100.0f, bg_parallax_y = 100.0f;  // LevelData.cs:280 backgroundSettings["parallax"]
     // SRC: LevelData.cs:337-338 miscSettings["defaultTextColor"/"defaultTextShadowColor"]
@@ -1254,7 +1276,8 @@ struct ChartSettings {
     // SRC: ADOFAI/LevelData.cs:314 `pulseCamOnLandingFloor => cameraSettings["pulseOnFloor"]`
     // SRC: scrCamera.cs:446-464 Pulse()：每次落砖 fromsize=5.0-pulsemagnitude、tosize=5.0、1 s 回弹。
     // 真值：BURN_probe/rottrace.csv 实测 pulsemagnitude=0.100（C# 字段初值 0.2，prefab 序列化为 0.1）。
-    bool cam_pulse_on_floor = false;
+    // 6.692：LevelEditorProperties.json:4985-4987 默认 true（旧值 false 让缺键谱整段没有落砖脉冲）
+    bool cam_pulse_on_floor = true;
     double cam_pulse_mag = 0.1;
     // HORB0077：MiscSettings 的行星位移缓动初值
     // SRC: ADOFAI/LevelData.cs:331-335（miscSettings["planetEase"/"planetEaseParts"/"planetEasePartBehavior"]）
@@ -1262,7 +1285,9 @@ struct ChartSettings {
     EaseType planet_ease = EaseType::Linear;
     int32_t planet_ease_parts = 1;
     uint8_t planet_ease_behavior = 0;   // 0 = Mirror, 1 = Repeat
-    uint8_t stick_to_floors = 0;        // LevelData.cs:329 miscSettings.GetBool("stickToFloors")
+    // 6.692：LevelEditorProperties.json:5037-5040 默认 true —— 缺键时行星/装饰要贴住被 MoveTrack
+    //   推走的砖（旧值 0 = 不贴，缺键谱上整段行星不跟砖）
+    uint8_t stick_to_floors = 1;        // LevelData.cs:329 miscSettings.GetBool("stickToFloors")
 };
 
 // 原版 AnimateTrack（以及 level settings 的同名项）驱动的砖块出现/消失动画。

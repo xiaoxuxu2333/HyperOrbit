@@ -1900,6 +1900,26 @@ struct TileMoveAcc {
 };
 }  // namespace
 
+// 6.693：逐砖诊断区间（`HYPERORBIT_TILEPOS` / `HYPERORBIT_TILECOL`，含端点）。
+//   环境变量只读一次 —— 原来每砖一次 `std::getenv`（environ 线性扫），真实谱 1917 砖 × 3 处
+//   ≈ 0.4 ms，比它要诊断的东西还贵（6.688 的理由，这里只是把样式从函数内静态提到文件内静态，
+//   好让发射点（render_tiles.inl）也能复用同一份区间）。
+struct TileDiagRange { int lo = 0; int hi = -1; };
+struct TileDiagState { TileDiagRange pos{}, col{}; };
+static const TileDiagState& tile_diag_state() {
+    static const TileDiagState d = [] {
+        TileDiagState s{};
+        if (const char* v = std::getenv("HYPERORBIT_TILEPOS")) std::sscanf(v, "%d,%d", &s.pos.lo, &s.pos.hi);
+        if (const char* v = std::getenv("HYPERORBIT_TILECOL")) std::sscanf(v, "%d,%d", &s.col.lo, &s.col.hi);
+        return s;
+    }();
+    return d;
+}
+bool tile_diag_pos_hit(int32_t floor) {
+    const TileDiagRange& r = tile_diag_state().pos;
+    return r.hi >= 0 && floor >= r.lo && floor <= r.hi;
+}
+
 TileMoveEval eval_tile_move_at(const Chart& chart, int32_t floor, int64_t t_ns,
                                float init_scale, float init_opacity) {
     TileMoveEval res{0.0, 0.0, 0.0, init_scale, init_opacity, init_scale};
@@ -1949,31 +1969,12 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     float& scale, float& opacity, uint32_t& color, uint8_t& style,
                     float* glow_gain_io, bool* recolored_out, float* rot_deg_io,
                     uint32_t* color_seg_io, int64_t dbg_now_ns, float* move_own_w_out,
-                    float* scale_y_io) {
+                    float* scale_y_io, int32_t* tex_index_io, float* tex_scale_io) {
     const bool check_mv = (floor >= vfx.move_min_floor && floor <= vfx.move_max_floor);
     const bool check_rc = (floor >= vfx.recolor_min_floor && floor <= vfx.recolor_max_floor);
-    // 6.688：诊断区间**只读一次**环境变量。原来是每砖一次 `std::getenv`（environ 线性扫），
-    //   真实谱 1917 砖 × 3 处 = 0.4 ms 量级，比它要诊断的东西还贵。
-    struct TileDiagRange { int lo = 0, hi = -1; };
-    struct TileDiag {
-        TileDiagRange pos{}, col{};
-    };
-    static const TileDiag tile_diag = [] {
-        TileDiag d{};
-        if (const char* s = std::getenv("HYPERORBIT_TILEPOS")) std::sscanf(s, "%d,%d", &d.pos.lo, &d.pos.hi);
-        if (const char* s = std::getenv("HYPERORBIT_TILECOL")) std::sscanf(s, "%d,%d", &d.col.lo, &d.col.hi);
-        return d;
-    }();
     if (!check_mv && !check_rc) {
-        // 6.647：无事件的砖也要能被诊断打印，否则真实谱（事件稀疏）抽到的帧里几乎每块砖都走这道
-        //   早退，`HYPERORBIT_TILEPOS` 一条都出不来，全链路对拍无从配对。只在显式开环境变量时打，
-        //   且打的是**未施加任何 vfx** 的基线值（这正是真值里"没被动过的砖"该有的值）。
-        if (tile_diag.pos.hi >= 0 && floor >= tile_diag.pos.lo && floor <= tile_diag.pos.hi) {
-            std::fprintf(stderr, "[TilePos] %d %.4f %.4f rot=%.2f sc=%.3f a=%.3f t=%.4f\n",
-                         floor, x, y, rot_deg_io ? static_cast<double>(*rot_deg_io) : 0.0,
-                         static_cast<double>(scale), static_cast<double>(opacity),
-                         static_cast<double>(dbg_now_ns) * 1e-9);
-        }
+        // 6.647 的早退打印（只有"无事件砖"才进得来）已移至 6.693：诊断打印改在发射点做，
+        //   事件砖与干净砖都能取到数，否则真实谱上 `HYPERORBIT_TILEPOS` 几乎打不出行。
         return;
     }
 
@@ -2015,8 +2016,26 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
         if (rot_deg_io) *rot_deg_io += static_cast<float>(acc.rot);
     }
 
-    if (check_rc) for (const auto& rc : vfx.active_recolors) {
+    if (check_rc) {
+        // 6.727：原版 ffxRecolorFloorPlus.cs:105-111 在每条 RecolorTrack 起跑时对
+        //   TweenType.Color / TweenType.Glow 无条件调用 Kill(complete:true)（探针实锤）：
+        //   前序在飞补间立刻跳到其终值，新补间从该终值起跑。
+        bool has_col_tween = false;
+        uint32_t col_tgt = color;
+        bool has_glow_tween = false;
+        float glow_tgt = glow_gain_io ? *glow_gain_io : 0.0f;
+        for (const auto& rc : vfx.active_recolors) {
         if (!move_hits_floor(floor, rc.start_floor, rc.end_floor, rc.gap_length)) continue;
+        if (has_col_tween) {
+            color = col_tgt;
+            has_col_tween = false;
+            if (color_seg_io) *color_seg_io = 0;
+            if (recolored_out) *recolored_out = true;
+        }
+        if (has_glow_tween && glow_gain_io) {
+            *glow_gain_io = glow_tgt;
+            has_glow_tween = false;
+        }
         // Stripes（TrackColorType=1）目标色逐砖不同：原版 `flag = (startOfColorChange - seqID) % 2 == 0`，
         //   flag ? color1 : color2，然后 TweenColor 各自从当前色补间（scrFloor.ColorFloor L1806-1824）。
         const bool rc_stripes = (rc.type == 1);
@@ -2093,6 +2112,8 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                 c0[2] + (c1[2] - c0[2]) * rc.t,
                 c0[3] + (c1[3] - c0[3]) * rc.t
             );
+            col_tgt = tgt;
+            has_col_tween = true;
             if (recolored_out) *recolored_out = true;
         }
         if (rc.has_style) {
@@ -2101,12 +2122,25 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
         if (rc.has_glow && glow_gain_io) {
             float tg = (std::max)(0.0f, rc.glow / 100.0f);
             *glow_gain_io = *glow_gain_io + (tg - *glow_gain_io) * rc.t;
+            glow_tgt = tg;
+            has_glow_tween = true;
         }
+        // 6.699：trackTexture —— 原版 `target.customTexture = texture`（不补间，事件时刻即生效，
+        //   之后一直保留）。事件按开始时间顺序推入，后面覆盖前面，和颜色同一语义。
+        // 6.709：原版 ffxRecolorFloorPlus.cs:96-100 对 id / scale **各自**判 used（`IsNullOrEmpty`
+        //   时 id 不动、但 scale 照写）；本事件的 tex_index==0 表示「不改 id」、tex_scale==0 表示
+        //   「不改 scale」（chart_events.cpp 的 resolve 循环按此填）。
+        if (rc.has_tex) {
+            if (tex_index_io && rc.tex_index > 0) *tex_index_io = rc.tex_index;
+            if (tex_scale_io && rc.tex_scale > 0.0f) *tex_scale_io = rc.tex_scale;
+        }
+    }
     }
 
     // HYPERORBIT_TILECOL=lo,hi：打印本帧每块砖**施加后**的颜色（8 bit RGB），用于和真值
     //   tiles.csv 的 sr_r/sr_g/sr_b 逐帧对拍 RecolorTrack 的起跑相位（[TilePos] 只带位置/旋转/缩放）。
-    if (tile_diag.col.hi >= 0 && check_rc && floor >= tile_diag.col.lo && floor <= tile_diag.col.hi) {
+    if (tile_diag_state().col.hi >= 0 && check_rc && floor >= tile_diag_state().col.lo &&
+        floor <= tile_diag_state().col.hi) {
         {
             float c[4];
             unpack_col(color, c);
@@ -2128,7 +2162,7 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
     //   （原来 `check_mv` 这个附加条件让散开/聚集/Extend 这类动画通道整段没有输出，
     //   探针在本砖既无 MoveTrack 又无 RecolorTrack 时仍会早退，所以只放宽这一道）。
     {
-        if (tile_diag.pos.hi >= 0 && floor >= tile_diag.pos.lo && floor <= tile_diag.pos.hi) {
+        if (tile_diag_pos_hit(floor)) {
             std::fprintf(stderr, "[TilePos] %d %.4f %.4f rot=%.2f sc=%.3f a=%.3f t=%.4f\n",
                          floor, x, y, rot_deg_io ? static_cast<double>(*rot_deg_io) : 0.0,
                          static_cast<double>(scale), static_cast<double>(opacity),

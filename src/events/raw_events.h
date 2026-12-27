@@ -32,6 +32,9 @@ struct PauseEv {
     double duration_beats;
     int32_t countdown_ticks;
     int8_t angle_correction;
+    // 6.697：只有 FreeRoam 用这两项（scnGame.cs:1172-1173），Pause 留 -1。
+    int8_t snd_on = -1;
+    int8_t snd_off = -1;
 };
 
 // HORB0075：Hold 事件（scnGame.cs:488-502 / scrLevelMaker.cs:598-648）
@@ -70,6 +73,10 @@ struct PosTrackEv {
     uint8_t has_rot;
     uint8_t stick = 0;
     uint8_t has_stick = 0;
+    uint8_t has_pos = 0;
+    int32_t rel_off = 0;
+    uint8_t rel_mode = 0;   // 6.720: 0=ThisTile, 1=Start, 2=End
+    uint8_t has_rel = 0;
 };
 
 struct ColorTrackEv {
@@ -256,6 +263,12 @@ struct RawRecolorTrackEv {
     float glow = 100.0f;
     uint8_t has_glow = 0;
     int32_t gap_length = 0;
+    // 6.699：ffxRecolorFloorPlus.cs:143-155 —— RecolorTrack 换的是**整组** trackColor*，其中也包括
+    //   trackTexture / trackTextureScale：StartEffect 里 `target.customTexture = texture` 直接写进
+    //   每块砖（不补间、同帧生效）。空字符串 = 恢复默认砖面。旧实现把这两项整个丢了。
+    std::string tex;
+    float tex_scale = 1.0f;
+    uint8_t has_tex = 0, has_tex_scale = 0;
 };
 
 struct RawColorEv {

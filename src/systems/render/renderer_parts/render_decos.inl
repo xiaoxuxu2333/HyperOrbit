@@ -23,6 +23,9 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
     auto& px_per_unit = c.px_per_unit;
     auto& start = c.start;
     auto& t_bar = c.t_bar;
+    // 6.694：本帧时刻（与 build_tiles 的 anim_now_ns 同源）。暂留/传送门砖的 vfx 从 t=0 挪到本帧，
+    //   缺了它换色与出现/消失动画永远停在开头那一帧。
+    const int64_t anim_now_ns = static_cast<int64_t>(hud.time_sec * 1e9);
     auto& t_c1 = c.t_c1;
     auto& t_c2 = c.t_c2;
     auto& t_clears = c.t_clears;
@@ -70,7 +73,10 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                 uint32_t tc = tt.track_color;
                 uint8_t ts = tt.track_style;
                 float tg = 1.0f; bool vr = false;
-                apply_tile_vfx(vfx_, static_cast<int32_t>(ti), ox, oy, osc, oop, tc, ts, &tg, &vr, orot);
+                // 6.694：同上，缺 dbg_now_ns 时按 t=0 算颜色/动画 ⇒ 暂留砖（HallOfMirrors 镜像、
+                //   Hold 抄写）拿到的是开头那一帧的换色结果。补上本帧时刻。
+                apply_tile_vfx(vfx_, static_cast<int32_t>(ti), ox, oy, osc, oop, tc, ts, &tg, &vr, orot,
+                               nullptr, anim_now_ns);
             };
             auto hit_it = std::lower_bound(hold_tile_idx_.begin(), hold_tile_idx_.end(), static_cast<uint32_t>(h_lo));
             for (; hit_it != hold_tile_idx_.end(); ++hit_it) {
@@ -215,9 +221,14 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             const Tile& ptile = chart.tiles[p_idx];
             double pdx = ptile.x, pdy = ptile.y;
             float psc = ptile.scale, pop = ptile.opacity;
+            float prot_vfx = 0.0f;
             uint32_t pcol = ptile.track_color;
             uint8_t psty = ptile.track_style;
-            apply_tile_vfx(vfx_, static_cast<int32_t>(p_idx), pdx, pdy, psc, pop, pcol, psty);
+            apply_tile_vfx(vfx_, static_cast<int32_t>(p_idx), pdx, pdy, psc, pop, pcol, psty,
+                           nullptr, nullptr, &prot_vfx, nullptr, anim_now_ns);
+            const float prot_rad = static_cast<float>(
+                (static_cast<double>(ptile.rot_deg) + static_cast<double>(prot_vfx) +
+                 static_cast<double>(c.portal_anim_drot)) * (PI / 180.0));
             if (pop > 0.001f && psc > 0.001f &&
                 std::abs(pdx - cam_x) <= cull_hx + 2.0 &&
                 std::abs(pdy - cam_y) <= cull_hy + 2.0) {
@@ -226,7 +237,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             if (builtin_sprites_[BS_PORTAL_GLOW].res) {
                 const GpuTexture& rg = builtin_sprites_[BS_PORTAL_GLOW];
                 const BuiltinSpriteDraw gd{static_cast<int>(rg.srv_slot), ex, ey, 0.29427f * psc, 0.29427f * psc,
-                                           0.0f, 0.584f, 0.211f, 0.877f, pop, 0};
+                                           prot_rad, 0.584f, 0.211f, 0.877f, pop, 0};
                 if (inst_order_ok) layer_sprites_.push_back({portal_base_ord + draw_order::kPortalGlow, gd});
                 else world_sprites_.push_back(gd);
             }
@@ -256,7 +267,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     const float theta0 = 6.2831853f * h01(seed ^ 0x22u);
                     const float omega = -4.0f + 2.0f * h01(seed ^ 0x33u);
                     const float sz = (0.4f + 0.1f * h01(seed ^ 0x44u)) * kScaleToTile;
-                    const float theta = theta0 + omega * age;
+                    const float theta = theta0 + omega * age + prot_rad;
                     const float ct = std::cos(theta), st = std::sin(theta);
                     const float px = ex + r * ct;
                     const float py = ey + r * st;
@@ -276,7 +287,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             }
             const GpuTexture& cg = builtin_sprites_[BS_PORTAL_CAP];
             const BuiltinSpriteDraw cd{static_cast<int>(cg.srv_slot), ex, ey, 0.20327f * psc, 0.20327f * psc,
-                                       0.0f, 0.960f, 0.960f, 0.960f, pop, 0};
+                                       prot_rad, 0.960f, 0.960f, 0.960f, pop, 0};
             if (inst_order_ok) layer_sprites_.push_back({portal_base_ord + draw_order::kPortalCap, cd});
             else world_sprites_.push_back(cd);
             }
@@ -294,6 +305,8 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                                      ? cache_total
                                      : static_cast<size_t>(instances_.size() - inst_before) + tile_extra;
         dbg_tiles_ = tiles_out;
+        // 6.719：统一由 tiles_out 汇总（涵盖常驻缓存与并行发射路径）
+        last_emit_tiles_ = tiles_out;
         // 记下“真正需要多少实例”，下一帧用它判断预算够不够（真被挡下过就记成超预算）
         last_tile_need_ = dbg_tiles_ + (budget_blocked ? 8192 : 0);
         dbg_full_ = budget_blocked;
@@ -727,10 +740,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                 //   以前一律钉在 instances_.size()（= 所有砖之上），在砖序里其实是"最前那块砖
                 //   的 +10"，会给谱头的发光盘压住更早的砖；现在按真值插。
                 for (const auto& g : g_lit_glow_draws) {
-                    layer_sprites_.push_back(
-                        {draw_order::floor_order(static_cast<int>(g.first), static_cast<int>(n_tiles)) +
-                             draw_order::kTopGlow,
-                         g.second});
+                    layer_sprites_.push_back({g.first + draw_order::kTopGlow, g.second});
                 }
             } else {
                 for (const auto& g : g_lit_glow_draws) world_sprites_.push_back(g.second);

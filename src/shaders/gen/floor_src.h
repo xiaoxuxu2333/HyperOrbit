@@ -62,6 +62,8 @@ cbuffer LutCB : register(b1) {
     uint gPulseLen;
     uint gSlotBase;   // 槽位表起点（本段第一条槽位在本帧切片里的下标）
     uint2 _lut_pad;   // .x = 砖面贴图 UV 缩放倒数（0.1 = 原版 _TileScale 10），.y = 贴图宽高比
+    float gBaseDimX;  // 6.721: 基础砖半长 (Long=0.75, Short=0.50, Custom)
+    float gBaseDimY;  // 6.721: 基础砖半厚 (Long=0.4125, Short=0.413, Custom)
 };
 // 砖面贴图的世界空间重复尺度（默认 0.1 == 原版 _TileScale = 10；ChangeTrack 的
 // trackTexture 会把它换成 1/trackTextureScale）与宽高比修正，逐 draw 常量下发。
@@ -109,15 +111,18 @@ PSIn VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         float2( 1.0,  1.0)
     };
     float2 uv = corners[vid];
+    float bx_vs = (gBaseDimX > 1e-4) ? gBaseDimX : 0.75;
+    float by_vs = (gBaseDimY > 1e-4) ? gBaseDimY : 0.4125;
+    float ts_vs = 2.0 * bx_vs;
     if (inst.shape < 0.5 && gFrame.px_per_unit < 4.0) {
         int code_vs = (int)round(-inst.shape);
         int st_vs = code_vs & 15;
-        float lenk = (st_vs == 1 || st_vs == 2 || st_vs == 3) ? 1.04 : 1.0;
-        float widk = (st_vs == 1 || st_vs == 2 || st_vs == 3 || st_vs == 5) ? 1.0909091 : 1.0;
+        float lenk = (st_vs == 1 || st_vs == 2 || st_vs == 3) ? ((bx_vs + 0.03) / bx_vs) : 1.0;
+        float widk = (st_vs == 1 || st_vs == 2 || st_vs == 3 || st_vs == 5) ? ((by_vs + 0.0375) / by_vs) : 1.0;
         float sc_vs = inst.corner_r;
         float dden = max(0.95 * sc_vs, 1e-5);
         float L_vs = 0.5000 * sc_vs * lenk * clamp(abs(inst.half_ext.x) / dden, 0.0, 20.0);
-        float w_vs = 0.2750 * sc_vs * widk * clamp(abs(inst.half_ext.y) / dden, 0.0, 20.0);
+        float w_vs = (by_vs / ts_vs) * sc_vs * widk * clamp(abs(inst.half_ext.y) / dden, 0.0, 20.0);
         float cr2 = cos(inst.rot);
         float sr2 = sin(inst.rot);
         float2 loc = uv * float2(L_vs, w_vs);
@@ -140,14 +145,17 @@ PSIn VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         }
     }
     float2 local;
+    float pad_s = (0.135 / ts_vs) * inst.corner_r;
     if (is_straight_tile) {
-        local = uv * float2(abs(inst.half_ext.x) * 0.70 + 0.09 * inst.corner_r,
-                            abs(inst.half_ext.y) * 0.50 + 0.09 * inst.corner_r);
+        float y_k = max(0.50, (by_vs / ts_vs) * 1.35 / 0.95);
+        local = uv * float2(abs(inst.half_ext.x) * 0.70 + pad_s,
+                            abs(inst.half_ext.y) * y_k + pad_s);
     } else {
+        float y_scale = max(1.0, (by_vs / ts_vs) / 0.275);
         local = (inst.shape < 0.5)
-            ? (uv * max(abs(inst.half_ext.x), abs(inst.half_ext.y)))
+            ? (uv * max(abs(inst.half_ext.x), abs(inst.half_ext.y) * y_scale))
             : (uv * inst.half_ext);
-        if (inst.shape < 3.5) local += uv * (0.09 * inst.corner_r);
+        if (inst.shape < 3.5) local += uv * pad_s;
     }
 
     PSIn o;
@@ -278,16 +286,19 @@ float4 PSMain(PSIn i) : SV_TARGET {
         //     Minimal(5)：只把长度收回 x*lengthMult，**宽度仍 0.9** ⇒ 只加宽；
         //     Standard(0)/Gems(4)（default 分支）：长宽都收回 ⇒ 原值。
         //   原版像素验证（zoom 30、540 px/砖）：Basic/Minimal 带高 324 = 0.9×360 ✓、Neon/NeonLight 364（+白影）。
+        float bx = (gBaseDimX > 1e-4) ? gBaseDimX : 0.75;
+        float by = (gBaseDimY > 1e-4) ? gBaseDimY : 0.4125;
+        float ts = 2.0 * bx;
         float lenk = 1.0, widk = 1.0;
-        if (style == 1 || style == 2 || style == 3) { lenk = 1.04; widk = 1.0909091; }
-        else if (style == 5) { widk = 1.0909091; }
+        if (style == 1 || style == 2 || style == 3) { lenk = (bx + 0.03) / bx; widk = (by + 0.0375) / by; }
+        else if (style == 5) { widk = (by + 0.0375) / by; }
         float hh0 = is_shadow ? (abs(i.half_ext.y) / 1.22) : abs(i.half_ext.y);
         float hw0 = is_shadow ? max(0.0, abs(i.half_ext.x) - 0.22 * hh0) : abs(i.half_ext.x);
         float dim_denom = max(0.95 * sc, 1e-5);
         float dim_len = clamp(hw0 / dim_denom, 0.0, 20.0);
         float dim_wid = clamp(hh0 / dim_denom, 0.0, 20.0);
         float L = 0.5000 * sc * lenk * dim_len;
-        float w = ((style == 4) ? 0.2020 : 0.2750) * sc * widk * dim_wid;
+        float w = ((style == 4) ? (0.303 / ts) : (by / ts)) * sc * widk * dim_wid;
         float2 p = i.local;
         float2 d1 = i.cs1;
         float2 d1_orig = d1;
@@ -299,14 +310,13 @@ float4 PSMain(PSIn i) : SV_TARGET {
         //   长度/宽度不参与建面 ⇒ 原版 Gems 砖体是 **1×1 游戏单位**、以砖心为中心的四边形（不受 1.5×0.825 砖形约束）。
         //   实测（fxo4 原版帧 x=960）：竖向 360..718 = 359 px ≈ 1 游戏单位（360 px/单位），横向中心 x=961 ⇒ 对称居中 ✓，
         //   且带高 359 ⇒ 完全没有 0.11 的阴影裙边（sprite 分支不建 cw/ccwShadowPolygon）。
-        // 半边长换算到我方 shader 单位：x 1 单位 = 1.5 世界 ⇒ 0.5/1.5 = 0.33333；y 1 单位 = 1.6364 世界 ⇒ 0.5/1.6364 = 0.30556。
+        // 半边长换算到我方 shader 单位：x 1 单位 = ts 世界 ⇒ 0.5/ts。
         if (style == 4) {
             // 原版 sprite 分支在建面时就 return（FloorMesh.cs:450-491），**没有 cw/ccwShadowPolygon**，
             // 所以这块砖的「投影副本」（code+1000）必须整块不画，否则会把 gem 再叠一遍（实测下半被压暗 20 级）。
             if (is_shadow) return float4(0.0, 0.0, 0.0, 0.0);
-            // 单位：local/uv 是「砖单位」（1 砖 = 1.5 世界 = 本 zoom 下 540 px）。
-            // 原版 sprite 四边形顶点 ±0.5（世界单位，FloorMesh.cs:467），1 世界单位 = 2/3 砖 ⇒ 半长 1/3 砖。
-            float2 gq = float2(0.33333, 0.33333) * float2(hw0, hh0) / 0.95;
+            float gh = 0.5 / ts;
+            float2 gq = float2(gh, gh) * float2(hw0, hh0) / 0.95;
             float gd = sd_box(p, gq, 0.0);
             if (gd > taa) return float4(0.0, 0.0, 0.0, 0.0);
             float ga = 1.0 - smoothstep(-taa, taa, gd);
@@ -395,13 +405,8 @@ float4 PSMain(PSIn i) : SV_TARGET {
                 float dzc = length(float2(a2 - z_a1, b2)) - w;
                 d = min(dzr, dzc);
                 along = a2; strip_ok = true; cap_hi = z_hi;
-            } else if (ang < 0.08726646) {   // A5 = 5°（下面五段表里同一个值）
-                // shortAngle 在 (0, 5°) 的微小折角：像素上看不出弧，仍按普通直砖处理。
-                float a2 = dot(p, d2);
-                float b2 = abs(dot(p, float2(-d2.y, d2.x)));
-                d = sd_box(float2(a2, b2), float2(L, w), 0.0);
-                along = a2; strip_ok = true;
             } else {
+            // 6.725：移除 (0°, 5°) 直砖捷径，落入多边形+圆弧分支；并按 FloorMesh.cs:635 处理锐角 isPathOverlapping
             float p1x = -d1.y, p1y = d1.x;                // perp(d1) = dir(angle0+90°)
             float p2x = -d2.y, p2y = d2.x;
             float2 v1 = d1 * L, v2 = d2 * L;
@@ -411,6 +416,7 @@ float4 PSMain(PSIn i) : SV_TARGET {
             float2 endLess   = v2 - float2(p2x, p2y) * w;
             float2 ccwInt = line_isect(startMore, d1, endLess, d2);   // SRC: :631
             float2 cwInt  = line_isect(startLess, d1, endMore, d2);   // SRC: :632
+            bool is_overlap = dot(startMore, startMore) < dot(ccwInt, ccwInt); // SRC: :635
             float n6 = 0.0;                                           // SRC: :633-665
             const float A5 = 0.08726646, A30 = 0.5235988, A45 = 0.7853982;
             const float A90 = 1.5707963, A120 = 2.0943951;
@@ -428,44 +434,61 @@ float4 PSMain(PSIn i) : SV_TARGET {
             if (n6 < 0.001) n6 = 0.0;                                 // SRC: :658-665
             float2 cwCenter = cwInt * (1.0 - n6);                     // SRC: :667
             float rr = n6 * w;                                        // SRC: :669
-            // SRC: GeneratePolygon:975-991 的顶点顺序（非重叠分支）
-            // SRC: FloorMesh.cs:673-694 CreateCircleArc —— 凸侧在 shortAngle<120° 时**整段弧点替换**
-            //   斜接点 cwIntersection（不是「保留斜接点再拿圆盘切一刀」）。
-            //   这里按弧参数直接采样 12 点（弦高 = rr·(1-cos3.75°) ≤ 0.0004 世界单位 ≈ 0.07 px，
-            //   肉眼/像素级都不可见），去掉 cwInt 顶点，得到一个正常的闭合多边形。
-            //   6.469：旧写法保留 cwInt 再用 `max(d, |p-c| - rr)` 做「圆盘求交」，
-            //     等价于「整块砖 ∩ 圆盘」—— 圆盘以外（也就是砖的绝大部分）全被裁掉，
-            //     于是每块带弧的折角砖只剩下一枚半径 rr 的圆点（画面里那两个孤立白圆）。
-            float2 P[18];
-            P[0] = startMore;
-            P[1] = ccwInt;
-            P[2] = endLess;
-            P[3] = endMore;
-            int np = 4;
-            if (ang < 2.0942953 && rr > 1e-6) {
-                float aA = atan2(d2.y, d2.x) + 1.5707963;             // SRC: :1061-1076 弧起点切向
-                float aB = atan2(d1.y, d1.x) - 1.5707963;
-                if (aA > aB) aA -= 6.2831853;
-                const int kN = 12;
-                [unroll] for (int q = 0; q < kN; ++q) {
-                    float aa = aA + (aB - aA) * ((float)q / (kN - 1.0));
-                    P[np] = cwCenter + rr * float2(cos(aa), sin(aa));
-                    ++np;
+            float2 P[20];
+            int np = 0;
+            if (is_overlap) {
+                // SRC: FloorMesh.cs:710-720, 992-999 —— 锐角内侧重叠时用 ov0/ov1/ov2 裁切
+                float2 p1v = float2(p1x, p1y);
+                float2 p2v = float2(p2x, p2y);
+                float2 ov0 = line_isect(startLess, p1v, endLess, d2);
+                float2 ov1 = line_isect(startLess, p1v, endLess, p2v);
+                float2 ov2 = line_isect(endLess, p2v, startMore, d1);
+                P[np++] = startMore;
+                P[np++] = ov2;
+                P[np++] = endMore;
+                if (ang < 2.0942953 && rr > 1e-6) {
+                    float aA = atan2(d2.y, d2.x) + 1.5707963;
+                    float aB = atan2(d1.y, d1.x) - 1.5707963;
+                    if (aA > aB) aA -= 6.2831853;
+                    const int kN = 12;
+                    [unroll] for (int q = 0; q < kN; ++q) {
+                        float aa = aA + (aB - aA) * ((float)q / (kN - 1.0));
+                        P[np++] = cwCenter + rr * float2(cos(aa), sin(aa));
+                    }
+                } else {
+                    P[np++] = cwInt;
                 }
+                P[np++] = startLess;
+                P[np++] = ov0;
+                P[np++] = endLess;
+                P[np++] = ov1;
             } else {
-                P[np] = cwInt;                                        // SRC: :975-991 无弧分支用斜接点
-                ++np;
+                P[np++] = startMore;
+                P[np++] = ccwInt;
+                P[np++] = endLess;
+                P[np++] = endMore;
+                if (ang < 2.0942953 && rr > 1e-6) {
+                    float aA = atan2(d2.y, d2.x) + 1.5707963;
+                    float aB = atan2(d1.y, d1.x) - 1.5707963;
+                    if (aA > aB) aA -= 6.2831853;
+                    const int kN = 12;
+                    [unroll] for (int q = 0; q < kN; ++q) {
+                        float aa = aA + (aB - aA) * ((float)q / (kN - 1.0));
+                        P[np++] = cwCenter + rr * float2(cos(aa), sin(aa));
+                    }
+                } else {
+                    P[np++] = cwInt;
+                }
+                P[np++] = startLess;
             }
-            P[np] = startLess;
-            ++np;
             float dseg = 1e9;
             dm = -1e9;                // 斜接偏移场：max_e dot(p - A_e, n_out_e) = 沿顶点法线外扩的距离
             float2 cen = float2(0.0, 0.0);
-            [unroll] for (int q = 0; q < 18; ++q) { if (q < np) cen += P[q]; }
+            [unroll] for (int q = 0; q < 20; ++q) { if (q < np) cen += P[q]; }
             cen /= max(1.0, (float)np);
             int inw = 0;
             int kbest = 0;
-            [unroll] for (int k = 0; k < 18; ++k) {
+            [unroll] for (int k = 0; k < 20; ++k) {
                 if (k >= np) break;
                 float2 A = P[k];
                 float2 B = P[(k == np - 1) ? 0 : (k + 1)];
@@ -482,17 +505,9 @@ float4 PSMain(PSIn i) : SV_TARGET {
                 }
             }
             d = (inw != 0) ? -dseg : dseg;
-            // SRC: FloorMesh.cs:878-905 —— 折角的 cw/ccw 阴影带沿两条臂 + 弧，端面（start/end 平面）没有。
-            //   两个端面就是过 v1/v2、法线为 d1/d2 的平面，取到它们的最近距离做端头裁剪。
             cap_d = min(abs(dot(p - v1, d1)), abs(dot(p - v2, d2)));
-            // SRC: FloorMesh.cs:888-915 —— 折角的阴影带只沿 **凸侧（cw）** 走：
-            //   cw 侧 = 端面 endMore→startLess 加弧（半径 0.11+cornerCenterRadius），
-            //   凹侧的 ccwShadowPolygon 只是 miter 处一小块 diamond（:891-896 当交叉点到 endLess
-            //   的距离 < 0.11 才建），不是整条臂的带子；整条臂的带子会把邻砖明亮的砖面压暗。
-            //   多边形顶点序：P0=startMore, P1=ccwInt, P2=endLess, P3=endMore, P3+1..=弧点, 末=startLess
-            //   ⇒ 凸侧 = k>=3 的边（末边 startLess→startMore 是端面，由 cap_d 裁掉）。
             strip_ok = true; use_cap = true;
-            }   // end ang >= A5
+            }   // end ang >= 0.0001
         } else {
             float a = dot(p, d2);
             float b = abs(dot(p, float2(-d2.y, d2.x)));
@@ -511,17 +526,21 @@ float4 PSMain(PSIn i) : SV_TARGET {
             // 6.504：S 回到 mesh 真值 —— FloorMesh.cs `shadowWidth = 0.11`（游戏单位）
             //   ⇒ 0.11/1.5 = 0.0733 我方单位。旧值 0.0684*sc 是当年按「可见截止行」估的，
             //   把 pow(...,1.3) 的衰减尾巴也算进宽度里了；剖面本身由 pow + _ShadowColor.a 决定。
-            float S = 0.07333 * sc;
+            float S = (0.11 / ts) * sc;
             float sa = 0.0;
             bool end_ok = use_cap ? (cap_d >= d)
                                   : (along >= cap_lo && along <= cap_hi && abs(along) <= L);
             float dd = use_cap ? dm : d;     // 折角走斜接偏移场（SRC: :908-915 顶点法线外扩），直砖走欧氏距离
+            // 6.722：谱面未显式设 trackShadowColor 时按本砖各自 style 取原版默认 _ShadowColor（scrFloor.cs:1623-1656）
+            float4 sh_col = gFrame.shadow_rgba;
+            if (sh_col.r < 0.0) {
+                if (style == 1 || style == 2)      sh_col = float4(1.0, 1.0, 1.0, 89.0 / 255.0);
+                else if (style == 3 || style == 5) sh_col = float4(0.0, 0.0, 0.0, 0.0);
+                else                               sh_col = float4(0.0, 0.0, 0.0, 115.0 / 255.0);
+            }
             if (!is_shadow && strip_ok && dd > 0.0 && dd < S && end_ok)
-                sa = pow(1.0 - dd / S, 1.3) * gFrame.shadow_rgba.a * i.col.a;
-            // SRC: floomesh_ps.asm:44-48 —— 条带色 = _ShadowColor.rgb * _Tint.rgb（真值：原版 Neon 裙边 R160/G148/B126，
-            //   比值 32:20:-2 精确对应 trackColor debb7b 的 (255*0.859-128, 255*0.718-128, 255*0.482-128) = 91:55:-5）。
-            //   i.col.rgb 就是砖面用的轨道色（= _Tint），黑/透明风格乘出来仍为 0，不影响已验收的 Standard/Basic/Minimal。
-            float3 shrgb = gFrame.shadow_rgba.rgb * i.col.rgb;
+                sa = pow(1.0 - dd / S, 1.3) * sh_col.a * i.col.a;
+            float3 shrgb = sh_col.rgb * i.col.rgb;
             return float4(shrgb, sa);
         }
 
@@ -537,11 +556,19 @@ float4 PSMain(PSIn i) : SV_TARGET {
 
         float3 texk = float3(1.0, 1.0, 1.0);
         float2 uvT = float2(0.0, 0.0);
-        if (gFrame.pad > 0.5 && std_face) {
+        // 6.701：原版 SetTrackStyle（scrFloor.cs:1608-1620）给**每种**风格都定了一张 _TileTex：
+        //   Gems → gc.tex_gem（t6，sprite 路径已单独处理）；
+        //   Standard → gc.tex_floorTileDefault（t1 的默认绑定）；
+        //   其余（Neon/NeonLight/Basic/Minimal）→ gc.tex_floorTileNone（t5，2×2 纯白）；
+        //   任何风格下 `customTexture != null` 都优先，走 t1（本帧该 run 的描述符已被换成它，
+        //   CPU 侧把 gFrame.pad 抬到 3 当"本 run 是自定义贴图"的标记）。
+        //   旧代码只让 std_face 采样 t1，非 Standard 的 t5 声明了却在全 shader 里没有采样点（死接线）。
+        const bool tex_custom = (gFrame.pad > 2.5);
+        if (gFrame.pad > 0.5) {
             float gTexInv = asfloat(_lut_pad.x);
             if (gTexInv <= 0.0) gTexInv = 0.1;
             float gTexRatio = asfloat(_lut_pad.y);
-            float per10 = 2.0 * max(L, 1e-5) / (1.5 * max(gTexInv, 1e-5));
+            float per10 = 2.0 * max(L, 1e-5) / (ts * max(gTexInv, 1e-5));
             float2 uvoff = i.uvoff;
             float2 uv = uvoff + TILEUV_K * float2(dot(p, d1_orig), dot(p, float2(-d1_orig.y, d1_orig.x))) / per10;
             uvT = uv;
@@ -550,8 +577,14 @@ float4 PSMain(PSIn i) : SV_TARGET {
             const float duv = max(TILEUV_K, 1e-4) / max(per10 * ppu, 1e-9);
             float lod = log2(max(duv, 1e-8) * 2048.0);
             float lv = TILELOD_ON ? max(0.0, lod) : 0.0;
-            texk = TILESAMP_POINT ? gTileTex.SampleLevel(gTileSampPoint, uv, lv).rgb
-                                  : gTileTex.SampleLevel(gTileSamp, uv, lv).rgb;
+            // Standard/Gems 与"带自定义贴图"的 run 采 t1；其余非 Standard 采 t5（tex_floorTileNone）
+            if (std_face || tex_custom) {
+                texk = TILESAMP_POINT ? gTileTex.SampleLevel(gTileSampPoint, uv, lv).rgb
+                                      : gTileTex.SampleLevel(gTileSamp, uv, lv).rgb;
+            } else {
+                texk = TILESAMP_POINT ? gTileNone.SampleLevel(gTileSampPoint, uv, lv).rgb
+                                      : gTileNone.SampleLevel(gTileSamp, uv, lv).rgb;
+            }
         }
         float sh_a = 0.0;
         float3 sh_rgb = float3(0.0, 0.0, 0.0);
@@ -596,7 +629,7 @@ float4 PSMain(PSIn i) : SV_TARGET {
             //   512² 贴图在 ppu=108 时 = 19.7 texel/px ⇒ 硬件 LOD≈4.3（≈32²），所以原版那条
             //   压暗带里的噪点是**粗颗粒而平滑**的。我方固定 mip0 ⇒ 逐像素抖动（接缝 143/156 交替）。
             const float per_ppu = gFrame.view_scale * 0.5 / max(gFrame.inv_h, 1e-9);
-            const float per_lod = max(0.0, log2((1.5 / 0.36) * 512.0 / max(per_ppu, 1e-6)));
+            const float per_lod = max(0.0, log2((ts / 0.36) * 512.0 / max(per_ppu, 1e-6)));
             perP = gPerlinTex.SampleLevel(gTileSamp, PERLUV_ON ? uvT : uvT + p / PERL_DIV, per_lod).r * 1.12;
         }
         float baseMul = min(ramp_rs13(vEdge) * 1.23 + perP * perP * perP, 1.0);
@@ -886,17 +919,20 @@ PSInFar VSMainFar(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     };
     float2 uv = corners[vid];
     float2 rot_p;
+    float bx_far = (gBaseDimX > 1e-4) ? gBaseDimX : 0.75;
+    float by_far = (gBaseDimY > 1e-4) ? gBaseDimY : 0.4125;
+    float ts_far = 2.0 * bx_far;
     if (direct_rev != 0u) {
         rot_p = inst.bcol.xy * uv.x + inst.bcol.zw * uv.y;
     } else {
         int code_vs = (int)round(-inst.shape);
         int st_vs = code_vs & 15;
-        float lenk = (st_vs == 1 || st_vs == 2 || st_vs == 3) ? 1.04 : 1.0;
-        float widk = (st_vs == 1 || st_vs == 2 || st_vs == 3 || st_vs == 5) ? 1.0909091 : 1.0;
+        float lenk = (st_vs == 1 || st_vs == 2 || st_vs == 3) ? ((bx_far + 0.03) / bx_far) : 1.0;
+        float widk = (st_vs == 1 || st_vs == 2 || st_vs == 3 || st_vs == 5) ? ((by_far + 0.0375) / by_far) : 1.0;
         float sc_vs = inst.corner_r;
         float dden = max(0.95 * sc_vs, 1e-5);
         float L_vs = 0.5000 * sc_vs * lenk * clamp(abs(inst.half_ext.x) / dden, 0.0, 20.0);
-        float w_vs = 0.2750 * sc_vs * widk * clamp(abs(inst.half_ext.y) / dden, 0.0, 20.0);
+        float w_vs = (by_far / ts_far) * sc_vs * widk * clamp(abs(inst.half_ext.y) / dden, 0.0, 20.0);
         float cr2 = cos(inst.rot);
         float sr2 = sin(inst.rot);
         float2 loc = uv * float2(L_vs, w_vs);

@@ -155,6 +155,8 @@ public:
     const char* adapter_name() const { return adapter_name_; }
     int width() const { return width_; }
     int height() const { return height_; }
+    // 6.693：上一帧发射的砖实例数（--snap 汇总行用；不改任何渲染行为）
+    size_t last_emit_tiles() const { return last_emit_tiles_; }
 
 private:
     // ---- render() 的 8 个 Pass（实现见 renderer_parts\render.inl，顺序即调用顺序）----
@@ -177,6 +179,9 @@ private:
     size_t inst_cap_ = MAX_INSTANCES;
     bool wcb_bench_done_ = false;
     size_t last_tile_need_ = 0;   // 上一帧实测需要多少实例（判断预算够不够，别被 est 骗）
+    // 6.693：上一帧 build_tiles 真正发射的砖实例数。--snap 汇总行原来把这个位置打印的是
+    //   `ap.cur_tile`（"拍到第几块砖"），标签却叫 tile= ⇒ 真实谱上看到 tile=0 会被误判成"零砖发射"。
+    size_t last_emit_tiles_ = 0;
     bool ensure_inst_capacity(size_t need);
     bool ensure_tile_slots_capacity(size_t need);
 

@@ -48,6 +48,11 @@ struct TileRecolorActive {
     uint8_t pulse = 0;
     float anim_dur = 1.0f;
     float pulse_len = 1.0f;
+    // 6.699：RecolorTrack 的 trackTexture（ffxRecolorFloorPlus.cs:143-155）。原版是事件时刻直接
+    //   `target.customTexture = texture`，事件跑完之后仍保留 ⇒ 这里让"已生效的最晚一条事件"一直带下去。
+    int32_t tex_index = 0;      // 0 = 不动；>0 = Chart::track_textures[k-1]
+    float tex_scale = 1.0f;
+    uint8_t has_tex = 0;
 };
 
 struct DecoRenderItem {
@@ -846,4 +851,12 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     //   先前那些 AnimateTrack 位移（Scatter/Assemble）就此作废、只作为新 tween 的起点被吃掉。
                     //   输出 w = 1 - (最晚一条已起跑 MoveTrack 的进度)；没有 MoveTrack 落过这块砖则不写。
                     float* move_own_w_out = nullptr,
-                    float* scale_y_io = nullptr);
+                    float* scale_y_io = nullptr,
+                    // 6.699：本砖此刻生效的 trackTexture（RecolorTrack 事件带下来的）
+                    int32_t* tex_index_io = nullptr,
+                    float* tex_scale_io = nullptr);
+
+// 6.693：`HYPERORBIT_TILEPOS=lo,hi` 逐砖诊断区间（含端点）。环境变量只读一次（同 6.688 的理由）。
+//   以前这个区间只在"无 MoveTrack/RecolorTrack 事件"的早退分支里判，真实谱里几乎每块砖都带
+//   事件 ⇒ 对拍取不到数；现在改由发射点调用，事件砖与干净砖一律覆盖。
+bool tile_diag_pos_hit(int32_t floor);

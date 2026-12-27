@@ -675,11 +675,11 @@ bool D3D12Renderer::create_pipeline() {
     params[4].Descriptor.RegisterSpace = 0;
     params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
 
-    // Param 5: b1 根常量 —— x = 色波周期（pulseLength）
+    // Param 5: b1 根常量 —— gPulseLen/gSlotBase/tex_inv/tex_ratio/gBaseDimX/gBaseDimY (6.721)
     params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[5].Constants.ShaderRegister = 1;
     params[5].Constants.RegisterSpace = 0;
-    params[5].Constants.Num32BitValues = 4;
+    params[5].Constants.Num32BitValues = 6;
     // b1 原来只有 VS 用（色波查表的 pulseLen/slotBase）；ChangeTrack 的 trackTexture
     // 需要 PS 也能读到砖面贴图的重复尺度与宽高比，所以可见性放到 ALL。
     params[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;

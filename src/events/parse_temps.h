@@ -85,6 +85,9 @@ struct ParseTemps {
     // 6.648：Pause 的另两个字段（scnGame.cs:1149-1159 一次写三个量）
     int32_t& pcd_ticks;
     int8_t& pcorr;
+    // 6.697：FreeRoam 的 hitsoundOnBeats / hitsoundOffBeats（scnGame.cs:1172-1173，HitSound 枚举）
+    int8_t& fr_snd_on;
+    int8_t& fr_snd_off;
     uint8_t& phas_x;
     uint8_t& phas_y;
     uint8_t& phas_scale;
@@ -450,6 +453,9 @@ struct ParseTemps {
     float& spc_alpha;
     // SetHitsound 的 gameSound（GameSound：0 = Hitsound, 1 = Midspin），追加在末尾以保住聚合初始化顺序
     uint8_t& snd_game_sound;
+    int32_t& pt_rel_off;
+    uint8_t& pt_rel_mode;
+    uint8_t& pt_has_rel;
 };
 
 // 每条事件一个 TU：读谱落库入口（定义在 <事件>.cpp 里）

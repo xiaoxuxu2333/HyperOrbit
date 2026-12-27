@@ -8,8 +8,12 @@
 namespace ho::events {
 
 void store_freeroam(ParseTemps& T) {
-    // SRC: scnGame.cs:1161-1166 —— FreeRoam extraBeats 在建砖循环按 floor 角度补齐
-    T.freeroams.push_back({T.floor, T.dur_val});
+    // SRC: scnGame.cs:1161-1166 —— FreeRoam 在建砖循环里对**砖**写三个量：
+    //   extraBeats（角度补齐，已在 chart.cpp 的建砖循环里算）、countdownTicks、angleCorrectionDir；
+    //   :1172-1173 另外写 hitsoundOnBeats / hitsoundOffBeats（HitSound 枚举）。
+    //   6.697：旧实现只落 floor+duration，后四项全丢。countdownTicks / angleCorrectionType 在
+    //   原版就是 scrFloor 上的同一对字段（Pause 也用它们），所以这里并进同一条 PauseEv 落库。
+    T.freeroams.push_back({T.floor, T.dur_val, T.pcd_ticks, T.pcorr, T.fr_snd_on, T.fr_snd_off});
 }
 
 }  // namespace ho::events

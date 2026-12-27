@@ -805,8 +805,12 @@ struct D3D12Renderer::FrameCtx {
     UINT hud_title_srv_slot;
     ID3D12DescriptorHeap* heaps[1];   // 旧 render.inl:4279
     // ---- 原 render() 内的函数级 static（每帧 clear() 一次，放进 FrameCtx 等价）----
-    // 点亮光晕（topGlow）：带所属砖下标，绘制时按 sortingOrder = 砖 + 10 插进砖流
-    std::vector<std::pair<size_t, BuiltinSpriteDraw>> g_lit_glow_draws;
+    // 6.721 / 6.726：当前谱面基础砖半长/半厚，与末砖动画旋转角（传送门跟随）
+    float base_dim_x = 0.75f;
+    float base_dim_y = 0.4125f;
+    float portal_anim_drot = 0.0f;
+    // 点亮光晕（topGlow）：带所属砖有效 sortingOrder（6.726），绘制时按 sortingOrder + kTopGlow 插进砖流
+    std::vector<std::pair<int, BuiltinSpriteDraw>> g_lit_glow_draws;
     std::mutex g_lit_glow_mu;
     // ---- 被提升为 lambda 的持久状态（供各函数里复制的 set_topo/set_pso/set_root 共用）----
 };

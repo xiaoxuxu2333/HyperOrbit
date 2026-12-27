@@ -648,12 +648,25 @@ std::vector<HoldEv> holds;
                     //   Custom 用 customFloorDimensions.x*2。粒子的 startSize/shape.radius/velocity 都乘 tileSize。
                     else if (key == "tileShape") {
                         sc.read_string(val_str);
-                        if (val_str == "Short") { out.settings.tile_size = 1.0f; out.settings.tile_shape = 0; }
-                        else if (val_str == "Custom") { out.settings.tile_size = out.settings.custom_floor_w * 2.0f; out.settings.tile_shape = 2; }
-                        else { out.settings.tile_size = 1.5f; out.settings.tile_shape = 1; }
+                        if (val_str == "Short") {
+                            out.settings.tile_shape = 0;
+                            out.settings.base_floor_w = 0.50f;
+                            out.settings.base_floor_h = 0.413f;
+                            out.settings.tile_size = 1.0f;
+                        } else if (val_str == "Custom") {
+                            out.settings.tile_shape = 2;
+                            out.settings.base_floor_w = std::max(0.01f, out.settings.custom_floor_w);
+                            out.settings.base_floor_h = std::max(0.01f, out.settings.custom_floor_h);
+                            out.settings.tile_size = out.settings.base_floor_w * 2.0f;
+                        } else {
+                            out.settings.tile_shape = 1;
+                            out.settings.base_floor_w = 0.75f;
+                            out.settings.base_floor_h = 0.4125f;
+                            out.settings.tile_size = 1.5f;
+                        }
                     }
                     else if (key == "customFloorDimensions") {
-                        double cw = 0.75; [[maybe_unused]] double chh = 0.4125;
+                        double cw = 0.75, chh = 0.4125;
                         if (sc.peek() == '[') {
                             sc.next(); sc.skip_ws();
                             cw = sc.read_number(); sc.skip_ws();
@@ -662,7 +675,12 @@ std::vector<HoldEv> holds;
                             if (sc.peek() == ']') sc.next();
                         }
                         out.settings.custom_floor_w = static_cast<float>(cw);
-                        if (out.settings.tile_shape == 2) out.settings.tile_size = static_cast<float>(cw) * 2.0f;
+                        out.settings.custom_floor_h = static_cast<float>(chh);
+                        if (out.settings.tile_shape == 2) {
+                            out.settings.base_floor_w = std::max(0.01f, out.settings.custom_floor_w);
+                            out.settings.base_floor_h = std::max(0.01f, out.settings.custom_floor_h);
+                            out.settings.tile_size = out.settings.base_floor_w * 2.0f;
+                        }
                     }
                     else if (key == "trackColorType") { sc.read_string(val_str); out.settings.track_color_type = parse_track_color_type(val_str); }
                     else if (key == "trackColorPulse") { sc.read_string(val_str); out.settings.track_pulse_type = (val_str == "Forward") ? 1 : (val_str == "Backward" ? 2 : 0); }
@@ -748,6 +766,13 @@ std::vector<HoldEv> holds;
                     else sc.skip_value();
                 }
             }
+            // 6.695：原版 scrFloor.ColorFloor 的入参是 `trackColorAnimDuration / song.pitch`
+            //   （ffxRecolorFloorPlus.cs:119 / ffxChangeTrack.cs:43），色波相位基是墙钟 `Time.time`
+            //   （scrFloor.cs:1245）。我方 hud.time_sec = 音频帧/采样率，也是墙钟（音频只按 pitch
+            //   重采样、不按 speed），所以只要在**设置块解析完之后**除一次 pitch，Glow/Blink/
+            //   Switch/Rainbow/Volume 的周期就与原版恒等。放在这里而不是解析键时直除：JSON 键序
+            //   不保证 pitch 一定出现在 trackColorAnimDuration 之前。
+            out.settings.track_anim_dur /= ho::time::pitch_mul(out.settings.song_pitch);
         } else if (key == "actions") {
             if (sc.next() == '[') {
                 while (true) {
@@ -770,8 +795,15 @@ std::vector<HoldEv> holds;
                     //   scrFloor.cs:301 angleCorrectionType 初值 -1（Backward），countdownTicks 初值 0（scrFloor.cs:554）。
                     int32_t pcd_ticks = 0;
                     int8_t pcorr = -1;
+                    // 6.697：FreeRoam 的 hitsoundOnBeats / hitsoundOffBeats（scnGame.cs:1172-1173）
+                    int8_t fr_snd_on = -1, fr_snd_off = -1;
                     uint8_t phas_x = 0, phas_y = 0, phas_scale = 0, phas_opac = 0, phas_rot = 0;
                     uint8_t pstick = 0, phas_stick = 0;
+                    int32_t pt_rel_off = 0;
+                    uint8_t pt_rel_mode = 0, pt_has_rel = 0;
+                    uint8_t dis_pos = 0, dis_rot = 0, dis_scale = 0, dis_opac = 0, dis_stick = 0;
+                    uint8_t dis_col = 0, dis_col2 = 0, dis_ctype = 0, dis_cpulse = 0;
+                    uint8_t dis_plen = 0, dis_adur = 0, dis_style = 0, dis_outline = 0, dis_glow = 0;
                     int32_t mgap_len = 0;
                     uint8_t c_has_col = 0, c_has_style = 0, c_has_outline = 0, c_outline = 0;
                     uint32_t c_col = out.settings.track_color;
@@ -914,7 +946,8 @@ std::vector<HoldEv> holds;
                     int32_t md_mfront = 0, md_mback = 0;
                     std::string md_mask_target;
                     uint8_t md_smoothing = 1;
-                    uint8_t rep_is_floor = 0, rep_exec = 1;
+                    // 6.723：executeOnCurrentFloor schema 缺键默认 false（LevelEditorProperties.json:2346）
+                    uint8_t rep_is_floor = 0, rep_exec = 0;
                     int32_t rep_cnt = 0, rep_fcount = 0;
                     double rep_interval = 1.0;
                     // AnimateTrack（原版 ffxChangeTrack + ffxFloorAppear/DisappearPlus）
@@ -1123,7 +1156,7 @@ std::vector<HoldEv> holds;
                         raw_checks, floor, et, ev_active, is_mult, has_speed_type,
                         has_mult, has_bpm_val, bpm_val, mult_val, dur_val, ao_val,
                         dm_val, pl_val, px, py, prot, pscale,
-                        popac, pjust, pedit, pcd_ticks, pcorr, phas_x, phas_y, phas_scale,
+                        popac, pjust, pedit, pcd_ticks, pcorr, fr_snd_on, fr_snd_off, phas_x, phas_y, phas_scale,
                         phas_opac, phas_rot, pstick, phas_stick, mgap_len, c_has_col,
                         c_has_style, c_has_outline, c_outline, c_col, c_style, h_has_icon,
                         h_icon, h_judge, cam_rel, cam_min_vfx, cam_ease, has_pos, has_rot,
@@ -1182,7 +1215,7 @@ std::vector<HoldEv> holds;
                         spc_sol0, spc_sol1, spc_size_lo, spc_size_hi, spc_vx0, spc_vx1,
                         spc_vy0, spc_vy1, spc_rad_v, spc_rate_v, spc_max_v, spc_sim_v,
                         spc_arc_v, spc_shape_v, spc_lrot_v, spc_lscale_v, spc_rotot_v, spc_rotot_lo,
-                        spc_rotot_hi, emit_count_v, spc_alpha, snd_game_sound
+                        spc_rotot_hi, emit_count_v, spc_alpha, snd_game_sound, pt_rel_off, pt_rel_mode, pt_has_rel
                     };
                     while (true) {
                         sc.skip_ws();
@@ -1331,6 +1364,19 @@ std::vector<HoldEv> holds;
                             }
                         }
                         else if (key == "distanceMultiplier") dm_val = sc.read_number();
+                        // 6.697：FreeRoam 的命中音（scnGame.cs:1172-1173 TryGetAndSet<HitSound>）。原版
+                        //   自由漫游格子里"在拍上/拍到"的格子发什么音；谱面里写的是枚举名。
+                        else if (key == "hitsoundOnBeats" || key == "hitsoundOffBeats") {
+                            int8_t id = -1;
+                            if (sc.peek() == '"') {
+                                sc.read_string(val_str);
+                                id = static_cast<int8_t>(hit_sound_index(val_str));
+                            } else {
+                                sc.skip_value();
+                            }
+                            if (key == "hitsoundOnBeats") fr_snd_on = id;
+                            else fr_snd_off = id;
+                        }
                         else if (key == "angleOffset") ao_val = sc.read_number();
                         else if (key == "positionOffset" || key == "position") {
                             sc.read_nullable_vec2(px, py, phas_x, phas_y);
@@ -1975,7 +2021,7 @@ std::vector<HoldEv> holds;
                                                             so_coltype_str = val_str; so_has_coltype_str = 1; }
                         else if (key == "trackColorPulse") { sc.read_string(val_str); cs_pulse = (val_str == "Forward") ? 1 : (val_str == "Backward" ? 2 : 0); cs_has_pulse = 1; }
                         else if (key == "trackPulseLength") { cs_plen = sc.read_number(); cs_has_plen = 1; }
-                        else if (key == "trackColorAnimDuration") { cs_dur = sc.read_number(); cs_has_dur = 1;
+                        else if (key == "trackColorAnimDuration") { cs_dur = sc.read_number() / ho::time::pitch_mul(out.settings.song_pitch); cs_has_dur = 1;
                                                                     so_anim = cs_dur; so_has_anim = 1; }
                         // 原版 scnGame L420-440：trackTexture 是相对谱面目录的贴图路径，
                         // 空串 = 恢复默认砖面；trackTextureScale 只在有自定义贴图时生效。
@@ -1999,11 +2045,24 @@ std::vector<HoldEv> holds;
                                         else if (val_str == "trackDisappearAnimation") dis_dp = 1;
                                         else if (val_str == "trackTexture") dis_tex = 1;
                                         else if (val_str == "trackTextureScale") dis_txs = 1;
-                                        else if (val_str == "trackGlowIntensity") cs_has_glow = 0;
+                                        else if (val_str == "trackGlowIntensity") dis_glow = 1;
                                         else if (val_str == "relativeTo") cam_dis_rel = 1;
                                         else if (val_str == "position") cam_dis_pos = 1;
                                         else if (val_str == "rotation") cam_dis_rot = 1;
                                         else if (val_str == "zoom") cam_dis_zoom = 1;
+                                        else if (val_str == "positionOffset") dis_pos = 1;
+                                        else if (val_str == "rotationOffset") dis_rot = 1;
+                                        else if (val_str == "scale") dis_scale = 1;
+                                        else if (val_str == "opacity") dis_opac = 1;
+                                        else if (val_str == "stickToFloors") dis_stick = 1;
+                                        else if (val_str == "trackColor") dis_col = 1;
+                                        else if (val_str == "secondaryTrackColor") dis_col2 = 1;
+                                        else if (val_str == "trackColorType") dis_ctype = 1;
+                                        else if (val_str == "trackColorPulse") dis_cpulse = 1;
+                                        else if (val_str == "trackPulseLength") dis_plen = 1;
+                                        else if (val_str == "trackColorAnimDuration") dis_adur = 1;
+                                        else if (val_str == "trackStyle") dis_style = 1;
+                                        else if (val_str == "floorIconOutlines") dis_outline = 1;
                                     }
                                 }
                             } else {
@@ -2021,8 +2080,12 @@ std::vector<HoldEv> holds;
                             if (sc.peek() == '"') {
                                 sc.read_string(val_str);
                                 cam_rel = parse_rel_to(val_str);
+                            } else if (sc.peek() == '[') {
+                                // 6.720：PositionTrack.relativeTo = [offset, "ThisTile"|"Start"|"End"]
+                                sc.read_tile_ref(pt_rel_off, pt_rel_mode);
+                                pt_has_rel = 1;
                             } else {
-                                sc.skip_value(); // PositionTrack's relativeTo is [0, "ThisTile"]
+                                sc.skip_value();
                             }
                         }
                         else if (key == "zoom") {
@@ -2127,6 +2190,24 @@ std::vector<HoldEv> holds;
                     }
 
                     if (!ev_active) continue;
+                    // 6.726：轨道事件完整 disabled 表统一在键循环后生效（不依赖 JSON 键顺序）
+                    if (et == "MoveTrack" || et == "PositionTrack" || et == "RecolorTrack" ||
+                        et == "ColorTrack" || et == "ChangeTrack") {
+                        if (dis_pos)     { phas_x = 0; phas_y = 0; }
+                        if (dis_rot)     { phas_rot = 0; }
+                        if (dis_scale)   { phas_scale = 0; d_has_sx = 0; d_has_sy = 0; }
+                        if (dis_opac)    { phas_opac = 0; }
+                        if (dis_stick)   { phas_stick = 0; }
+                        if (dis_col)     { c_has_col = 0; }
+                        if (dis_col2)    { cs_has_c2 = 0; }
+                        if (dis_ctype)   { cs_has_type = 0; }
+                        if (dis_cpulse)  { cs_has_pulse = 0; }
+                        if (dis_plen)    { cs_has_plen = 0; }
+                        if (dis_adur)    { cs_has_dur = 0; }
+                        if (dis_style)   { c_has_style = 0; }
+                        if (dis_outline) { c_has_outline = 0; }
+                        if (dis_glow)    { cs_has_glow = 0; }
+                    }
                     if (et == "Twirl") {
                         ho::events::store_twirl(T);
                     } else if (et == "SetSpeed") {
@@ -2549,7 +2630,12 @@ std::vector<HoldEv> holds;
                             d.obj.track_color_type = static_cast<uint8_t>(
                                 val_str == "Single" ? 0 : val_str == "Glow" ? 1 : val_str == "Blink" ? 2 :
                                 val_str == "Switch" ? 3 : val_str == "Rainbow" ? 4 : val_str == "Volume" ? 5 : 0); }
-                        else if (key == "trackColorAnimDuration") d.obj.track_color_anim = static_cast<float>(sc.read_number());
+                        // 6.707：对象装饰的色波周期同样除 song.pitch —— 真值 scrDecoration.cs:629
+                        //   读原值，SetFloorColor（scrDecoration.cs:874）落到 scrObjectDecoration.cs:267
+                        //   `trackColorAnimDuration / conductor.song.pitch`，与砖色波（:757）同口径。
+                        //   我方 vfx.cpp:397/1266/1400 直接把它当波周期用，不除就会比原版快 pitch 倍。
+                        else if (key == "trackColorAnimDuration") d.obj.track_color_anim = static_cast<float>(
+                            sc.read_number() / ho::time::pitch_mul(out.settings.song_pitch));
                         else if (key == "trackOpacity") d.obj.track_opacity = static_cast<float>(sc.read_number());
                         else if (key == "trackStyle") { sc.read_string(val_str);
                             d.obj.track_style = static_cast<uint8_t>(
@@ -2816,7 +2902,8 @@ std::vector<HoldEv> holds;
     double bpm = out.settings.bpm;
     int sign = 1;
     uint8_t planets = 2;
-    double cur_x = 0.0, cur_y = 0.0;
+    double base_x = 0.0, base_y = 0.0;
+    double vec_x = 0.0, vec_y = 0.0;
     double cur_scale = 1.0, cur_opacity = 1.0, cur_rot = 0.0;
     uint32_t cur_color = out.settings.track_color;
     TrackStyle cur_style = out.settings.track_style;
@@ -2831,6 +2918,7 @@ std::vector<HoldEv> holds;
     int32_t cc_tex = out.settings.track_tex_index;
     float cc_tscale = out.settings.track_tex_scale;
     float cc_glow = static_cast<float>(out.settings.track_glow_intensity);
+    int32_t cc_start_of_change = 0;   // 6.724：仅 has_type 为真时更新
     uint32_t cur_seg = 0;
     uint8_t cur_hide_icon = 0;
     int64_t cur_t_ns = 0;
@@ -2852,6 +2940,41 @@ std::vector<HoldEv> holds;
         double r = std::fmod(d, 360.0);
         return (r < 0.0) ? (r + 360.0) : r;
     };
+
+    // 6.720：仅当存在前向 PositionTrack.relativeTo（ref_fl > pt.floor）时才惰性预计算纯 startPos
+    std::vector<double> base_pos_x, base_pos_y;
+    {
+        bool need_fwd_base = false;
+        for (const auto& pt : postracks) {
+            if (!pt.has_rel) continue;
+            int32_t rf = pt.floor;
+            if (pt.rel_mode == 0)      rf = pt.floor + pt.rel_off;
+            else if (pt.rel_mode == 1) rf = pt.rel_off;
+            else                       rf = static_cast<int32_t>(N) + pt.rel_off;
+            rf = std::clamp<int32_t>(rf, 0, static_cast<int32_t>(N));
+            if (rf > pt.floor) { need_fwd_base = true; break; }
+        }
+        if (need_fwd_base) {
+            base_pos_x.resize(N + 1, 0.0);
+            base_pos_y.resize(N + 1, 0.0);
+            double bx = 0.0, by = 0.0;
+            double b_entry = 180.0;
+            double b_prev_exit = 0.0;
+            for (size_t j = 0; j <= N; ++j) {
+                if (j >= 1) {
+                    const double rad = b_prev_exit * (PI / 180.0);
+                    bx += std::cos(rad);
+                    by += std::sin(rad);
+                    b_entry = wrap360_pos(b_prev_exit + 180.0);
+                }
+                base_pos_x[j] = bx;
+                base_pos_y[j] = by;
+                const bool b_mid = (j < N) && (raw_angles[j] == 999.0);
+                b_prev_exit = (j < N) ? (b_mid ? b_entry : raw_angles[j])
+                                      : wrap360_pos(b_entry + 180.0);
+            }
+        }
+    }
 
     std::stable_sort(holds.begin(), holds.end(), [](const HoldEv& a, const HoldEv& b) { return a.floor < b.floor; });
     // HORB0077：SetPlanetRotation / ScaleMargin 逐砖状态（初值取 MiscSettings，原版 scnGame.cs:304-306）
@@ -2877,11 +3000,11 @@ std::vector<HoldEv> holds;
 
         if (i >= 1) {
             const double rad = prev_exit_deg * (PI / 180.0);
-            // 6.573：原版砖距恒为 1 格（InstantiateFloatFloors 里 radius=tileSize 固定），
-            //   ScaleRadius 不改进砖距、只在后面累加回退偏移（scnGame.cs:639）。这里只留 hold 位移。
-            const double step_dist = 1.0 + prev_hold_dist;
-            cur_x += step_dist * std::cos(rad);
-            cur_y += step_dist * std::sin(rad);
+            // 6.573 / 6.720：基础砖距恒为 1 格（startPos），Hold 位移并入累积偏移 vector
+            base_x += std::cos(rad);
+            base_y += std::sin(rad);
+            vec_x += prev_hold_dist * std::cos(rad);
+            vec_y += prev_hold_dist * std::sin(rad);
             entry_deg = wrap360_pos(prev_exit_deg + 180.0);
 
             if (i == 1) {
@@ -2894,12 +3017,18 @@ std::vector<HoldEv> holds;
                     static_cast<double>(out.settings.bpm), pitch_mul,
                     static_cast<double>(out.settings.countdown_ticks) - 1.0);
                 const int64_t f0_step_ns = prev_is_mid
-                    ? 0
+                    ? (prev_pause_beats > 0.0
+                           ? ho::time::sweep_step_ns(0.0, prev_bpm, pitch_mul, -1, prev_pause_beats)
+                           : 0)
                     : ho::time::sweep_step_ns(deg0, prev_bpm, pitch_mul, prev_hold_length, prev_pause_beats);
                 dt_ns = std::max<int64_t>(0, cd_pre_ns + f0_step_ns);
                 cur_t_ns = dt_ns;
             } else if (prev_is_mid) {
-                dt_ns = 0;
+                // 6.716：scrLevelMaker.cs:628-638 —— midSpin 只让角度扫角时间为 0，extraBeats 仍正常累加
+                dt_ns = (prev_pause_beats > 0.0)
+                    ? ho::time::sweep_step_ns(0.0, prev_bpm, pitch_mul, -1, prev_pause_beats)
+                    : 0;
+                cur_t_ns += dt_ns;
             } else {
                 double deg = (prev_sign == 1)
                     ? wrap360_pos(prev_start_deg - prev_exit_deg)
@@ -2948,6 +3077,7 @@ std::vector<HoldEv> holds;
         double pause_beats = 0.0;
         int32_t pause_ticks = 0;
         int8_t pause_corr = -1;
+        int8_t fr_snd_on = -1, fr_snd_off = -1;
         // SRC: scnGame.cs:1149-1161 —— `if (nextfloor != null && !midSpin)` 才写 extraBeats /
         //   countdownTicks / angleCorrectionType；否则这条 Pause 在播放侧完全无效（只有图标还亮）。
         const bool pause_effective = (i < N) && !this_is_mid;
@@ -2978,22 +3108,36 @@ std::vector<HoldEv> holds;
             sr_i++;
         }
 
-        double just_dx = 0.0, just_dy = 0.0;
+        double vec2_x = vec_x, vec2_y = vec_y;
         double tile_scale = cur_scale, tile_opacity = cur_opacity, tile_rot = cur_rot;
         uint8_t tile_stick = cur_stick;
         while (pt_i < postracks.size() && postracks[pt_i].floor < fl) pt_i++;
         while (pt_i < postracks.size() && postracks[pt_i].floor == fl) {
             const auto& pt = postracks[pt_i];
             if (pt.has_stick) tile_stick = pt.stick;
+            if (pt.has_pos) { vec2_x += pt.dx; vec2_y += pt.dy; }
+            if (pt.has_rel) {
+                int32_t ref_fl = fl;
+                if (pt.rel_mode == 0)      ref_fl = fl + pt.rel_off;
+                else if (pt.rel_mode == 1) ref_fl = pt.rel_off;
+                else                       ref_fl = static_cast<int32_t>(N) + pt.rel_off;
+                ref_fl = std::clamp<int32_t>(ref_fl, 0, static_cast<int32_t>(N));
+                if (ref_fl != fl) {
+                    const double rx = (ref_fl < fl) ? out.tiles[static_cast<size_t>(ref_fl)].x
+                                                    : base_pos_x[static_cast<size_t>(ref_fl)];
+                    const double ry = (ref_fl < fl) ? out.tiles[static_cast<size_t>(ref_fl)].y
+                                                    : base_pos_y[static_cast<size_t>(ref_fl)];
+                    vec2_x += rx - (base_x + vec_x);
+                    vec2_y += ry - (base_y + vec_y);
+                }
+            }
             if (pt.just_this_tile) {
-                just_dx += pt.dx;
-                just_dy += pt.dy;
                 if (pt.has_scale) tile_scale = pt.scale / 100.0;
                 if (pt.has_opacity) tile_opacity = pt.opacity / 100.0;
                 if (pt.has_rot) tile_rot = pt.rot;
             } else {
-                cur_x += pt.dx;
-                cur_y += pt.dy;
+                vec_x = vec2_x;
+                vec_y = vec2_y;
                 if (pt.has_scale) tile_scale = cur_scale = pt.scale / 100.0;
                 if (pt.has_opacity) tile_opacity = cur_opacity = pt.opacity / 100.0;
                 if (pt.has_rot) tile_rot = cur_rot = pt.rot;
@@ -3043,9 +3187,10 @@ std::vector<HoldEv> holds;
                 bool changed = false;
                 if (rc.has_color1 && rc.color1 != cc_c1) { cc_c1 = rc.color1; changed = true; }
                 if (rc.has_color2 && rc.color2 != cc_c2) { cc_c2 = rc.color2; changed = true; }
-                if (rc.has_type) { cc_type = rc.type; changed = true; }
+                if (rc.has_type) { cc_type = rc.type; cc_start_of_change = fl; changed = true; }
                 if (rc.has_pulse) { cc_pulse = rc.pulse; changed = true; }
                 if (rc.has_style) { cc_style = static_cast<TrackStyle>(rc.style); changed = true; }
+                // 6.718：原 6.700 usingInitialTrackStyles 仅 !customLevel 故事关生效，已移除死字段
                 if (rc.has_anim_dur) { cc_dur = rc.anim_dur; changed = true; }
                 if (rc.has_pulse_len) { cc_plen = rc.pulse_len; changed = true; }
                 const int32_t id = resolve_tex_id(cc_tex);
@@ -3055,7 +3200,7 @@ std::vector<HoldEv> holds;
                 if (changed) {
                     ColorSeg seg{};
                     seg.first = fl;
-                    seg.start_of_change = fl;
+                    seg.start_of_change = cc_start_of_change;
                     seg.color1 = cc_c1;
                     seg.color2 = cc_c2;
                     seg.type = cc_type;
@@ -3091,7 +3236,7 @@ std::vector<HoldEv> holds;
                 if (changed) {
                     ColorSeg seg{};
                     seg.first = fl;
-                    seg.start_of_change = fl;
+                    seg.start_of_change = rc.has_type ? fl : cc_start_of_change;
                     seg.color1 = tc_c1;
                     seg.color2 = tc_c2;
                     seg.type = tc_type;
@@ -3138,13 +3283,24 @@ std::vector<HoldEv> holds;
         while (fr_i < freeroams.size() && freeroams[fr_i].floor < fl) fr_i++;
         while (fr_i < freeroams.size() && freeroams[fr_i].floor == fl) {
             const double d = freeroams[fr_i].duration_beats;
-            if (i < N && !is_mid && d >= 2.0) {
+            // 6.697：原版门控只判 `nextfloor != null && duration >= 2`（scnGame.cs:1162），**不判 midspin**；
+            //   extraBeats = max(angleLength/π, duration − angleLength/π)（:1164-1166）。而 midspin 砖的
+            //   angleLength = 0（dt=0，scrLevelMaker.cs:628-631）⇒ midspin 上 ang_beats 取 0，
+            //   不是旧代码把退化角兜成 360° 得到的 2。
+            if (i < N && d >= 2.0) {
                 double deg_fr = (sign == 1)
                     ? wrap360_pos(cur_start_deg - exit_deg)
                     : wrap360_pos(exit_deg - cur_start_deg);
-                if (deg_fr <= 1e-4) deg_fr = 360.0;
-                const double ang_beats = deg_fr / 180.0;
+                if (!is_mid && deg_fr <= 1e-4) deg_fr = 360.0;
+                const double ang_beats = is_mid ? 0.0 : deg_fr / 180.0;
                 pause_beats += std::max(ang_beats, d - ang_beats);
+                // 6.697：countdownTicks / angleCorrectionDir / 命中音 —— 原版就写在砖的同名字段上
+                //   （scnGame.cs:1166-1173），与 Pause 共用，这里落到同一对 pause_ticks/pause_corr。
+                // 6.716：scnGame.cs:1166-1171 无条件覆写非负 countdownTicks
+                pause_ticks = std::max<int32_t>(0, freeroams[fr_i].countdown_ticks);
+                pause_corr = freeroams[fr_i].angle_correction;
+                fr_snd_on = freeroams[fr_i].snd_on;
+                fr_snd_off = freeroams[fr_i].snd_off;
             }
             fr_i++;
         }
@@ -3231,8 +3387,8 @@ std::vector<HoldEv> holds;
         }
 
         Tile& t = out.tiles[i];
-        t.x = cur_x + scale_off_x + just_dx;
-        t.y = cur_y + scale_off_y + just_dy;
+        t.x = base_x + vec2_x + scale_off_x;
+        t.y = base_y + vec2_y + scale_off_y;
         t.bpm = sign * tile_bpm;
         t.t_ns = cur_t_ns;
         t.dt_ns = dt_ns;
@@ -3284,6 +3440,8 @@ std::vector<HoldEv> holds;
         //   angleCorrection 只是原版 cosmetic tween 的方向，本引擎连续模型里不做补正（见台账 6.648）。
         t.pause_ticks = pause_ticks;
         t.pause_corr = pause_corr;
+        t.fr_snd_on = fr_snd_on;
+        t.fr_snd_off = fr_snd_off;
 
         prev_exit_deg = exit_deg;
         prev_start_deg = cur_start_deg;
@@ -3384,6 +3542,24 @@ std::vector<HoldEv> holds;
 
     // Expand RepeatEvents (both Beat and Floor modes)
     if (!raw_repeats.empty()) {
+        // 6.723：仅当存在 Floor 模式且 executeOnCurrentFloor==false 时惰性计算 entryBeat
+        std::vector<double> entry_beats;
+        bool need_eb = false;
+        for (const auto& rep : raw_repeats) {
+            if (!rep.tag.empty() && rep.is_floor && !rep.exec_cur) { need_eb = true; break; }
+        }
+        if (need_eb) {
+            entry_beats.resize(N + 1, 0.0);
+            entry_beats[0] = -1.0;
+            double acc_b = 0.0;
+            for (size_t j = 1; j <= N; ++j) {
+                entry_beats[j] = acc_b;
+                if (j < N) {
+                    const double bj = ho::time::beat_ns(std::abs(out.tiles[j].bpm), pitch_mul);
+                    if (bj > 1e-6) acc_b += static_cast<double>(out.tiles[j + 1].dt_ns) / bj;
+                }
+            }
+        }
         auto expand_vec = [&](auto& vec) {
             const size_t orig_sz = vec.size();
             for (const auto& rep : raw_repeats) {
@@ -3393,22 +3569,24 @@ std::vector<HoldEv> holds;
                     if (ev.floor != rep.floor || !has_tag_token(ev.event_tag, rep.tag)) continue;
                     if (rep.is_floor) {
                         const int32_t cnt = std::clamp(rep.floor_count, 0, static_cast<int32_t>(N));
-                        // 6.548：Floor 型步长 = gapLength 本身，不是 gapLength+1。
-                        // SRC: scnGame.cs:1047-1052 `num35 = scrFloor3.seqID + num * num34`（num34=gapLength、num=0..floorCount）。
-                        //   实测：N_intro.adofai 的 {floorCount:18,gapLength:1} 副本铺在 floor 1..19 每一块砖上，
-                        //   旧式 1+gap 让副本落到 1,3,5…，奇数号砖整段丢位移（t=6.0 砖1/3/5 差 −2.00）。
-                        //   gapLength 缺省(=0) 按 1 处理：原版会把 copies 全压在同一个砖上，与本实现取 1 的可见结果一致。
                         const int32_t step = std::max(1, rep.gap_length);
+                        const int32_t src_fl = std::clamp<int32_t>(rep.floor, 0, static_cast<int32_t>(N));
                         for (int32_t r = 1; r <= cnt; ++r) {
                             const int32_t dst_fl = rep.floor + r * step;
                             if (dst_fl > static_cast<int32_t>(N)) break;
                             auto copy = vec[i];
-                            copy.floor = dst_fl;
+                            if (rep.exec_cur) {
+                                copy.floor = dst_fl;
+                            } else {
+                                copy.angle_offset += (entry_beats[static_cast<size_t>(dst_fl)] -
+                                                      entry_beats[static_cast<size_t>(src_fl)]) * 180.0;
+                            }
                             vec.push_back(std::move(copy));
                         }
                     } else {
                         // SRC: scnGame.cs:1758 `for (int num6=0; num6<=num4; num6++)`
-                        int32_t cnt = std::clamp(rep.repetitions, 0, 4096);
+                        // 6.723：取消 4096 硬上限，禁止人为截断
+                        const int32_t cnt = std::max<int32_t>(0, rep.repetitions);
                         for (int32_t r = 1; r <= cnt; ++r) {
                             auto copy = vec[i];
                             copy.angle_offset += static_cast<double>(r) * rep.interval * 180.0;
