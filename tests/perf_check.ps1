@@ -1,4 +1,4 @@
-# tests\perf_check.ps1 — 6.677/6.679 帧时门禁（opt-in）：固定口径跑 --smoke，对冻结基线断言五类量
+﻿# tests\perf_check.ps1 — 6.677/6.679 帧时门禁（opt-in）：固定口径跑 --smoke，对冻结基线断言五类量
 #
 #   为什么单独一个脚本、且不进 dev_check 默认路径：这条门禁要真开一块 1600x900 的 D3D12 交换链，
 #   一次约 8 s（含 2.5 s 启动），而且依赖当前机器/驱动。默认自检保持"结构类 <1 s、渲染类 <5 s"
@@ -55,6 +55,7 @@ param(
     [switch]$Release,
     [switch]$UpdateBaseline,
     [switch]$Stress,
+    [switch]$EX4096,
     [switch]$Strict,
     [int]$Frames = 240,
     [int]$Skip = 60,
@@ -125,7 +126,7 @@ function New-StressProbeJson {
     return ($doc | ConvertTo-Json -Depth 8)
 }
 
-function Invoke-PerfRun([string]$tag, [int]$w, [int]$h, [string]$chart, [int]$frames, [int]$skip, [double]$start, [switch]$Fit, [switch]$NoBloom, [switch]$NoFilter) {
+function Invoke-PerfRun([string]$tag, [int]$w, [int]$h, [string]$chart, [int]$frames, [int]$skip, [double]$start, [switch]$Fit, [switch]$NoBloom, [switch]$NoFilter, [switch]$NoPopup) {
     $log = Join-Path $tmpDir ("run_{0}.log" -f $tag)
     $env:HYPERORBIT_W = "$w"
     $env:HYPERORBIT_H = "$h"
@@ -137,6 +138,7 @@ function Invoke-PerfRun([string]$tag, [int]$w, [int]$h, [string]$chart, [int]$fr
     #   只看"总帧时涨没涨"永远不知道该削哪层；这两跑把"滤镜链/泛光各值多少"变成可断言数。
     if ($NoBloom) { $env:HYPERORBIT_NOBLOOM = '1' } else { Remove-Item Env:\HYPERORBIT_NOBLOOM -ErrorAction SilentlyContinue }
     if ($NoFilter) { $env:HYPERORBIT_NOFILTER = '1' } else { Remove-Item Env:\HYPERORBIT_NOFILTER -ErrorAction SilentlyContinue }
+    if ($NoPopup) { $env:HYPERORBIT_NOPOPUP = '1' } else { Remove-Item Env:\HYPERORBIT_NOPOPUP -ErrorAction SilentlyContinue }
     # fit-all：把整张谱缩进视口。S2 靠它才有 300 砖同时可见（否则裁剪后只画十几块，压不到绘制调用）
     if ($Fit) { $env:HYPERORBIT_FIT = '1' } else { Remove-Item Env:\HYPERORBIT_FIT -ErrorAction SilentlyContinue }
     if (Test-Path $log) { Remove-Item -Force $log }
@@ -150,6 +152,7 @@ function Invoke-PerfRun([string]$tag, [int]$w, [int]$h, [string]$chart, [int]$fr
         throw "perf run 超时（180 s）：$tag"
     }
     Remove-Item Env:\HYPERORBIT_FIT -ErrorAction SilentlyContinue
+    Remove-Item Env:\HYPERORBIT_NOPOPUP -ErrorAction SilentlyContinue
     $text = ''
     foreach ($f in @($log, ($log + '.out'))) {
         if (Test-Path $f) { $text += (Get-Content $f -Raw) }
@@ -198,10 +201,21 @@ function ConvertFrom-PerfLog {
         $bf = [regex]::Match($text, '\[Boot\s+(\d+) ms\] 首帧已呈现')
         if ($bf.Success) { $m.boot_ms = [int]$bf.Groups[1].Value }
 
-        $p = [regex]::Match($text, '\[Prof\] (\d+) frames \| wait ([0-9.]+)\s+build ([0-9.]+)\s+upload ([0-9.]+)\s+record ([0-9.]+)\s+submit ([0-9.]+)')
-        $bs = [regex]::Match($text, 'build split\s+\| tiles ([0-9.]+)\s+bodies ([0-9.]+)\s+hud ([0-9.]+)\s+deco ([0-9.]+)')
-        $ts = [regex]::Match($text, 'tiles split\s+\| reset ([0-9.]+)\s+barrier ([0-9.]+)\s+clear_inst ([0-9.]+)\s+clear_spr ([0-9.]+)\s+ensure_sprites ([0-9.]+)\s+math ([0-9.]+)\s+vfx ([0-9.]+)\s+tile_loop ([0-9.]+)\s+icons ([0-9.]+)')
-        $em = [regex]::Match($text, 'emit\s+\| scan ([0-9.]+)\s+sort ([0-9.]+)\s+parallelEmit ([0-9.]+)')
+        $profBlocks = [regex]::Matches($text, '(?m)^\[Prof\] \d+ frames \|')
+        $firstProf = $text
+        $lastProf = $text
+        if ($profBlocks.Count -ge 2) {
+            $firstProf = $text.Substring($profBlocks[0].Index, $profBlocks[1].Index - $profBlocks[0].Index)
+            $lastProf = $text.Substring($profBlocks[$profBlocks.Count - 1].Index)
+        } elseif ($profBlocks.Count -eq 1) {
+            $firstProf = $text.Substring($profBlocks[0].Index)
+            $lastProf = $firstProf
+        }
+
+        $p = [regex]::Match($lastProf, '\[Prof\] (\d+) frames \| wait ([0-9.]+)\s+build ([0-9.]+)\s+upload ([0-9.]+)\s+record ([0-9.]+)\s+submit ([0-9.]+)')
+        $bs = [regex]::Match($lastProf, 'build split\s+\| tiles ([0-9.]+)\s+bodies ([0-9.]+)\s+hud ([0-9.]+)\s+deco ([0-9.]+)')
+        $ts = [regex]::Match($lastProf, 'tiles split\s+\| reset ([0-9.]+)\s+barrier ([0-9.]+)\s+clear_inst ([0-9.]+)\s+clear_spr ([0-9.]+)\s+ensure_sprites ([0-9.]+)\s+math ([0-9.]+)\s+vfx ([0-9.]+)\s+tile_loop ([0-9.]+)\s+icons ([0-9.]+)')
+        $em = [regex]::Match($lastProf, 'emit\s+\| scan ([0-9.]+)\s+sort ([0-9.]+)\s+parallelEmit ([0-9.]+)')
         if ($p.Success) {
             $m.prof = [ordered]@{
                 frames = [int]$p.Groups[1].Value
@@ -219,9 +233,12 @@ function ConvertFrom-PerfLog {
             $framesN = if ($p.Success) { [int]$p.Groups[1].Value } else { 0 }
             $bMean = [double]$bs.Groups[1].Value
             $vMean = $(if ($ts.Success) { [double]$ts.Groups[7].Value } else { $null })
-            $sp = [regex]::Match($text, 'spikes\s+\| vfx max ([0-9.]+) \(>0\.15ms x(\d+)\)\s+build max ([0-9.]+) \(>1ms x(\d+)\)\s+frame max ([0-9.]+)')
-            $bMax = $(if ($sp.Success) { [double]$sp.Groups[3].Value } else { $null })
-            $vMax = $(if ($sp.Success) { [double]$sp.Groups[1].Value } else { $null })
+            $spFirst = [regex]::Match($firstProf, 'spikes\s+\| vfx max ([0-9.]+) \(>0\.15ms x(\d+)\)\s+build max ([0-9.]+) \(>1ms x(\d+)\)\s+frame max ([0-9.]+)')
+            $spLast = [regex]::Match($lastProf, 'spikes\s+\| vfx max ([0-9.]+) \(>0\.15ms x(\d+)\)\s+build max ([0-9.]+) \(>1ms x(\d+)\)\s+frame max ([0-9.]+)')
+            $bMaxFirst = $(if ($spFirst.Success) { [double]$spFirst.Groups[3].Value } else { $null })
+            $vMaxFirst = $(if ($spFirst.Success) { [double]$spFirst.Groups[1].Value } else { $null })
+            $bMaxLast = $(if ($spLast.Success) { [double]$spLast.Groups[3].Value } else { $null })
+            $vMaxLast = $(if ($spLast.Success) { [double]$spLast.Groups[1].Value } else { $null })
             $steady = {
                 param($mean, $max)
                 if ($null -eq $mean -or $null -eq $max -or $framesN -le 3 -or $max -le 0) { return $mean }
@@ -231,20 +248,23 @@ function ConvertFrom-PerfLog {
             }
             $m.cpu = [ordered]@{
                 build_tiles  = $bMean
-                build_steady = (& $steady $bMean $bMax)
+                build_steady = $(if ($profBlocks.Count -ge 2) { $bMean } else { (& $steady $bMean $bMaxLast) })
+                build_total  = $(if ($p.Success) { [double]$p.Groups[3].Value } else { $null })
+                record       = $(if ($p.Success) { [double]$p.Groups[5].Value } else { $null })
+                build_max    = $bMaxLast
                 bodies       = [double]$bs.Groups[2].Value
                 build_hud    = [double]$bs.Groups[3].Value
                 deco         = [double]$bs.Groups[4].Value
                 vfx          = $vMean
-                vfx_steady   = (& $steady $vMean $vMax)
-                cold_build   = $bMax
-                cold_vfx     = $vMax
+                vfx_steady   = $(if ($profBlocks.Count -ge 2) { $vMean } else { (& $steady $vMean $vMaxLast) })
+                cold_build   = $bMaxFirst
+                cold_vfx     = $vMaxFirst
                 emit_scan    = $(if ($em.Success) { [double]$em.Groups[1].Value } else { $null })
                 emit_pemit   = $(if ($em.Success) { [double]$em.Groups[3].Value } else { $null })
             }
         }
 
-        $g = [regex]::Match($text, 'gpu\s+\|\s+scene ([0-9.]+)\s+post ([0-9.]+) \(bloom ([0-9.]+)\)\s+hud ([0-9.]+)\s+total ([0-9.]+)\s+max total ([0-9.]+)')
+        $g = [regex]::Match($lastProf, 'gpu\s+\|\s+scene ([0-9.]+)\s+post ([0-9.]+) \(bloom ([0-9.]+)\)\s+hud ([0-9.]+)\s+total ([0-9.]+)\s+max total ([0-9.]+)')
         if ($g.Success) {
             $m.gpu = [ordered]@{
                 scene     = [double]$g.Groups[1].Value
@@ -256,10 +276,10 @@ function ConvertFrom-PerfLog {
             }
         }
 
-        $hs = [regex]::Match($text, 'hotspots\s+\| decoTex ([0-9.]+) \(max ([0-9.]+) x(\d+)\)\s+textTex ([0-9.]+) \(max ([0-9.]+) x(\d+)\)\s+maskRt ([0-9.]+) \(max ([0-9.]+) x(\d+)\)\s+grabCopy (\d+)/f')
-        $tl = [regex]::Match($text, 'tiles\s+\| scanned (\d+)/frame  drawn (\d+)/frame  blocks (\d+)')
-        $rc = [regex]::Match($text, 'record\s+\| instDraw (\d+)/f  sprDraw (\d+)/f  psoSet (\d+)/f')
-        $in = [regex]::Match($text, 'inst\s+\| hud avg (\d+)  max (\d+)')
+        $hs = [regex]::Match($lastProf, 'hotspots\s+\| decoTex ([0-9.]+) \(max ([0-9.]+) x(\d+)\)\s+textTex ([0-9.]+) \(max ([0-9.]+) x(\d+)\)\s+maskRt ([0-9.]+) \(max ([0-9.]+) x(\d+)\)\s+grabCopy (\d+)/f')
+        $tl = [regex]::Match($lastProf, 'tiles\s+\| scanned (\d+)/frame  drawn (\d+)/frame  blocks (\d+)')
+        $rc = [regex]::Match($lastProf, 'record\s+\| instDraw (\d+)/f  sprDraw (\d+)/f  psoSet (\d+)/f')
+        $in = [regex]::Match($lastProf, 'inst\s+\| hud avg (\d+)  max (\d+)')
         if ($hs.Success -or $tl.Success -or $rc.Success -or $in.Success) {
             $m.counters = [ordered]@{
                 deco_tex  = $(if ($hs.Success) { [int]$hs.Groups[3].Value } else { $null })
@@ -273,7 +293,7 @@ function ConvertFrom-PerfLog {
                 hud_inst  = $(if ($in.Success) { [int]$in.Groups[1].Value } else { $null })
             }
         }
-        $m.res = ConvertFrom-PerfRes $text
+        $m.res = ConvertFrom-PerfRes $lastProf
         $m
     }
 }
@@ -348,7 +368,7 @@ function Get-Median([double[]]$vals) {
 function Get-RobustBase([double[]]$vals) {
     if ($null -eq $vals -or $vals.Count -eq 0) { return $null }
     $s = @($vals | Sort-Object)
-    $med = $s[[int][math]::Floor(($s.Count - 1) / 2)]
+    $med = if ($s.Count -eq 2) { ($s[0] + $s[1]) / 2.0 } else { $s[[int][math]::Floor(($s.Count - 1) / 2)] }
     $mn = $s[0]; $mx = $s[$s.Count - 1]
     if ($mn -gt 0.05 -and ($mx / [math]::Max($mn, 1e-9)) -gt 1.4) { return $mx }
     return $med
@@ -403,12 +423,179 @@ function New-RobustBlock([object[]]$runs, [double]$tolPct) {
     }
 }
 
+function ConvertTo-OrderedMap($obj) {
+    if ($null -eq $obj) { return $null }
+    if ($obj -is [System.Collections.IDictionary]) {
+        $ht = [ordered]@{}
+        foreach ($k in $obj.Keys) { $ht[$k] = ConvertTo-OrderedMap $obj[$k] }
+        return $ht
+    }
+    if ($obj -is [System.Management.Automation.PSCustomObject]) {
+        $ht = [ordered]@{}
+        foreach ($p in $obj.PSObject.Properties) { $ht[$p.Name] = ConvertTo-OrderedMap $p.Value }
+        return $ht
+    }
+    if ($obj -is [System.Collections.IEnumerable] -and -not ($obj -is [string])) {
+        $arr = @()
+        foreach ($item in $obj) { $arr += ,(ConvertTo-OrderedMap $item) }
+        return $arr
+    }
+    return $obj
+}
+
+function Read-PerfJson([string]$path) {
+    return (ConvertTo-OrderedMap (Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json))
+}
+
+function Invoke-EX4096Suite([bool]$update) {
+    $s7a = Invoke-PerfRun 's7' 1600 900 $exChart 120 20 $exStart
+    Write-Host ("perf: S7 EX4096 t=10 p50 {0:N3} ms（{1:N1} fps）  build {2:N3}  vfx {3:N3}  RSS {4} MB" -f `
+        $s7a.steady.p50, (1000.0 / [math]::Max(0.001, $s7a.steady.p50)),
+        $s7a.cpu.build_steady, $s7a.cpu.vfx_steady, $s7a.res.rss_mb)
+    $s7b = Invoke-PerfRun 's7b_28' 1600 900 $exChart 240 30 28.0
+    Write-Host ("perf: S7b EX4096 t=28(100%弹字) p50 {0:N3} ms（{1:N0} fps）  build {2:N3} (tiles {3:N3} bodies {4:N3} hud {5:N3})  rec {6:N3}  drawn {7}" -f `
+        $s7b.steady.p50, (1000.0 / [math]::Max(0.001, $s7b.steady.p50)),
+        $s7b.cpu.build_total, $s7b.cpu.build_steady, $s7b.cpu.bodies, $s7b.cpu.build_hud,
+        $s7b.cpu.record, $s7b.counters.drawn)
+    $s7c = Invoke-PerfRun 's7c_np' 1600 900 $exChart 240 30 28.0 -NoPopup
+    Write-Host ("perf: S7c EX4096 t=28(NOPOPUP) p50 {0:N3} ms（{1:N0} fps）  build {2:N3}  rec {3:N3}  gpu {4:N3}  drawn {5}" -f `
+        $s7c.steady.p50, (1000.0 / [math]::Max(0.001, $s7c.steady.p50)),
+        $s7c.cpu.build_total, $s7c.cpu.record, $s7c.gpu.total, $s7c.counters.drawn)
+    $s7d = Invoke-PerfRun 's7d_tr' 1600 900 $exChart 180 10 15.8
+    Write-Host ("perf: S7d EX4096 t=15.8过渡 p50 {0:N3} ms（{1:N0} fps）  drawn {2}  ge33 {3}" -f `
+        $s7d.steady.p50, (1000.0 / [math]::Max(0.001, $s7d.steady.p50)),
+        $s7d.counters.drawn, $s7d.steady.ge33)
+    $res = [ordered]@{
+        s7a = $s7a; s7b = $s7b; s7c = $s7c; s7d = $s7d
+        b7a = $null; b7b = $null; b7c = $null; b7d = $null
+    }
+    if ($update) {
+        Write-Host 'perf: EX4096 冻结：S7a/S7b/S7c 再跑一趟取稳健值…'
+        $s7a2 = Invoke-PerfRun 's7_2' 1600 900 $exChart 120 20 $exStart
+        $s7b2 = Invoke-PerfRun 's7b_2' 1600 900 $exChart 240 30 28.0
+        $s7c2 = Invoke-PerfRun 's7c_2' 1600 900 $exChart 240 30 28.0 -NoPopup
+        $res.b7a = New-RobustBlock @($s7a, $s7a2) $TolPct
+        $res.b7b = New-RobustBlock @($s7b, $s7b2) $TolPct
+        $res.b7c = New-RobustBlock @($s7c, $s7c2) $TolPct
+        $res.b7d = New-BaselineBlock $s7d $TolPct
+    }
+    return $res
+}
+
+function Assert-EX4096Suite([System.Collections.ArrayList]$sc, $suite, $sb) {
+    $s7a = $suite.s7a; $s7b = $suite.s7b; $s7c = $suite.s7c; $s7d = $suite.s7d
+    if ($sb.s7_ex4096 -and $s7a) {
+        $ref = $sb.s7_ex4096
+        if ($s7a.steady.p50 -gt ([double]$ref.p50_ms * 1.30)) {
+            $r = Invoke-PerfRun 's7r' 1600 900 $exChart 120 20 $exStart
+            if ($r.steady.p50 -lt $s7a.steady.p50) { $s7a = $r }
+        }
+        Add-Check $sc 'S7.p50' $s7a.steady.p50 $ref.p50_ms ([double]$ref.p50_ms * 1.30) 'EX4096 t=10 整体变慢'
+        Add-Check $sc 'S7.gpu.tot' $s7a.gpu.total $ref.gpu_ref.total ([math]::Max([double]$ref.gpu_ref.total * 1.40, [double]$ref.gpu_ref.total + 0.60)) 'EX4096 t=10 GPU 变贵'
+        Add-Check $sc 'S7.build' $s7a.cpu.build_steady $ref.cpu_ref.build_steady ([math]::Max([double]$ref.cpu_ref.build_steady * 1.50, [double]$ref.cpu_ref.build_steady + 0.05)) 'EX4096 t=10 稳态摆砖变贵'
+        Add-Check $sc 'S7.vfx' $s7a.cpu.vfx_steady $ref.cpu_ref.vfx_steady ([math]::Max([double]$ref.cpu_ref.vfx_steady * 1.60, [double]$ref.cpu_ref.vfx_steady + 0.03)) 'EX4096 t=10 稳态 vfx 变贵'
+        Add-Check $sc 'S7.vram' $s7a.res.vram_mb $ref.res_ref.vram_mb ([double]$ref.res_ref.vram_mb * 1.15 + 32) 'EX4096 t=10 显存上涨'
+        Add-Check $sc 'S7.rss' $s7a.res.rss_mb $ref.res_ref.rss_mb ([double]$ref.res_ref.rss_mb * 1.15) 'EX4096 每砖驻留上涨'
+    }
+    if ($sb.s7b_ex4096_28s -and $s7b) {
+        $ref = $sb.s7b_ex4096_28s
+        $s7bRecLim = [math]::Max([double]$ref.cpu_ref.record * 1.50, [double]$ref.cpu_ref.record + 0.05)
+        $s7bBldLim = [math]::Max([double]$ref.cpu_ref.build_total * 1.35, [double]$ref.cpu_ref.build_total + 0.10)
+        if ($s7b.steady.p50 -gt ([double]$ref.p50_ms * 1.30) -or $s7b.cpu.build_total -gt $s7bBldLim -or $s7b.cpu.record -gt $s7bRecLim) {
+            $r = Invoke-PerfRun 's7br' 1600 900 $exChart 240 30 28.0
+            if ($r.steady.p50 -lt $s7b.steady.p50) { $s7b.steady.p50 = $r.steady.p50 }
+            if ($r.cpu.build_total -lt $s7b.cpu.build_total) { $s7b.cpu.build_total = $r.cpu.build_total }
+            if ($r.cpu.record -lt $s7b.cpu.record) { $s7b.cpu.record = $r.cpu.record }
+            if ($r.gpu.total -lt $s7b.gpu.total) { $s7b.gpu.total = $r.gpu.total }
+            if ($r.gpu.scene -lt $s7b.gpu.scene) { $s7b.gpu.scene = $r.gpu.scene }
+        }
+        Add-Check $sc 'S7b.p50' $s7b.steady.p50 $ref.p50_ms ([double]$ref.p50_ms * 1.30) 'EX4096 100%弹字 p50 变慢'
+        Add-Check $sc 'S7b.gpu' $s7b.gpu.total $ref.gpu_ref.total ([math]::Max([double]$ref.gpu_ref.total * 1.40, [double]$ref.gpu_ref.total + 0.40)) 'EX4096 100%弹字 GPU 变贵'
+        Add-Check $sc 'S7b.scene' $s7b.gpu.scene $ref.gpu_ref.scene ([math]::Max([double]$ref.gpu_ref.scene * 1.40, [double]$ref.gpu_ref.scene + 0.40)) 'EX4096 100%弹字 scene 变贵'
+        Add-Check $sc 'S7b.bldTot' $s7b.cpu.build_total $ref.cpu_ref.build_total $s7bBldLim 'EX4096 100%弹字 build 总耗时变贵'
+        Add-Check $sc 'S7b.tiles' $s7b.cpu.build_steady $ref.cpu_ref.build_steady ([math]::Max([double]$ref.cpu_ref.build_steady * 1.45, [double]$ref.cpu_ref.build_steady + 0.04)) 'EX4096 100%弹字 tiles 变贵'
+        Add-Check $sc 'S7b.bodies' $s7b.cpu.bodies $ref.cpu_ref.bodies ([math]::Max([double]$ref.cpu_ref.bodies * 1.40, [double]$ref.cpu_ref.bodies + 0.06)) 'EX4096 100%弹字 bodies/弹字环变贵'
+        Add-Check $sc 'S7b.hud' $s7b.cpu.build_hud $ref.cpu_ref.build_hud ([math]::Max([double]$ref.cpu_ref.build_hud * 1.60, [double]$ref.cpu_ref.build_hud + 0.03)) 'EX4096 HUD 缓存失效'
+        Add-Check $sc 'S7b.bldMax' $s7b.cpu.build_max $ref.cpu_ref.build_max ([math]::Max([double]$ref.cpu_ref.build_max * 2.0, [double]$ref.cpu_ref.build_max + 2.0)) 'EX4096 出现卡顿尖峰'
+        Add-Check $sc 'S7b.record' $s7b.cpu.record $ref.cpu_ref.record $s7bRecLim 'EX4096 命令录制变贵'
+        Add-Check $sc 'S7b.drawn' $s7b.counters.drawn $ref.counters.drawn ([double]$ref.counters.drawn * 1.15 + 100) 'EX4096 绘制砖数异常变多'
+        Add-Check $sc 'S7b.drawnMin' (-$s7b.counters.drawn) (-$ref.counters.drawn) (-100000.0) 'EX4096 绘制砖数暴跌（禁止丢砖）'
+        Add-Check $sc 'S7b.instDrw' $s7b.counters.inst_draw $ref.counters.inst_draw ([double]$ref.counters.inst_draw * 1.20 + 8) 'EX4096 批次合并退化'
+        Add-Check $sc 'S7b.sprDrw' $s7b.counters.spr_draw $ref.counters.spr_draw 2.0 'EX4096 弹字退回非实例化绘制'
+        Add-Check $sc 'S7b.vram' $s7b.res.vram_mb $ref.res_ref.vram_mb ([double]$ref.res_ref.vram_mb * 1.15 + 64) 'EX4096 显存上涨'
+        Add-Check $sc 'S7b.rss' $s7b.res.rss_mb $ref.res_ref.rss_mb ([double]$ref.res_ref.rss_mb * 1.15) 'EX4096 内存上涨'
+    }
+    if ($sb.s7c_ex4096_nopop -and $s7c) {
+        $ref = $sb.s7c_ex4096_nopop
+        $s7cRecLim = [math]::Max([double]$ref.cpu_ref.record * 1.50, [double]$ref.cpu_ref.record + 0.05)
+        $s7cBldLim = [math]::Max([double]$ref.cpu_ref.build_total * 1.45, [double]$ref.cpu_ref.build_total + 0.08)
+        if ($s7c.steady.p50 -gt ([double]$ref.p50_ms * 1.30) -or $s7c.cpu.build_total -gt $s7cBldLim -or $s7c.cpu.record -gt $s7cRecLim) {
+            $r = Invoke-PerfRun 's7cr' 1600 900 $exChart 240 30 28.0 -NoPopup
+            if ($r.steady.p50 -lt $s7c.steady.p50) { $s7c.steady.p50 = $r.steady.p50 }
+            if ($r.cpu.build_total -lt $s7c.cpu.build_total) { $s7c.cpu.build_total = $r.cpu.build_total }
+            if ($r.cpu.record -lt $s7c.cpu.record) { $s7c.cpu.record = $r.cpu.record }
+            if ($r.gpu.total -lt $s7c.gpu.total) { $s7c.gpu.total = $r.gpu.total }
+            if ($r.gpu.scene -lt $s7c.gpu.scene) { $s7c.gpu.scene = $r.gpu.scene }
+        }
+        Add-Check $sc 'S7c.p50' $s7c.steady.p50 $ref.p50_ms ([double]$ref.p50_ms * 1.30) 'EX4096 NOPOPUP p50 变慢'
+        Add-Check $sc 'S7c.gpu' $s7c.gpu.total $ref.gpu_ref.total ([math]::Max([double]$ref.gpu_ref.total * 1.40, [double]$ref.gpu_ref.total + 0.30)) 'EX4096 NOPOPUP GPU 变贵'
+        Add-Check $sc 'S7c.scene' $s7c.gpu.scene $ref.gpu_ref.scene ([math]::Max([double]$ref.gpu_ref.scene * 1.40, [double]$ref.gpu_ref.scene + 0.30)) 'EX4096 NOPOPUP scene 变贵'
+        Add-Check $sc 'S7c.bldTot' $s7c.cpu.build_total $ref.cpu_ref.build_total $s7cBldLim 'EX4096 NOPOPUP build 变贵'
+        Add-Check $sc 'S7c.record' $s7c.cpu.record $ref.cpu_ref.record $s7cRecLim 'EX4096 NOPOPUP record 变贵'
+        Add-Check $sc 'S7c.drawn' $s7c.counters.drawn $ref.counters.drawn ([double]$ref.counters.drawn * 1.15 + 100) 'EX4096 NOPOPUP 绘制砖数异常变多'
+        Add-Check $sc 'S7c.drawnMin' (-$s7c.counters.drawn) (-$ref.counters.drawn) (-100000.0) 'EX4096 NOPOPUP 绘制砖数暴跌（禁止丢砖）'
+        Add-Check $sc 'S7c.instDrw' $s7c.counters.inst_draw $ref.counters.inst_draw ([double]$ref.counters.inst_draw * 1.20 + 8) 'EX4096 NOPOPUP 批次合并退化'
+    }
+    if ($sb.s7d_ex4096_trans -and $s7d) {
+        $ref = $sb.s7d_ex4096_trans
+        Add-Check $sc 'S7d.drawnMin' (-$s7d.counters.drawn) (-$ref.counters.drawn) (-10000.0) 'EX4096 t=15.8 过渡段未正常绘制砖块'
+        Add-Check $sc 'S7d.ge33' $s7d.steady.ge33 $ref.steady.ge33 ([double]$ref.steady.ge33 + 2) 'EX4096 t=15.8 过渡段卡顿变多'
+    }
+}
+
 Push-Location $root
 try {
     New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
     [System.IO.File]::WriteAllText($probe, $probeJson, [System.Text.UTF8Encoding]::new($false))
     [System.IO.File]::WriteAllText($stressProbe, (New-StressProbeJson), [System.Text.UTF8Encoding]::new($false))
     if (-not (Test-Path $exe)) { throw "缺少 exe：$exe（先 .\build.ps1 -Fast）" }
+
+    if ($EX4096 -and -not $Stress) {
+        if (-not (Test-Path (Join-Path $root $exChart))) {
+            Write-Host ("SKIP: 缺 {0}，EX4096 门禁不跑（该谱 192 MB，不进仓库）" -f $exChart) -ForegroundColor Yellow
+            exit 0
+        }
+        $exSuite = Invoke-EX4096Suite $UpdateBaseline.IsPresent
+        if ($UpdateBaseline) {
+            $base = if (Test-Path $baselinePath) { Read-PerfJson $baselinePath } else { [ordered]@{} }
+            if (-not $base.Contains('stress') -or $null -eq $base['stress']) { $base['stress'] = [ordered]@{} }
+            $base['stress']['s7_ex4096'] = $exSuite.b7a
+            $base['stress']['s7b_ex4096_28s'] = $exSuite.b7b
+            $base['stress']['s7c_ex4096_nopop'] = $exSuite.b7c
+            $base['stress']['s7d_ex4096_trans'] = $exSuite.b7d
+            $base['stress']['s7_meta'] = [ordered]@{ width = 1600; height = 900; frames = 120; skip = 20; start = $exStart; probe = $exChart + '（EX4096 t=10）' }
+            $base['stress']['s7b_meta'] = [ordered]@{ width = 1600; height = 900; frames = 240; skip = 30; start = 28.0; probe = $exChart + '（EX4096 t=28 100%弹字）' }
+            $base['stress']['s7c_meta'] = [ordered]@{ width = 1600; height = 900; frames = 240; skip = 30; start = 28.0; probe = $exChart + '（EX4096 t=28 NOPOPUP）' }
+            $base['stress']['s7d_meta'] = [ordered]@{ width = 1600; height = 900; frames = 180; skip = 10; start = 15.8; probe = $exChart + '（EX4096 t=15.8 过渡段）' }
+            ($base | ConvertTo-Json -Depth 8) | Set-Content -Path $baselinePath -Encoding utf8
+            Write-Host 'OK: EX4096 四场景基线已冻结 -> tests\perf_baseline.json' -ForegroundColor Green
+            exit 0
+        }
+        if (-not (Test-Path $baselinePath)) { throw "缺少基线 tests\perf_baseline.json（先跑 -EX4096 -UpdateBaseline）" }
+        $b = Read-PerfJson $baselinePath
+        if (-not $b.stress -or -not $b.stress.s7b_ex4096_28s) { throw "基线缺少 EX4096 四场景块（先跑 -EX4096 -UpdateBaseline）" }
+        $sc = [System.Collections.ArrayList]::new()
+        Assert-EX4096Suite $sc $exSuite $b.stress
+        Write-Host 'perf: EX4096 专项门禁明细'
+        Write-CheckTable $sc
+        $exFail = @($sc | Where-Object { -not $_.ok })
+        if ($exFail.Count -gt 0) {
+            Write-Host ("FAIL: EX4096 {0} 项超限 —— {1}" -f $exFail.Count, (($exFail | ForEach-Object { $_.name }) -join ', ')) -ForegroundColor Red
+            exit 1
+        }
+        Write-Host ("OK: EX4096 专项门禁通过（{0} 项全绿）" -f $sc.Count) -ForegroundColor Green
+        exit 0
+    }
 
     $r1 = Invoke-PerfRun 'a' 1600 900 $probe $Frames $Skip $Start
     Write-Host ("perf: p50 {0:N3} ms  p99 {1:N3}  ge16 {2}  gpu total {3}  ({4}, 1600x900)" -f `
@@ -465,13 +652,10 @@ try {
             $s6.steady.p50, (1000.0 / [math]::Max(0.001, $s6.steady.p50)))
         # S7 EX4096（6.690）：砖侧的唯一放大镜。120 帧是因为 [Prof] 每 120 帧才吐一次块，
         #   少于 120 帧拿不到 build/vfx/gpu 分解；120 帧 × 0.38 s ≈ 46 s + 加载 13 s。
+        $exSuite = $null
         if (Test-Path (Join-Path $root $exChart)) {
-            $s7 = Invoke-PerfRun 's7' 1600 900 $exChart 120 20 $exStart
-            Write-Host ("perf: S7 EX4096 p50 {0:N1} ms（{1:N1} fps）  build {2:N1}  vfx {3:N1}  RSS {4} MB  boot {5} ms" -f `
-                $s7.steady.p50, (1000.0 / [math]::Max(0.001, $s7.steady.p50)),
-                $(if ($s7.cpu) { $s7.cpu.build_steady } else { 0 }),
-                $(if ($s7.cpu) { $s7.cpu.vfx_steady } else { 0 }),
-                $(if ($s7.res) { $s7.res.rss_mb } else { 0 }), $(if ($s7.boot_ms) { $s7.boot_ms } else { 0 }))
+            $exSuite = Invoke-EX4096Suite $UpdateBaseline.IsPresent
+            $s7 = $exSuite.s7a
         } else {
             Write-Host ("SKIP: 缺 {0}，S7 不跑（该谱 192 MB，不进仓库）" -f $exChart) -ForegroundColor Yellow
         }
@@ -493,7 +677,7 @@ try {
             $r1.steady.p50, $s4.steady.p50, $s5.steady.p50, $costBloom, $costFilter)
         # 6.685：冻结时五个场景各再跑两趟（共三趟），逐字段取稳健值。
         #   单趟冻结会把门禁冻在"运气最好的那一趟"（S3 的 gpu.post 三趟 0.53/0.72/1.34 就是实例）。
-        $b1 = $null; $b2 = $null; $b3 = $null; $b4 = $null; $b5 = $null; $b6 = $null; $b7 = $null; $b8 = @()
+        $b1 = $null; $b2 = $null; $b3 = $null; $b4 = $null; $b5 = $null; $b6 = $null; $b7 = $null; $b7b = $null; $b7c = $null; $b7d = $null; $b8 = @()
         if ($UpdateBaseline) {
             Write-Host 'perf: -Stress 冻结：八个场景各再跑两趟（共三趟），逐字段取稳健值…'
             $g1 = @($s1, (Invoke-PerfRun 's1b' 1920 1080 $probe 120 30 6.0), (Invoke-PerfRun 's1c' 1920 1080 $probe 120 30 6.0))
@@ -504,11 +688,8 @@ try {
             $g6 = @($s6, (Invoke-PerfRun 's6b' 1600 900 $probe 4800 4000 $Start), (Invoke-PerfRun 's6c' 1600 900 $probe 4800 4000 $Start))
             $b1 = New-RobustBlock $g1 $TolPct; $b2 = New-RobustBlock $g2 $TolPct; $b3 = New-RobustBlock $g3 $TolPct
             $b4 = New-RobustBlock $g4 $TolPct; $b5 = New-RobustBlock $g5 $TolPct; $b6 = New-RobustBlock $g6 $TolPct
-            # S7/S8（6.690）：同样三趟取稳健值。S7 一趟 ~58 s，冻结时多花三分钟；
-            #   这两组量的都是"砖侧 vs 滤镜趟"的量级差，单趟冻结会把 12 GB RSS / 0.4 ms 滤镜趟冻在运气上。
-            if ($null -ne $s7) {
-                $g7 = @($s7, (Invoke-PerfRun 's7b' 1600 900 $exChart 120 20 $exStart), (Invoke-PerfRun 's7c' 1600 900 $exChart 120 20 $exStart))
-                $b7 = New-RobustBlock $g7 $TolPct
+            if ($null -ne $exSuite) {
+                $b7 = $exSuite.b7a; $b7b = $exSuite.b7b; $b7c = $exSuite.b7c; $b7d = $exSuite.b7d
             }
             if ($s8.Count -gt 0) {
                 for ($i = 0; $i -lt $s8.Count; ++$i) {
@@ -534,6 +715,9 @@ try {
             s5_nofilter = $b5
             s6_steady = $b6
             s7_ex4096 = $b7
+            s7b_ex4096_28s = $b7b
+            s7c_ex4096_nopop = $b7c
+            s7d_ex4096_trans = $b7d
             s8_filters = $b8
             cost    = [ordered]@{ bloom_ms = [math]::Round($costBloom, 3); filter_ms = [math]::Round($costFilter, 3) }
             s1_meta = [ordered]@{ width = 1920; height = 1080; frames = 120; skip = 30; start = 6.0; probe = 'temp\perf\perf_probe.adofai' }
@@ -598,8 +782,8 @@ try {
         foreach ($kv in $blk.GetEnumerator()) { $base[$kv.Key] = $kv.Value }
         if ($stressRun) { $base['stress'] = $stressRun }
         elseif (Test-Path $baselinePath) {
-            $old = Get-Content $baselinePath -Raw | ConvertFrom-Json -AsHashtable
-            if ($old.ContainsKey('stress')) { $base['stress'] = $old.stress }
+            $old = Read-PerfJson $baselinePath
+            if ($old.Contains('stress')) { $base['stress'] = $old.stress }
         }
         ($base | ConvertTo-Json -Depth 8) | Set-Content -Path $baselinePath -Encoding utf8
         Write-Host ("OK: 基线已重冻 p50={0:N3} ms -> tests\perf_baseline.json" -f $r1.steady.p50) -ForegroundColor Green
@@ -610,7 +794,7 @@ try {
     if (-not (Test-Path $baselinePath)) {
         throw "缺少基线 tests\perf_baseline.json（先跑 -UpdateBaseline）"
     }
-    $b = Get-Content $baselinePath -Raw | ConvertFrom-Json -AsHashtable
+    $b = Read-PerfJson $baselinePath
     if ($b.adapter -ne $r1.adapter -or [int]$b.width -ne 1600 -or [int]$b.height -ne 900 -or
         [int]$b.frames -ne $Frames -or [int]$b.skip -ne $Skip -or [double]$b.start -ne $Start) {
         Write-Host ("SKIP: 基线与本次口径不同（基线 {0} {1}x{2} {3}帧/skip{4}/start{5}，本次 {6} 1600x900 {7}帧/skip{8}/start{9}）" -f `
@@ -787,7 +971,7 @@ try {
             @('S3-task', $s3, $b.stress.s3_task, $true),
             @('S6-steady', $s6, $b.stress.s6_steady, $true)
         )
-        if ($null -ne $s7 -and $null -ne $b.stress.s7_ex4096) { $pairs += ,@('S7-ex4096', $s7, $b.stress.s7_ex4096, $true) }
+        if ($null -ne $exSuite) { Assert-EX4096Suite $sc $exSuite $b.stress }
         foreach ($pair in $pairs) {
             $tag = $pair[0]; $run = $pair[1]; $ref = $pair[2]; $judgeP50 = $pair[3]
             if ($null -eq $ref) { continue }

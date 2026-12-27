@@ -274,7 +274,7 @@ bool D3D12Renderer::init(HWND hwnd, int width, int height) {
     }
 
     D3D12_DESCRIPTOR_HEAP_DESC rtv_hd{};
-    rtv_hd.NumDescriptors = FRAME_COUNT + 13;   // +1 half / +2 bloom / +3 bg / +4 post / +5 mask / +6 w1 / +7 w2 / +8..+11 bloom 多级(B/D/P/Q) / +12 half2
+    rtv_hd.NumDescriptors = FRAME_COUNT + 14;   // +1 half / +2 bloom / +3 bg / +4 post / +5 mask / +6 w1 / +7 w2 / +8..+11 bloom 多级(B/D/P/Q) / +12 half2 / +13 mb_vel
     rtv_hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     if (FAILED(device_->CreateDescriptorHeap(&rtv_hd, __uuidof(ID3D12DescriptorHeap), reinterpret_cast<void**>(&rtv_heap_)))) {
         return false;
@@ -360,6 +360,8 @@ bool D3D12Renderer::create_scene_rt() {
     last_event_cap_ = 0.0;
     if (feedback_rt_) { feedback_rt_->Release(); feedback_rt_ = nullptr; }
     if (half_rt_) { half_rt_->Release(); half_rt_ = nullptr; }
+    if (half2_rt_) { half2_rt_->Release(); half2_rt_ = nullptr; }
+    if (mb_vel_rt_) { mb_vel_rt_->Release(); mb_vel_rt_ = nullptr; }
     if (bloom_rt_) { bloom_rt_->Release(); bloom_rt_ = nullptr; }
     if (bloom_med_rt_) { bloom_med_rt_->Release(); bloom_med_rt_ = nullptr; }
     if (bloom_lrg_rt_) { bloom_lrg_rt_->Release(); bloom_lrg_rt_ = nullptr; }
@@ -373,6 +375,8 @@ bool D3D12Renderer::create_scene_rt() {
     if (w2_rt_) { w2_rt_->Release(); w2_rt_ = nullptr; }
     post_in_srv_ = false;
     half_in_srv_ = false;
+    half2_in_srv_ = false;
+    mb_vel_in_srv_ = false;
     bloom_in_srv_ = false;
     w1_in_srv_ = false;
     w2_in_srv_ = false;
@@ -464,6 +468,27 @@ bool D3D12Renderer::create_scene_rt() {
     h2rtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 12) * rtv_inc_;
     device_->CreateRenderTargetView(half2_rt_, nullptr, h2rtv);
     create_srv_at(HALF2_SRV_SLOT, half2_rt_, &srvd);
+
+    // CameraMotionBlur 242x137 膨胀速度图 (R32G32_FLOAT)
+    {
+        D3D12_RESOURCE_DESC mrd = rd;
+        mrd.Width = 242;
+        mrd.Height = 137;
+        mrd.Format = DXGI_FORMAT_R32G32_FLOAT;
+        mrd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        if (FAILED(device_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &mrd,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
+                __uuidof(ID3D12Resource), reinterpret_cast<void**>(&mb_vel_rt_)))) {
+            return false;
+        }
+        mb_vel_in_srv_ = true;
+        D3D12_CPU_DESCRIPTOR_HANDLE mvrtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+        mvrtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 13) * rtv_inc_;
+        device_->CreateRenderTargetView(mb_vel_rt_, nullptr, mvrtv);
+        D3D12_SHADER_RESOURCE_VIEW_DESC msrv = srvd;
+        msrv.Format = DXGI_FORMAT_R32G32_FLOAT;
+        create_srv_at(MB_VEL_SRV_SLOT, mb_vel_rt_, &msrv);
+    }
 
     // VideoBloom 亮部靶：高固定 198（VideoBloom.cs `num = 198/height`），宽按同比例。
     // 原版这里是两次硬件降采样（w→w/大量 像素平均），我们用一个 bright-pass 里 3×3 盒平均近似。
@@ -828,7 +853,7 @@ bool D3D12Renderer::create_pipeline() {
 bool D3D12Renderer::create_post_pipeline() {
     // 四个 SRV：t0 = scene，t1 = Blur_Movie 低分辨率靶，t2 = Noise_TV_3 的噪点贴图，
     // t3 = VideoBloom 亮部靶（352×198）
-    D3D12_DESCRIPTOR_RANGE ranges[20]{};
+    D3D12_DESCRIPTOR_RANGE ranges[21]{};
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[0].NumDescriptors = 1;
     ranges[0].BaseShaderRegister = 0;      // t0 = scene
@@ -948,6 +973,12 @@ bool D3D12Renderer::create_post_pipeline() {
     ranges[19].RegisterSpace = 0;
     ranges[19].OffsetInDescriptorsFromTableStart = HALF2_SRV_SLOT;
 
+    ranges[20].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[20].NumDescriptors = 1;
+    ranges[20].BaseShaderRegister = 32;    // t32 = mb_vel (242x137 R32G32_FLOAT)
+    ranges[20].RegisterSpace = 0;
+    ranges[20].OffsetInDescriptorsFromTableStart = MB_VEL_SRV_SLOT;
+
     D3D12_ROOT_PARAMETER params[2]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[0].Descriptor.ShaderRegister = 0;
@@ -955,7 +986,7 @@ bool D3D12Renderer::create_post_pipeline() {
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[1].DescriptorTable.NumDescriptorRanges = 20;
+    params[1].DescriptorTable.NumDescriptorRanges = 21;
     params[1].DescriptorTable.pDescriptorRanges = ranges;
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
@@ -1033,6 +1064,7 @@ bool D3D12Renderer::create_post_pipeline() {
     {
         static constexpr UINT kPostOptFlags = (1u << 15) | (1u << 1); // D3DCOMPILE_OPTIMIZATION_LEVEL3 | IEEE_STRICTNESS
         static constexpr UINT kPostExactFlags = (1u << 2) | (1u << 1); // D3DCOMPILE_SKIP_OPTIMIZATION | IEEE_STRICTNESS
+        static constexpr UINT kPostOdNoGis = (1u << 2);  // D3DCOMPILE_SKIP_OPTIMIZATION (exact match to embed_shaders.py PostPS)
         ID3DBlob* pb = nullptr; ID3DBlob* eb = nullptr;
         if (SUCCEEDED(compile_shader_cached("post_bloom_blur", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostBloomBlurPS", "ps_5_1", nullptr, kPostOptFlags, &pb, &eb))) {
             pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
@@ -1048,32 +1080,38 @@ bool D3D12Renderer::create_post_pipeline() {
             pb->Release();
         } else if (eb) { eb->Release(); }
         pb = nullptr; eb = nullptr;
-        if (SUCCEEDED(compile_shader_cached("post_bloom_bright", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostBloomBrightPS", "ps_5_1", nullptr, kPostExactFlags, &pb, &eb))) {
+        if (SUCCEEDED(compile_shader_cached("post_bloom_bright", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostBloomBrightPS", "ps_5_1", nullptr, kPostOptFlags, &pb, &eb))) {
             pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
             pso_desc.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
             device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_bloom_bright_pso_));
             pb->Release();
         } else if (eb) { eb->Release(); }
         pb = nullptr; eb = nullptr;
-        if (SUCCEEDED(compile_shader_cached("post_bloom_combine", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostBloomCombinePS", "ps_5_1", nullptr, kPostExactFlags, &pb, &eb))) {
+        if (SUCCEEDED(compile_shader_cached("post_bloom_combine", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostBloomCombinePS", "ps_5_1", nullptr, kPostOptFlags, &pb, &eb))) {
             pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
             pso_desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
             device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_bloom_combine_pso_));
             pb->Release();
         } else if (eb) { eb->Release(); }
         pb = nullptr; eb = nullptr;
-        if (SUCCEEDED(compile_shader_cached("post_mb", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostMotionBlurPS", "ps_5_1", nullptr, kPostExactFlags, &pb, &eb))) {
+        if (SUCCEEDED(compile_shader_cached("post_mb_vel", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostMbVelPS", "ps_5_1", nullptr, kPostOdNoGis, &pb, &eb))) {
+            pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
+            pso_desc.RTVFormats[0] = DXGI_FORMAT_R32G32_FLOAT;
+            device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_mb_vel_pso_));
+            pb->Release();
+        } else if (eb) { eb->Release(); }
+        pb = nullptr; eb = nullptr;
+        if (SUCCEEDED(compile_shader_cached("post_mb", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostMotionBlurPS", "ps_5_1", nullptr, kPostOdNoGis, &pb, &eb))) {
             pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
             pso_desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
             device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_mb_pso_));
             pb->Release();
         } else if (eb) { eb->Release(); }
         pb = nullptr; eb = nullptr;
-        // 6.682：单算子迷你入口的编译级别由环境变量切换（默认 kPostExactFlags = /Od）。
-        //   实测 /O3 下 Blur_Movie 的 `acc += c*w` 链被收缩成 FMA，末位差 1（probe 固定时刻对拍 9 字节 maxΔ1）；
-        //   /Od 与巨型 PostPS（embed_shaders.py 的 POST_PS_OPTIM=/Od）同源，才能做到逐字节一致。
-        //   收益来自"小身子"（无巨型寄存器压力/分支机），不是 /O3 —— 见台账 6.682。
-        static const bool kSingleO3 = EngineConfig::get().raw("HYPERORBIT_SINGLE_O3") != nullptr;
+        static const bool kSingleO3 = [] {
+            const char* s = EngineConfig::get().raw("HYPERORBIT_SINGLE_O3");
+            return s != nullptr && std::atoi(s) != 0;
+        }();
         const UINT single_flags = kSingleO3 ? kPostOptFlags : kPostExactFlags;
         if (SUCCEEDED(compile_shader_cached("post_single", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostSingleFilterPS", "ps_5_1", nullptr, single_flags, &pb, &eb))) {
             pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
@@ -1082,12 +1120,36 @@ bool D3D12Renderer::create_post_pipeline() {
             pb->Release();
         } else if (eb) { eb->Release(); }
         pb = nullptr; eb = nullptr;
-        // 6.687：Blur_Movie 专属 PSO（入口 PostMoviePS）。编译级别**与巨型 PostPS 一致**（kPostExactFlags = /Od + IEEE），
-        //   所以算式与逐条指令顺序不变；收益只来自"小身子"—— 巨型 PS 里整条链的分支与寄存器压力让 movie 这一趟
-        //   有约 1.0 ms 的固定开销（100 tap 1.9 ms／25 tap 1.2 ms，几乎与抽头数无关），拆小后这部分才消失。
-        //   HYPERORBIT_MOVIEOFF=1 退回巨型 PS（A/B 与像素对照用）。
+        if (SUCCEEDED(compile_shader_cached("post_blur_blurry", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostBlurBlurryPS", "ps_5_1", nullptr, kPostOptFlags, &pb, &eb))) {
+            pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
+            pso_desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+            device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_blur_blurry_pso_));
+            pb->Release();
+        } else if (eb) { eb->Release(); }
+        pb = nullptr; eb = nullptr;
+        if (SUCCEEDED(compile_shader_cached("post_blur_gauss", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostBlurGaussPS", "ps_5_1", nullptr, kPostOptFlags, &pb, &eb))) {
+            pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
+            pso_desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+            device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_blur_gauss_pso_));
+            pb->Release();
+        } else if (eb) { eb->Release(); }
+        pb = nullptr; eb = nullptr;
+        if (SUCCEEDED(compile_shader_cached("post_blur_focus", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostBlurFocusPS", "ps_5_1", nullptr, kPostOptFlags, &pb, &eb))) {
+            pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
+            pso_desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+            device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_blur_focus_pso_));
+            pb->Release();
+        } else if (eb) { eb->Release(); }
+        pb = nullptr; eb = nullptr;
+        if (SUCCEEDED(compile_shader_cached("post_vhs", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostVhsPS", "ps_5_1", nullptr, kPostExactFlags, &pb, &eb))) {
+            pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
+            pso_desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+            device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_vhs_pso_));
+            pb->Release();
+        } else if (eb) { eb->Release(); }
+        pb = nullptr; eb = nullptr;
         if (EngineConfig::get().raw("HYPERORBIT_MOVIEOFF") == nullptr &&
-            SUCCEEDED(compile_shader_cached("post_movie", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostMoviePS", "ps_5_1", nullptr, kPostExactFlags, &pb, &eb))) {
+            SUCCEEDED(compile_shader_cached("post_movie", POST_SHADER_SRC, std::strlen(POST_SHADER_SRC), "PostMoviePS", "ps_5_1", nullptr, kPostOptFlags, &pb, &eb))) {
             pso_desc.PS = {pb->GetBufferPointer(), pb->GetBufferSize()};
             pso_desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
             device_->CreateGraphicsPipelineState(&pso_desc, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(&post_movie_pso_));

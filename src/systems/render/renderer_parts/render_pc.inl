@@ -4,6 +4,31 @@ static PostConstants build_pc_impl(
     const HudStats& hud, const CameraState& cam, const CameraState& pmb, double mb_psize,
     int width, int height, UINT bloom_tw, UINT bloom_th, ID3D12Resource* bloom_rt, bool mb_prev_valid)
 {
+    static const bool kForceGray = EngineConfig::get().raw("HYPERORBIT_FORCEGRAY") != nullptr;
+    static const bool kNoTar = EngineConfig::get().raw("HYPERORBIT_NOTAR") != nullptr;
+    static const bool kNoTvh = EngineConfig::get().raw("HYPERORBIT_NOTVH") != nullptr;
+    static const char* kTvqFadeEnv = std::getenv("HYPERORBIT_TVQ_FADE");
+    static const bool kNoDd2 = EngineConfig::get().raw("HYPERORBIT_NODD2") != nullptr;
+    static const bool kFdbg = EngineConfig::get().raw("HYPERORBIT_FDBG") != nullptr;
+    static const bool kNoCnoise = EngineConfig::get().raw("HYPERORBIT_NOCNOISE") != nullptr;
+    static const char* kHueTEnv = EngineConfig::get().raw("HYPERORBIT_HUET");
+    static const bool kNoBloomRt = EngineConfig::get().raw("HYPERORBIT_NOBLOOMRT") != nullptr;
+    static const char* kBloomLegEnv = EngineConfig::get().raw("HYPERORBIT_BLOOM_LEGACY");
+    static const char* kBloomLargeEnv = EngineConfig::get().raw("HYPERORBIT_BLOOMLARGE");
+    static const char* kBloomBlendEnv = EngineConfig::get().raw("HYPERORBIT_BLOOMBLEND");
+    static const bool kNoGlow = EngineConfig::get().raw("HYPERORBIT_NOGLOW") != nullptr;
+    static const char* kShowBloomEnv = EngineConfig::get().raw("HYPERORBIT_SHOWBLOOM");
+    static const bool kFsum = EngineConfig::get().raw("HYPERORBIT_FSUM") != nullptr;
+    static const bool kNoChroma = EngineConfig::get().raw("HYPERORBIT_NOCHROMA") != nullptr;
+    static const char* kChromaScaleEnv = EngineConfig::get().raw("HYPERORBIT_CHROMASCALE");
+    static const bool kNoTv = std::getenv("HYPERORBIT_NOTV") != nullptr;
+    static const char* kNoMaskEnv = EngineConfig::get().raw("HYPERORBIT_NOMASK");
+    static const char* kNoArcadeEnv = EngineConfig::get().raw("HYPERORBIT_NOARCADE");
+    static const bool kNoBlur = EngineConfig::get().raw("HYPERORBIT_NOBLUR") != nullptr;
+    static const char* kBlurStepEnv = EngineConfig::get().raw("HYPERORBIT_BLURSTEP");
+    static const bool kMbDbg = EngineConfig::get().raw("HYPERORBIT_MBDBG") != nullptr;
+    static const bool kDecoList = EngineConfig::get().raw("HYPERORBIT_DECOLIST") != nullptr;
+    static const bool kDecoDbg = EngineConfig::get().raw("HYPERORBIT_DECODBG") != nullptr;
     const auto& fc = c.fc;
     PostConstants pc{};
     pc.time_sec = static_cast<float>(hud.time_sec);
@@ -21,7 +46,7 @@ static PostConstants build_pc_impl(
     pc.tile_x = v.screen_tile_x;
     pc.tile_y = v.screen_tile_y;
     pc.grayscale    = v.filter_val[static_cast<size_t>(FilterType::Grayscale)];
-    if (EngineConfig::get().raw("HYPERORBIT_FORCEGRAY")) pc.grayscale = 1.0f;
+    if (kForceGray) pc.grayscale = 1.0f;
     pc.sepia        = v.filter_val[static_cast<size_t>(FilterType::Sepia)];
     pc.invert       = v.filter_val[static_cast<size_t>(FilterType::Invert)];
     pc.contrast     = v.filter_val[static_cast<size_t>(FilterType::Contrast)];
@@ -80,7 +105,7 @@ static PostConstants build_pc_impl(
     // 6.402：Color_Noise（单参数 _Noise，可负；组件值 = 百分比/100）
     // 6.405：TV_Artefact
     pc.tar_on    = v.tar_on ? 1.0f : 0.0f;
-    if (EngineConfig::get().raw("HYPERORBIT_NOTAR")) pc.tar_on = 0.0f;   // 调试：跳过 TV_Artefact（已验证 68s 原版 en=False）
+    if (kNoTar) pc.tar_on = 0.0f;   // 调试：跳过 TV_Artefact（已验证 68s 原版 en=False）
     pc.tar_fade  = v.tar_fade;
     pc.tar_color = v.tar_color;
     pc.tar_para  = v.tar_para;
@@ -106,7 +131,7 @@ static PostConstants build_pc_impl(
     pc.dd_time = v.dd_time;
     // 6.410：TV_VHS（字段前缀 tvh_，与 Real_VHS 的 vhs_ 区分）
     pc.tvh_on    = v.tvh_on ? 1.0f : 0.0f;
-    if (EngineConfig::get().raw("HYPERORBIT_NOTVH")) pc.tvh_on = 0.0f;   // 6.534 调试：跳过 TV_VHS（与 NODD2 对称，用于 on/off 求差）
+    if (kNoTvh) pc.tvh_on = 0.0f;   // 6.534 调试：跳过 TV_VHS（与 NODD2 对称，用于 on/off 求差）
     pc.tvh_cryp  = v.tvh_cryp;
     pc.tvh_para  = v.tvh_para;
     pc.tvh_cali  = v.tvh_cali;
@@ -115,11 +140,11 @@ static PostConstants build_pc_impl(
     // 6.413：TV_Noise
     pc.tvq_on   = v.tvq_on ? 1.0f : 0.0f;
     pc.tvq_fade = v.tvq_fade;
-    if (const char* fv = std::getenv("HYPERORBIT_TVQ_FADE")) pc.tvq_fade = static_cast<float>(std::atof(fv));
+    if (kTvqFadeEnv) pc.tvq_fade = static_cast<float>(std::atof(kTvqFadeEnv));
     pc.tvq_time = v.tvq_time;
     // 6.412：Dream2
     pc.dd2_on    = v.dd2_on ? 1.0f : 0.0f;
-    if (EngineConfig::get().raw("HYPERORBIT_NODD2")) pc.dd2_on = 0.0f;   // 调试：跳过 Distortion_Dream2
+    if (kNoDd2) pc.dd2_on = 0.0f;   // 调试：跳过 Distortion_Dream2
     pc.dd2_dist  = v.dd2_dist;
     pc.dd2_speed = v.dd2_speed;
     pc.dd2_time  = v.dd2_time;
@@ -127,37 +152,37 @@ static PostConstants build_pc_impl(
     pc.dfg_on   = v.dfg_on ? 1.0f : 0.0f;
     pc.dfg_dist = v.dfg_dist;
     pc.dfg_time = v.dfg_time;
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+    if (kFdbg)
         std::fprintf(stderr, "[Ctvq] t=%.3f on=%.0f fade=%.4f time=%.2f\n",
                      hud.time_sec, static_cast<double>(pc.tvq_on), static_cast<double>(pc.tvq_fade),
                      static_cast<double>(pc.tvq_time));
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+    if (kFdbg)
         std::fprintf(stderr, "[Cdd2] t=%.3f on=%.0f dist=%.3f speed=%.3f time=%.2f\n",
                      hud.time_sec, static_cast<double>(pc.dd2_on), static_cast<double>(pc.dd2_dist),
                      static_cast<double>(pc.dd2_speed), static_cast<double>(pc.dd2_time));
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+    if (kFdbg)
         std::fprintf(stderr, "[Cdfg] t=%.3f on=%.0f dist=%.3f time=%.3f\n",
                      hud.time_sec, static_cast<double>(pc.dfg_on),
                      static_cast<double>(pc.dfg_dist), static_cast<double>(pc.dfg_time));
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+    if (kFdbg)
         std::fprintf(stderr, "[Ctvh] t=%.3f on=%.0f cryp=%.2f para=%.2f cali=%.2f white=%.2f time=%.2f\n",
                      hud.time_sec, static_cast<double>(pc.tvh_on), static_cast<double>(pc.tvh_cryp),
                      static_cast<double>(pc.tvh_para), static_cast<double>(pc.tvh_cali),
                      static_cast<double>(pc.tvh_white), static_cast<double>(pc.tvh_time));
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+    if (kFdbg)
         std::fprintf(stderr, "[Cgl2] t=%.3f on=%.0f amt=%.2f\n",
                      hud.time_sec, static_cast<double>(pc.gl2_on), static_cast<double>(pc.gl2_amt));
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+    if (kFdbg)
         std::fprintf(stderr, "[Ctvd] t=%.3f on=%.0f d=%.2f rgb=%.3f tx=%.3f\n",
                      hud.time_sec, static_cast<double>(pc.tvd_on),
                      static_cast<double>(pc.tvd_dist), static_cast<double>(pc.tvd_rgb),
                      static_cast<double>(pc.tvd_time));
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+    if (kFdbg)
         std::fprintf(stderr, "[Cctv] t=%.3f on=%.0f fade=%.2f int=%.2f spd=%.2f tx=%.3f\n",
                      hud.time_sec, static_cast<double>(pc.ctv_on),
                      static_cast<double>(pc.ctv_fade), static_cast<double>(pc.ctv_inten),
                      static_cast<double>(pc.ctv_speed), static_cast<double>(pc.ctv_time));
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+    if (kFdbg)
         std::fprintf(stderr, "[Carto] t=%.3f on=%.0f fade=%.2f col=%.2f para=%.2f noise=%.2f tx=%.3f\n",
                      hud.time_sec, static_cast<double>(pc.tar_on),
                      static_cast<double>(pc.tar_fade), static_cast<double>(pc.tar_color),
@@ -169,7 +194,7 @@ static PostConstants build_pc_impl(
     pc.bnoise_lx    = v.bnoise_lx;
     pc.bnoise_ly    = v.bnoise_ly;
     pc.bnoise_time  = v.bnoise_time;
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+    if (kFdbg)
         std::fprintf(stderr, "[Cbn] t=%.3f on=%.0f lv=%.1f d=(%.1f,%.1f) tx=%.3f\n",
                      hud.time_sec, static_cast<double>(pc.bnoise_on),
                      static_cast<double>(pc.bnoise_level),
@@ -180,15 +205,15 @@ static PostConstants build_pc_impl(
     pc.cdith_level = v.cdith_level;
     pc.cdith_lx    = v.cdith_lx;
     pc.cdith_ly    = v.cdith_ly;
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+    if (kFdbg)
         std::fprintf(stderr, "[Cdith] t=%.3f on=%.0f lv=%.1f d=(%.1f,%.1f)\n",
                      hud.time_sec, static_cast<double>(pc.cdith_on),
                      static_cast<double>(pc.cdith_level),
                      static_cast<double>(pc.cdith_lx), static_cast<double>(pc.cdith_ly));
     pc.cnoise_on  = v.cnoise_on ? 1.0f : 0.0f;
-    if (EngineConfig::get().raw("HYPERORBIT_NOCNOISE")) pc.cnoise_on = 0.0f;   // 调试：跳过 Color_Noise
+    if (kNoCnoise) pc.cnoise_on = 0.0f;   // 调试：跳过 Color_Noise
     pc.cnoise_val = v.cnoise_val;
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG"))
+    if (kFdbg)
         std::fprintf(stderr, "[Cnoise] t=%.3f on=%.0f raw=%.1f v=%.4f\n",
                      hud.time_sec, static_cast<double>(pc.cnoise_on),
                      static_cast<double>(v.cnoise_val), static_cast<double>(pc.cnoise_val));
@@ -269,23 +294,23 @@ static PostConstants build_pc_impl(
     // HueRotate 的 _TimeX*_Speed 是弧度角，由 CPU 侧乘好（hue_time 从启用时刻累加）
     pc.hue_rotate   = v.filter_val[static_cast<size_t>(FilterType::HueRotate)] * v.hue_time;
     // 调试：HYPERORBIT_HUET=<弧度> 直接覆盖角度，用来反解原版某一帧的相位
-    if (const char* ht = EngineConfig::get().raw("HYPERORBIT_HUET")) pc.hue_rotate = static_cast<float>(std::atof(ht));
+    if (kHueTEnv) pc.hue_rotate = static_cast<float>(std::atof(kHueTEnv));
     pc.bloom_thresh = v.bloom_threshold;
     pc.bloom_tex_x = bloom_tw ? (1.0f / static_cast<float>(bloom_tw)) : 0.0f;
     pc.bloom_tex_y = bloom_th ? (1.0f / static_cast<float>(bloom_th)) : 0.0f;
     pc.bloom_on = (v.bloom_intensity > 0.02f) && (bloom_rt != nullptr) &&
-                  (bloom_tw > 1 && bloom_th > 1) && !EngineConfig::get().raw("HYPERORBIT_NOBLOOMRT") ? 1.0f : 0.0f;
+                  (bloom_tw > 1 && bloom_th > 1) && !kNoBloomRt ? 1.0f : 0.0f;
     // 6.532：VideoBloom 多级合流 + 模糊链。回退开关 HYPERORBIT_BLOOM_LEGACY=1 走旧单靶近似。
     //   blend_mode / lrg_w / frac_cur / spread / src_sel 由 render_post 的链内逐趟覆盖。
     {
-        const char* bl = EngineConfig::get().raw("HYPERORBIT_BLOOM_LEGACY");
+        const char* bl = kBloomLegEnv;
         pc.bloom_legacy = (bl != nullptr && bl[0] == '1') ? 1.0f : 0.0f;
         // 谱面 BloomEvent 没有 LargeAmount / BlendMode 字段（chart.h:415-424），
         //   这里按 IL 默认（LargeAmount=0、BlendMode=Add）落码，另留两个调试口：
         //   HYPERORBIT_BLOOMLARGE=<LargeAmount> 启用 D 链、HYPERORBIT_BLOOMBLEND=1 走 Screen(pass4)。
-        const char* la = EngineConfig::get().raw("HYPERORBIT_BLOOMLARGE");
+        const char* la = kBloomLargeEnv;
         const float large_amt = la ? static_cast<float>(std::atof(la)) : 0.0f;
-        const char* bm = EngineConfig::get().raw("HYPERORBIT_BLOOMBLEND");
+        const char* bm = kBloomBlendEnv;
         pc.bloom_blend_mode = (bm != nullptr && bm[0] == '1') ? 1.0f : 0.0f;
         pc.bloom_lrg_w = 0.5f * pc.bloom_int * large_amt;   // 0.5·Master·LargeAmount
         pc.bloom_frac_cur = 0.0f;
@@ -305,7 +330,7 @@ static PostConstants build_pc_impl(
         bool use_plain = v.glow_on;
         float sw = static_cast<float>(width);
         pc.glow_on = (use_color || use_plain) ? 1.0f : 0.0f;
-        if (EngineConfig::get().raw("HYPERORBIT_NOGLOW")) pc.glow_on = 0.0f;
+        if (kNoGlow) pc.glow_on = 0.0f;
         // 6.245：原版 Glow_Glow 与 Glow_Glow_Color 是两个独立组件，各跑一遍自己的 blit 链后**相加**。
         //   我方 CB 只剩 63 DWORD 预算，开不了第二组常量，所以先用「等半径近似」：
         //   强度取两者之和（radius 用 color 那组，实测两者的 Amount 在 clamp 后都 >>1 UV，等价于边界色）。
@@ -332,7 +357,7 @@ static PostConstants build_pc_impl(
         pc.glow_r = use_color ? v.glow_color_rgb[0] : 1.0f;
         pc.glow_g = use_color ? v.glow_color_rgb[1] : 1.0f;
         pc.glow_b = use_color ? v.glow_color_rgb[2] : 1.0f;
-        if (EngineConfig::get().raw("HYPERORBIT_FDBG")) {
+        if (kFdbg) {
             std::fprintf(stderr, "[Cglow] t=%.3f on=%.0f col=%d on_c=%d amt=%.1f off=%.6f moff=%.6f thr=%.4f prec=%.4f int=%.4f rgb=%.2f,%.2f,%.2f\n",
                          hud.time_sec, static_cast<double>(pc.glow_on),
                          static_cast<int>(use_plain), static_cast<int>(use_color),
@@ -368,7 +393,7 @@ static PostConstants build_pc_impl(
             float smv = (v.ws_v_smooth > 0.0f) ? v.ws_v_smooth : 0.0f;
             pc.ws_h = sh + 1000.0f * smh;
             pc.ws_v = sv + 1000.0f * smv;
-            if (EngineConfig::get().raw("HYPERORBIT_FDBG")) {
+            if (kFdbg) {
                 std::fprintf(stderr, "[Ws] t=%.3f enH=%.2f size=%.2f smooth=%.2f block=%d pack=%.2f | fonV=%d sizeV=%.2f smoothV=%.2f packV=%.2f flags=%.1f\n",
                              hud.time_sec,
                              static_cast<double>(v.filter_val[static_cast<size_t>(FilterType::WideScreenH)]),
@@ -382,10 +407,10 @@ static PostConstants build_pc_impl(
     }
     {
         // 数值语义：1=靶×4（旧口径）、2=gScene 直出、4=靶×1、5=scene 中心、6=bloom 中心
-        const char* e = EngineConfig::get().raw("HYPERORBIT_SHOWBLOOM");
+        const char* e = kShowBloomEnv;
         pc.show_bloom = e ? std::strtof(e, nullptr) : 0.0f;
     }
-    if (EngineConfig::get().raw("HYPERORBIT_FSUM")) {   // 调试：打印本帧全部滤镜值（非 0 才打）        std::fprintf(stderr, "[Fsum] t=%.3f", hud.time_sec);
+    if (kFsum) {   // 调试：打印本帧全部滤镜值（非 0 才打）        std::fprintf(stderr, "[Fsum] t=%.3f", hud.time_sec);
         for (size_t i = 1; i < static_cast<size_t>(FilterType::Count); ++i)
             if (v.filter_val[i] > 0.0001f || v.filter_val[i] < -0.0001f) std::fprintf(stderr, " %zu=%.3f", i, static_cast<double>(v.filter_val[i]));
         std::fprintf(stderr, " hue_time=%.3f hue=%.3f sepia=%.3f bl=% .3f th=%.3f\n",
@@ -407,31 +432,31 @@ static PostConstants build_pc_impl(
     }
     float blur_mode = v.blur_movie;
     pc.chroma_on = v.chroma_on ? 1.0f : 0.0f;
-    if (EngineConfig::get().raw("HYPERORBIT_NOCHROMA")) pc.chroma_on = 0.0f;   // 调试：跳过 Chromatical2
+    if (kNoChroma) pc.chroma_on = 0.0f;   // 调试：跳过 Chromatical2
     // 6.607：Aberration.cpp:17 已把 cp_aber 除以 100（v.chroma_a 已是 0..1 的 _Value），
     //   删掉 6.235 遗留的二次 * 0.01f（TV_Chromatical2__nz 实测 truth 右缘左移 16px = 0.019*|q.x-0.5|*1.0*1920）。
     pc.chroma_a = v.chroma_a;
     // 6.236 调试口：HYPERORBIT_CHROMASCALE 覆盖 0.01 这个「/100」折算，用同刻 |R-B| 分位数标定。
-    if (const char* cs = EngineConfig::get().raw("HYPERORBIT_CHROMASCALE")) pc.chroma_a = v.chroma_a * static_cast<float>(std::atof(cs));
+    if (kChromaScaleEnv) pc.chroma_a = v.chroma_a * static_cast<float>(std::atof(kChromaScaleEnv));
     pc.chroma_fade = v.chroma_fade;
     pc.chroma_zoom = v.chroma_zoom;
     pc.chroma_speed = v.chroma_speed;
     // 6.255 探针：HYPERORBIT_NOTV=1 强制关掉 Noise_TV_3（它会把 col 整块重写成 lerp(noise,main,w)+add*main）
-    pc.tvn_on = (v.tvnoise_on && getenv("HYPERORBIT_NOTV") == nullptr) ? 1.0f : 0.0f;
+    pc.tvn_on = (v.tvnoise_on && !kNoTv) ? 1.0f : 0.0f;
     pc.tvn_fade = v.tvnoise_fade;
     pc.tvn_add = v.tvnoise_add;
     pc.tvn_dist = v.tvnoise_dist;
     pc.tvn_time = v.tvnoise_time;
     // 调试：HYPERORBIT_NOMASK=1 时第二段不乘 Arcade 的 m·sc（用来量「未衰减的 bloom 源」）
     if (copy_mode_in > 6.5) {
-        const char* nm = EngineConfig::get().raw("HYPERORBIT_NOMASK");
+        const char* nm = kNoMaskEnv;
         if (nm != nullptr && std::atoi(nm) != 0) pc.arcade_on = 0.0f;
     }
     pc.copy_mode = copy_mode_in;
     // 调试：HYPERORBIT_NOARCADE=1 直接关掉 Arcade 全部段（量「去掉白底增益后的真实场景」）
-    if (const char* na = EngineConfig::get().raw("HYPERORBIT_NOARCADE")) { if (std::atoi(na) != 0) pc.arcade_on = 0.0f; }
+    if (kNoArcadeEnv) { if (std::atoi(kNoArcadeEnv) != 0) pc.arcade_on = 0.0f; }
     pc.blur_tex_x = 0.0f; pc.blur_tex_y = 0.0f; pc.blur_step = 0.0f; pc.blur_gain = 0.0f;
-    if (v.blur_movie > 0.5f && v.blur_radius > 0.0f && !EngineConfig::get().raw("HYPERORBIT_NOBLUR")) {
+    if (v.blur_movie > 0.5f && v.blur_radius > 0.0f && !kNoBlur) {
         // SRC: CameraFilterPack_Blur_Movie.OnRenderImage（il_all.txt 反汇编，IL_0059-IL_00A1）：
         //   material.SetFloat("_Radius", Radius / (float)FastFilter);
         //   material.SetFloat("_Factor", Factor);
@@ -477,8 +502,8 @@ static PostConstants build_pc_impl(
             pc.blur_step = 2.0f * radius / W;
             pc.blur_gain = 64.0f * factor * ff / H;
         }
-        if (const char* bs = EngineConfig::get().raw("HYPERORBIT_BLURSTEP")) pc.blur_step = static_cast<float>(std::atof(bs));
-    } else if (std::fabs(v.radial_blur) > 0.0001f && !EngineConfig::get().raw("HYPERORBIT_NOBLUR")) {
+        if (kBlurStepEnv) pc.blur_step = static_cast<float>(std::atof(kBlurStepEnv));
+    } else if (std::fabs(v.radial_blur) > 0.0001f && !kNoBlur) {
         blur_mode = 2.0f;
         pc.blur       = v.radial_blur;
         pc.blur_tex_x = v.radial_mov_x;
@@ -500,7 +525,7 @@ static PostConstants build_pc_impl(
     pc.om2_burn = v.om2_burn;
     pc.om2_scenecut = v.om2_scenecut;
     pc.om2_fade = v.om2_fade;
-    pc.rad16_int = !EngineConfig::get().raw("HYPERORBIT_NOBLUR") ? v.radial16_blur : 0.0f;
+    pc.rad16_int = !kNoBlur ? v.radial16_blur : 0.0f;
     pc.rad16_mx = v.radial16_mov_x;
     pc.rad16_my = v.radial16_mov_y;
     pc.gtherma_on = v.gtherma_on ? 1.0f : 0.0f;
@@ -608,7 +633,7 @@ static PostConstants build_pc_impl(
     // CameraMotionBlur（UnityStandardAssets filterType=Reconstruction）：
     //   速度 = 上一帧 vs 当前正交相机的屏幕位移，11-tap 模糊由 shader 按 Shader pass4 复刻。
     //   prev 缺省 = 当前，速度为 0（只影响首帧，不引入假模糊）。
-    float mb_scale = v.filter_val[static_cast<size_t>(FilterType::MotionBlur)];    pc.mb_on = (mb_scale > 0.0001f && !EngineConfig::get().raw("HYPERORBIT_NOBLUR")) ? 1.0f : 0.0f;
+    float mb_scale = v.filter_val[static_cast<size_t>(FilterType::MotionBlur)];    pc.mb_on = (mb_scale > 0.0001f && !kNoBlur) ? 1.0f : 0.0f;
     pc.mb_scale = mb_scale;
     pc.mb_max = 8.0f;       // CameraMotionBlur.maxVelocity 默认 8.000
     pc.mb_soft = 0.005f;    // softZDistance 默认 0.005
@@ -652,7 +677,7 @@ static PostConstants build_pc_impl(
         pc.gc1_a = static_cast<float>((c1 >> 24) & 0xFFu) / 255.0f;
         break;
     }
-    if (EngineConfig::get().raw("HYPERORBIT_MBDBG")) {
+    if (kMbDbg) {
         std::fprintf(stderr, "[MB] on=%.1f scale=%.4f blur=%.3f mode=%.0f cam=(%.2f,%.2f,%.2f,%.3f) prev=(%.2f,%.2f,%.2f,%.3f) valid=%d\n",
                      static_cast<double>(pc.mb_on), static_cast<double>(pc.mb_scale),
                      static_cast<double>(pc.blur), static_cast<double>(blur_mode),
@@ -660,7 +685,7 @@ static PostConstants build_pc_impl(
                      mb_px, mb_py, mb_prot, mb_psize, mb_prev_valid ? 1 : 0);
     }
 
-    if (EngineConfig::get().raw("HYPERORBIT_DECOLIST") || (EngineConfig::get().raw("HYPERORBIT_DECODBG") && c.frame_idx < 2)) {
+    if (kDecoList || (kDecoDbg && c.frame_idx < 2)) {
         std::fprintf(stderr, "[Filt] movie=%.0f radius=%.1f factor=%.1f fast=%.1f step=%.1f gain=%.0f tex=%.5f,%.5f half=%.0f\n",
                      static_cast<double>(blur_mode), static_cast<double>(v.blur_radius),
                      static_cast<double>(v.blur_factor), static_cast<double>(v.blur_fast),

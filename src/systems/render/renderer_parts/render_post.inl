@@ -26,35 +26,30 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     //   不能自读刚写的靶，必须两段 pass，B 段末段从 gPost（上游链结果）取样，替代恒采 gScene。
     //   已在主谱 65s(Contrast/灰雾/bloom)、105s(撕裂/白带) 强制两段对照，零可见回归、bloom 未塌陷。
     //   其余 B/C 回采段在 #14 逐支推广时纳入此判定。可用 HYPERORBIT_POSTSPLIT=0/1 显式覆盖。
-    const char* ps_env = EngineConfig::get().raw("HYPERORBIT_POSTSPLIT");
-    // 该不该切第二段，由 filter_order.h 的回采型名单裁决（别再在这里手写滤镜名）：
-    // Arcade / Chromatical2 / Dream2 只要有一支在跑，就必须两段，B 段才能吃到上游链结果。
+    static const char* ps_env = EngineConfig::get().raw("HYPERORBIT_POSTSPLIT");
     const bool split_wanted = filter_order::needs_split({
         {"CameraFilterPack_TV_ARCADE", vfx_.arcade_on},
         {"CameraFilterPack_TV_Chromatical2", vfx_.chroma_on},
         {"CameraFilterPack_Distortion_Dream2", vfx_.dd2_on},
     });
-    const char* sq_env0 = EngineConfig::get().raw("HYPERORBIT_SEQPASS");
+    static const char* sq_env0 = EngineConfig::get().raw("HYPERORBIT_SEQPASS");
     const bool seq_env = (sq_env0 == nullptr || std::atoi(sq_env0) != 0);
-    // 开了顺序链就不再切两段：回采型（Chromatical2 / Dream2）在链上就是普通一趟，
-    //   它的样本源天然是"上一趟的输出"，不需要再用 gPost 当中转（E043）。
-    //   万一链自己回退（有表外滤镜），旧路径单趟近似仍能画，不会黑屏。
     const bool post_split = (post_rt_ != nullptr) &&
         (ps_env ? (std::atoi(ps_env) != 0) : (split_wanted && !seq_env));
-    // 6.453 路径2 分组多段（#14 切片 a）：env 强制开启，默认关 ⇒ 现状两段/单段一字不动。
-    //   P1(6.0) gScene→W1 → P2(8.0) W1→W2 → P3(9.0) W2→gPost → P4(7.2) gPost→backbuffer。
-    //   HYPERORBIT_PN=1..4 逐 pass 观察（第 N pass 直写 backbuffer，跳过其后 pass），默认 4 全链。
-    const char* ms_env = EngineConfig::get().raw("HYPERORBIT_MULTISPLIT");
+    static const char* ms_env = EngineConfig::get().raw("HYPERORBIT_MULTISPLIT");
     const bool multi_split = post_split && (w1_rt_ != nullptr) && (w2_rt_ != nullptr) &&
         (ms_env != nullptr && std::atoi(ms_env) != 0);
-    const char* pn_env = EngineConfig::get().raw("HYPERORBIT_PN");
+    static const char* pn_env = EngineConfig::get().raw("HYPERORBIT_PN");
     const int pn = (pn_env != nullptr && std::atoi(pn_env) > 0) ? std::atoi(pn_env) : 4;
     const bool p1_only = (pn <= 1);
+    static const bool kNoHalf = EngineConfig::get().raw("HYPERORBIT_NOHALF") != nullptr;
+    static const char* kBlurModelEnv = EngineConfig::get().raw("HYPERORBIT_BLURMODEL");
+    static const int kBlurModel = (kBlurModelEnv && *kBlurModelEnv) ? std::atoi(kBlurModelEnv) : 0;
     const bool use_half = (vfx_.blur_movie > 0.5f) && (vfx_.blur_radius > 0.0f) &&
                           (vfx_.blur_fast >= 1.5f) && (half_rt_ != nullptr) &&
-                          !EngineConfig::get().raw("HYPERORBIT_NOHALF") &&
-                          !(EngineConfig::get().raw("HYPERORBIT_BLURMODEL") && std::atoi(EngineConfig::get().raw("HYPERORBIT_BLURMODEL")) == 1);
-    if (EngineConfig::get().raw("HYPERORBIT_FDBG")) {
+                          !kNoHalf && (kBlurModel != 1);
+    static const bool kFdbg = EngineConfig::get().raw("HYPERORBIT_FDBG") != nullptr;
+    if (kFdbg) {
         std::fprintf(stderr, "[Pass] t=%.3f post_split=%d bloom_rt=%d post_rt=%d half=%d bw=%u bh=%u bl=%.3f thr=%.3f arcade=%d chroma=%d ca=%.3f cfade=%.3f\n",
                      hud.time_sec, post_split ? 1 : 0, bloom_rt_ ? 1 : 0, post_rt_ ? 1 : 0, use_half ? 1 : 0,
                      bloom_tw_, bloom_th_, static_cast<double>(vfx_.bloom_intensity),
@@ -813,7 +808,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             g_prof.seq_last = static_cast<int>(chain.size());
             if (g_prof.seq_last > g_prof.seq_max) g_prof.seq_max = g_prof.seq_last;
             for (const auto& it : chain) {
-                if (post_single_op_of(it.first) != 0u) ++g_prof.seq_single;
+                if (post_single_op_of(it.first) != 0u || post_has_dedicated_pso(it.first)) ++g_prof.seq_single;
             }
             // 逐趟打点用的"本帧链长 + 各趟 id"（回读在 ts_harvest，晚 FRAME_COUNT 帧）
             static_assert(kGpuSeqMax >= std::size(kPostSeqDefs),
@@ -857,6 +852,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             D3D12_RESOURCE_STATES st_half = st_of(half_in_srv_);
             // 6.686：movie 那趟还会先往 half2_rt_ 写一版"降采样源"
             D3D12_RESOURCE_STATES st_half2 = st_of(half2_in_srv_);
+            D3D12_RESOURCE_STATES st_mb_vel = st_of(mb_vel_in_srv_);
             auto to_state = [&](ID3D12Resource* res, D3D12_RESOURCE_STATES& cur,
                                 D3D12_RESOURCE_STATES want) {
                 if (res == nullptr || cur == want) return;
@@ -871,6 +867,30 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             };
             static const char* kSeqDumpEnv = EngineConfig::get().raw("HYPERORBIT_SEQDUMP");
             static const char* kSeqModeEnv = EngineConfig::get().raw("HYPERORBIT_SEQMODE");
+            static const bool kShowBloomOn = EngineConfig::get().raw("HYPERORBIT_SHOWBLOOM") != nullptr;
+            static const bool kSeqDbgOn = EngineConfig::get().raw("HYPERORBIT_SEQDBG") != nullptr;
+            static const bool kBhDbgOn = EngineConfig::get().raw("HYPERORBIT_BHDBG") != nullptr;
+            static const bool kSingleDbgOn = EngineConfig::get().raw("HYPERORBIT_SINGLEDBG") != nullptr;
+            static const char* kSingleEnv = EngineConfig::get().raw("HYPERORBIT_SINGLE");
+            static const bool single_ok = !(kSingleEnv != nullptr && std::atoi(kSingleEnv) == 0);
+            static const char* kSingleSkip = EngineConfig::get().raw("HYPERORBIT_SINGLESKIP");
+            static const int kSingleSkipOp = kSingleSkip ? std::atoi(kSingleSkip) : 0;
+            static const bool kNoBlur = EngineConfig::get().raw("HYPERORBIT_NOBLUR") != nullptr;
+            static const bool kBlurRaw = EngineConfig::get().raw("HYPERORBIT_BLURRAW") != nullptr;
+            static const char* kBlurStepEnv = EngineConfig::get().raw("HYPERORBIT_BLURSTEP");
+            static const bool kForceGray = EngineConfig::get().raw("HYPERORBIT_FORCEGRAY") != nullptr;
+            static const float kBloomGain = [] {
+                const char* s = EngineConfig::get().raw("HYPERORBIT_BLOOMGAIN");
+                return s ? std::strtof(s, nullptr) : 1.0f;
+            }();
+            static const bool kNoBloomRt = EngineConfig::get().raw("HYPERORBIT_NOBLOOMRT") != nullptr;
+            static const char* kBloomLegEnv = EngineConfig::get().raw("HYPERORBIT_BLOOM_LEGACY");
+            static const char* kBloomLargeEnv = EngineConfig::get().raw("HYPERORBIT_BLOOMLARGE");
+            static const float kBloomLargeAmt = kBloomLargeEnv ? static_cast<float>(std::atof(kBloomLargeEnv)) : 0.0f;
+            static const char* kBloomBlendEnv = EngineConfig::get().raw("HYPERORBIT_BLOOMBLEND");
+            static const char* kShowBloomEnv = EngineConfig::get().raw("HYPERORBIT_SHOWBLOOM");
+            static const float kShowBloomVal = kShowBloomEnv ? std::strtof(kShowBloomEnv, nullptr) : 0.0f;
+
             const bool tail_identity =
                 !vfx_.vigh_on && !vfx_.vig_on &&
                 vfx_.filter_val[static_cast<size_t>(FilterType::WideScreenH)] == 0.0f &&
@@ -881,131 +901,321 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                 !vfx_.er_on &&
                 !kSeqDumpEnv && !kSeqModeEnv &&
                 !chain.empty();
+            const bool tail_fusable =
+                !vfx_.vigh_on && !vfx_.er_on && !kSeqDumpEnv && !kSeqModeEnv &&
+                !kShowBloomOn && !kSeqDbgOn && !chain.empty();
+            bool tail_was_fused = false;
+
+            set_root(post_root_sig_);
+            cmd_->SetDescriptorHeaps(1, heaps);
+            cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+            auto fill_tail_fields = [&](PostConstants& pt) {
+                pt.ws_flags += vfx_.filter_val[static_cast<size_t>(FilterType::WideScreenH)]
+                             + (vfx_.ws_v_on ? 2.0f : 0.0f);
+                const float sh = (vfx_.ws_h_size >= 0.0f) ? (vfx_.ws_h_size + 1.0f) : 0.0f;
+                const float sv = (vfx_.ws_v_size >= 0.0f) ? (vfx_.ws_v_size + 1.0f) : 0.0f;
+                const float smh = (vfx_.ws_h_smooth > 0.0f) ? vfx_.ws_h_smooth : 0.0f;
+                const float smv = (vfx_.ws_v_smooth > 0.0f) ? vfx_.ws_v_smooth : 0.0f;
+                pt.ws_h = sh + 1000.0f * smh;
+                pt.ws_v = sv + 1000.0f * smv;
+                pt.vig_on = vfx_.vig_on ? 1.0f : 0.0f;
+                pt.vig_size = vfx_.vig_size;
+                pt.vig_smooth = vfx_.vig_smooth;
+                pt.vig_kind = vfx_.vig_kind;
+                pt.vignette = vfx_.filter_val[static_cast<size_t>(FilterType::Vignette)];
+                pt.flash_pack = hom_flash_pack;
+            };
+
             int pass = 0;
-            const int chain_len = static_cast<int>(chain.size());
-            for (const auto& it : chain) {
+            int dst_wi = 0;
+            for (size_t ci = 0; ci < chain.size(); ++ci) {
+                const auto& it = chain[ci];
                 const bool is_bloom = (it.first == kBloomId);
-                const bool is_last_direct = tail_identity && (pass + 1 == chain_len);
-                if (pass < static_cast<int>(kGpuSeqMax)) gpu_mark(GS_SEQ0 + pass);   // 6.682：本趟起点（时长 = 到下一趟起点）
-                // 这一趟只跑目标这一支：其余表内滤镜的 filter_val 归中性、布尔开关关掉；
-                //   辅助参数（cp_*、rgbc 上下限、颜色矩阵…）整份留着——它们只在各自分支里被读。
-                VfxPostScalars one = static_cast<const VfxPostScalars&>(vfx_);
-                if (is_bloom) {
-                    VfxPostScalars b = neutral_vfx();
-                    b.bloom_intensity = vfx_.bloom_intensity;
-                    b.bloom_threshold = vfx_.bloom_threshold;
-                    for (int k = 0; k < 3; ++k) b.bloom_color[k] = vfx_.bloom_color[k];
-                    one = b;
-                } else {
-                    for (const auto& d : kSeqDefs) {
-                        if (d.id == it.first) continue;
-                        one.filter_val[d.id] = seq_neutral(d.id);
-                        if (d.gate != nullptr) one.*(d.gate) = false;
+                if (pass < static_cast<int>(kGpuSeqMax)) gpu_mark(GS_SEQ0 + pass);
+
+                uint32_t single_op = 0u;
+                ID3D12PipelineState* chosen_pso = post_pso_;
+                if (!kShowBloomOn && !kSeqDbgOn && !(pass == 0 && mode == 0 && vfx_.er_on)) {
+                    if (is_bloom && post_bloom_combine_pso_) {
+                        chosen_pso = post_bloom_combine_pso_;
+                    } else if (it.first == static_cast<size_t>(FilterType::MotionBlur) &&
+                               post_mb_pso_ && post_mb_vel_pso_ && mb_vel_rt_) {
+                        chosen_pso = post_mb_pso_;
+                    } else if (it.first == static_cast<size_t>(FilterType::Blur) && post_blur_blurry_pso_) {
+                        chosen_pso = post_blur_blurry_pso_;
+                    } else if (it.first == static_cast<size_t>(FilterType::BlurGaussian) && post_blur_gauss_pso_) {
+                        chosen_pso = post_blur_gauss_pso_;
+                    } else if (it.first == static_cast<size_t>(FilterType::BlurFocus) && post_blur_focus_pso_) {
+                        chosen_pso = post_blur_focus_pso_;
+                    } else if (it.first == static_cast<size_t>(FilterType::VHS) && post_vhs_pso_) {
+                        chosen_pso = post_vhs_pso_;
+                    } else if (single_ok && post_single_pso_ != nullptr) {
+                        single_op = post_single_op_of(it.first);
+                        if (single_op != 0u && kSingleSkipOp == static_cast<int>(single_op))
+                            single_op = 0u;
+                        if (single_op != 0u) chosen_pso = post_single_pso_;
                     }
-                    // Arcade 的两支都不在"逐条 gate 归零"的覆盖范围里（legacy 是伪 id；
-                    //   advanced 的 gate 只清 adv 自己，combined arcade_on 没人清）⇒ 每趟先全清。
-                    one.arcade_on = false;
-                    one.arcade_on_leg = false;
-                    one.arcade_on_adv = false;
-                    for (size_t g = 0; g < VfxState::kGenFilterCap; ++g) {
-                        if (it.first != static_cast<size_t>(FilterType::GenFirst) + g) {
-                            one.gen[g].on = false;
-                        }
-                    }
-                    if (it.first == kScreenTileId) {
-                        VfxPostScalars st = neutral_vfx();
-                        st.screen_tile_x = vfx_.screen_tile_x;
-                        st.screen_tile_y = vfx_.screen_tile_y;
-                        one = st;
-                    } else if (it.first == kScreenScrollId) {
-                        // 原版是 slot 34 ScreenTile → slot 35 ScreenScroll 两次 Blit；拆成两趟，
-                        //   趟序与真值一致，shader 里各自只做 tile 或只做 scroll。
-                        VfxPostScalars st = neutral_vfx();
-                        st.scroll_x = vfx_.scroll_x;
-                        st.scroll_y = vfx_.scroll_y;
-                        one = st;
-                    } else if (it.first == kArcadeLegId) {
-                        // legacy Arcade：只开 legacy 那一支（pc.arcade_on = 1）
-                        one.arcade_on = true;
-                        one.arcade_on_leg = true;
-                    } else if (it.first == kBlurMovieId) {
-                        // 只开 Blur_Movie 这一趟：其余全中性（半径/Factor/FastFilter 原样带过去）
-                        VfxPostScalars m = neutral_vfx();
-                        m.blur_movie = vfx_.blur_movie;
-                        m.blur_radius = vfx_.blur_radius;
-                        m.blur_factor = vfx_.blur_factor;
-                        m.blur_fast = vfx_.blur_fast;
-                        one = m;
-                    } else if (it.first == kChroma2Id) {
-                        // chroma2 不在 kSeqDefs（不是 FilterType），上面那圈归零管不到它：
-                        //   整份换成中性态，只把它自己的 5 个字段带过来
-                        VfxPostScalars c = neutral_vfx();
-                        c.chroma_on = vfx_.chroma_on;
-                        c.chroma_a = vfx_.chroma_a;
-                        c.chroma_fade = vfx_.chroma_fade;
-                        c.chroma_zoom = vfx_.chroma_zoom;
-                        c.chroma_speed = vfx_.chroma_speed;
-                        one = c;
-                    } else {
-                        one.filter_val[it.first] = it.second;
-                        if (it.first == static_cast<size_t>(FilterType::Arcade)) {
-                            // advanced Arcade：只开 advanced 那支（pc.arcade_on = 2）
-                            one.arcade_on = true;
-                            one.arcade_on_adv = true;
-                        }
-                    }
-                    // 其它各趟都不许跑 chroma2 / Blur_Movie（它们不在归零循环里，vfx_ 原值会漏进来）
-                    if (it.first != kChroma2Id) one.chroma_on = false;
-                    if (it.first != kBlurMovieId) one.blur_movie = 0.0f;
-                    // VideoBloom 是链上独立的一趟：其它各趟都不许再叠泛光，
-                    //   否则「灰度趟 + bloom 趟」会把泛光加两遍（实测 1.84×、p99 221 vs 111）。
-                    one.bloom_intensity = 0.0f;
-                    // 6.510：LightWater 组件常驻（lw_on=true 但强度 0），不在 LightWater 趟时必须清零。
-                    if (it.first != static_cast<size_t>(FilterType::LightWater)) {
-                        one.lw_on = false;
-                        one.lw_inten = 0.0f;
-                    }
-                    if (it.first != static_cast<size_t>(FilterType::RadialBlur)) one.radial_blur = 0.0f;
-                    if (it.first != static_cast<size_t>(FilterType::RadialBlur16)) one.radial16_blur = 0.0f;
-                    if (g2_kind_of(it.first) == 0) { one.g2_on = false; one.g2_fade = 0.0f; }
-                    if (edge_kind_of(it.first) == 0) { one.edge_on = false; one.edge_fade = 0.0f; }
-                    if (it.first != kScreenTileId && it.first != kScreenScrollId) {
-                        one.screen_tile_x = 1.0f;
-                        one.screen_tile_y = 1.0f;
-                        one.scroll_x = 0.0f;
-                        one.scroll_y = 0.0f;
-                    }
-                    // gen_kind 是"单槽广播"（build_pc 取唯一 on 的槽写 CB）。非目标 gen 趟把
-                    //   其余槽 on 清零后，目标槽之外不应再有广播；上面循环已把非目标槽 on/p 归零，这里不再重复。
-                    // EXTRA_Rotation 是"采背景层时的 uv 变形"（6.379，挂 BGMovingCam），
-                    //   只在**第一次采 gScene**的那趟生效；后面各趟的输入已经是含变形的合成图，
-                    //   再套一次等于对整屏二次旋转。
-                    if (pass > 0 || mode != 0) one.er_on = false;
-                    // 黑边（WideScreenH/V）也只在末段裁一次，链上各趟都不带
-                    one.filter_val[static_cast<size_t>(FilterType::WideScreenH)] = 0.0f;
-                    one.filter_val[static_cast<size_t>(FilterType::WideScreenV)] = 0.0f;
-                    one.ws_v_on = false;
-                    // TV_WideScreenCircle / WideScreenHV 走 vig_on+vig_kind（6.450/6.451），
-                    //   同样是"窗口遮罩"，原版在最后一步，链上各趟都不带
-                    one.vig_on = false;
-                    // Blur_Movie 的半分辨率支路是**上游**的事（half_rt_ 从链首降采样），
-                    //   链内每趟不该再触发它，否则模糊核会吃到错误的半分辨率内容
-                    // 6.509 待办③：Blur_Movie 趟必须保留组件自带 FastFilter（原版 ScreenResolution=W/ff，
-                    //   13.5 s 实测 ff=2、960x540）；别的趟照旧清零，避免误触发半分辨率支路
-                    if (it.first != kBlurMovieId && (pass > 0 || mode != 0)) one.blur_fast = 0.0f;
                 }
-                const int wi = pass % 2;
+                const bool movie_half = (it.first == kBlurMovieId) && use_half &&
+                                        (half_rt_ != nullptr) && (half2_rt_ != nullptr) &&
+                                        (post_single_pso_ != nullptr) && (post_movie_pso_ != nullptr);
+                const bool is_mini = (chosen_pso != post_pso_) || movie_half;
+
+                PostConstants p{};
+                if (is_mini) {
+                    p.time_sec = static_cast<float>(hud.time_sec);
+                    p.inv_w = fc.inv_w;
+                    p.inv_h = fc.inv_h;
+                    p.src_mode = static_cast<float>(mode);
+                    if (is_bloom) {
+                        p.bloom_int = vfx_.bloom_intensity * kBloomGain;
+                        p.bloom_r = vfx_.bloom_color[0];
+                        p.bloom_g = vfx_.bloom_color[1];
+                        p.bloom_b = vfx_.bloom_color[2];
+                        p.bloom_on = (vfx_.bloom_intensity > 0.02f && bloom_rt_ != nullptr &&
+                                      bloom_tw_ > 1 && bloom_th_ > 1 && !kNoBloomRt) ? 1.0f : 0.0f;
+                        p.bloom_legacy = (kBloomLegEnv != nullptr && kBloomLegEnv[0] == '1') ? 1.0f : 0.0f;
+                        p.bloom_blend_mode = (kBloomBlendEnv != nullptr && kBloomBlendEnv[0] == '1') ? 1.0f : 0.0f;
+                        p.bloom_lrg_w = 0.5f * p.bloom_int * kBloomLargeAmt;
+                        p.bloom_tex_x = bloom_tw_ ? (1.0f / static_cast<float>(bloom_tw_)) : 0.0f;
+                        p.bloom_tex_y = bloom_th_ ? (1.0f / static_cast<float>(bloom_th_)) : 0.0f;
+                        p.show_bloom = kShowBloomVal;
+                    } else if (chosen_pso == post_mb_pso_) {
+                        const float mb_scale = vfx_.filter_val[static_cast<size_t>(FilterType::MotionBlur)];
+                        p.mb_on = (mb_scale > 0.0001f && !kNoBlur) ? 1.0f : 0.0f;
+                        p.mb_scale = mb_scale;
+                        p.mb_max = 8.0f;
+                        p.mb_soft = 0.005f;
+                        p.mb_jitter = 0.05f;
+                        const CameraState& pmb = prev_cam_ ? *prev_cam_ : cam;
+                        const double mb_psize = ortho_c_base() * (compute_eff_zoom(pmb.zoom, user_zoom) / 100.0);
+                        p.mb_cx = static_cast<float>(c.cam_x);
+                        p.mb_cy = static_cast<float>(c.cam_y);
+                        p.mb_crot = static_cast<float>(c.rot_rad * (180.0 / 3.14159265358979323846));
+                        p.mb_csize = static_cast<float>(c.units_half_h);
+                        p.mb_px = static_cast<float>(pmb.world_x + vfx_.shake_dx);
+                        p.mb_py = static_cast<float>(pmb.world_y + vfx_.shake_dy);
+                        p.mb_prot = static_cast<float>(pmb.rot_deg);
+                        p.mb_psize = static_cast<float>(mb_psize);
+                        p.mb_aspect = static_cast<float>(static_cast<double>(width_) / static_cast<double>(std::max(1, height_)));
+                    } else if (chosen_pso == post_blur_blurry_pso_) {
+                        p.blur = vfx_.filter_val[static_cast<size_t>(FilterType::Blur)];
+                        p.blur_amt = 2.0f * p.blur;
+                    } else if (chosen_pso == post_blur_gauss_pso_) {
+                        p.blur_gauss = vfx_.filter_val[static_cast<size_t>(FilterType::BlurGaussian)];
+                    } else if (chosen_pso == post_blur_focus_pso_) {
+                        const float fz = vfx_.filter_val[static_cast<size_t>(FilterType::BlurFocus)];
+                        int taps = static_cast<int>(std::nearbyint(fz * 5.0f));
+                        if (taps < 1) taps = 1;
+                        if (taps > 32) taps = 32;
+                        p.focus_n = static_cast<float>(taps);
+                        p.focus_tmax = 0.1f * static_cast<float>(taps - 1);
+                    } else if (chosen_pso == post_vhs_pso_) {
+                        p.vhs = (vfx_.vhs_vintage ? 1.0f : 0.212f) * vfx_.filter_val[static_cast<size_t>(FilterType::VHS)];
+                        p.vh_on = vfx_.vhs_on ? (vfx_.vhs_vintage ? 2.0f : 1.0f) : 0.0f;
+                    } else if (movie_half) {
+                        if (pass == 0 && mode == 0 && vfx_.er_on) {
+                            p.er_on = 1.0f;
+                            p.er_deg = vfx_.er_deg;
+                            p.er_px = vfx_.er_px;
+                            p.er_py = vfx_.er_py;
+                            p.er_plane = static_cast<float>(vfx_.er_plane);
+                        }
+                        if (vfx_.blur_movie > 0.5f && vfx_.blur_radius > 0.0f && !kNoBlur) {
+                            const float W = 1.0f / std::max(fc.inv_w, 1e-6f);
+                            const float H = 1.0f / std::max(fc.inv_h, 1e-6f);
+                            const float ff = std::max(vfx_.blur_fast, 1.0f);
+                            const float radius = kBlurRaw ? vfx_.blur_radius * 100.0f : vfx_.blur_radius;
+                            const float factor = kBlurRaw ? vfx_.blur_factor * 100.0f : vfx_.blur_factor;
+                            p.blur_tex_x = ff / W;
+                            p.blur_tex_y = ff / H;
+                            p.blur_step = kBlurStepEnv ? static_cast<float>(std::atof(kBlurStepEnv)) : (2.0f * radius / W);
+                            p.blur_gain = 64.0f * factor * ff / H;
+                        }
+                        p.ws_flags = 8.0f * vfx_.blur_movie;
+                    } else if (single_op != 0u) {
+                        std::memcpy(&p.gen_kind, &single_op, sizeof(uint32_t));
+                        if (single_op == 1u) p.contrast = vfx_.filter_val[static_cast<size_t>(FilterType::Contrast)];
+                        else if (single_op == 2u) p.grayscale = kForceGray ? 1.0f : vfx_.filter_val[static_cast<size_t>(FilterType::Grayscale)];
+                        else if (single_op == 3u) p.sepia = vfx_.filter_val[static_cast<size_t>(FilterType::Sepia)];
+                        else if (single_op == 4u) p.aberration = vfx_.filter_val[static_cast<size_t>(FilterType::Aberration)];
+                        else if (single_op == 5u) p.fisheye = vfx_.filter_val[static_cast<size_t>(FilterType::Fisheye)];
+                        else if (single_op == 6u) p.invert = vfx_.filter_val[static_cast<size_t>(FilterType::Invert)];
+                        else if (single_op == 7u) { p.cbright_on = vfx_.cbright_on ? 1.0f : 0.0f; p.cbright_val = vfx_.cbright_val; }
+                        else if (single_op == 8u) { p.cbleach_on = vfx_.cbleach_on ? 1.0f : 0.0f; p.cbleach_val = vfx_.cbleach_val; }
+                        else if (single_op == 9u) {
+                            if (it.first == kScreenTileId) {
+                                p.tile_x = vfx_.screen_tile_x;
+                                p.tile_y = vfx_.screen_tile_y;
+                            } else {
+                                p.tile_x = 1.0f;
+                                p.tile_y = 1.0f;
+                                p.scroll_x = vfx_.scroll_x;
+                                p.scroll_y = vfx_.scroll_y;
+                            }
+                        } else if (single_op == 13u) {
+                            p.grain = vfx_.filter_val[static_cast<size_t>(FilterType::Grain)];
+                        }
+                    }
+                } else {
+                    VfxPostScalars one = static_cast<const VfxPostScalars&>(vfx_);
+                    if (is_bloom) {
+                        VfxPostScalars b = neutral_vfx();
+                        b.bloom_intensity = vfx_.bloom_intensity;
+                        b.bloom_threshold = vfx_.bloom_threshold;
+                        for (int k = 0; k < 3; ++k) b.bloom_color[k] = vfx_.bloom_color[k];
+                        one = b;
+                    } else {
+                        for (const auto& d : kSeqDefs) {
+                            if (d.id == it.first) continue;
+                            one.filter_val[d.id] = seq_neutral(d.id);
+                            if (d.gate != nullptr) one.*(d.gate) = false;
+                        }
+                        one.arcade_on = false;
+                        one.arcade_on_leg = false;
+                        one.arcade_on_adv = false;
+                        for (size_t g = 0; g < VfxState::kGenFilterCap; ++g) {
+                            if (it.first != static_cast<size_t>(FilterType::GenFirst) + g) {
+                                one.gen[g].on = false;
+                            }
+                        }
+                        if (it.first == kScreenTileId) {
+                            VfxPostScalars st = neutral_vfx();
+                            st.screen_tile_x = vfx_.screen_tile_x;
+                            st.screen_tile_y = vfx_.screen_tile_y;
+                            one = st;
+                        } else if (it.first == kScreenScrollId) {
+                            VfxPostScalars st = neutral_vfx();
+                            st.scroll_x = vfx_.scroll_x;
+                            st.scroll_y = vfx_.scroll_y;
+                            one = st;
+                        } else if (it.first == kArcadeLegId) {
+                            one.arcade_on = true;
+                            one.arcade_on_leg = true;
+                        } else if (it.first == kBlurMovieId) {
+                            VfxPostScalars m = neutral_vfx();
+                            m.blur_movie = vfx_.blur_movie;
+                            m.blur_radius = vfx_.blur_radius;
+                            m.blur_factor = vfx_.blur_factor;
+                            m.blur_fast = vfx_.blur_fast;
+                            one = m;
+                        } else if (it.first == kChroma2Id) {
+                            VfxPostScalars ch = neutral_vfx();
+                            ch.chroma_on = vfx_.chroma_on;
+                            ch.chroma_a = vfx_.chroma_a;
+                            ch.chroma_fade = vfx_.chroma_fade;
+                            ch.chroma_zoom = vfx_.chroma_zoom;
+                            ch.chroma_speed = vfx_.chroma_speed;
+                            one = ch;
+                        } else {
+                            one.filter_val[it.first] = it.second;
+                            if (it.first == static_cast<size_t>(FilterType::Arcade)) {
+                                one.arcade_on = true;
+                                one.arcade_on_adv = true;
+                            }
+                        }
+                        if (it.first != kChroma2Id) one.chroma_on = false;
+                        if (it.first != kBlurMovieId) one.blur_movie = 0.0f;
+                        one.bloom_intensity = 0.0f;
+                        if (it.first != static_cast<size_t>(FilterType::LightWater)) {
+                            one.lw_on = false;
+                            one.lw_inten = 0.0f;
+                        }
+                        if (it.first != static_cast<size_t>(FilterType::RadialBlur)) one.radial_blur = 0.0f;
+                        if (it.first != static_cast<size_t>(FilterType::RadialBlur16)) one.radial16_blur = 0.0f;
+                        if (g2_kind_of(it.first) == 0) { one.g2_on = false; one.g2_fade = 0.0f; }
+                        if (edge_kind_of(it.first) == 0) { one.edge_on = false; one.edge_fade = 0.0f; }
+                        if (it.first != kScreenTileId && it.first != kScreenScrollId) {
+                            one.screen_tile_x = 1.0f;
+                            one.screen_tile_y = 1.0f;
+                            one.scroll_x = 0.0f;
+                            one.scroll_y = 0.0f;
+                        }
+                        if (pass > 0 || mode != 0) one.er_on = false;
+                        one.filter_val[static_cast<size_t>(FilterType::WideScreenH)] = 0.0f;
+                        one.filter_val[static_cast<size_t>(FilterType::WideScreenV)] = 0.0f;
+                        one.ws_v_on = false;
+                        one.vig_on = false;
+                        if (it.first != kBlurMovieId && (pass > 0 || mode != 0)) one.blur_fast = 0.0f;
+                    }
+                    p = build_pc(0.0f, one);
+                    p.src_mode = static_cast<float>(mode);
+                    if (kBhDbgOn && it.first == static_cast<size_t>(FilterType::BlurHole))
+                        std::fprintf(stderr, "[BH] state p%d on=%.2f ain=%.3f size=%.3f rad=%.3f spot=%.3f c=%.3f,%.3f\n",
+                                     pass, static_cast<double>(p.bh_on), static_cast<double>(p.bh_alpha_in),
+                                     static_cast<double>(p.bh_size), static_cast<double>(p.bh_radius),
+                                     static_cast<double>(p.bh_spot), static_cast<double>(p.bh_cx),
+                                     static_cast<double>(p.bh_cy));
+                    run_bh_blur(p);
+                    if (kSeqDbgOn)
+                        std::fprintf(stderr, "[Seq] genpass p%d id=%zu gk=%.1f gt=%.3f gtex=%.0f gp0=%.4f\n",
+                                     pass, it.first, static_cast<double>(p.gen_kind),
+                                     static_cast<double>(p.gen_time), static_cast<double>(p.gen_tex),
+                                     static_cast<double>(p.gp0));
+                    if (it.first == kBlurMovieId && use_half) p.ws_flags -= 4.0f;
+                    if (kSeqDbgOn)
+                        std::fprintf(stderr, "[Seq] p%d id=%zu btex=%.4f bstep=%.4f bgain=%.2f bmovie=%.1f brad=%.2f fast=%.1f ws=%.0f src=%.1f\n",
+                                     pass, it.first, static_cast<double>(p.blur_tex_x), static_cast<double>(p.blur_step),
+                                     static_cast<double>(p.blur_gain), static_cast<double>(one.blur_movie),
+                                     static_cast<double>(one.blur_radius), static_cast<double>(one.blur_fast),
+                                     static_cast<double>(p.ws_flags), static_cast<double>(p.src_mode));
+                    if (kSeqDbgOn && pass == 0)
+                        std::fprintf(stderr,
+                                     "[Seq] pass%d pc blur=%.3f blur_amt=%.3f gauss=%.3f focus_tmax=%.3f "
+                                     "focus_n=%.3f invw=%.6f invh=%.6f copy=%.1f src=%.1f\n",
+                                     pass, static_cast<double>(p.blur), static_cast<double>(p.blur_amt),
+                                     static_cast<double>(p.blur_gauss), static_cast<double>(p.focus_tmax),
+                                     static_cast<double>(p.focus_n), static_cast<double>(p.inv_w),
+                                     static_cast<double>(p.inv_h), static_cast<double>(p.copy_mode),
+                                     static_cast<double>(p.src_mode));
+                    if (kSeqDbgOn && pass == 0)
+                        std::fprintf(stderr,
+                                     "[Seq] pass0 uvsrc tile=%.3f/%.3f fish=%.3f waves=%.2f pix=%.2f "
+                                     "scroll=%.4f/%.4f eq=%.4f/%.4f arcade=%.2f/%.3f chroma=%.1f/%.1f\n",
+                                     static_cast<double>(p.tile_x), static_cast<double>(p.tile_y),
+                                     static_cast<double>(p.fisheye), static_cast<double>(p.waves),
+                                     static_cast<double>(p.pixelate), static_cast<double>(p.scroll_x),
+                                     static_cast<double>(p.scroll_y), static_cast<double>(p.eq_x),
+                                     static_cast<double>(p.eq_y), static_cast<double>(p.arcade_on),
+                                     static_cast<double>(p.arcade_d), static_cast<double>(p.chroma_on),
+                                     static_cast<double>(p.chroma_zoom));
+                    if (kSeqDbgOn)
+                        std::fprintf(stderr,
+                                     "[Seq] q%d post=%.2f con=%.3f gray=%.3f sep=%.3f grain=%.3f bloom=%.2f "
+                                     "thr=%.3f copy=%.1f ws=%.0f src=%.1f\n",
+                                     pass, static_cast<double>(p.posterize), static_cast<double>(p.contrast),
+                                     static_cast<double>(p.grayscale), static_cast<double>(p.sepia),
+                                     static_cast<double>(p.grain), static_cast<double>(p.bloom_int),
+                                     static_cast<double>(p.bloom_thresh), static_cast<double>(p.copy_mode),
+                                     static_cast<double>(p.ws_flags), static_cast<double>(p.src_mode));
+                }
+
+                const bool is_last_pass = (ci + 1 == chain.size());
+                const bool can_fuse_tail = is_last_pass && !tail_identity && tail_fusable && is_mini;
+                const bool is_last_direct = is_last_pass && (tail_identity || can_fuse_tail);
+                if (can_fuse_tail) {
+                    tail_was_fused = true;
+                    if (!movie_half) fill_tail_fields(p);
+                }
+
+                if (chosen_pso == post_mb_pso_ && pass > 0 && !is_last_direct && !can_fuse_tail &&
+                    p.mb_cx == p.mb_px && p.mb_cy == p.mb_py && p.mb_crot == p.mb_prot &&
+                    p.mb_csize == p.mb_psize && p.mb_crot == 0.0f) {
+                    ++pass;
+                    continue;
+                }
+
+                const int wi = dst_wi;
                 ID3D12Resource* dst = (wi == 0) ? w1_rt_ : w2_rt_;
                 D3D12_RESOURCE_STATES& dst_state = (wi == 0) ? st_w1 : st_w2;
-                if (!is_last_direct) {
-                    to_state(dst, dst_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                }
                 D3D12_CPU_DESCRIPTOR_HANDLE drtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
                 drtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 6 + wi) * rtv_inc_;
                 if (is_last_direct) drtv = rtv;
+
                 if (is_bloom) {
-                    gpu_mark(GS_BLOOM_BEGIN);   // 6.677：顺序链里的亮部趟（非 seq 路径已打过点）
-                    // 6.457 亮部 pass：源 = 链上当前那张图（src_mode），2×2 子采样降采样 + 二值门限
+                    gpu_mark(GS_BLOOM_BEGIN);
                     to_state(bloom_rt_, st_bloom, D3D12_RESOURCE_STATE_RENDER_TARGET);
                     D3D12_CPU_DESCRIPTOR_HANDLE brtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
                     brtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 2) * rtv_inc_;
@@ -1015,8 +1225,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                     D3D12_RECT bsc{0, 0, static_cast<LONG>(bloom_tw_), static_cast<LONG>(bloom_th_)};
                     cmd_->RSSetViewports(1, &bvp);
                     cmd_->RSSetScissorRects(1, &bsc);
-                    set_pso(post_bloom_bright_pso_ ? post_bloom_bright_pso_ : post_pso_half_);   // 6.533：A 靶（bloom_rt_）已是 R16G16B16A16_FLOAT
-                    set_root(post_root_sig_);
+                    set_pso(post_bloom_bright_pso_ ? post_bloom_bright_pso_ : post_pso_half_);
                     PostConstants pb{};
                     pb.time_sec = static_cast<float>(hud.time_sec);
                     pb.inv_w = fc.inv_w;
@@ -1027,133 +1236,55 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                     pb.bloom_tex_y = 1.0f / static_cast<float>(bloom_th_);
                     pb.src_mode = static_cast<float>(mode);
                     bind_post_cb(pb);
-                    cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
-                    set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                     cmd_->DrawInstanced(3, 1, 0, 0);
                     to_state(bloom_rt_, st_bloom, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-                    // 6.532：顺序链里的亮部趟之后同样要跑 blur 乒乓链（B/D），否则合成段 t26/t27 是空的
                     run_bloom_chain();
-                    gpu_mark(GS_BLOOM_END);   // 6.677
+                    gpu_mark(GS_BLOOM_END);
                 }
-                cmd_->OMSetRenderTargets(1, &drtv, FALSE, nullptr);
-                cmd_->RSSetViewports(1, &vp);
-                cmd_->RSSetScissorRects(1, &scissor);
-                set_pso(post_pso_);
-                set_root(post_root_sig_);
-                PostConstants p = build_pc(0.0f, one);
-                p.src_mode = static_cast<float>(mode);
-                // 6.532：BlurHole 趟之前先把模糊图铺进乒乓靶（btsh_1/btsh_3 四趟），复合趟再采 t29。
-                //   本谱只有 BlurHole 那一趟的 one.bh_on 为真（neutral_vfx 其余趟全关），故只跑一次。
-                if (EngineConfig::get().raw("HYPERORBIT_BHDBG") &&
-                    it.first == static_cast<size_t>(FilterType::BlurHole))
-                    std::fprintf(stderr, "[BH] state p%d on=%.2f ain=%.3f size=%.3f rad=%.3f spot=%.3f c=%.3f,%.3f\n",
-                                 pass, static_cast<double>(p.bh_on), static_cast<double>(p.bh_alpha_in),
-                                 static_cast<double>(p.bh_size), static_cast<double>(p.bh_radius),
-                                 static_cast<double>(p.bh_spot), static_cast<double>(p.bh_cx),
-                                 static_cast<double>(p.bh_cy));
-                run_bh_blur(p);
-                cmd_->OMSetRenderTargets(1, &drtv, FALSE, nullptr);
-                cmd_->RSSetViewports(1, &vp);
-                cmd_->RSSetScissorRects(1, &scissor);
-                static const bool kShowBloomOn = EngineConfig::get().raw("HYPERORBIT_SHOWBLOOM") != nullptr;
-                static const bool kSeqDbgOn = EngineConfig::get().raw("HYPERORBIT_SEQDBG") != nullptr;
-                uint32_t single_op = 0u;
-                ID3D12PipelineState* chosen_pso = post_pso_;
-                // 6.682：纯色/纯 uv 的滤镜趟不再拖着 3200 行的巨型 PostPS 跑。
-                //   PostSingleFilterPS 只有十来行，同一趟的像素成本掉一个数量级（见台账 6.682 的逐趟表）。
-                //   只接 op 表里的 9 支：它们的语义是"读一次源 → 算颜色/uv → 输出"，与链上其它段无交互。
-                static const char* kSingleEnv = EngineConfig::get().raw("HYPERORBIT_SINGLE");
-                const bool single_ok = !(kSingleEnv != nullptr && std::atoi(kSingleEnv) == 0);
-                if (!kShowBloomOn && !kSeqDbgOn && !(pass == 0 && mode == 0 && vfx_.er_on)) {
-                    if (is_bloom && post_bloom_combine_pso_) {
-                        chosen_pso = post_bloom_combine_pso_;
-                    } else if (single_ok && post_single_pso_ != nullptr) {
-                        single_op = post_single_op_of(it.first);
-                        // 调试闸：HYPERORBIT_SINGLESKIP=<op> 让某一支退回巨型 PostPS，
-                        //   用来二分"哪一支的迷你实现与 PostPS 不一致"（固定时刻对拍定位用）。
-                        static const char* kSingleSkip = EngineConfig::get().raw("HYPERORBIT_SINGLESKIP");
-                        if (single_op != 0u && kSingleSkip != nullptr &&
-                            std::atoi(kSingleSkip) == static_cast<int>(single_op))
-                            single_op = 0u;
-                        if (single_op != 0u) chosen_pso = post_single_pso_;
-                    }
-                }
-                set_pso(chosen_pso);
-                set_root(post_root_sig_);
-                cmd_->SetDescriptorHeaps(1, heaps);
-                // 6.683：这一趟是不是 Blur_Movie、且能按 1/FastFilter 分辨率跑（要 half 靶 + op15 的 PSO 都在）。
-                //   use_half 已含 FastFilter>=1.5 与 HYPERORBIT_NOHALF 开关，这里不再重复判断。
-                const bool movie_half = (it.first == kBlurMovieId) && use_half &&
-                                        (half_rt_ != nullptr) && (half2_rt_ != nullptr) && (post_single_pso_ != nullptr);
-                if (EngineConfig::get().raw("HYPERORBIT_SINGLEDBG"))
+
+                if (kSingleDbgOn)
                     std::fprintf(stderr, "[Seq] mini p%d id=%zu op=%u pso=%s\n", pass, it.first, single_op,
                                  (chosen_pso == post_single_pso_) ? "single"
                                      : ((chosen_pso == post_bloom_combine_pso_) ? "bloomcombine" : "post"));
-                if (EngineConfig::get().raw("HYPERORBIT_SEQDBG"))
-                    std::fprintf(stderr, "[Seq] genpass p%d id=%zu gk=%.1f gt=%.3f gtex=%.0f gp0=%.4f\n",
-                                 pass, it.first, static_cast<double>(p.gen_kind),
-                                 static_cast<double>(p.gen_time), static_cast<double>(p.gen_tex),
-                                 static_cast<double>(p.gp0));
-                // ws_flags bit2（值 4）= "Blur_Movie 从 gBlur（gScene 的 1/ff 副本）取样"。
-                //   链上那一趟的源是**上一趟的输出**，不是 gScene 副本 ⇒ 清掉这一位，走 SceneColAt。
-                if (it.first == kBlurMovieId && use_half) p.ws_flags -= 4.0f;
-                if (single_op != 0u) {
-                    std::memcpy(&p.gen_kind, &single_op, sizeof(uint32_t));
-                }
-                if (EngineConfig::get().raw("HYPERORBIT_SEQDBG"))
-                    std::fprintf(stderr, "[Seq] p%d id=%zu btex=%.4f bstep=%.4f bgain=%.2f bmovie=%.1f brad=%.2f fast=%.1f ws=%.0f src=%.1f\n",
-                                 pass, it.first, static_cast<double>(p.blur_tex_x), static_cast<double>(p.blur_step),
-                                 static_cast<double>(p.blur_gain), static_cast<double>(one.blur_movie),
-                                 static_cast<double>(one.blur_radius), static_cast<double>(one.blur_fast),
-                                 static_cast<double>(p.ws_flags), static_cast<double>(p.src_mode));
-                if (EngineConfig::get().raw("HYPERORBIT_SEQDBG") && pass == 0)
-                    std::fprintf(stderr,
-                                 "[Seq] pass%d pc blur=%.3f blur_amt=%.3f gauss=%.3f focus_tmax=%.3f "
-                                 "focus_n=%.3f invw=%.6f invh=%.6f copy=%.1f src=%.1f\n",
-                                 pass, static_cast<double>(p.blur), static_cast<double>(p.blur_amt),
-                                 static_cast<double>(p.blur_gauss), static_cast<double>(p.focus_tmax),
-                                 static_cast<double>(p.focus_n), static_cast<double>(p.inv_w),
-                                 static_cast<double>(p.inv_h), static_cast<double>(p.copy_mode),
-                                 static_cast<double>(p.src_mode));
-                if (EngineConfig::get().raw("HYPERORBIT_SEQDBG") && pass == 0)
-                    std::fprintf(stderr,
-                                 "[Seq] pass0 uvsrc tile=%.3f/%.3f fish=%.3f waves=%.2f pix=%.2f "
-                                 "scroll=%.4f/%.4f eq=%.4f/%.4f arcade=%.2f/%.3f chroma=%.1f/%.1f\n",
-                                 static_cast<double>(p.tile_x), static_cast<double>(p.tile_y),
-                                 static_cast<double>(p.fisheye), static_cast<double>(p.waves),
-                                 static_cast<double>(p.pixelate), static_cast<double>(p.scroll_x),
-                                 static_cast<double>(p.scroll_y), static_cast<double>(p.eq_x),
-                                 static_cast<double>(p.eq_y), static_cast<double>(p.arcade_on),
-                                 static_cast<double>(p.arcade_d), static_cast<double>(p.chroma_on),
-                                 static_cast<double>(p.chroma_zoom));
-                if (EngineConfig::get().raw("HYPERORBIT_SEQDBG"))
-                    std::fprintf(stderr,
-                                 "[Seq] q%d post=%.2f con=%.3f gray=%.3f sep=%.3f grain=%.3f bloom=%.2f "
-                                 "thr=%.3f copy=%.1f ws=%.0f src=%.1f\n",
-                                 pass, static_cast<double>(p.posterize), static_cast<double>(p.contrast),
-                                 static_cast<double>(p.grayscale), static_cast<double>(p.sepia),
-                                 static_cast<double>(p.grain), static_cast<double>(p.bloom_int),
-                                 static_cast<double>(p.bloom_thresh), static_cast<double>(p.copy_mode),
-                                 static_cast<double>(p.ws_flags), static_cast<double>(p.src_mode));
+
                 if (!movie_half) {
-                    bind_post_cb(p);
-                    cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
-                    set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                    cmd_->DrawInstanced(3, 1, 0, 0);
+                    if (chosen_pso == post_mb_pso_) {
+                        bind_post_cb(p);
+                        to_state(mb_vel_rt_, st_mb_vel, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                        D3D12_CPU_DESCRIPTOR_HANDLE mvrtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+                        mvrtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 13) * rtv_inc_;
+                        cmd_->OMSetRenderTargets(1, &mvrtv, FALSE, nullptr);
+                        D3D12_VIEWPORT mvvp{0.0f, 0.0f, 242.0f, 137.0f, 0.0f, 1.0f};
+                        D3D12_RECT mvsc{0, 0, 242, 137};
+                        cmd_->RSSetViewports(1, &mvvp);
+                        cmd_->RSSetScissorRects(1, &mvsc);
+                        set_pso(post_mb_vel_pso_);
+                        cmd_->DrawInstanced(3, 1, 0, 0);
+                        to_state(mb_vel_rt_, st_mb_vel, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                        if (!is_last_direct) {
+                            to_state(dst, dst_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                        }
+                        cmd_->OMSetRenderTargets(1, &drtv, FALSE, nullptr);
+                        cmd_->RSSetViewports(1, &vp);
+                        cmd_->RSSetScissorRects(1, &scissor);
+                        set_pso(post_mb_pso_);
+                        cmd_->DrawInstanced(3, 1, 0, 0);
+                    } else {
+                        if (!is_last_direct) {
+                            to_state(dst, dst_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                        }
+                        cmd_->OMSetRenderTargets(1, &drtv, FALSE, nullptr);
+                        cmd_->RSSetViewports(1, &vp);
+                        cmd_->RSSetScissorRects(1, &scissor);
+                        set_pso(chosen_pso);
+                        bind_post_cb(p);
+                        cmd_->DrawInstanced(3, 1, 0, 0);
+                    }
                 } else {
-                    // 6.683 + 6.686：Blur_Movie 按原版在 1/FastFilter 分辨率上跑（IL：GetTemporary(w/ff, h/ff) → 糊 → 再放大）。
-                    //   一趟拆成三次 draw（6.686 多了第 ① 步，让那 100 tap 读半分辨率图而不是全分辨率图）：
-                    //   ① op16 把这一趟的源（SceneColAt 看到的那张 = 链上上游）双线性降采样写进 half2_rt_；
-                    //   ② 巨型 PS 只开 movie 支、src_mode=3 读 half2_rt_、写 half_rt_；
-                    //   ③ op15 把 half_rt_ 双线性放大回这一趟原本的靶。
-                    //   pixel 账：与原版「先 Blit 进 1/ff 临时靶，再糊那张小图」逐步对应（比 6.683 更贴原版，
-                    //   6.683 是"在半分辨率网格上直接采全分辨率源"，省光栅但不省采样带宽）。
                     const UINT hw = static_cast<UINT>(std::max(1, width_ / 2));
                     const UINT hh = static_cast<UINT>(std::max(1, height_ / 2));
                     D3D12_VIEWPORT hvp{0.0f, 0.0f, static_cast<float>(hw), static_cast<float>(hh), 0.0f, 1.0f};
                     D3D12_RECT hsc{0, 0, static_cast<LONG>(hw), static_cast<LONG>(hh)};
-                    set_root(post_root_sig_);
-                    cmd_->SetDescriptorHeaps(1, heaps);
                     // ① 降采样：源 = 链上上游（src_mode 不动），靶 = half2
                     to_state(half2_rt_, st_half2, D3D12_RESOURCE_STATE_RENDER_TARGET);
                     D3D12_CPU_DESCRIPTOR_HANDLE h2rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
@@ -1166,8 +1297,6 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                     PostConstants pds = p;
                     std::memcpy(&pds.gen_kind, &ds_op, sizeof(uint32_t));
                     bind_post_cb(pds);
-                    cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
-                    set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                     cmd_->DrawInstanced(3, 1, 0, 0);
                     to_state(half2_rt_, st_half2, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
                     // ② movie：源 = half2（src_mode=3），靶 = half_rt_
@@ -1177,15 +1306,16 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                     cmd_->OMSetRenderTargets(1, &hrtv, FALSE, nullptr);
                     cmd_->RSSetViewports(1, &hvp);
                     cmd_->RSSetScissorRects(1, &hsc);
-                    set_pso(post_movie_pso_ ? post_movie_pso_ : post_pso_);   // 6.687：movie 专属 /Od 小体积入口
-                    PostConstants pm = p;      // p 里 movie 的参数是原值（blur_tex_x/step/gain 都不改）
-                    pm.src_mode = 3.0f;        // SceneColAt 走 gHalf2
+                    set_pso(post_movie_pso_ ? post_movie_pso_ : post_pso_);
+                    PostConstants pm = p;
+                    pm.src_mode = 3.0f;
                     bind_post_cb(pm);
-                    cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
-                    set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                     cmd_->DrawInstanced(3, 1, 0, 0);
                     to_state(half_rt_, st_half, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
                     // ③ 放大：目标 = 这一趟原本的靶（可能是 backbuffer），源 = half_rt_（t1 = gBlur）
+                    if (!is_last_direct) {
+                        to_state(dst, dst_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                    }
                     cmd_->OMSetRenderTargets(1, &drtv, FALSE, nullptr);
                     cmd_->RSSetViewports(1, &vp);
                     cmd_->RSSetScissorRects(1, &scissor);
@@ -1193,21 +1323,19 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                     uint32_t up_op = 15u;
                     PostConstants pu = p;
                     std::memcpy(&pu.gen_kind, &up_op, sizeof(uint32_t));
+                    if (can_fuse_tail) fill_tail_fields(pu);
                     bind_post_cb(pu);
-                    cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
-                    set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                     cmd_->DrawInstanced(3, 1, 0, 0);
                 }
                 if (!is_last_direct) {
                     to_state(dst, dst_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-                    mode = wi + 1;          // 下一趟从"刚写好的这张"取样
+                    mode = wi + 1;
+                    dst_wi ^= 1;
                 }
                 ++pass;
-                // 调试：HYPERORBIT_SEQDUMP=N 只跑到第 N 趟（含）就收尾，用于逐趟看中间图
-                if (const char* sd = EngineConfig::get().raw("HYPERORBIT_SEQDUMP"))
-                    if (std::atoi(sd) == pass) break;
+                if (kSeqDumpEnv && std::atoi(kSeqDumpEnv) == pass) break;
             }
-            if (!tail_identity) {
+            if (!tail_identity && !tail_was_fused) {
             // 末段：把链结果贴到 backbuffer（不带任何滤镜）
             VfxPostScalars none = neutral_vfx();
             none.er_on = (mode == 0) ? vfx_.er_on : false;   // 只在直采 gScene 时才需要背景层 uv 变形
@@ -1295,11 +1423,14 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             cmd_->DrawInstanced(3, 1, 0, 0);
             }
-            } // !tail_identity
+            } // !tail_identity && !tail_was_fused
             // 6.511：局部状态写回，供下一帧/旧路径读
             w1_in_srv_ = (st_w1 == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             w2_in_srv_ = (st_w2 == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             bloom_in_srv_ = (st_bloom == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            half_in_srv_ = (st_half == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            half2_in_srv_ = (st_half2 == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            mb_vel_in_srv_ = (st_mb_vel == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             seq_ran = true;
             if (EngineConfig::get().raw("HYPERORBIT_SEQDBG"))
                 std::fprintf(stderr, "[Seq] t=%.3f passes=%d mode=%d gray=%.1f ab=%.2f"

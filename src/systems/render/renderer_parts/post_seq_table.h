@@ -174,15 +174,18 @@ inline unsigned post_single_op_of(size_t id) {
     if (id == static_cast<size_t>(FilterType::ColorsBrightness)) return 7u;
     if (id == static_cast<size_t>(FilterType::BleachBypass)) return 8u;
     if (id == kScreenTileId || id == kScreenScrollId) return 9u;
-    // 6.682 第二批：多抽头模糊与颗粒——这几支是把巨型 PostPS 单独跑一遍最亏的（见逐趟表）
-    if (id == static_cast<size_t>(FilterType::Blur)) return 10u;          // Blur_Blurry 3×3
-    if (id == static_cast<size_t>(FilterType::BlurGaussian)) return 11u;  // 5×5 盒
-    if (id == static_cast<size_t>(FilterType::BlurFocus)) return 12u;     // 32 tap 拖尾
     if (id == static_cast<size_t>(FilterType::Grain)) return 13u;         // Film_Grain
-    // kBlurMovieId 故意**不**映射：10×10 对角双环的加权和（w = 1+gain·c³，逐通道）对 fxc 的
-    //   指令选择极敏感，迷你版与巨型 PostPS 在 1600×900 上有 3 个像素差 1 LSB（maxΔ1），
-    //   而它单独跑只省 0.13 ms（3.571→3.446）—— 不值这份像素账（6.682 实测，见台账）。
     return 0u;
+}
+
+inline bool post_has_dedicated_pso(size_t id) {
+    return id == static_cast<size_t>(FilterType::Blur) ||
+           id == static_cast<size_t>(FilterType::BlurGaussian) ||
+           id == static_cast<size_t>(FilterType::BlurFocus) ||
+           id == static_cast<size_t>(FilterType::MotionBlur) ||
+           id == static_cast<size_t>(FilterType::VHS) ||
+           id == kBloomId ||
+           id == kBlurMovieId;
 }
 
 // 一支滤镜是否在链上（参数非中性 或 自己的布尔开关为真）

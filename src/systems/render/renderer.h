@@ -306,7 +306,8 @@ private:
     // 6.686：Blur_Movie 的"降采样源"（post 的 t31）—— 先 op16 把链上源写到这张半靶，
     //   再让 movie 支读它做 100 tap（tap 在源图上相邻，采样带宽才真的降到 1/4）。
     static constexpr UINT HALF2_SRV_SLOT = HUD_FONT_SRV_SLOT + 1;                  // t31
-    static constexpr UINT DYNAMIC_SRV_BASE = HALF2_SRV_SLOT + 1;                   // 装饰贴图与文字纹理动态区起点
+    static constexpr UINT MB_VEL_SRV_SLOT = HALF2_SRV_SLOT + 1;                    // t32 = CameraMotionBlur 242x137 膨胀速度图 (R32G32_FLOAT)
+    static constexpr UINT DYNAMIC_SRV_BASE = MB_VEL_SRV_SLOT + 1;                  // 装饰贴图与文字纹理动态区起点
     static constexpr UINT SRV_HEAP_INIT_SIZE = DYNAMIC_SRV_BASE + 2048;            // 初始 SRV 堆大小，不足时翻倍扩容（无上限）
     // 判定弹字独立实例缓冲（不跟砖块抢）：起步 262144 个实例，弹字更多时按需扩容（无上限）
     static constexpr size_t POPUP_MAX = 262144;
@@ -380,6 +381,8 @@ private:
     // 6.686：Blur_Movie 的半分辨率"源"靶（半靶的降采样副本），RTV 槽 FRAME_COUNT+12
     ID3D12Resource* half2_rt_ = nullptr;
     bool half2_in_srv_ = false;
+    ID3D12Resource* mb_vel_rt_ = nullptr;   // 242x137 R32G32_FLOAT (RTV slot FRAME_COUNT+13, SRV MB_VEL_SRV_SLOT / t32)
+    bool mb_vel_in_srv_ = false;
     // VideoBloom 的亮部靶（≈352×198），两 pass：bright-pass 写它、合成 pass 读它
     ID3D12Resource* bloom_rt_ = nullptr;
     UINT bloom_tw_ = 0, bloom_th_ = 0;
@@ -403,8 +406,13 @@ private:
     ID3D12PipelineState* post_bloom_combine_pso_ = nullptr;
     ID3D12PipelineState* post_mb_pso_ = nullptr;
     ID3D12PipelineState* post_single_pso_ = nullptr;
-    // 6.687：Blur_Movie 专属 PSO（入口 PostMoviePS，/Od 小体积；巨型 PostPS 仍是 /Od 但体积巨大）
+    // 6.687：Blur_Movie 专属 PSO（入口 PostMoviePS）
     ID3D12PipelineState* post_movie_pso_ = nullptr;
+    ID3D12PipelineState* post_mb_vel_pso_ = nullptr;
+    ID3D12PipelineState* post_blur_blurry_pso_ = nullptr;
+    ID3D12PipelineState* post_blur_gauss_pso_ = nullptr;
+    ID3D12PipelineState* post_blur_focus_pso_ = nullptr;
+    ID3D12PipelineState* post_vhs_pso_ = nullptr;
     ID3D12PipelineState* post_fast_tail_pso_ = nullptr;
     // 6.89：背景装饰层（含背景色清屏）。bg_rt_ 是最终画面的底，scene_rt_ 只放前景，
     // 这样 bloom 的 bright-pass 取 scene_rt_ 时不带云层，post 里再按 alpha 合成回 bg。

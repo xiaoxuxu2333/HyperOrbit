@@ -3107,6 +3107,13 @@ float3 ApplyTailOps(float3 col, float2 uv) {
     return col;
 }
 
+float3 ApplyFusedPointAndTail(float3 col, float2 uv) {
+    if (vig_on > 0.5 || vignette > 0.01 || fmod(ws_flags, 4.0) > 0.5 || asuint(flash_pack) != 0u) {
+        col = ApplyTailOps(col, uv);
+    }
+    return col;
+}
+
 float4 PostFastTailPS(PostVSOut i) : SV_TARGET {
     float3 col = ApplyTailOps(SceneColAt(i.uv), i.uv);
     return float4(saturate(col), 1.0);
@@ -3145,6 +3152,7 @@ float4 PostBloomBrightPS(PostVSOut i) : SV_TARGET {
 float4 PostBloomCombinePS(PostVSOut i) : SV_TARGET {
     float3 col = SceneColAt(i.uv);
     col = AddBloom(col, i.uv, float2(inv_w, inv_h));
+    col = ApplyFusedPointAndTail(col, i.uv);
     return float4(saturate(col), 1.0);
 }
 
@@ -3178,9 +3186,22 @@ float2 MbVel240MaxFast(float2 gc, float cc, float csn, float pc, float ps, float
     return best;
 }
 
+Texture2D<float2> gMbVel : register(t32);
+
+float2 PostMbVelPS(PostVSOut i) : SV_TARGET {
+    float cr = radians(mb_crot);
+    float cc = cos(cr), csn = sin(cr);
+    float pr = radians(mb_prot);
+    float pc = cos(pr), ps = sin(pr);
+    float rcp_w = 1.0 / inv_w;
+    float rcp_h = 1.0 / inv_h;
+    float2 gc = (floor(i.pos.xy) - 0.5) / float2(240.0, 135.0);
+    return MbVel240MaxFast(gc, cc, csn, pc, ps, rcp_w, rcp_h);
+}
+
 float4 PostMotionBlurPS(PostVSOut i) : SV_TARGET {
     float3 col = SceneColAt(i.uv);
-    if (mb_on <= 0.5) return float4(saturate(col), 1.0);
+    if (mb_on <= 0.5) return float4(saturate(ApplyFusedPointAndTail(col, i.uv)), 1.0);
     float cr = radians(mb_crot);
     float cc = cos(cr), csn = sin(cr);
     float pr = radians(mb_prot);
@@ -3191,25 +3212,29 @@ float4 PostMotionBlurPS(PostVSOut i) : SV_TARGET {
     float2 g = i.uv * dim - 0.5;
     float2 i0 = floor(g);
     float2 f = g - i0;
-    float2 v00 = MbVel240MaxFast((i0 + float2(0.5, 0.5)) / dim, cc, csn, pc, ps, rcp_w, rcp_h);
-    float2 v10 = MbVel240MaxFast((i0 + float2(1.5, 0.5)) / dim, cc, csn, pc, ps, rcp_w, rcp_h);
-    float2 v01 = MbVel240MaxFast((i0 + float2(0.5, 1.5)) / dim, cc, csn, pc, ps, rcp_w, rcp_h);
-    float2 v11 = MbVel240MaxFast((i0 + float2(1.5, 1.5)) / dim, cc, csn, pc, ps, rcp_w, rcp_h);
+    int2 p0 = clamp(int2(i0) + int2(1, 1), int2(0, 0), int2(240, 135));
+    float2 v00 = gMbVel.Load(int3(p0.x,     p0.y,     0));
+    float2 v10 = gMbVel.Load(int3(p0.x + 1, p0.y,     0));
+    float2 v01 = gMbVel.Load(int3(p0.x,     p0.y + 1, 0));
+    float2 v11 = gMbVel.Load(int3(p0.x + 1, p0.y + 1, 0));
     float2 vLow = lerp(lerp(v00, v10, f.x), lerp(v01, v11, f.x), f.y);
     float lvl = length(vLow);
-    if (lvl < 5.0e-7) return float4(saturate(col), 1.0);
+    if (lvl < 5.0e-7) return float4(saturate(ApplyFusedPointAndTail(col, i.uv)), 1.0);
     float n = gNoise.Sample(gSamp, i.uv * 11.0).x * 2.0 - 1.0;
     const float invSpan = 1.0 / (mb_jitter + 10.0);
     const float invLow = 1.0 / max(0.1 * lvl, 1e-9);
     float3 acc = col * 0.75;
     float wsum = 0.75;
+    const bool use_w2 = (src_mode > 1.5);
+    const bool use_w1 = (src_mode > 0.5) && !use_w2;
     [unroll] for (int k = 0; k < 11; ++k) {
         if (k == 5) continue;
         float t = (float(k) + n * mb_jitter) * invSpan;
         t = t * 2.0 - 1.0;
         float2 off = vLow * t;
         float2 p = i.uv + off;
-        float2 vp = MbVelUVFast(saturate(p), cc, csn, pc, ps, rcp_w, rcp_h);
+        float2 sp = saturate(p);
+        float2 vp = MbVelUVFast(sp, cc, csn, pc, ps, rcp_w, rcp_h);
         float dl = length(off);
         float lv = length(vp);
         float w = max(1.0 - dl / lvl, 0.0) + max(1.0 - dl / max(lv, 1e-9), 0.0);
@@ -3218,10 +3243,166 @@ float4 PostMotionBlurPS(PostVSOut i) : SV_TARGET {
         s1 = s1 * s1 * (3.0 - 2.0 * s1);
         s2 = s2 * s2 * (3.0 - 2.0 * s2);
         w += s1 * s2;
-        acc += SceneColAt(saturate(p)) * w;
+        float3 sc = use_w2 ? gWork2.SampleLevel(gSamp, sp, 0.0).rgb
+                           : (use_w1 ? gWork1.SampleLevel(gSamp, sp, 0.0).rgb : SceneColAt(sp));
+        acc += sc * w;
         wsum += w;
     }
-    return float4(saturate(acc / max(wsum, 1e-4)), 1.0);
+    return float4(saturate(ApplyFusedPointAndTail(acc / max(wsum, 1e-4), i.uv)), 1.0);
+}
+
+float4 PostBlurBlurryPS(PostVSOut i) : SV_TARGET {
+    float2 uv = i.uv;
+    if (blur_amt <= 0.001) {
+        return float4(saturate(ApplyFusedPointAndTail(SceneColAt(uv), uv)), 1.0);
+    }
+    const float2 txl = float2(inv_w, inv_h);
+    const bool use_w2 = (src_mode > 1.5);
+    const bool use_w1 = (src_mode > 0.5) && !use_w2;
+    precise float3 acc = float3(0.0, 0.0, 0.0);
+    [unroll] for (int bi = -1; bi <= 1; ++bi) {
+        [unroll] for (int bj = -1; bj <= 1; ++bj) {
+            float wi = (bi == 0) ? 2.0 : 1.0;
+            float wj = (bj == 0) ? 2.0 : 1.0;
+            float2 suv = uv + txl * float2(float(bj), float(bi)) * blur_amt;
+            float2 csuv = clamp(suv, 0.0, 1.0);
+            float3 sc = use_w2 ? gWork2.SampleLevel(gSamp, csuv, 0.0).rgb
+                               : (use_w1 ? gWork1.SampleLevel(gSamp, csuv, 0.0).rgb : SceneColAt(suv));
+            precise float3 scw = sc * (wi * wj);
+            acc = acc + scw;
+        }
+    }
+    return float4(saturate(ApplyFusedPointAndTail(acc * 0.0625, uv)), 1.0);
+}
+
+float4 PostBlurGaussPS(PostVSOut i) : SV_TARGET {
+    float2 uv = i.uv;
+    if (blur_gauss <= 0.001) {
+        return float4(saturate(ApplyFusedPointAndTail(SceneColAt(uv), uv)), 1.0);
+    }
+    const float2 txl = float2(inv_w, inv_h);
+    const bool use_w2 = (src_mode > 1.5);
+    const bool use_w1 = (src_mode > 0.5) && !use_w2;
+    precise float3 acc = float3(0.0, 0.0, 0.0);
+    [unroll] for (int gy = -2; gy <= 2; ++gy) {
+        [unroll] for (int gx = -2; gx <= 2; ++gx) {
+            float2 suv = uv + txl * float2(float(gx), float(gy)) * blur_gauss;
+            float2 csuv = clamp(suv, 0.0, 1.0);
+            float3 sc = use_w2 ? gWork2.SampleLevel(gSamp, csuv, 0.0).rgb
+                               : (use_w1 ? gWork1.SampleLevel(gSamp, csuv, 0.0).rgb : SceneColAt(suv));
+            acc += sc;
+        }
+    }
+    return float4(saturate(ApplyFusedPointAndTail(acc * 0.04, uv)), 1.0);
+}
+
+float4 PostBlurFocusPS(PostVSOut i) : SV_TARGET {
+    float2 uv = i.uv;
+    if (focus_tmax <= 0.001) {
+        return float4(saturate(ApplyFusedPointAndTail(SceneColAt(uv), uv)), 1.0);
+    }
+    float2 sd = uv - 0.5;
+    float sd2 = dot(sd, sd);
+    const bool use_w2 = (src_mode > 1.5);
+    const bool use_w1 = (src_mode > 0.5) && !use_w2;
+    precise float3 acc = float3(0.0, 0.0, 0.0);
+    float cnt = 0.0;
+    [loop] for (int fk = 0; fk < 32; ++fk) {
+        if (float(fk) >= focus_n) break;
+        float ft = 0.1 * float(fk);
+        if (ft > focus_tmax + 1e-5) break;
+        float2 suv = uv + sd2 * sd * ft;
+        float2 csuv = clamp(suv, 0.0, 1.0);
+        float3 sc = use_w2 ? gWork2.SampleLevel(gSamp, csuv, 0.0).rgb
+                           : (use_w1 ? gWork1.SampleLevel(gSamp, csuv, 0.0).rgb : SceneColAt(suv));
+        acc += sc;
+        cnt += 1.0;
+    }
+    return float4(saturate(ApplyFusedPointAndTail(acc / max(cnt, 1.0), uv)), 1.0);
+}
+
+float4 PostVhsPS(PostVSOut i) : SV_TARGET {
+    float2 uv = i.uv;
+    float3 col = SceneColAt(uv);
+    if (vh_on > 1.5) {
+        float T = time_sec;
+        float2 q = float2(uv.x, 1.0 - uv.y) - 0.5;
+        float rz = sin(T * 0.1) * 0.1 + 0.9;
+        float rw = sin(T * 110.0) * 0.01 + 0.99;
+        float2 uv2 = q * rz + 0.5;
+        float dx = vhs * 0.003;
+        float3 r3;
+        r3.r = SceneColAt(float2(uv2.x + dx, 1.0 - uv2.y)).r;
+        r3.g = SceneColAt(float2(uv2.x,      1.0 - uv2.y)).g;
+        r3.b = SceneColAt(float2(uv2.x - dx, 1.0 - uv2.y)).b;
+        float3 c = saturate(0.5 * r3 + 0.6 * r3 * r3);
+        float vig = uv2.x * uv2.y * (1.0 - uv2.x) * (1.0 - uv2.y) * 8.0 + 0.5;
+        float scan = sin(uv2.y * 1000.0 + T * 10.0) * 0.1 + 0.9;
+        col = c * vig * float3(0.95, 1.05, 0.95) * scan * rw;
+    } else if (vh_on > 0.5) {
+        float T   = time_sec;
+        float2 vres = float2(382.0, 576.0);
+        float2 vq   = (floor(uv * vres) + 0.5) / vres;
+        float2 vv = float2(vq.x, 1.0 - vq.y);
+        float TRK = vhs;
+        float CTR = 0.0;
+
+        float R  = VhsHash(dot(float2(20.0 * T, 20.0 * T), float2(12.9898, 78.233)));
+        float tA = saturate((vv.y - 15.0 * R) * 33.333336);
+        float tB = saturate((vv.y - (15.0 * R + 0.06)) * 33.333328);
+        float msk = tA * tA * (3.0 - 2.0 * tA) - tB * tB * (3.0 - 2.0 * tB);
+
+        float xs0 = (vv.y - 0.05) * sin(512.0 * vv.y + 12.0 * T);
+        float x0  = (vv.y < 0.025) ? (vv.x + xs0) : vv.x;
+        float x1  = (vv.y < 0.015) ? ((vv.y - 0.05) * sin(512.0 * vv.y + 64.0 * T) + x0) : x0;
+        float x2  = msk * (sin(150.0 * vv.y + 48.0 * T) * 0.015625) + x1;
+        float x3  = 1.0 - x2;
+
+        float py  = floor(vv.y * 288.0);
+        float pr  = py * 0.003472;
+        float R2  = VhsHash(dot(float2(0.4 * T, pr), float2(12.9898, 78.233)));
+        float R3  = VhsHash(dot(float2(0.013 * T, py * 0.001458), float2(12.9898, 78.233)));
+        float xd  = (0.004 * R3 + 0.005 * cos(R2)) * x3 + x2;
+        float qx  = floor(xd * 52.0) * 0.019231;
+
+        float sn  = sin(pr), cs = cos(pr);
+        float nz  = 0.5 * (max(sin(64.0 * T + 0.083333 * py), 0.0)
+                         + max(sin(16.0 * T + 0.048611 * py), 0.0)) + 0.5;
+        float r4x = sn * 0.007812;
+        float sx  = (sn * 0.007812 - 0.01) * r4x + qx;
+        float sy  = (cs * r4x) * r4x + pr;
+
+        float3 c0  = SceneColAt(float2(sx, 1.0 - sy));
+        float  mU  = 0.436 * c0.b - (0.147 * c0.r + 0.289 * c0.g);
+        float  mV  = 0.615 * c0.r - 0.515 * c0.g - 0.100 * c0.b;
+        float  nzU = nz * mU, nzV = nz * mV;
+
+        float3 c2  = clamp(SceneColAt(float2(xd, 1.0 - vv.y)), 0.08, 0.95);
+        float  lum = dot(c2, float3(0.299, 0.587, 0.114));
+        float  ny  = lum - 0.395 * nzU;
+        float  cA  = clamp(nzV * 1.14 + lum, 0.08, 0.95);
+        float  cB  = clamp(ny - 0.581 * nzV, 0.08, 0.95);
+        float  cC  = clamp(nzU * 2.032 + lum, 0.08, 0.95);
+
+        float r2xr = floor(VhsSgnFrac(30.0 * T) * 8.0);
+        float r2yr = floor(VhsSgnFrac(3.75 * T) * 8.0);
+        float2 t1uv = float2(frac(vv.x * 0.125 + r2xr * 0.125),
+                             frac(vv.y * 0.125 + (1.0 - r2yr * 0.125)));
+        float3 ntex = gVhs1.SampleLevel(gNoiseSamp, float2(t1uv.x, 1.0 - t1uv.y), 0.0).rgb;
+
+        float3 kA  = float3(cA * 2.1 * ntex.r, cB * 2.1 * ntex.g, cC * 2.1 * ntex.b);
+        float3 inv = 1.0 - ntex;
+        float3 kB  = 1.0 - 2.0 * float3(1.0 - 1.05 * cA, 1.0 - 1.05 * cB, 1.0 - 1.05 * cC) * inv;
+        float3 bnd = float3((cA < 0.476191) ? kA.r : kB.r,
+                            (cB < 0.476191) ? kA.g : kB.g,
+                            (cC < 0.476191) ? kA.b : kB.b);
+
+        float2 t2uv = float2(t1uv.x, frac((1.0 - r2yr * 0.125) + (1.0 - vv.y * 0.125)));
+        float3 v2   = gVhs2.SampleLevel(gNoiseSamp, float2(t2uv.x, 1.0 - t2uv.y), 0.0).rgb;
+        col = saturate((1.0 - vv.y) * TRK * v2 + bnd);
+    }
+    col = ApplyFusedPointAndTail(col, uv);
+    return float4(saturate(col), 1.0);
 }
 
 // ---- 6.682 顺序链的"小身子"出口：常用滤镜段单跑，不再拖着巨型 PostPS ----
@@ -3232,53 +3413,6 @@ float4 PostMotionBlurPS(PostVSOut i) : SV_TARGET {
 //     并用 `--snap <谱> <时刻csv>` 固定时刻对拍 —— 用"第 N 帧"快照会误报（filmGrain 随 t 变）。
 //   为什么是"复制"而不是抽成公共函数：抽函数要动 PostPS 本体（66 个 include 区域的字节等价性），
 //   收益只是省重复；真正防止两边漂移的是固定时刻对拍 + 台账登记。
-float3 SingleFxLegacyBlur(float3 col, float2 uv) {
-    const float2 txl = float2(inv_w, inv_h);
-    // 门控必须与 PostPS 的 `else if (blur_amt > 0.001 || blur_gauss > 0.001 || focus_tmax > 0.001)` 整块一致：
-    //   外层是"三支任一开着"，内层按 Blurry → Gaussian → Focus 优先级只吃一支。
-    //   漏掉门控会多算一趟"伪 3×3"（blur_amt=0 时 9 次乘加，末位差 1）—— 6.682 首轮对拍就栽在这里。
-    if (blur_amt > 0.001) {
-        // Blur_Blurry：3×3 核 [[1,2,1],[2,4,2],[1,2,1]]/16，步长 = _Amount 像素（同 PostPS）
-        float3 acc = float3(0.0, 0.0, 0.0);
-        [unroll] for (int bi = -1; bi <= 1; ++bi) {
-            [unroll] for (int bj = -1; bj <= 1; ++bj) {
-                float wi = (bi == 0) ? 2.0 : 1.0;
-                float wj = (bj == 0) ? 2.0 : 1.0;
-                acc += SceneColAt(uv + txl * float2(float(bj), float(bi)) * blur_amt) * (wi * wj);
-            }
-        }
-        return acc * 0.0625;
-    }
-    if (blur_gauss > 0.001) {
-        // Blur_GaussianBlur：两趟 5-tap 可分离 ≡ 5×5 盒 ×0.04（同 PostPS）
-        float3 acc = float3(0.0, 0.0, 0.0);
-        [unroll] for (int gy = -2; gy <= 2; ++gy) {
-            [unroll] for (int gx = -2; gx <= 2; ++gx) {
-                acc += SceneColAt(uv + txl * float2(float(gx), float(gy)) * blur_gauss);
-            }
-        }
-        return acc * 0.04;
-    }
-    if (focus_tmax <= 0.001) return col;
-    // Blur_Focus：sd²·sd·t 方向拖尾，t = 0.1k，k < focus_n 且 t ≤ focus_tmax（同 PostPS）
-    float2 sd = uv - 0.5;
-    float sd2 = dot(sd, sd);
-    float3 acc = float3(0.0, 0.0, 0.0);
-    float cnt = 0.0;
-    [loop] for (int fk = 0; fk < 32; ++fk) {
-        if (float(fk) >= focus_n) break;
-        float ft = 0.1 * float(fk);
-        if (ft > focus_tmax + 1e-5) break;
-        acc += SceneColAt(uv + sd2 * sd * ft);
-        cnt += 1.0;
-    }
-    return acc / max(cnt, 1.0);
-}
-
-// ⚠ 这里**没有** Blur_Movie（10×10 对角双环）的迷你版：它的加权和（w = 1+gain·c³，逐通道）
-//   与巨型 PostPS 在 1600×900 上差 3 个像素 1 LSB（maxΔ1），而单跑只省 0.13 ms —— 见台账 6.682。
-//   该支继续走巨型 PostPS（post_single_op_of 对它返回 0），像素逐字节一致优先。
-
 float4 PostSingleFilterPS(PostVSOut i) : SV_TARGET {
     uint op = asuint(gen_kind);
     float2 uv = i.uv;
@@ -3292,55 +3426,51 @@ float4 PostSingleFilterPS(PostVSOut i) : SV_TARGET {
             float2 r = frac(u_unity * t);
             uv = float2(r.x, 1.0 - r.y);
         }
-        return float4(saturate(SceneColAt(uv)), 1.0);
+        return float4(saturate(ApplyFusedPointAndTail(SceneColAt(uv), i.uv)), 1.0);
     }
     if (op == 5u) {
         if (abs(fisheye - 0.5) > 1e-6) {
-            float2 d = uv - 0.5;
-            float r = sqrt(dot(d, d));
-            float t = fisheye - 0.5;
-            float2 dir = d / max(r, 1e-6);
+            precise float2 d = uv - 0.5;
+            precise float r = sqrt(dot(d, d));
+            precise float t = fisheye - 0.5;
+            precise float2 dir = d / max(r, 1e-6);
             if (abs(t) > 1e-6 && r >= 1e-6) {
-                float ratio = 1.0;
+                precise float ratio = 1.0;
                 if (t > 0.0) {
-                    float k1 = 4.442894 * t;
-                    float num = tan(r * k1);
-                    float den = tan(k1 * 0.5);
+                    precise float k1 = 4.442894 * t;
+                    precise float num = tan(r * k1);
+                    precise float den = tan(k1 * 0.5);
                     ratio = num / ((abs(den) < 1e-5) ? ((den < 0) ? -1e-5 : 1e-5) : den);
                 } else {
-                    float k1 = -44.42894 * t;
-                    float k1b = -22.214468 * t;
-                    float num = atan(r * k1);
-                    float den = atan(k1b);
+                    precise float k1 = -44.42894 * t;
+                    precise float k1b = -22.214468 * t;
+                    precise float num = atan(r * k1);
+                    precise float den = atan(k1b);
                     ratio = num / ((abs(den) < 1e-5) ? ((den < 0) ? -1e-5 : 1e-5) : den);
                 }
                 uv = 0.5 + dir * 0.5 * ratio;
             }
         }
-        return float4(saturate(SceneColAt(uv)), 1.0);
+        return float4(saturate(ApplyFusedPointAndTail(SceneColAt(uv), i.uv)), 1.0);
     }
     if (op == 4u) {
-        return float4(saturate(SceneColAber(uv)), 1.0);
+        return float4(saturate(ApplyFusedPointAndTail(SceneColAber(uv), uv)), 1.0);
     }
     // 6.683：Blur_Movie 半分辨率那一趟的"放大"（原版 Blit(1/ff 临时靶 → 全屏) 的默认双线性过滤）。
     //   只做一次 gBlur 采样（t1 = half_rt_），无其它算术。
     if (op == 15u) {
-        return float4(gBlur.SampleLevel(gSamp, uv, 0.0).rgb, 1.0);
+        return float4(saturate(ApplyFusedPointAndTail(gBlur.SampleLevel(gSamp, uv, 0.0).rgb, uv)), 1.0);
     }
     // 6.686：op16 = 把"这一趟的源"（SceneColAt 看到的那张，即链上上游）双线性降采样进半靶 half2。
     //   只采样一次、不做任何算术；写进 half2 之后，movie 支的 src_mode=3 才读得到半分辨率源。
     if (op == 16u) {
         return float4(SceneColAt(uv), 1.0);
     }
-    // 多抽头模糊：源与目标都是"链上当前那张图"，与 PostPS 的同名块逐字一致（含三支共用的门控）
-    if (op == 10u || op == 11u || op == 12u) {
-        return float4(saturate(SingleFxLegacyBlur(SceneColAt(uv), uv)), 1.0);
-    }
     if (op == 13u) {
         // Film_Grain：整幅 saturate(col + filmGrain(uv))（同 PostPS 的 Grain 段）
         float3 gc = SceneColAt(uv);
         if (abs(grain) > 0.001) gc = saturate(gc + filmGrain(uv));
-        return float4(saturate(gc), 1.0);
+        return float4(saturate(ApplyFusedPointAndTail(gc, uv)), 1.0);
     }
     float3 col = SceneColAt(uv);
     if (op == 1u) {
@@ -3368,13 +3498,31 @@ float4 PostSingleFilterPS(PostVSOut i) : SV_TARGET {
             col = saturate(bc * (1.0 - cbleach_val) + cbleach_val * bb);
         }
     }
-    return float4(saturate(col), 1.0);
+    return float4(saturate(ApplyFusedPointAndTail(col, uv)), 1.0);
 }
 
 // 6.687：Blur_Movie 专用入口。整条链只有 movie 这一趟用它（render_post.inl 的 movie_half 分支第 ② 步）。
-//   编译级别与巨型 PostPS 一致（embed 的 POST_PS_OPTIM=/Od + IEEE 严格），差别只在**体积**：
-//   巨型 PS 有整条链的分支与寄存器压力，实测这一趟的固定开销约 1.0 ms 与抽头数几乎无关
-//   （100 tap 1.9 ms ／ 25 tap 1.2 ms），拆成小身子后固定开销才消失。
 float4 PostMoviePS(PostVSOut i) : SV_TARGET {
+    if (src_mode > 2.5 && !(fmod(ws_flags, 8.0) > 3.5)) {
+        precise float3 acc = float3(0.0, 0.0, 0.0);
+        precise float3 wsumc = float3(0.0, 0.0, 0.0);
+        float gain = blur_gain;
+        float2 uv = i.uv;
+        [loop] for (int ii = -5; ii < 5; ++ii) {
+            [unroll] for (int jj = -5; jj < 5; ++jj) {
+                float2 off = float2(float(ii + jj) * blur_tex_x, float(ii - jj) * blur_tex_y) * blur_step;
+                float2 suv = clamp(uv + off, float2(0.0, 0.0), float2(1.0, 1.0));
+                float3 c = gHalf2.SampleLevel(gSamp, suv, 0.0).rgb;
+                precise float3 c2 = c * c;
+                precise float3 c3 = c2 * c;
+                precise float3 cg = c3 * gain;
+                precise float3 w = cg + 1.0;
+                precise float3 cw = c * w;
+                acc = acc + cw;
+                wsumc = wsumc + w;
+            }
+        }
+        return float4(acc / max(wsumc, float3(1e-4, 1e-4, 1e-4)), 1.0);
+    }
     return float4(BlurMovieCore(i.uv), 1.0);
 }

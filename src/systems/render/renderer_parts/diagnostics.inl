@@ -128,7 +128,13 @@ void D3D12Renderer::shutdown() {
     if (post_bloom_bright_pso_) { post_bloom_bright_pso_->Release(); post_bloom_bright_pso_ = nullptr; }
     if (post_bloom_combine_pso_) { post_bloom_combine_pso_->Release(); post_bloom_combine_pso_ = nullptr; }
     if (post_mb_pso_) { post_mb_pso_->Release(); post_mb_pso_ = nullptr; }
+    if (post_mb_vel_pso_) { post_mb_vel_pso_->Release(); post_mb_vel_pso_ = nullptr; }
     if (post_single_pso_) { post_single_pso_->Release(); post_single_pso_ = nullptr; }
+    if (post_movie_pso_) { post_movie_pso_->Release(); post_movie_pso_ = nullptr; }
+    if (post_blur_blurry_pso_) { post_blur_blurry_pso_->Release(); post_blur_blurry_pso_ = nullptr; }
+    if (post_blur_gauss_pso_) { post_blur_gauss_pso_->Release(); post_blur_gauss_pso_ = nullptr; }
+    if (post_blur_focus_pso_) { post_blur_focus_pso_->Release(); post_blur_focus_pso_ = nullptr; }
+    if (post_vhs_pso_) { post_vhs_pso_->Release(); post_vhs_pso_ = nullptr; }
     if (post_fast_tail_pso_) { post_fast_tail_pso_->Release(); post_fast_tail_pso_ = nullptr; }
     if (post_cb_upload_) {
         post_cb_upload_->Unmap(0, nullptr);
@@ -265,6 +271,8 @@ void D3D12Renderer::shutdown() {
     for (UINT i = 0; i < FRAME_COUNT; ++i) tex_up_frame_end_[i] = 0;
     if (scene_rt_) { scene_rt_->Release(); scene_rt_ = nullptr; }
     if (half_rt_) { half_rt_->Release(); half_rt_ = nullptr; }
+    if (half2_rt_) { half2_rt_->Release(); half2_rt_ = nullptr; }
+    if (mb_vel_rt_) { mb_vel_rt_->Release(); mb_vel_rt_ = nullptr; }
     if (bloom_rt_) { bloom_rt_->Release(); bloom_rt_ = nullptr; }
     // 6.532：bloom 多级合流 B/D + 模糊乒乓 P/Q 一并释放（≈32.7 MiB @1080p，漏放就是老坑）
     if (bloom_med_rt_) { bloom_med_rt_->Release(); bloom_med_rt_ = nullptr; }
