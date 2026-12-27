@@ -35,7 +35,7 @@
 - CPU 侧：`eval_all` 每帧从头折 1801 事件（0.45 ms）；EX4096 `build_steady` **0.8 ms**（每帧扫描 16,397 个大块；首帧 `compact` 496 ms）
   ⇒ 下一批 ① `eval_all` "游标 + 快照"增量折叠（核对 `bliz_acc_ns`/`led_acc_ns`/`tv_seen` 时基） ② 超大谱四叉树/BVH 块裁剪。
 - GPU 侧：Blur_Movie 100 tap 已到取样吞吐底（`/O3` 无效）/ BlurGaussian 0.46，泛光 0.06–0.13；下一步 ① 泛光 combine 拆独立 PS ② MotionBlur 速度场 240×135 ③ movie 减抽头（= 改像素，需另立台账 + 目检）。
-- 已过：`check_total`（T01–T14）+ `run_sys_gates`（10 系统 + `SHA256=97E1D2EBC2A8`）+ `perf_check -Stress` 实测（主块 p50 0.995 / S1 1.436 / S3 0.887 / S6 0.569 / S7 1.1 / `costFilter` 0.116）+ `--snap` 烟测。**v0.1.0-pre.7 已发**（tag `02048f9` / main `7c925fe`）。
+- 已过：`check_total`（T01–T14）+ `run_sys_gates -Release`（10 系统 + `SHA256=97E1D2EBC2A8`）+ Release `--snap`/`--smoke`（65/65 贴图 + 27/27 击打音）；**v0.1.0-pre.8 已发**（tag `ac871c9` / main `046c6bf`，资产 `HyperOrbit.exe` 52.95 MB，sha256 `ce940729…cc7d5c39`）。
 
 ## 历史锚点（只留编号，正文见台账）
 - 相机 6.655/6.656｜后处理链序 6.657｜背景逐组件链 6.658｜判定 6.659｜音频 6.650–6.654｜轨道 6.641–6.649｜事件审计 6.648｜
