@@ -9,6 +9,7 @@
 #endif
 #include <windows.h>
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -40,8 +41,14 @@ struct AppState {
     // ---- 6.660 流程系统（--play）----
     ho::flow::Flow* flow = nullptr;   // 只在 --play 时非空
     bool play = false;                // true = 玩家模式（空格击打、倒计时自动起播、Fail/Won 页）
-    std::vector<int> pending_keys;    // 待消费的按键虚拟码（顺序 = 按下顺序；同帧多键 ⇒ multipress）
-    std::vector<int> pending_release_keys;   // 待消费的抬键（顺序 = 抬起顺序）
+    bool async_input_active = false;  // true = RawInput 独立线程已接管按键入队
+    struct PendingKey {
+        int vk = 0;
+        uint32_t tick_ms = 0;   // GetMessageTime() 毫秒时间戳（6.728）
+        int64_t wall_ns = 0;    // RawInput 独立线程 QPC 纳秒时间戳（6.729；>0 优先）
+    };
+    std::vector<PendingKey> pending_keys;            // 待消费的按键虚拟码（顺序 = 按下顺序；同帧多键 ⇒ multipress）
+    std::vector<PendingKey> pending_release_keys;    // 待消费的抬键（顺序 = 抬起顺序）
     bool pending_any_key = false;     // Fail2/Won 页的"任意键重开"
     bool want_restart = false;        // R 键
     // 6.677 测量模式（--smoke）锁输入：滚轮/方向键会改 user_zoom 与限帧，一帧之后帧时就不

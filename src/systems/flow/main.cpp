@@ -10,7 +10,6 @@
 #include <commdlg.h>
 #include <shellapi.h>
 
-#include <chrono>
 #include <algorithm>
 #include <cstdarg>
 #include <cstdlib>
@@ -19,6 +18,7 @@
 #include <cstdio>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "systems/flow/app_state.h"
@@ -27,6 +27,8 @@
 #include "config.h"
 #include "systems/camera/camera.h"
 #include "systems/flow/flow.h"
+#include "systems/input/async_input.h"
+#include "systems/time/time.h"
 #include "systems/track/chart.h"
 #include "systems/input/keyviewer.h"
 #include "systems/render/renderer.h"
@@ -34,10 +36,15 @@
 
 namespace {
 
+int64_t boot_t0_ns() {
+    static const int64_t t0 = ho::time::now_ns();
+    return t0;
+}
+
 double boot_now_ms() {
-    using clock = std::chrono::steady_clock;
-    static const clock::time_point t0 = clock::now();
-    return std::chrono::duration<double, std::milli>(clock::now() - t0).count();
+    const int64_t t0 = boot_t0_ns();
+    const int64_t now = ho::time::now_ns();
+    return static_cast<double>(now - t0) * 1e-6;
 }
 
 // 启动阶段日志：前缀 "[Boot] "，走 stderr 保证实时可见
@@ -203,6 +210,8 @@ int main() {
 
     boot_log("初始化音频（解码音轨 / 生成击打音）…");
     AudioEngine audio;
+    const int cp_cfg = EngineConfig::get().checkpoint;
+    if (cp_cfg > 0) audio.set_checkpoint(cp_cfg);
     audio.init(chart);
     boot_log("音频就绪");
     AutoPlayKeyViewer kv;
@@ -213,16 +222,14 @@ int main() {
     ho::flow::Flow flow;
     if (play_mode) {
         ho::flow::Settings fs;
-        fs.pitch = static_cast<double>(chart.settings.song_pitch) > 0.0
-                       ? static_cast<double>(chart.settings.song_pitch) : 1.0;
+        fs.pitch = ho::time::pitch_mul(chart.settings.song_pitch);
         fs.difficulty = ho::judge::difficulty_from_name(EngineConfig::get().raw("HYPERORBIT_DIFFICULTY"));
-        if (const char* st = EngineConfig::get().raw("HYPERORBIT_SPEEDTRIAL")) {
-            const double v = std::atof(st);
-            if (v > 0.0) fs.speed_trial = v;
-        }
+        fs.speed_trial = (chart.settings.speed_trial > 0.0f)
+                             ? static_cast<double>(chart.settings.speed_trial) : 1.0;
         fs.no_fail = EngineConfig::get().raw("HYPERORBIT_NOFAIL") != nullptr;
         flow.attach(&chart);
         flow.set_settings(fs);
+        if (cp_cfg > 0) flow.set_checkpoint(cp_cfg);
         flow.begin();
         boot_log("流程系统：八态 + 判定接线就绪（%zu 砖, 倒计时 %.2f s）",
                  chart.playable(), chart.countdown_ns / 1e9);
@@ -266,6 +273,15 @@ int main() {
     }
     ShowWindow(hwnd, hidden_run ? SW_HIDE : SW_SHOW);
 
+    ho::input::AsyncInput async_input;
+    std::vector<ho::input::AsyncKeyEvent> async_evs;
+    if (play_mode && !smoke_mode && !hidden_run && EngineConfig::get().async_input) {
+        if (async_input.start(hwnd)) {
+            app.async_input_active = true;
+            boot_log("异步输入线程就绪（Win32 RawInput + QPC）");
+        }
+    }
+
     // 起播：玩家模式按原版自动开始（Countdown → PlayerControl，scrController.cs:472-477）；
     // 旁观模式仍停在 t=0 等空格。
     // 先把时钟归零再置暂停，保证画面正好停在起点（不是"加载完已经跑掉一截"）。
@@ -281,8 +297,8 @@ int main() {
         boot_log("smoke 模式，用固定时间基准");
     }
 
-    auto last_frame = std::chrono::high_resolution_clock::now();
-    auto fps_timer = last_frame;
+    int64_t last_frame_ns = ho::time::now_ns();
+    int64_t fps_timer_ns = last_frame_ns;
     int frames = 0;
     int total_smoke_frames = 0;
     bool boot_first_frame_logged = false;
@@ -322,7 +338,9 @@ int main() {
     };
     const int smoke_frames = smoke_env_int("HYPERORBIT_SMOKE_FRAMES", 120);
     const int smoke_skip = smoke_env_int("HYPERORBIT_SMOKE_SKIP", 10);
-    auto smoke_timer = last_frame;
+    int64_t smoke_timer_ns = last_frame_ns;
+    int64_t last_scene_ns = last_frame_ns;
+    double wall_time_sec = 0.0;
 
     MSG msg{};
     while (!app.quit) {
@@ -333,11 +351,14 @@ int main() {
         }
         if (app.quit) break;
 
-        // 6.640：帧 dt 统一走单调钟（与 time::now_ns() 同一个底层）；high_resolution_clock
-        //   在 libstdc++ 下是 system_clock，会被校时拉动，libc++ 下才等于 steady_clock。
-        auto now = std::chrono::steady_clock::now();
-        double dt_sec = std::chrono::duration<double>(now - last_frame).count();
-        last_frame = now;
+        // 6.728：帧 dt 统一走 ho::time::now_ns() 单调钟
+        const int64_t now_ns = ho::time::now_ns();
+        const int64_t frame_dt_ns = std::max<int64_t>(0LL, now_ns - last_frame_ns);
+        const double dt_sec = static_cast<double>(frame_dt_ns) * 1e-9;
+        last_frame_ns = now_ns;
+        if (!smoke_mode && !audio.is_paused()) {
+            wall_time_sec += dt_sec;
+        }
 
         if (app.reset_fps_stats) {
             dt_head = 0;
@@ -356,15 +377,46 @@ int main() {
             cur_sys = sysmon.snapshot();
         }
 
-        int64_t t_ns = smoke_mode
-            ? (smoke_start_ns + static_cast<int64_t>(total_smoke_frames) * 16666667LL)
-            : audio.get_time_ns();
+        int64_t t_judge_ns = 0;
+        int64_t t_ns = 0;
+        if (smoke_mode) {
+            t_judge_ns = t_ns = smoke_start_ns + static_cast<int64_t>(total_smoke_frames) * 16666667LL;
+        } else {
+            const int64_t t_audio_ns = audio.get_time_ns();
+            const int64_t input_off_ns = static_cast<int64_t>(std::llround(EngineConfig::get().input_offset_ms * 1e6));
+            const int64_t visual_off_ns = static_cast<int64_t>(std::llround(EngineConfig::get().visual_offset_ms * 1e6));
+            // t_judge_ns 对齐 scrConductor.cs:875 songposition_minusi（原版判定与行星/VFX 共用此基准）；
+            // t_ns 再扣 visual_off_ns（VISUAL_OFFSET=0 时视觉与 songposition_minusi 一致）
+            t_judge_ns = t_audio_ns - input_off_ns;
+            t_ns = t_judge_ns - visual_off_ns;
+        }
 
         // 6.660：流程系统状态推进（只在 --play）。时间轴仍由音频时钟给，暂停时墙钟不推进失败条。
         if (app.play && app.flow) {
-            const double play_t = static_cast<double>(t_ns) * 1e-9;
+            const uint32_t frame_tick_ms = static_cast<uint32_t>(GetTickCount());
+            const double play_t = static_cast<double>(t_judge_ns) * 1e-9;
             // 游戏时间增量给失败条衰减（暂停时 0），墙钟增量单独给 Fail→Fail2 / Won 计时
             app.flow->tick(play_t, audio.is_paused() ? 0.0 : dt_sec, dt_sec);
+            audio.set_song_volume_scale(app.flow->checkpoint_volume_scale());
+            if (app.async_input_active) {
+                const auto st = app.flow->state();
+                const bool en = !audio.is_paused() && !app.input_locked &&
+                                (st == ho::flow::State::kCountdown ||
+                                 st == ho::flow::State::kCheckpoint ||
+                                 st == ho::flow::State::kPlayerControl);
+                async_input.set_enabled(en);
+                if (en) {
+                    async_evs.clear();
+                    async_input.drain(async_evs);
+                    for (const auto& ev : async_evs) {
+                        if (ev.is_up) {
+                            app.pending_release_keys.push_back({ev.vk, 0u, ev.wall_ns});
+                        } else {
+                            app.pending_keys.push_back({ev.vk, 0u, ev.wall_ns});
+                        }
+                    }
+                }
+            }
             // 状态切换日志（HYPERORBIT_FLOWDBG=1，自测用；默认静默）
             static const bool flowdbg = EngineConfig::get().raw("HYPERORBIT_FLOWDBG") != nullptr;
             static int last_flow_state = -1;
@@ -379,12 +431,15 @@ int main() {
             const bool won_ready = (app.flow->state() == ho::flow::State::kWon) && app.flow->won_seconds() >= 1.0;
             const bool can_retry = (app.flow->state() == ho::flow::State::kFail2) || won_ready;
             if (app.want_restart || (can_retry && app.pending_any_key)) {
-                audio.restart();
+                const int deaths = static_cast<int>(app.flow->stats().deaths);
+                audio.restart(deaths);
                 audio.play();
                 app.flow->reset();
                 app.flow->begin();
+                audio.set_song_volume_scale(app.flow->checkpoint_volume_scale());
                 cam.reset(chart);
                 kv.reset();
+                async_input.clear();
                 app.pending_keys.clear();   // 重开后丢掉重开前的残余击打
                 app.pending_release_keys.clear();
                 app.reset_fps_stats = true;
@@ -415,9 +470,18 @@ int main() {
                 if (!audio.is_paused())
                     app.flow->note_press_count(static_cast<int>(app.pending_keys.size()));
                 int keys_left = static_cast<int>(app.pending_keys.size());
-                for (const int vk : app.pending_keys) {
+                const int64_t max_age_ns = std::min<int64_t>(frame_dt_ns, 100000000LL);
+                for (const auto& pk : app.pending_keys) {
                     --keys_left;
-                    do_press(play_t, keys_left, vk);
+                    int64_t age_ns = 0;
+                    if (pk.wall_ns > 0) {
+                        age_ns = std::clamp<int64_t>(now_ns - pk.wall_ns, 0LL, 200000000LL);
+                    } else {
+                        const int32_t raw_age_ms = static_cast<int32_t>(frame_tick_ms - pk.tick_ms);
+                        age_ns = std::clamp<int64_t>(static_cast<int64_t>(raw_age_ms) * 1000000LL, 0LL, max_age_ns);
+                    }
+                    const double key_t = static_cast<double>(t_judge_ns - age_ns) * 1e-9;
+                    do_press(key_t, keys_left, pk.vk);
                 }
                 app.pending_keys.clear();
             }
@@ -425,11 +489,20 @@ int main() {
             if (!app.pending_release_keys.empty()) {
                 if (!audio.is_paused()) {
                     std::uint8_t up_mask = 0;
-                    for (const int vk : app.pending_release_keys) {
-                        const auto up = app.flow->release(play_t, vk);
+                    const int64_t max_age_ns = std::min<int64_t>(frame_dt_ns, 100000000LL);
+                    for (const auto& pk : app.pending_release_keys) {
+                        int64_t age_ns = 0;
+                        if (pk.wall_ns > 0) {
+                            age_ns = std::clamp<int64_t>(now_ns - pk.wall_ns, 0LL, 200000000LL);
+                        } else {
+                            const int32_t raw_age_ms = static_cast<int32_t>(frame_tick_ms - pk.tick_ms);
+                            age_ns = std::clamp<int64_t>(static_cast<int64_t>(raw_age_ms) * 1000000LL, 0LL, max_age_ns);
+                        }
+                        const double key_t = static_cast<double>(t_judge_ns - age_ns) * 1e-9;
+                        const auto up = app.flow->release(key_t, pk.vk);
                         up_mask |= up.targets;
                         if (up.handled) {
-                            if (up.margin >= 0) renderer.note_player_hit(up.tile, up.margin, play_t);
+                            if (up.margin >= 0) renderer.note_player_hit(up.tile, up.margin, key_t);
                             if (up.died)
                                 std::fprintf(stderr, "[Flow] fail(hold) @tile %zu (%s)\n", up.tile,
                                              app.flow->fail_reason());
@@ -544,19 +617,18 @@ int main() {
         if (fps_ev > 0.0 && (fps_limit <= 0.0 || fps_ev < fps_limit)) fps_limit = fps_ev;
 
         // T18: 谱面 SetFrameRate 仅限制场景 RT 刷新频率，HUD 与主循环保持全速（scrCamera.cs:587-625）
-        static auto last_scene_tp = now;
         static double last_fps_ev = -1.0;
         static uint64_t last_seek_ep = static_cast<uint64_t>(-1);
         const uint64_t cur_seek_ep = audio.seek_epoch();
         bool skip_scene_rt = false;
         if (fps_ev > 0.0 && last_fps_ev == fps_ev && last_seek_ep == cur_seek_ep && total_smoke_frames > 0) {
-            const double scene_el = std::chrono::duration<double>(now - last_scene_tp).count();
+            const double scene_el = static_cast<double>(now_ns - last_scene_ns) * 1e-9;
             if (scene_el < (1.0 / fps_ev)) {
                 skip_scene_rt = true;
             }
         }
         if (!skip_scene_rt) {
-            last_scene_tp = now;
+            last_scene_ns = now_ns;
             last_fps_ev = fps_ev;
             last_seek_ep = cur_seek_ep;
         }
@@ -586,6 +658,7 @@ int main() {
         hud.cbpm = cbpm;
         hud.progress_pct = total_t > 0 ? (100.0 * static_cast<double>(ap.cur_tile) / static_cast<double>(total_t)) : 0.0;
         hud.time_sec = t_ns / 1e9;
+        hud.wall_time_sec = smoke_mode ? -1.0 : wall_time_sec;
         hud.total_sec = chart.tiles.empty() ? 0.0 : chart.tiles[chart.tiles.size() - 1].t_ns / 1e9;
         hud.cam_locked = cam.locked_follow();
         hud.cam_free = cam.free_cam();
@@ -683,7 +756,7 @@ int main() {
         if (flog) std::fprintf(stderr, "[FT] %d %.3f\n", total_smoke_frames, dt_sec * 1000.0);
 
         if (smoke_mode && total_smoke_frames >= smoke_frames) {
-            double total_s = std::chrono::duration<double>(now - smoke_timer).count();
+            double total_s = static_cast<double>(now_ns - smoke_timer_ns) * 1e-9;
             // 帧数/预热帧可调：默认 120/10 是老口径（110 个样本，p99 就是第 2 差的一帧，
             // 一次冷启动的首次上传就能把尾部分位数顶到 20ms+，看着像"帧率不稳"）。
             const size_t skip_n = std::min<size_t>(smoke_skip, smoke_ms.size());
@@ -729,12 +802,11 @@ int main() {
         // sleep_for 的粒度即便是 1ms 也会多睡 1–2ms，所以最后一小段自旋等，宁可烧 <2ms CPU
         // 也要把 48/60 这种整数帧率钉准（否则 48 会跑成 45，判定窗口的量化就会被额外污染）。
         if (!smoke_mode && fps_cap_loop > 0.0) {
-            const auto target_tp = now + std::chrono::duration_cast<std::chrono::high_resolution_clock::duration>(
-                                             std::chrono::duration<double>(1.0 / fps_cap_loop));
+            const int64_t target_ns = now_ns + static_cast<int64_t>(std::llround(1e9 / fps_cap_loop));
             for (;;) {
-                const auto t_now = std::chrono::high_resolution_clock::now();
-                if (t_now >= target_tp) break;
-                const double rem = std::chrono::duration<double>(target_tp - t_now).count();
+                const int64_t t_now_ns = ho::time::now_ns();
+                if (t_now_ns >= target_ns) break;
+                const double rem = static_cast<double>(target_ns - t_now_ns) * 1e-9;
                 if (rem > 0.002) {
                     std::this_thread::sleep_for(std::chrono::duration<double>(rem - 0.0015));
                 } else {
@@ -743,7 +815,7 @@ int main() {
             }
         }
 
-        double fps_elapsed = std::chrono::duration<double>(now - fps_timer).count();
+        double fps_elapsed = static_cast<double>(now_ns - fps_timer_ns) * 1e-9;
         if (fps_elapsed >= 0.25) {
             cur_fps = frames / fps_elapsed;
             cur_ms = 1000.0 / std::max(1.0, cur_fps);
@@ -766,10 +838,11 @@ int main() {
             }
             cur_sys = sysmon.snapshot();
             frames = 0;
-            fps_timer = now;
+            fps_timer_ns = now_ns;
         }
     }
 
+    async_input.stop();
     sysmon.stop();
     if (!smoke_mode || true) audio.shutdown();
     renderer.shutdown();

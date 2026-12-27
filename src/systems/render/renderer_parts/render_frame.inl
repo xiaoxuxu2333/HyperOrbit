@@ -455,7 +455,7 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
     eval_vfx(chart, static_cast<int64_t>(hud.time_sec * 1e9),
              blocks_ok ? size_t(0) : start, blocks_ok ? N : end, cam_x, cam_y,
              units_half_w, units_half_h, vfx_, rx_p, ry_p, bx_p, by_p, &deco_img_dims_,
-             cam.rot_deg);
+             cam.rot_deg, hud.wall_time_sec);
     c.post_cb_slot = 0;
     if (chart.has_bg_filters) {
         eval_bg_filters(chart, static_cast<int64_t>(hud.time_sec * 1e9), bg_vfx_);

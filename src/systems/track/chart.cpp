@@ -461,8 +461,11 @@ static void load_uv2off_sidecar(const std::string& chart_path, Chart& out) {
     load_log("uv2off sidecar: %d 砖相位取自 %s", n, p.c_str());
 }
 
-bool load_or_build_chart(const std::string& adofai_path, Chart& out) {
-    auto t_start = std::chrono::high_resolution_clock::now();
+bool load_or_build_chart(const std::string& adofai_path, Chart& out, double speed_trial_override) {
+    const int64_t t_start_ns = ho::time::now_ns();
+    const double speed_trial_eff = (speed_trial_override > 0.0) ? speed_trial_override : EngineConfig::get().speed_trial;
+    out.settings.speed_trial = static_cast<float>(speed_trial_eff);
+    bool speed_trial_applied = false;
     uint64_t src_size = 0, src_mtime = 0;
     if (!get_file_info(adofai_path, src_size, src_mtime)) {
         load_log("找不到谱面文件: %s", adofai_path.c_str());
@@ -766,6 +769,11 @@ std::vector<HoldEv> holds;
                     else sc.skip_value();
                 }
             }
+            // 6.728：速通倍率同步乘进 song_pitch（对齐 scrConductor.cs:412-421）
+            if (!speed_trial_applied && std::abs(speed_trial_eff - 1.0) > 1e-9) {
+                out.settings.song_pitch = static_cast<float>(ho::time::pitch_mul(out.settings.song_pitch) * speed_trial_eff);
+            }
+            speed_trial_applied = true;
             // 6.695：原版 scrFloor.ColorFloor 的入参是 `trackColorAnimDuration / song.pitch`
             //   （ffxRecolorFloorPlus.cs:119 / ffxChangeTrack.cs:43），色波相位基是墙钟 `Time.time`
             //   （scrFloor.cs:1245）。我方 hud.time_sec = 音频帧/采样率，也是墙钟（音频只按 pitch
@@ -2889,6 +2897,9 @@ std::vector<HoldEv> holds;
     if (!std::is_sorted(hides.begin(), hides.end(), cmp_floor)) std::stable_sort(hides.begin(), hides.end(), cmp_floor);
     if (!std::is_sorted(raw_cams.begin(), raw_cams.end(), cmp_floor)) std::stable_sort(raw_cams.begin(), raw_cams.end(), cmp_floor);
 
+    if (!speed_trial_applied && std::abs(speed_trial_eff - 1.0) > 1e-9) {
+        out.settings.song_pitch = static_cast<float>(ho::time::pitch_mul(out.settings.song_pitch) * speed_trial_eff);
+    }
     const double pitch_mul = ho::time::pitch_mul(out.settings.song_pitch);   // 6.640：唯一下限
     // 6.561：倒计时长度归时间系统（systems\time\time.cpp），算式与原来逐位一致
     out.countdown_ns = ho::time::countdown_ns(static_cast<double>(out.settings.bpm), pitch_mul,
@@ -3009,18 +3020,16 @@ std::vector<HoldEv> holds;
 
             if (i == 1) {
                 // SRC: scrLevelMaker.cs:617-621 —— floor[1].entryTime = (countdownTicks - 1)*beat0 + sweep_time(floor[0])
-                double deg0 = (prev_sign == 1)
+                //   原版不计 floor[0] 的 holdLength / extraBeats，且 entryangle == exitangle 时 mod(0, 2π) == 0。
+                double deg0 = prev_is_mid ? 0.0 : ((prev_sign == 1)
                     ? wrap360_pos(prev_start_deg - prev_exit_deg)
-                    : wrap360_pos(prev_exit_deg - prev_start_deg);
-                if (deg0 <= 1e-4) deg0 = 360.0;
+                    : wrap360_pos(prev_exit_deg - prev_start_deg));
                 const int64_t cd_pre_ns = ho::time::countdown_ns(
                     static_cast<double>(out.settings.bpm), pitch_mul,
                     static_cast<double>(out.settings.countdown_ticks) - 1.0);
-                const int64_t f0_step_ns = prev_is_mid
-                    ? (prev_pause_beats > 0.0
-                           ? ho::time::sweep_step_ns(0.0, prev_bpm, pitch_mul, -1, prev_pause_beats)
-                           : 0)
-                    : ho::time::sweep_step_ns(deg0, prev_bpm, pitch_mul, prev_hold_length, prev_pause_beats);
+                const int64_t f0_step_ns = (deg0 > 1e-6)
+                    ? ho::time::sweep_step_ns(deg0, prev_bpm, pitch_mul, -1, 0.0)
+                    : 0;
                 dt_ns = std::max<int64_t>(0, cd_pre_ns + f0_step_ns);
                 cur_t_ns = dt_ns;
             } else if (prev_is_mid) {
@@ -3321,9 +3330,10 @@ std::vector<HoldEv> holds;
                 tile_bpm = bpm;
             } else {
                 // SRC: scnGame.cs:1211-1267 —— 同砖带 angleOffset 的分段变速求等效 BPM
+                //   6.728：原版用的是 floor7.entryangle（而非带 3 球 ±60° 偏移的 cur_start_deg）。
                 double deg_this = (sign == 1)
-                    ? wrap360_pos(cur_start_deg - exit_deg)
-                    : wrap360_pos(exit_deg - cur_start_deg);
+                    ? wrap360_pos(entry_deg - exit_deg)
+                    : wrap360_pos(exit_deg - entry_deg);
                 if (deg_this <= 1e-4) deg_this = 360.0;
                 std::vector<double> aos;
                 aos.reserve(sp_end - sp_begin);
@@ -3653,17 +3663,16 @@ hides, raw_cams, raw_flashes, raw_shakes, raw_bgs, raw_setparticles, raw_emitpar
         chart_build_runtime_events(out, raws, pitch_mul);
     }
 
-    auto t_end = std::chrono::high_resolution_clock::now();
-    out.parse_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
+    out.parse_ms = static_cast<double>(ho::time::now_ns() - t_start_ns) * 1e-6;
     load_log("JSON 解析 + 摆砖完成: %llu 砖, %.2f s 时长, 用时 %.0f ms",
              static_cast<unsigned long long>(out.tiles.size()),
              static_cast<double>(out.total_duration_ns) / 1e9, out.parse_ms);
 
     {
-        const auto t_blk = std::chrono::steady_clock::now();
+        const int64_t t_blk_ns = ho::time::now_ns();
         build_tile_blocks(out);
         load_log("砖块分块索引: %zu 块, 用时 %.0f ms", out.tile_blocks.size(),
-                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_blk).count());
+                 static_cast<double>(ho::time::now_ns() - t_blk_ns) * 1e-6);
     }
     load_uv2off_sidecar(adofai_path, out);   // 6.483
     dump_tile_times(out);

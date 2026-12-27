@@ -104,6 +104,7 @@ $srcs = [ordered]@{
     'win32_window'    = 'src\systems\input\win32_window.cpp'
     'keyviewer'       = 'src\systems\input\keyviewer.cpp'
     'keymap'          = 'src\systems\input\keymap.cpp'
+    'async_input'     = 'src\systems\input\async_input.cpp'
     'vfx'             = 'src\systems\post\vfx.cpp'
     'renderer'        = 'src\systems\render\renderer.cpp'
     'renderer_build'  = 'src\systems\render\renderer_build.cpp'

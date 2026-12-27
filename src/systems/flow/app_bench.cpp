@@ -3,10 +3,10 @@
 //   跑固定片段的帧时统计并打印 p50/p95，判据不进 dev_check（噪声大），只供人看。
 #include "systems/flow/app_state.h"
 
-#include <chrono>
 #include <cstdio>
 
 #include "systems/render/renderer.h"
+#include "systems/time/time.h"
 #include "systems/track/chart.h"
 
 
@@ -27,7 +27,7 @@ int run_bench(const std::string& path) {
     CameraController cam;
     cam.init(chart);
     constexpr int ITERS = 10000;
-    auto t0 = std::chrono::high_resolution_clock::now();
+    const int64_t t0_ns = ho::time::now_ns();
     volatile double sink = 0.0;
     for (int i = 0; i < ITERS; ++i) {
         int64_t t_ns = (chart.total_duration_ns * i) / ITERS;
@@ -36,8 +36,8 @@ int run_bench(const std::string& path) {
         cam.update(chart, t_ns, 0.001, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
         sink += ap.orbit_deg + cam.state().world_x;
     }
-    auto t1 = std::chrono::high_resolution_clock::now();
-    double sim_us = std::chrono::duration<double, std::micro>(t1 - t0).count() / ITERS;
+    const int64_t t1_ns = ho::time::now_ns();
+    double sim_us = (static_cast<double>(t1_ns - t0_ns) * 1e-3) / ITERS;
     std::printf("  Avg AutoPlay + Camera frame eval: %.3f us/frame (%.0f kHz)\n",
                 sim_us, 1000.0 / std::max(0.001, sim_us));
     return 0;

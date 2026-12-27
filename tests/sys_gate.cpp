@@ -10,6 +10,7 @@
 #include "systems/audio/audio.h"
 #include "systems/camera/camera.h"
 #include "systems/flow/flow.h"
+#include "systems/input/async_input.h"
 #include "systems/input/keymap.h"
 #include "systems/input/keyviewer.h"
 #include "systems/judge/judge.h"
@@ -66,7 +67,8 @@ static void test_time_system() {
     GATE_CHECK(ho::time::countdown_ns(120.0, 2.0, 4.0) == 1000000000LL, "countdown_ns scales with pitch");
     // 3. eval_progress 边界与缓动
     GATE_NEAR(ho::time::eval_progress(50, 100, 1000, EaseType::Linear), 0.0f, 1e-6, "eval_progress before");
-    GATE_NEAR(ho::time::eval_progress(100, 100, 0, EaseType::Linear), 0.0f, 1e-6, "eval_progress zero dur at start (t<=start -> 0)");
+    GATE_NEAR(ho::time::eval_progress(100, 100, 0, EaseType::Linear), 1.0f, 1e-6, "eval_progress zero dur at start (t>=start -> 1)");
+    GATE_NEAR(ho::time::eval_progress(100, 100, 1000, EaseType::Linear), 0.0f, 1e-6, "eval_progress positive dur at start -> 0");
     GATE_NEAR(ho::time::eval_progress(101, 100, 0, EaseType::Linear), 1.0f, 1e-6, "eval_progress zero dur after start");
     GATE_NEAR(ho::time::eval_progress(1000, 100, 0, EaseType::Linear), 1.0f, 1e-6, "eval_progress zero dur after");
     GATE_NEAR(ho::time::eval_progress(600, 100, 1000, EaseType::Linear), 0.5f, 1e-6, "eval_progress mid linear");
@@ -773,14 +775,42 @@ static void test_flow_system(const fs::path& tmp_dir) {
     f.attach(&chart);
     f.set_settings(fs_default);
 
-    // 2. 起播：Begin → Countdown；到点才进 PlayerControl（scrController.cs:472-477）
+    // 2. 起播：Begin → Countdown；第 1 砖前 1 拍（1.50 s）切入 PlayerControl，支持首砖早按
     f.begin();
     GATE_CHECK(f.state() == State::kCountdown, "flow: begin -> Countdown");
     GATE_CHECK(!f.press(1.0).handled, "flow: press during Countdown is ignored");
-    f.tick(1.0, 0.0);
-    GATE_CHECK(f.state() == State::kCountdown, "flow: still Countdown at 1.0 s");
-    f.tick(2.0, 1.0);
-    GATE_CHECK(f.state() == State::kPlayerControl, "flow: countdown end -> PlayerControl");
+    f.tick(1.49, 0.0);
+    GATE_CHECK(f.state() == State::kCountdown, "flow: still Countdown at 1.49 s");
+    f.tick(1.50, 0.5);
+    GATE_CHECK(f.state() == State::kPlayerControl, "flow: (countdownTicks - 1) beats -> PlayerControl");
+    // 首砖早按（1.97 s 命中 2.00 s，dt = -30 ms -> XPerfect）与 <180° 首砖（90° -> t1 = 1.75 s）
+    {
+        Flow f_early;
+        f_early.attach(&chart);
+        f_early.set_settings(fs_default);
+        f_early.begin();
+        f_early.tick(1.50, 0.5);
+        const auto pe = f_early.press(1.97);
+        GATE_CHECK(pe.counted && pe.margin == 4 && pe.advanced, "flow: early hit on floor 1 before 2.0s succeeds");
+
+        const std::string js90 = R"({
+            "angleData": [90, 0, 0],
+            "settings": { "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 4, "separateCountdownTime": true },
+            "actions": []
+        })";
+        const fs::path p90 = tmp_dir / "flow_first90.adofai";
+        GATE_CHECK(write_text_file(p90, js90), "write flow_first90 chart");
+        Chart c90;
+        GATE_CHECK(load_or_build_chart(p90.string(), c90), "load flow_first90 chart");
+        Flow f90;
+        f90.attach(&c90);
+        f90.set_settings(fs_default);
+        f90.begin();
+        f90.tick(1.50, 0.5);
+        GATE_CHECK(f90.state() == State::kPlayerControl, "flow(90deg): PlayerControl active before t1=1.75s");
+        const auto p90h = f90.press(1.75);
+        GATE_CHECK(p90h.counted && p90h.margin == 4, "flow(90deg): floor 1 hit at 1.75s succeeds");
+    }
 
     // 3. 命中：压点 = XPerfect（窗 max(16.67, 12.5°/180° * 0.5 s) = 34.72 ms）
     ho::flow::Flow::Press p = f.press(2.0);
@@ -1459,6 +1489,383 @@ static void test_track_fixes(const fs::path& tmp_dir) {
     }
 }
 
+static void test_time_alignment_and_dsp(const fs::path& tmp_dir) {
+    using ho::time::DspClockTracker;
+
+    // 1. DspClockTracker：稳态 0 ms 偏差（无 +buf_frames 超前）
+    {
+        DspClockTracker trk(48000);
+        DspClockTracker::Snapshot snap{};
+        const int64_t buf_f = 960; // 20 ms
+        int64_t play_f = 0;
+        // 预填两块 480 帧
+        trk.on_audio_block_begin(play_f, 480, true);
+        trk.on_audio_block_end(480);
+        play_f += 480;
+        trk.on_audio_block_begin(play_f, 480, false);
+        trk.on_audio_block_end(480);
+        play_f += 480;
+        // 稳态：每 10 ms 写 480 帧，设备已播 dev_f = cum_written - buf_frames
+        for (int step = 0; step < 5; ++step) {
+            const uint64_t dev_f = static_cast<uint64_t>(trk.cum_written - buf_f);
+            const int64_t wall = 1000000000LL + step * 10000000LL;
+            GATE_CHECK(trk.on_device_sample(dev_f, 48000ULL, wall, 0, snap), "dsp steady sample accepted");
+            const int64_t expect_ns = DspClockTracker::frame_to_ns(play_f - buf_f, 48000);
+            GATE_CHECK(std::llabs(snap.base_ns - expect_ns) <= 1000LL, "dsp steady zero +1 buffer lead");
+            trk.on_audio_block_begin(play_f, 480, false);
+            trk.on_audio_block_end(480);
+            play_f += 480;
+        }
+    }
+
+    // 2. DspClockTracker：10 ms 阶梯 pos + 2 ms 轮询 + 1000 FPS (1 ms) 采样连续性，零顿挫
+    {
+        DspClockTracker trk(48000);
+        DspClockTracker::Snapshot snap{};
+        int64_t play_f = 0;
+        trk.on_audio_block_begin(play_f, 960, true);
+        trk.on_audio_block_end(960);
+        play_f += 960;
+        uint64_t dev_pos = 0;
+        int64_t prev_ns = -1;
+        for (int ms = 0; ms < 100; ++ms) {
+            const int64_t wall_ns = 1000000000LL + static_cast<int64_t>(ms) * 1000000LL;
+            if (ms % 10 == 0) {
+                dev_pos = static_cast<uint64_t>((ms / 10) * 480);
+                if (ms > 0) {
+                    trk.on_audio_block_begin(play_f, 480, false);
+                    trk.on_audio_block_end(480);
+                    play_f += 480;
+                }
+            }
+            if (ms % 2 == 0) {
+                DspClockTracker::Snapshot next_snap{};
+                if (trk.on_device_sample(dev_pos, 48000ULL, wall_ns, 0, next_snap)) {
+                    snap = next_snap;
+                }
+            }
+            const int64_t t_ns = DspClockTracker::extrapolate(snap, wall_ns, false, 0);
+            if (prev_ns >= 0) {
+                const int64_t dt = t_ns - prev_ns;
+                GATE_CHECK(dt >= 900000LL && dt <= 1100000LL, "dsp 1000fps dt in [0.9ms, 1.1ms] (zero stutter)");
+            }
+            prev_ns = t_ns;
+        }
+    }
+
+    // 3. DspClockTracker：QPC 迟到轮询补偿
+    {
+        DspClockTracker trk(48000);
+        DspClockTracker::Snapshot snap{};
+        trk.on_audio_block_begin(0, 960, true);
+        trk.on_audio_block_end(960);
+        // 设备在 10.0 ms 步进到 480 帧，音频线程 11.8 ms 才采到 (age=1.8ms)
+        GATE_CHECK(trk.on_device_sample(480ULL, 48000ULL, 11800000LL, 1800000LL, snap), "dsp qpc sample");
+        const int64_t t_at_11_9 = DspClockTracker::extrapolate(snap, 11900000LL, false, 0);
+        GATE_CHECK(std::llabs(t_at_11_9 - 11900000LL) <= 5000LL, "dsp qpc age compensation eliminates polling lag");
+    }
+
+    // 4. DspClockTracker：暂停写静音 50 ms 严格冻结，恢复后排空预填静音再平滑前进
+    {
+        DspClockTracker trk(48000);
+        DspClockTracker::Snapshot snap{};
+        trk.on_audio_block_begin(0, 960, true);
+        trk.on_audio_block_end(960);
+        GATE_CHECK(trk.on_device_sample(480ULL, 48000ULL, 10000000LL, 0, snap), "dsp before pause");
+        const int64_t frozen_f = 480;
+        // 暂停写入 5 * 480 静音帧
+        for (int k = 0; k < 5; ++k) {
+            trk.on_silence_written(480, frozen_f);
+            GATE_CHECK(trk.on_device_sample(480ULL + static_cast<uint64_t>(k * 480), 48000ULL,
+                                            20000000LL + k * 10000000LL, 0, snap), "dsp paused sample");
+            GATE_CHECK(!snap.extrap_ok && snap.base_ns == DspClockTracker::frame_to_ns(frozen_f, 48000),
+                       "dsp strictly frozen during pause");
+        }
+        // 恢复：cum_written = 960 + 2400 = 3360
+        trk.on_audio_block_begin(frozen_f, 480, true);
+        trk.on_audio_block_end(480);
+        // 设备还在排空静音 (dev_f = 2880 < 3360) -> 保持冻结在 frozen_f
+        GATE_CHECK(trk.on_device_sample(2880ULL, 48000ULL, 70000000LL, 0, snap), "dsp draining prefill silence");
+        GATE_CHECK(!snap.extrap_ok && snap.base_ns == DspClockTracker::frame_to_ns(frozen_f, 48000),
+                   "dsp waits for prefill silence drain before advancing");
+        // 进入播放段 (dev_f = 3360 + 240 = 3600 -> frozen_f + 240 = 720)
+        GATE_CHECK(trk.on_device_sample(3600ULL, 48000ULL, 75000000LL, 0, snap), "dsp resumes smoothly");
+        GATE_CHECK(snap.extrap_ok && snap.base_ns == DspClockTracker::frame_to_ns(720, 48000),
+                   "dsp resumes at exact engine frame");
+    }
+
+    // 5. DspClockTracker：负帧前奏 (-2.0s = -96000 帧) 平滑推进至 +1.0s
+    {
+        DspClockTracker trk(48000);
+        DspClockTracker::Snapshot snap{};
+        const int64_t start_f = -96000;
+        trk.reset(start_f);
+        trk.on_audio_block_begin(start_f, 144000, true);
+        trk.on_audio_block_end(144000);
+        GATE_CHECK(trk.on_device_sample(48000ULL, 48000ULL, 1000000000LL, 0, snap), "dsp negative intro sample");
+        GATE_CHECK(snap.base_ns == -1000000000LL, "dsp negative intro at -1.0s");
+        GATE_CHECK(trk.on_device_sample(144000ULL, 48000ULL, 3000000000LL, 0, snap), "dsp crossed zero to +1.0s");
+        GATE_CHECK(snap.base_ns == 1000000000LL, "dsp negative intro reaches +1.0s");
+    }
+
+    // 6. SpeedTrial 缩放全谱时间轴与 track_anim_dur
+    {
+        const std::string js = R"({
+            "angleData": [0, 0, 0],
+            "settings": { "version": 15, "bpm": 120, "pitch": 100, "countdownTicks": 4,
+                          "separateCountdownTime": true, "trackColorAnimDuration": 3.0 },
+            "actions": [], "decorations": []
+        })";
+        const fs::path p = tmp_dir / "speedtrial_gate.adofai";
+        GATE_CHECK(write_text_file(p, js), "write speedtrial chart");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c, 1.5), "load speedtrial=1.5 chart");
+        GATE_NEAR(c.settings.song_pitch, 1.5f, 1e-5, "SpeedTrial 1.5 multiplies song_pitch");
+        GATE_NEAR(c.settings.speed_trial, 1.5f, 1e-5, "SpeedTrial stored in settings");
+        GATE_CHECK(std::llabs(c.countdown_ns - 1333333333LL) <= 5000LL, "SpeedTrial 1.5 scales countdown_ns by 1/1.5");
+        GATE_CHECK(std::llabs(c.tiles[2].dt_ns - 333333333LL) <= 5000LL, "SpeedTrial 1.5 scales tile dt_ns by 1/1.5");
+        GATE_NEAR(c.settings.track_anim_dur, 2.0, 1e-4, "SpeedTrial 1.5 divides track_anim_dur");
+    }
+
+    // 7. Flow pitch=2.0：FailBar 衰减 2x / CancelHold LockInput 0.20s / multipress 按 bpm*pitch
+    {
+        const std::string js = R"({
+            "angleData": [0, 180, 0, 180, 0],
+            "settings": { "version": 13, "bpm": 120, "pitch": 200, "countdownTicks": 4, "separateCountdownTime": true },
+            "actions": [ {"floor": 2, "eventType": "Hold", "duration": 2, "distanceMultiplier": 100} ],
+            "decorations": []
+        })";
+        const fs::path p = tmp_dir / "flow_pitch2.adofai";
+        GATE_CHECK(write_text_file(p, js), "write flow_pitch2 chart");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c), "load flow_pitch2 chart");
+
+        // 7a. FailBar 衰减：pitch=2.0 下 0.5/次 + 0.4/拍，0.25s = 1 拍 -> 衰减 0.4，再按两次 0.5 -> 1.1 > 1 死；
+        //     0.5s = 2 拍 -> 衰减 0.8（清零），再按两次 0.5 -> 1.0 <= 1 不死！
+        ho::flow::Settings fs_p2;
+        fs_p2.pitch = 2.0;
+        fs_p2.require_holding = false;
+        ho::flow::Flow ff;
+        ff.attach(&c);
+        ff.set_settings(fs_p2);
+        ff.begin();
+        ff.tick(static_cast<double>(c.countdown_ns) * 1e-9, 1.0);
+        const double t1 = static_cast<double>(c.tiles[1].t_ns) * 1e-9;
+        GATE_CHECK(!ff.press(t1 - 0.15).died, "flow(p=2): 1st too-early bar=0.5");
+        ff.tick(t1 - 0.15, 0.5); // 2 beats @ pitch=2 (0.25s/beat) -> 0.5 - 0.8 = 0
+        GATE_CHECK(!ff.press(t1 - 0.10).died, "flow(p=2): after 0.5s (2 beats) bar decayed, 0.5 alive");
+        GATE_CHECK(!ff.press(t1 - 0.09).died, "flow(p=2): 1.0 <= 1.0 alive (proves 2x decay)");
+
+        // 7b. CancelHold LockInput: 0.4 / 2.0 = 0.20s（0.15s 仍锁定，0.25s 解锁）
+        const std::string js_hold = R"({
+            "angleData": [0, 0, 0, 0],
+            "settings": { "version": 13, "bpm": 60, "pitch": 200, "countdownTicks": 4, "separateCountdownTime": true },
+            "actions": [ {"floor": 2, "eventType": "Hold", "duration": 2, "distanceMultiplier": 100} ],
+            "decorations": []
+        })";
+        const fs::path p_hold = tmp_dir / "flow_pitch2_hold.adofai";
+        GATE_CHECK(write_text_file(p_hold, js_hold), "write flow_pitch2_hold chart");
+        Chart ch_hold;
+        GATE_CHECK(load_or_build_chart(p_hold.string(), ch_hold), "load flow_pitch2_hold chart");
+        ho::flow::Flow fh;
+        fh.attach(&ch_hold);
+        fh.set_settings(fs_p2);
+        fh.begin();
+        fh.tick(static_cast<double>(ch_hold.countdown_ns) * 1e-9, 1.0);
+        const double ht1 = static_cast<double>(ch_hold.tiles[1].t_ns) * 1e-9;
+        const double ht2 = static_cast<double>(ch_hold.tiles[2].t_ns) * 1e-9;
+        GATE_CHECK(fh.press(ht1).counted, "flow(p=2 hold): hit tile 1");
+        GATE_CHECK(fh.press(ht2).counted && fh.holding(), "flow(p=2 hold): enter hold");
+        GATE_CHECK(fh.release(ht2 + 0.05).handled, "flow(p=2 hold): cancel hold");
+        fh.tick(ht2 + 0.05 + 0.15, 0.15);
+        GATE_CHECK(!fh.press(ht2 + 0.05 + 0.15).handled, "flow(p=2 hold): still locked at 0.15s (< 0.20s)");
+        fh.tick(ht2 + 0.05 + 0.25, 0.10);
+        GATE_CHECK(fh.press(ht2).handled, "flow(p=2 hold): unlocked at 0.25s (> 0.20s, not 0.10s)");
+    }
+
+    // 8. countdownTicks==0 + floor[0] Hold/Pause 不计 + 3 球 SetSpeed 角度基准 + 长前奏 compute_start_frame
+    {
+        const std::string js = R"({
+            "angleData": [0, 0, 0],
+            "settings": { "version": 15, "bpm": 120, "pitch": 100, "offset": 5000,
+                          "countdownTicks": 0, "separateCountdownTime": true },
+            "actions": [
+                {"floor": 0, "eventType": "Hold", "duration": 2, "distanceMultiplier": 100},
+                {"floor": 0, "eventType": "Pause", "duration": 3},
+                {"floor": 1, "eventType": "MultiPlanet", "planets": "ThreePlanets"},
+                {"floor": 1, "eventType": "SetSpeed", "speedType": "Bpm", "beatsPerMinute": 240, "angleOffset": 90}
+            ],
+            "decorations": []
+        })";
+        const fs::path p = tmp_dir / "edge_time_gate.adofai";
+        GATE_CHECK(write_text_file(p, js), "write edge_time chart");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c), "load edge_time chart");
+        GATE_CHECK(c.tiles[1].t_ns == 0LL, "floor[0] Hold/Pause ignored at countdownTicks=0 -> t1=0");
+        // 3 球砖 floor 1 (0->0, 180 deg) @ 120->240 @ 90 deg -> 等效 160 BPM
+        GATE_NEAR(std::abs(c.tiles[1].bpm), 160.0, 1e-2, "3-planet mid-tile SetSpeed uses entry_deg (160 BPM)");
+
+        AudioEngine ae;
+        ae.prepare_schedule(c, false);
+        GATE_CHECK(ae.schedule_diag().ready == 0, "countdownTicks==0 schedules 0 ready hi-hats");
+        GATE_CHECK(ae.compute_start_frame(0) == -240000LL, "offset=5000ms first try starts at -5.0s (-240000 frames)");
+        GATE_CHECK(ae.compute_start_frame(1) == 0LL, "offset=5000ms after first try skips intro to 0");
+    }
+}
+
+static void test_time_full_parity(const fs::path& tmp_dir) {
+    // 1. RawKeyFilter + AsyncInput 生命周期（6.729）
+    {
+        ho::input::RawKeyFilter rf;
+        int vk = 0;
+        GATE_CHECK(ho::input::RawKeyFilter::normalize_raw_vk(VK_SHIFT, 0x2A, 0, vk) && vk == VK_LSHIFT,
+                   "RawKeyFilter left shift");
+        GATE_CHECK(ho::input::RawKeyFilter::normalize_raw_vk(VK_SHIFT, 0x36, 0, vk) && vk == VK_RSHIFT,
+                   "RawKeyFilter right shift");
+        GATE_CHECK(ho::input::RawKeyFilter::normalize_raw_vk(VK_MENU, 0x38, 0x02, vk) && vk == VK_RMENU,
+                   "RawKeyFilter right alt");
+        GATE_CHECK(!ho::input::RawKeyFilter::normalize_raw_vk(0xFF, 0, 0, vk), "RawKeyFilter rejects 0xFF");
+        GATE_CHECK(!ho::input::RawKeyFilter::normalize_raw_vk('A', 0, 0x04, vk), "RawKeyFilter rejects E1");
+
+        bool is_up = false;
+        GATE_CHECK(rf.accept('J', 0x24, 0, is_up, vk) && !is_up && vk == 'J', "RawKeyFilter accepts J down");
+        GATE_CHECK(!rf.accept('J', 0x24, 0, is_up, vk), "RawKeyFilter drops J auto-repeat");
+        GATE_CHECK(rf.accept('J', 0x24, 0x01, is_up, vk) && is_up && vk == 'J', "RawKeyFilter accepts J up");
+        GATE_CHECK(rf.accept('J', 0x24, 0, is_up, vk) && !is_up, "RawKeyFilter accepts J down after up");
+        rf.reset();
+        GATE_CHECK(rf.accept('J', 0x24, 0, is_up, vk), "RawKeyFilter reset clears held");
+        GATE_CHECK(!rf.accept(VK_ESCAPE, 0x01, 0, is_up, vk), "RawKeyFilter rejects ESC");
+        GATE_CHECK(!rf.accept('P', 0x19, 0, is_up, vk), "RawKeyFilter rejects P down");
+        GATE_CHECK(!rf.accept('R', 0x13, 0, is_up, vk), "RawKeyFilter rejects R down");
+
+        ho::input::AsyncInput ai;
+        GATE_CHECK(ai.start(nullptr), "AsyncInput start(nullptr)");
+        GATE_CHECK(ai.active(), "AsyncInput active");
+        ai.stop();
+        GATE_CHECK(!ai.active(), "AsyncInput stop clears active");
+    }
+
+    // 2. Time.time 墙钟相位独立性与负时间正取模（6.729）
+    {
+        const fs::path w_path = tmp_dir / "wall_phase_gate.adofai";
+        const std::string w_json = R"({
+            "angleData": [0, 0, 0, 0],
+            "settings": { "version": 15, "bpm": 120, "countdownTicks": 0, "separateCountdownTime": true },
+            "decorations": [
+                { "floor": 1, "eventType": "AddObject", "objectType": "Floor",
+                  "trackColorType": "Switch", "trackColor": "ff0000", "secondaryTrackColor": "0000ff",
+                  "trackColorAnimDuration": 2.0, "depth": 0 }
+            ]
+        })";
+        GATE_CHECK(write_text_file(w_path, w_json), "write wall_phase_gate");
+        Chart cw;
+        GATE_CHECK(load_or_build_chart(w_path.string(), cw), "load wall_phase_gate");
+
+        VfxState v1, v2, vneg;
+        eval_vfx(cw, 100000000LL, 0, cw.tiles.size(), 0.0, 0.0, 10.0, 10.0, v1,
+                 0.0, 0.0, 0.0, 0.0, nullptr, 0.0, 0.25);
+        eval_vfx(cw, 100000000LL, 0, cw.tiles.size(), 0.0, 0.0, 10.0, 10.0, v2,
+                 0.0, 0.0, 0.0, 0.0, nullptr, 0.0, 1.25);
+        GATE_CHECK(v1.obj_floors.size() == 1 && v2.obj_floors.size() == 1, "AddObject floor emitted");
+        GATE_CHECK(v1.obj_floors[0].r > 0.9f && v1.obj_floors[0].b < 0.1f, "Switch phase 0.25s -> color1 (red)");
+        GATE_CHECK(v2.obj_floors[0].r < 0.1f && v2.obj_floors[0].b > 0.9f, "Switch phase 1.25s -> color2 (blue)");
+
+        // 离线负时间正取模保护（t_ns = -0.25s, wall_time_sec = -1.0 回落 t_ns）
+        eval_vfx(cw, -250000000LL, 0, cw.tiles.size(), 0.0, 0.0, 10.0, 10.0, vneg);
+        GATE_CHECK(vneg.obj_floors.size() == 1 && vneg.obj_floors[0].b > 0.9f,
+                   "Negative offline t_ns uses positive modulo -> color2");
+    }
+
+    // 3. Checkpoint 完整时间线（entryTimeAfterExtraBeats + 淡入 + 前滚倒计时，6.729）
+    {
+        const fs::path cp_path = tmp_dir / "checkpoint_gate.adofai";
+        const std::string cp_json = R"({
+            "angleData": [0, 0, 0, 0, 0, 0],
+            "settings": { "version": 15, "bpm": 120, "countdownTicks": 4, "separateCountdownTime": true },
+            "actions": [
+                { "floor": 2, "eventType": "Pause", "duration": 2.0, "countdownTicks": 3 }
+            ]
+        })";
+        GATE_CHECK(write_text_file(cp_path, cp_json), "write checkpoint_gate");
+        Chart ccp;
+        GATE_CHECK(load_or_build_chart(cp_path.string(), ccp), "load checkpoint_gate");
+
+        ho::flow::Flow fcp;
+        fcp.attach(&ccp);
+        fcp.set_checkpoint(2);
+        fcp.begin();
+        GATE_CHECK(fcp.state() == ho::flow::State::kCheckpoint, "Checkpoint state entered");
+        const double t_entry = static_cast<double>(ccp.tiles[2].t_ns) * 1e-9;
+        const double t_after = fcp.checkpoint_entry_sec();
+        GATE_NEAR(t_after - t_entry, 1.0, 1e-6, "entryTimeAfterExtraBeats = entry + 2 beats @120BPM (+1.0s)");
+
+        fcp.tick(t_entry - 1.0, 0.016, 0.016);
+        GATE_NEAR(fcp.checkpoint_volume_scale(), 0.0, 1e-4, "Checkpoint volume scale starts at 0");
+        fcp.tick(t_entry, 0.016, 0.016);
+        GATE_CHECK(fcp.state() == ho::flow::State::kCheckpoint, "Checkpoint waits through extraBeats");
+        GATE_NEAR(fcp.checkpoint_volume_scale(), 0.5, 1e-2, "Checkpoint volume scale ramps linearly (~0.5)");
+        fcp.tick(t_after + 0.001, 0.016, 0.016);
+        GATE_CHECK(fcp.state() == ho::flow::State::kPlayerControl, "Checkpoint -> PlayerControl at entryAfterExtraBeats");
+        GATE_NEAR(fcp.checkpoint_volume_scale(), 1.0, 1e-6, "Checkpoint volume scale reaches 1.0");
+
+        AudioEngine aecp;
+        aecp.set_checkpoint(2);
+        aecp.prepare_schedule(ccp, false);
+        const auto dcp = aecp.schedule_diag();
+        const int64_t cp_sf = aecp.compute_start_frame(0);
+        const int64_t after_f = static_cast<int64_t>(std::llround(t_after * 48000.0));
+        GATE_CHECK(cp_sf < after_f && cp_sf >= static_cast<int64_t>(ccp.countdown_ns * 48000LL / 1000000000LL),
+                   "Audio Checkpoint start frame has pre-roll clamped to countdown");
+        GATE_CHECK(dcp.ready == 4, "Audio Checkpoint schedules countdownTicks ready hi-hats");
+        GATE_CHECK(dcp.hits == 4, "Audio Checkpoint suppresses hits on floors <= cp (floors 3..6)");
+    }
+
+    // 4. hitSoundOffsets + 负 offset_ms + 离线负前奏 render_mix_wav（6.729）
+    {
+        GATE_NEAR(AudioEngine::hitsound_offset_sec(2), 0.015, 1e-9, "hitSoundOffsets Shaker");
+        GATE_NEAR(AudioEngine::hitsound_offset_sec(5), 0.015, 1e-9, "hitSoundOffsets ShakerLoud");
+        GATE_NEAR(AudioEngine::hitsound_offset_sec(7), 0.030, 1e-9, "hitSoundOffsets Hammer");
+        GATE_NEAR(AudioEngine::hitsound_offset_sec(11), 0.021, 1e-9, "hitSoundOffsets Stick");
+        GATE_NEAR(AudioEngine::hitsound_offset_sec(13), 0.050, 1e-9, "hitSoundOffsets Squareshot");
+        GATE_NEAR(AudioEngine::hitsound_offset_sec(21), 0.036, 1e-9, "hitSoundOffsets ClapHit");
+        GATE_NEAR(AudioEngine::hitsound_offset_sec(22), 0.116, 1e-9, "hitSoundOffsets ClapHitEcho");
+        GATE_NEAR(AudioEngine::hitsound_offset_sec(23), 0.026, 1e-9, "hitSoundOffsets ReverbClap");
+        GATE_NEAR(AudioEngine::hitsound_offset_sec(1), 0.0, 1e-9, "hitSoundOffsets Kick = 0");
+
+        const fs::path hso_path = tmp_dir / "hso_gate.adofai";
+        const std::string hso_json = R"({
+            "angleData": [0, 0, 0],
+            "settings": { "version": 15, "bpm": 120, "pitch": 100, "offset": -500, "countdownTicks": 0, "separateCountdownTime": false, "hitsound": "ClapHitEcho" },
+            "actions": [
+                { "floor": 1, "eventType": "SetHitsound", "hitsound": "Kick" },
+                { "floor": 2, "eventType": "PlaySound", "hitsound": "ClapHitEcho", "offset": 0, "hitsoundVolume": 100, "pitch": 100 },
+                { "floor": 1, "eventType": "PlaySound", "hitsound": "Kick", "offset": 0, "hitsoundVolume": 100, "pitch": 100 }
+            ]
+        })";
+        GATE_CHECK(write_text_file(hso_path, hso_json), "write hso_gate");
+        Chart chso;
+        GATE_CHECK(load_or_build_chart(hso_path.string(), chso), "load hso_gate");
+
+        AudioEngine aeh;
+        aeh.prepare_schedule(chso, false);
+        const auto dh = aeh.schedule_diag();
+        GATE_CHECK(aeh.compute_start_frame(0) == 24000LL, "negative offset=-500ms starts at +0.5s (+24000 frames)");
+        GATE_CHECK(dh.hit_frames.size() >= 2 && std::is_sorted(dh.hit_frames.begin(), dh.hit_frames.end()),
+                   "hit_frames sorted after hitSoundOffsets");
+        GATE_CHECK(dh.extra_frames.size() == 2 && std::is_sorted(dh.extra_frames.begin(), dh.extra_frames.end()),
+                   "extra_frames sorted after hitSoundOffsets");
+        const int64_t f_tile2 = static_cast<int64_t>((chso.tiles[2].t_ns / 1e9) * 48000.0);
+        GATE_CHECK(dh.extra_frames[1] == f_tile2 - 5568LL,
+                   "ClapHitEcho PlaySound shifted earlier by 0.116s (5568 frames)");
+
+        const fs::path wav_path = tmp_dir / "neg_intro.wav";
+        GATE_CHECK(aeh.render_mix_wav(chso, wav_path.string(), -2.0, 1.0), "render_mix_wav negative start_sec");
+        std::error_code wec;
+        const auto fsz = fs::file_size(wav_path, wec);
+        GATE_CHECK(!wec && fsz == 44ULL + 144000ULL * 4ULL, "render_mix_wav negative start_sec length = 3.0s");
+    }
+}
+
 int main() {
     test_time_system();
     test_judge_system();
@@ -1467,6 +1874,8 @@ int main() {
     test_all_systems(tmp_dir);
     test_flow_system(tmp_dir);
     test_track_fixes(tmp_dir);
+    test_time_alignment_and_dsp(tmp_dir);
+    test_time_full_parity(tmp_dir);
     std::error_code ec;
     fs::remove_all(tmp_dir, ec);
     if (g_fails > 0) {

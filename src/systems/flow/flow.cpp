@@ -1,6 +1,7 @@
 // systems/flow/flow.cpp — 流程系统实现（纯逻辑：不碰 GPU / 窗口 / 音频）
 // 真值行号见 flow.h 文件头；本文件每个函数只做分位，不新增口径。
 #include "systems/flow/flow.h"
+#include "systems/time/time.h"
 
 #include <algorithm>
 #include <cmath>
@@ -121,10 +122,11 @@ void Flow::attach(const Chart* chart) {
     reset();
     if (chart_) {
         countdown_sec_ = static_cast<double>(chart_->countdown_ns) * 1e-9;
-        const double bpm = std::fabs(chart_->settings.bpm) > 1e-6 ? std::fabs(chart_->settings.bpm) : 100.0;
-        beat_sec_ = 60.0 / bpm;   // crotchetAtStart
-        set_.pitch = static_cast<double>(chart_->settings.song_pitch) > 0.0
-                         ? static_cast<double>(chart_->settings.song_pitch) : 1.0;
+        bpm0_ = std::fabs(chart_->settings.bpm) > 1e-6 ? std::fabs(chart_->settings.bpm) : 100.0;
+        countdown_ticks_ = chart_->settings.countdown_ticks;
+        set_.pitch = ho::time::pitch_mul(chart_->settings.song_pitch);
+        set_.speed_trial = (chart_->settings.speed_trial > 0.0f)
+                               ? static_cast<double>(chart_->settings.speed_trial) : 1.0;
     }
 }
 
@@ -150,11 +152,32 @@ void Flow::reset() {
     last_hit_sec_ = -1.0;
     fail_reason_ = "";
     paused_ = false;
+    cp_floor_ = 0;
+    cp_start_sec_ = 0.0;
+    cp_entered_ = false;
+    cp_vol_scale_ = 1.0f;
     state_ = State::kNone;
 }
 
 void Flow::set_checkpoint(int seq) {
     checkpoint_ = std::max(0, seq);
+}
+
+double Flow::checkpoint_entry_sec() const {
+    if (!chart_ || cp_floor_ <= 0 || static_cast<std::size_t>(cp_floor_) >= chart_->tiles.size()) return 0.0;
+    const Tile& t = chart_->tiles[static_cast<std::size_t>(cp_floor_)];
+    double entry = static_cast<double>(t.t_ns) * 1e-9;
+    if (t.extra_beats > 0.0f) {
+        const double eff_pitch = ho::time::pitch_mul(static_cast<float>(set_.pitch));
+        entry += static_cast<double>(t.extra_beats) * ho::time::beat_s(t.bpm, eff_pitch);
+    }
+    return entry;
+}
+
+double Flow::countdown_control_sec() const {
+    if (countdown_ticks_ <= 0) return 0.0;
+    const double b = ho::time::beat_s(bpm0_, ho::time::pitch_mul(static_cast<float>(set_.pitch)));
+    return static_cast<double>(countdown_ticks_ - 1) * b;
 }
 
 // scrController.cs:1496-1610 OnMusicScheduled：checkpointNum≠0 走 Checkpoint，否则
@@ -165,14 +188,27 @@ void Flow::begin() {
         return;
     }
     const std::size_t n = chart_->playable();
-    next_tile_ = (checkpoint_ > 0) ? std::min<std::size_t>(static_cast<std::size_t>(checkpoint_) + 1, n)
-                                   : (n > 1 ? 1 : 0);
+    cp_floor_ = 0;
+    if (checkpoint_ > 0 && n > 1) {
+        cp_floor_ = std::min<int>(checkpoint_, static_cast<int>(n - 1));
+        if (static_cast<std::size_t>(cp_floor_) + 1 < n &&
+            chart_->tiles[static_cast<std::size_t>(cp_floor_)].is_midspin &&
+            chart_->tiles[static_cast<std::size_t>(cp_floor_)].planets > 2) {
+            ++cp_floor_;
+        }
+    }
+    next_tile_ = (cp_floor_ > 0)
+                     ? std::min<std::size_t>(static_cast<std::size_t>(cp_floor_) + 1, n)
+                     : (n > 1 ? 1 : 0);
     hold_active_ = false;
     lock_left_ = 0.0;
     down_keys_.clear();
-    if (checkpoint_ > 0) {
+    cp_entered_ = false;
+    cp_start_sec_ = 0.0;
+    cp_vol_scale_ = (cp_floor_ > 0) ? 0.0f : 1.0f;
+    if (cp_floor_ > 0) {
         change(State::kCheckpoint);
-    } else if (countdown_sec_ > 0.0) {
+    } else if (countdown_ticks_ > 0 && countdown_sec_ > 0.0) {
         change(State::kCountdown);
     } else {
         change(State::kPlayerControl);
@@ -181,6 +217,7 @@ void Flow::begin() {
 
 void Flow::change(State s) {
     state_ = s;
+    if (s != State::kCheckpoint) cp_vol_scale_ = 1.0f;
     if (s == State::kFail) fail_timer_ = 0.0;
     if (s == State::kWon) won_timer_ = 0.0;
 }
@@ -371,8 +408,9 @@ void Flow::tick(double t_sec, double dt_sec, double wall_dt_sec) {
     if (!chart_) return;
     song_sec_ = t_sec;
     const double wall_dt = (wall_dt_sec >= 0.0) ? wall_dt_sec : dt_sec;
+    const double eff_pitch = ho::time::pitch_mul(static_cast<float>(set_.pitch));
     if (dt_sec > 0.0) {
-        const double beats = dt_sec / std::max(1e-6, beat_sec_);
+        const double beats = dt_sec / ho::time::beat_s(bpm0_, eff_pitch);
         // controller.averageFrameTime 的滑动平均（multipress 重档判据用，scrPlanet.cs:838）
         avg_frame_sec_ += (std::min(dt_sec, 0.25) - avg_frame_sec_) * 0.1;
         // scrFailBar.Update：每拍衰减 0.4 / 0.2，6 拍后 multipress 计数清零
@@ -381,18 +419,28 @@ void Flow::tick(double t_sec, double dt_sec, double wall_dt_sec) {
         mp_reset_ += beats;
         if (mp_reset_ > 6.0) { mp_counter_ = 0.0; mp_reset_ = 0.0; }
         // scrPlayer.UpdateLockInput：lockInput -= dt·pitch
-        if (lock_left_ > 0.0) lock_left_ = std::max(0.0, lock_left_ - dt_sec * set_.pitch);
+        if (lock_left_ > 0.0) lock_left_ = std::max(0.0, lock_left_ - dt_sec * eff_pitch);
     }
 
     switch (state_) {
     case State::kCountdown:
-        if (t_sec >= countdown_sec_) change(State::kPlayerControl);
+        // scrController.cs:472-476 + scrConductor.cs:884-889：第 1 砖前 1 拍切入 PlayerControl
+        if (t_sec >= countdown_control_sec()) change(State::kPlayerControl);
         break;
     case State::kCheckpoint: {
-        const std::size_t seq = std::min<std::size_t>(static_cast<std::size_t>(checkpoint_),
-                                                      chart_->playable() ? chart_->playable() - 1 : 0);
-        const double entry = static_cast<double>(chart_->tiles[seq].t_ns) * 1e-9;
-        if (t_sec >= entry) change(State::kPlayerControl);
+        const double entry = checkpoint_entry_sec();
+        if (!cp_entered_) {
+            cp_start_sec_ = t_sec;
+            cp_entered_ = true;
+        }
+        const double span = entry - cp_start_sec_;
+        cp_vol_scale_ = (span > 1e-6)
+                            ? static_cast<float>(std::clamp((t_sec - cp_start_sec_) / span, 0.0, 1.0))
+                            : 1.0f;
+        if (t_sec >= entry) {
+            cp_vol_scale_ = 1.0f;
+            change(State::kPlayerControl);
+        }
         break;
     }
     case State::kFail:
@@ -566,7 +614,8 @@ Flow::Press Flow::press(double t_sec, int keys_left, int key) {
         mp_entered = true;
         const double moved_deg = angle_moved_deg(mp_floor_);
         const double angle_moved = moved_deg * (kPi / 180.0);
-        const double tile_sec = ho::judge::angle_to_ms(moved_deg, bpm_at(mp_floor_)) / 1000.0;
+        const double eff_pitch = ho::time::pitch_mul(static_cast<float>(set_.pitch));
+        const double tile_sec = ho::judge::angle_to_ms(moved_deg, bpm_at(mp_floor_) * eff_pitch) / 1000.0;
         const bool heavy = angle_moved > 1.5690509853884578 &&
                            tile_sec > avg_frame_sec_ * 3.5 && tile_sec > 0.04;   // :836-841
         if (!heavy && tile_sec > 0.02) ++consec_mp_;   // scrPlayer.cs:294-297
@@ -657,7 +706,7 @@ Flow::Press Flow::release(double t_sec, int key) {
     }
     // scrPlayer.cs:583-587 CancelHold：行星退回上一块，LockInput(0.4)
     next_tile_ = k;
-    lock_left_ = 0.4 / ((set_.pitch > 0.0) ? set_.pitch : 1.0);
+    lock_left_ = 0.4;
     return r;
 }
 

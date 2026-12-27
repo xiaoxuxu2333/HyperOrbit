@@ -337,6 +337,21 @@ void AudioEngine::load_or_synth_sfx() {
     }
 }
 
+double AudioEngine::hitsound_offset_sec(int hs) {
+    // SRC: resources.assets path_id=12453 @0x12E8 (RDConstants.hitSoundOffsetsArray, 8 条)
+    switch (hs) {
+    case 2:  return 0.015;   // Shaker
+    case 5:  return 0.015;   // ShakerLoud
+    case 7:  return 0.030;   // Hammer
+    case 11: return 0.021;   // Stick
+    case 13: return 0.050;   // Squareshot
+    case 21: return 0.036;   // ClapHit
+    case 22: return 0.116;   // ClapHitEcho
+    case 23: return 0.026;   // ReverbClap
+    default: return 0.0;
+    }
+}
+
 void AudioEngine::build_hit_frames(const Chart& chart, bool auto_mode) {
     countdown_frames_ = static_cast<int64_t>((chart.countdown_ns / 1e9) * SAMPLE_RATE);
     music_start_frames_ = chart.settings.separate_countdown_time ? countdown_frames_ : 0;
@@ -359,20 +374,61 @@ void AudioEngine::build_hit_frames(const Chart& chart, bool auto_mode) {
     //   scrConductor.cs:648 `if (!fastTakeoff)` 才排倒计时踩点 ⇒ 自动播放整段没有 3-2-1 的 sndHat。
     fast_takeoff_ = auto_mode;
 
+    const size_t PLAY = chart.playable();          // 6.305：全部砖都可击打（不再有补的终点砖）
+    int cp = 0;
+    if (checkpoint_ > 0 && PLAY > 1) {
+        cp = std::min<int>(checkpoint_, static_cast<int>(PLAY - 1));
+        if (static_cast<size_t>(cp) + 1 < PLAY &&
+            chart.tiles[static_cast<size_t>(cp)].is_midspin &&
+            chart.tiles[static_cast<size_t>(cp)].planets > 2) {
+            ++cp;
+        }
+    }
+
     ready_frames_.clear();
-    int ticks = std::max(1, chart.settings.countdown_ticks);
-    if (!fast_takeoff_) {
-        for (int k = 0; k < ticks; ++k) {
-            ready_frames_.push_back((countdown_frames_ * k) / ticks);
+    const int ticks = chart.settings.countdown_ticks;
+    const double pm = ho::time::pitch_mul(chart.settings.song_pitch);
+    if (cp > 0) {
+        const Tile& cpt = chart.tiles[static_cast<size_t>(cp)];
+        const double beat_cp = ho::time::beat_s(cpt.bpm, pm);
+        const double entry_after_s = static_cast<double>(cpt.t_ns) * 1e-9 +
+                                     (cpt.extra_beats > 0.0f ? static_cast<double>(cpt.extra_beats) * beat_cp : 0.0);
+        int pre_ticks = 4;
+        if (cpt.pause_ticks > 1 && cpt.extra_beats >= static_cast<float>(cpt.pause_ticks)) {
+            pre_ticks = cpt.pause_ticks;
+        }
+        const double min_t = chart.settings.separate_countdown_time
+                                 ? (static_cast<double>(chart.countdown_ns) * 1e-9)
+                                 : 0.0;
+        const double cp_start_s = std::max(entry_after_s - (auto_mode ? 0.0 : beat_cp * pre_ticks), min_t);
+        checkpoint_start_frame_ = static_cast<int64_t>(std::llround(cp_start_s * SAMPLE_RATE));
+        if (!fast_takeoff_ && ticks > 0) {
+            const size_t ref_idx = (static_cast<size_t>(cp) + 1 < PLAY) ? static_cast<size_t>(cp) + 1 : static_cast<size_t>(cp);
+            const double ref_s = static_cast<double>(chart.tiles[ref_idx].t_ns) * 1e-9;
+            const double step_s = ho::time::beat_s(cpt.bpm * (static_cast<double>(cpt.planets) * 0.5), pm);
+            for (int k = 0; k < ticks; ++k) {
+                const double rt = ref_s - static_cast<double>(ticks - k) * step_s;
+                if (rt >= cp_start_s - 1e-6) {
+                    ready_frames_.push_back(static_cast<int64_t>(std::llround(rt * SAMPLE_RATE)));
+                }
+            }
+        }
+    } else {
+        checkpoint_start_frame_ = 0;
+        if (!fast_takeoff_ && ticks > 0) {
+            for (int k = 0; k < ticks; ++k) {
+                ready_frames_.push_back((countdown_frames_ * k) / ticks);
+            }
         }
     }
 
     double dur_s = std::max(1.0, static_cast<double>(chart.total_duration_ns) / 1e9);
-    const size_t PLAY = chart.playable();          // 6.305：全部砖都可击打（不再有补的终点砖）
     double density = static_cast<double>(PLAY) / dur_s;
     pseudo_bgm_mode_ = chart.settings.song_filename.empty() && (density > 300.0);
     // 跳过 6.312 起始垫砖 tiles[0]（t=0, dt=0），避免倒计时 0.0s 处误触发击打音
-    const size_t HIT_BEGIN = (chart.tiles.size() > 1 && chart.tiles[0].t_ns == 0 && chart.tiles[0].dt_ns == 0) ? 1 : 0;
+    const size_t HIT_BEGIN = (cp > 0)
+                                 ? std::min(static_cast<size_t>(cp) + 1, chart.tiles.size())
+                                 : ((chart.tiles.size() > 1 && chart.tiles[0].t_ns == 0 && chart.tiles[0].dt_ns == 0) ? 1 : 0);
     const size_t HIT_END = chart.tiles.size();
 
     hit_frames_.clear();
@@ -458,10 +514,13 @@ void AudioEngine::build_hit_frames(const Chart& chart, bool auto_mode) {
             if (hit_suppressed(i)) continue;
             float g = 1.0f; int8_t hs = -1, mhs = -1; bool use_mid = false;
             state_at_time(chart.tiles[i].t_ns, g, hs, mhs, use_mid);
-            hit_frames_.push_back(static_cast<int64_t>(std::llround((chart.tiles[i].t_ns / 1e9) * SAMPLE_RATE)));
+            const int8_t picked = pick_sound(i, hs, mhs, use_mid);
+            const int eff_hs = (picked >= 0) ? static_cast<int>(picked) : ((default_hs_ >= 0) ? static_cast<int>(default_hs_) : 1);
+            const int64_t hs_off_f = static_cast<int64_t>(std::llround(hitsound_offset_sec(eff_hs) * SAMPLE_RATE));
+            hit_frames_.push_back(static_cast<int64_t>(std::llround((chart.tiles[i].t_ns / 1e9) * SAMPLE_RATE)) - hs_off_f);
             hit_gain_.push_back(g);
             // 原版在中旋砖上不出常规音、改在"中旋之后那块"出中旋音；两块是同刻孪生砖 ⇒ 时刻落在这里
-            hit_sound_.push_back(pick_sound(i, hs, mhs, use_mid));
+            hit_sound_.push_back(picked);
         }
         std::printf("[Audio] Pseudo-BGM mode active: %zu hitsounds (%.0f/sec)\n",
                     hit_frames_.size(), density);
@@ -474,10 +533,29 @@ void AudioEngine::build_hit_frames(const Chart& chart, bool auto_mode) {
             const int64_t f = static_cast<int64_t>((chart.tiles[i].t_ns / 1e9) * SAMPLE_RATE);
             float g = 1.0f; int8_t hs = -1, mhs = -1; bool use_mid = false;
             state_at_time(chart.tiles[i].t_ns, g, hs, mhs, use_mid);
-            hit_frames_.push_back(f);
+            const int8_t picked = pick_sound(i, hs, mhs, use_mid);
+            const int eff_hs = (picked >= 0) ? static_cast<int>(picked) : ((default_hs_ >= 0) ? static_cast<int>(default_hs_) : 1);
+            const int64_t hs_off_f = static_cast<int64_t>(std::llround(hitsound_offset_sec(eff_hs) * SAMPLE_RATE));
+            hit_frames_.push_back(f - hs_off_f);
             hit_gain_.push_back(g);
-            hit_sound_.push_back(pick_sound(i, hs, mhs, use_mid));
+            hit_sound_.push_back(picked);
         }
+    }
+    if (!std::is_sorted(hit_frames_.begin(), hit_frames_.end())) {
+        std::vector<size_t> ord(hit_frames_.size());
+        for (size_t k = 0; k < ord.size(); ++k) ord[k] = k;
+        std::stable_sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return hit_frames_[a] < hit_frames_[b]; });
+        std::vector<int64_t> sf(ord.size());
+        std::vector<float> sg(ord.size());
+        std::vector<int8_t> ss(ord.size());
+        for (size_t k = 0; k < ord.size(); ++k) {
+            sf[k] = hit_frames_[ord[k]];
+            sg[k] = hit_gain_[ord[k]];
+            ss[k] = hit_sound_[ord[k]];
+        }
+        hit_frames_.swap(sf);
+        hit_gain_.swap(sg);
+        hit_sound_.swap(ss);
     }
     // 6.648：Pause 的 countdownTicks → 暂停末尾的"倒数"击打。
     //   SRC: scrConductor.cs:442-455 —— 对每个 countdownTicks>0 的地板 i 排 ticks 下，
@@ -492,7 +570,7 @@ void AudioEngine::build_hit_frames(const Chart& chart, bool auto_mode) {
         const double pm = ho::time::pitch_mul(chart.settings.song_pitch);
         std::vector<int64_t> fr;
         std::vector<float> gn;
-        for (size_t i = 1; i + 1 < chart.tiles.size(); ++i) {
+        for (size_t i = std::max<size_t>(1, HIT_BEGIN); i + 1 < chart.tiles.size(); ++i) {
             const int ticks = chart.tiles[i].pause_ticks;
             if (ticks <= 0) continue;
             const double bn = ho::time::beat_ns(chart.tiles[i].bpm, pm);
@@ -568,20 +646,48 @@ void AudioEngine::build_hit_frames(const Chart& chart, bool auto_mode) {
                 continue;
             }
             int64_t f = static_cast<int64_t>((pe.t_ns / 1e9) * SAMPLE_RATE);
-            // SRC: ffxPlaySound.cs:47-64 —— 排程提前 `offset`（dsp 秒，不除 song.pitch）；
-            //   `audioSource.time = Max(hitSoundOffsets[hitSound] − 1.0, 0)`，而 hitSoundOffsets 本地无真值（记 0）
-            //   ⇒ 起播位置恒为 0，采样头**不**跳过（以前这里把 offset 又当 skip，等于双重补偿、吃掉起音头）；
-            //   pitch 直接改播放速率；playDuration>0 时 `end = num + playDuration/pitch` ⇒ 墙钟时长 playDuration/pitch。
+            // SRC: ffxPlaySound.cs:47-64 + resources.assets:12453 @0x12E8 —— 排程提前 `offset` + `hitSoundOffsets[hitSound]`；
+            //   `audioSource.time = Max(hitSoundOffsets[hitSound] - 1.0, 0)`（8 条真值均 <= 0.116 s < 1.0 s ⇒ 起播恒为 0）；
+            //   pitch 直接改播放速率；playDuration>0 时 `end = num + playDuration/pitch`。
             const double pitch = std::clamp(static_cast<double>(pe.pitch), 1e-3, 10.0);
             const int64_t skip = 0;
             const int64_t dur_f = pe.dur_ns > 0 ? static_cast<int64_t>(std::llround(pe.dur_ns / 1e9 * SAMPLE_RATE)) : 0;
-            extra_frames_.push_back(f - (pe.offset_ns * SAMPLE_RATE) / 1000000000LL);
+            const int64_t hs_off_f = (pe.hitsound >= 0)
+                                         ? static_cast<int64_t>(std::llround(hitsound_offset_sec(pe.hitsound) * SAMPLE_RATE))
+                                         : 0;
+            extra_frames_.push_back(f - (pe.offset_ns * SAMPLE_RATE) / 1000000000LL - hs_off_f);
             extra_bank_.push_back(static_cast<uint16_t>(bank));
             extra_gain_.push_back(std::clamp(pe.volume, 0.0f, 2.0f) * sfx_gain_);   // ConductorPlaySound → SfxVolume 总线
             extra_hs_.push_back(hs);
             extra_pitch_.push_back(static_cast<float>(pitch));
             extra_skip_.push_back(skip);
             extra_dur_.push_back(dur_f);
+        }
+        if (!std::is_sorted(extra_frames_.begin(), extra_frames_.end())) {
+            std::vector<size_t> ord(extra_frames_.size());
+            for (size_t k = 0; k < ord.size(); ++k) ord[k] = k;
+            std::stable_sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return extra_frames_[a] < extra_frames_[b]; });
+            std::vector<int64_t> sf(ord.size()), ssk(ord.size()), sdu(ord.size());
+            std::vector<uint16_t> sb(ord.size());
+            std::vector<float> sg(ord.size()), sp(ord.size());
+            std::vector<int8_t> sh(ord.size());
+            for (size_t k = 0; k < ord.size(); ++k) {
+                const size_t j = ord[k];
+                sf[k] = extra_frames_[j];
+                sb[k] = extra_bank_[j];
+                sg[k] = extra_gain_[j];
+                sh[k] = extra_hs_[j];
+                sp[k] = extra_pitch_[j];
+                ssk[k] = extra_skip_[j];
+                sdu[k] = extra_dur_[j];
+            }
+            extra_frames_.swap(sf);
+            extra_bank_.swap(sb);
+            extra_gain_.swap(sg);
+            extra_hs_.swap(sh);
+            extra_pitch_.swap(sp);
+            extra_skip_.swap(ssk);
+            extra_dur_.swap(sdu);
         }
     }
 
@@ -674,6 +780,7 @@ void AudioEngine::build_hit_frames(const Chart& chart, bool auto_mode) {
 }
 
 void AudioEngine::prepare_schedule(const Chart& chart, bool auto_mode) {
+    song_pitch_ = std::max(1e-4f, chart.settings.song_pitch);
     load_or_synth_sfx();
     build_hit_frames(chart, auto_mode);
 }
@@ -696,7 +803,55 @@ AudioEngine::ScheduleDiag AudioEngine::schedule_diag() const {
     d.mix_hitsounds = mixer_.hitsounds;
     d.mix_sfx = mixer_.sfx;
     d.hit_sounds = hit_sound_;
+    d.hit_frames = hit_frames_;
+    d.extra_frames = extra_frames_;
+    d.ready_frames = ready_frames_;
     return d;
+}
+
+int64_t AudioEngine::compute_start_frame(int deaths) const {
+    if (checkpoint_ > 0) return checkpoint_start_frame_;
+    if (fast_takeoff_) return countdown_frames_;
+    const double addoffset_s = static_cast<double>(offset_frames_) / static_cast<double>(SAMPLE_RATE);
+    const double pitch = std::max(1e-4, static_cast<double>(song_pitch_));
+    const double addoffset_wall_s = addoffset_s / pitch;
+    const double sep_cd_wall_s = static_cast<double>(music_start_frames_) / static_cast<double>(SAMPLE_RATE);
+    const int skip_mode = EngineConfig::get().skip_intro_mode;
+    bool skip = (skip_mode == 1 && deaths > 0) || (skip_mode == 2 && addoffset_s > 2.0);
+    if (sep_cd_wall_s > addoffset_wall_s) skip = false;
+    if (!skip && std::abs(addoffset_wall_s) > 1e-9) {
+        return -static_cast<int64_t>(std::llround(addoffset_wall_s * static_cast<double>(SAMPLE_RATE)));
+    }
+    return 0;
+}
+
+void AudioEngine::publish_dsp_snap(const ho::time::DspClockTracker::Snapshot& snap, uint64_t seek_ep) {
+    const uint32_t s = dsp_seq_.load(std::memory_order_relaxed);
+    dsp_seq_.store(s + 1u, std::memory_order_release);
+    dsp_ns_ = snap.base_ns;
+    dsp_wall_ns_ = snap.wall_ns;
+    dsp_seek_ep_ = seek_ep;
+    dsp_extrap_ok_ = snap.extrap_ok;
+    dsp_live_ = snap.live;
+    dsp_seq_.store(s + 2u, std::memory_order_release);
+}
+
+ho::time::DspClockTracker::Snapshot AudioEngine::read_dsp_snap(uint64_t* out_seek_ep) const {
+    ho::time::DspClockTracker::Snapshot snap{};
+    for (;;) {
+        const uint32_t s1 = dsp_seq_.load(std::memory_order_acquire);
+        if ((s1 & 1u) != 0u) continue;
+        snap.base_ns = dsp_ns_;
+        snap.wall_ns = dsp_wall_ns_;
+        const uint64_t ep = dsp_seek_ep_;
+        snap.extrap_ok = dsp_extrap_ok_;
+        snap.live = dsp_live_;
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (dsp_seq_.load(std::memory_order_relaxed) == s1) {
+            if (out_seek_ep) *out_seek_ep = ep;
+            return snap;
+        }
+    }
 }
 
 bool AudioEngine::init(const Chart& chart) {
@@ -709,17 +864,18 @@ bool AudioEngine::init(const Chart& chart) {
         decode_song_ffmpeg(song_path);
     }
 
-    // fastTakeoff：原版把 `dspTimeSong` 往回挪一个倒计时（scrConductor.cs:700-703），
-    //   等价于"整段从砖 0 那一刻开始" ⇒ 时钟游标直接从 countdown 起，倒计时那段不出现。
-    const int64_t start_f = fast_takeoff_ ? countdown_frames_ : 0;
+    // fastTakeoff / 长前奏 offset_ms / skipOffset（scrConductor.cs:700-725）
+    const int64_t start_f = compute_start_frame(0);
+    min_start_frame_.store(std::min<int64_t>(0, start_f), std::memory_order_relaxed);
+    clock_mode_.store(0, std::memory_order_relaxed);
+    const int64_t start_ns = ho::time::DspClockTracker::frame_to_ns(start_f, SAMPLE_RATE);
     play_frame_.store(start_f, std::memory_order_relaxed);
     audible_frame_.store(start_f, std::memory_order_relaxed);
     audible_wall_ns_.store(0, std::memory_order_relaxed);
-    last_time_ns_.store(0, std::memory_order_relaxed);
+    last_time_ns_.store(start_ns, std::memory_order_relaxed);
     paused_.store(true, std::memory_order_relaxed);
-    dsp_live_.store(false, std::memory_order_relaxed);   // 6.662：设备时钟下一趟 fill 才有效
-    dsp_frame_.store(start_f, std::memory_order_relaxed);
-    dsp_wall_ns_.store(0, std::memory_order_relaxed);
+    const uint64_t init_ep = seek_epoch_.load(std::memory_order_relaxed);
+    publish_dsp_snap({start_ns, 0, false, false}, init_ep);
     running_.store(true, std::memory_order_relaxed);
     thread_ = std::thread(&AudioEngine::audio_thread_func, this);
     return true;
@@ -752,70 +908,73 @@ void AudioEngine::shutdown() {
 }
 
 void AudioEngine::play() {
-    // 6.640：恢复播放时把"外推基准"刷新到此刻。audible_wall_ns_ 只在 fill 里更新，
-    //   暂停期间不外推；不刷新的话恢复首帧的 dt = now - 暂停前的 t0，被 clamp 成 40 ms，
-    //   且 last_time_ns_ 单调锁死 ⇒ 每暂停一次视频就永久比音频超前 ~40 ms。
     const int64_t now = ho::time::now_ns();
     audible_wall_ns_.store(now, std::memory_order_release);
-    dsp_wall_ns_.store(now, std::memory_order_release);
     paused_.store(false, std::memory_order_relaxed);
 }
 void AudioEngine::pause() { paused_.store(true, std::memory_order_relaxed); }
 void AudioEngine::toggle_pause() {
-    // 6.640：空格起播/暂停走的是这一条（不是 play()），恢复时同样要刷新外推基准，
-    //   否则恢复首帧 dt 被 clamp 到 40 ms，视频永久超前音频（见 play() 注释）。
     const bool was_paused = paused_.load(std::memory_order_relaxed);
     if (was_paused) {
         const int64_t now = ho::time::now_ns();
         audible_wall_ns_.store(now, std::memory_order_release);
-        dsp_wall_ns_.store(now, std::memory_order_release);
     }
     paused_.store(!was_paused, std::memory_order_relaxed);
 }
-void AudioEngine::restart() {
-    // fastTakeoff（自动播放）没有倒计时 ⇒ 重播同样从砖 0 起（scrConductor.cs:700-703 的 dspTimeSong 位移）
-    const int64_t start_f = fast_takeoff_ ? countdown_frames_ : 0;
-    dsp_live_.store(false, std::memory_order_release);
-    dsp_frame_.store(start_f, std::memory_order_release);
-    dsp_wall_ns_.store(0, std::memory_order_release);
+void AudioEngine::restart(int deaths) {
+    const int64_t start_f = compute_start_frame(deaths);
+    min_start_frame_.store(std::min<int64_t>(0, start_f), std::memory_order_release);
+    const int64_t start_ns = ho::time::DspClockTracker::frame_to_ns(start_f, SAMPLE_RATE);
     play_frame_.store(start_f, std::memory_order_relaxed);
     audible_frame_.store(start_f, std::memory_order_relaxed);
     audible_wall_ns_.store(0, std::memory_order_relaxed);
-    last_time_ns_.store(0, std::memory_order_relaxed);
-    seek_epoch_.fetch_add(1, std::memory_order_relaxed);
+    last_time_ns_.store(start_ns, std::memory_order_release);
+    seek_epoch_.fetch_add(1, std::memory_order_release);
 }
 void AudioEngine::toggle_hitsound() { hitsound_on_.store(!hitsound_on_.load(std::memory_order_relaxed), std::memory_order_relaxed); }
 
 void AudioEngine::seek_delta_sec(double delta_sec) {
     int64_t cur = play_frame_.load(std::memory_order_relaxed);
-    int64_t nxt = std::max<int64_t>(0, cur + static_cast<int64_t>(delta_sec * SAMPLE_RATE));
-    dsp_live_.store(false, std::memory_order_release);
-    dsp_frame_.store(nxt, std::memory_order_release);
-    dsp_wall_ns_.store(0, std::memory_order_release);
+    int64_t nxt = std::max<int64_t>(min_start_frame_.load(std::memory_order_acquire),
+                                    cur + static_cast<int64_t>(delta_sec * SAMPLE_RATE));
+    const int64_t nxt_ns = ho::time::DspClockTracker::frame_to_ns(nxt, SAMPLE_RATE);
     play_frame_.store(nxt, std::memory_order_relaxed);
     audible_frame_.store(nxt, std::memory_order_relaxed);
-    last_time_ns_.store((nxt * 1000000000LL) / SAMPLE_RATE, std::memory_order_relaxed);
+    last_time_ns_.store(nxt_ns, std::memory_order_release);
     audible_wall_ns_.store(ho::time::now_ns(), std::memory_order_relaxed);
-    seek_epoch_.fetch_add(1, std::memory_order_relaxed);
+    seek_epoch_.fetch_add(1, std::memory_order_release);
 }
 
 int64_t AudioEngine::get_time_ns() const {
-    // 6.662：原版 songposition 的真值时钟是 AudioSettings.dspTime（scrConductor.cs:873-882 +
-    //   :792-830 的"缓冲级量化 + 帧内墙钟外推"两段式）。这里用 WASAPI IAudioClock::GetPosition
-    //   实测的设备播放位置做同一件事：dsp_frame_ 是取样那一刻正被 DAC 播出的引擎帧，
-    //   两次取样之间按墙钟外推（仍然 clamp 40 ms 防卡顿跳帧，保持 last_time_ns_ 单调）。
-    const bool live = dsp_live_.load(std::memory_order_acquire);
-    int64_t base_f = live ? dsp_frame_.load(std::memory_order_acquire)
-                          : audible_frame_.load(std::memory_order_acquire);
-    const int64_t base_ns = (base_f * 1000000000LL) / SAMPLE_RATE;
-    int64_t ns = base_ns;
-    if (!paused_.load(std::memory_order_relaxed)) {
-        const int64_t t0 = live ? dsp_wall_ns_.load(std::memory_order_acquire)
-                                : audible_wall_ns_.load(std::memory_order_acquire);
-        if (t0 > 0) {
-            const int64_t dt_ns = std::clamp<int64_t>(ho::time::now_ns() - t0, 0LL, 40000000LL);
-            ns = base_ns + dt_ns;
+    const int mode = clock_mode_.load(std::memory_order_acquire);
+    if (mode == 0) {
+        return last_time_ns_.load(std::memory_order_acquire);
+    }
+    const int64_t now_ns = ho::time::now_ns();
+    const bool paused = paused_.load(std::memory_order_relaxed);
+    const int64_t min_ns = ho::time::DspClockTracker::frame_to_ns(
+        min_start_frame_.load(std::memory_order_acquire), SAMPLE_RATE);
+    int64_t ns = 0;
+    if (mode == 1) {
+        const uint64_t cur_ep = seek_epoch_.load(std::memory_order_acquire);
+        uint64_t snap_ep = 0;
+        const auto snap = read_dsp_snap(&snap_ep);
+        if (snap_ep != cur_ep || !snap.live) {
+            return last_time_ns_.load(std::memory_order_acquire);
         }
+        ns = ho::time::DspClockTracker::extrapolate(snap, now_ns, paused, min_ns);
+    } else {
+        const int64_t base_f = audible_frame_.load(std::memory_order_acquire);
+        const int64_t base_ns = ho::time::DspClockTracker::frame_to_ns(base_f, SAMPLE_RATE);
+        ns = base_ns;
+        if (!paused) {
+            const int64_t t0 = audible_wall_ns_.load(std::memory_order_acquire);
+            if (t0 > 0) {
+                const int64_t dt_ns = std::clamp<int64_t>(now_ns - t0, 0LL, 40000000LL);
+                ns = base_ns + dt_ns;
+            }
+        }
+        ns = std::max(min_ns, ns);
     }
     const int64_t prev = last_time_ns_.load(std::memory_order_relaxed);
     if (ns < prev) return prev;
@@ -874,15 +1033,17 @@ void AudioEngine::audio_thread_func() {
 
     if (FAILED(hr) || !render) {
         // Fallback silent high-precision clock if no audio device exists
-        auto last = std::chrono::steady_clock::now();
+        clock_mode_.store(2, std::memory_order_release);
+        int64_t last_ns = ho::time::now_ns();
         while (running_.load(std::memory_order_relaxed)) {
             Sleep(5);
-            auto now = std::chrono::steady_clock::now();
-            double dt = std::chrono::duration<double>(now - last).count();
-            last = now;
+            const int64_t now_ns = ho::time::now_ns();
+            const double dt = static_cast<double>(now_ns - last_ns) * 1e-9;
+            last_ns = now_ns;
             if (!paused_.load(std::memory_order_relaxed)) {
                 int64_t f = play_frame_.fetch_add(static_cast<int64_t>(dt * SAMPLE_RATE), std::memory_order_relaxed);
-                audible_frame_.store(f, std::memory_order_relaxed);
+                audible_wall_ns_.store(now_ns, std::memory_order_release);
+                audible_frame_.store(f, std::memory_order_release);
             }
         }
         if (render) render->Release();
@@ -895,30 +1056,44 @@ void AudioEngine::audio_thread_func() {
 
     client->Start();
 
-    // 6.662：把设备累计播放位置换回引擎帧。cum_written = 已写进缓冲的累计帧数（含暂停时灌的静音）；
-    //   Start 那一刻缓冲里预填的 buf_frames 帧静音不算引擎时间 ⇒ 起始值取 -buf_frames。
-    int64_t cum_written = -static_cast<int64_t>(buf_frames);
-    int64_t blk_cum = cum_written;   // 最近一块的累计起点
-    int64_t blk_engine = 0;          // 最近一块的引擎帧起点
-    int64_t blk_avail = 0;
+    LARGE_INTEGER qpc_freq_li{};
+    QueryPerformanceFrequency(&qpc_freq_li);
+    const uint64_t qpc_freq = static_cast<uint64_t>(std::max<LONGLONG>(1, qpc_freq_li.QuadPart));
 
-    // 采样一次 IAudioClock，算出"此刻 DAC 上的引擎帧"并发布（缓冲级量化，同 Unity dspTime）
-    auto publish_dsp = [&]() {
+    // 6.728：使用 DspClockTracker（cum_written 从 0 起算 + QPC 补偿 + Seqlock 无锁发布）
+    ho::time::DspClockTracker tracker(SAMPLE_RATE);
+    uint64_t last_applied_seek_ep = seek_epoch_.load(std::memory_order_acquire);
+    {
+        const int64_t init_sf = play_frame_.load(std::memory_order_relaxed);
+        tracker.reset(init_sf);
+        if (clock != nullptr) {
+            publish_dsp_snap({ho::time::DspClockTracker::frame_to_ns(init_sf, SAMPLE_RATE), 0, false, true},
+                             last_applied_seek_ep);
+            clock_mode_.store(1, std::memory_order_release);
+        } else {
+            clock_mode_.store(2, std::memory_order_release);
+        }
+    }
+    auto sample_and_publish = [&]() {
         if (!clock) return;
         UINT64 pos = 0, qpc = 0;
         if (FAILED(clock->GetPosition(&pos, &qpc))) return;
+        LARGE_INTEGER qpc_now_li{};
+        QueryPerformanceCounter(&qpc_now_li);
+        const int64_t now_ns = ho::time::now_ns();
+        const uint64_t qnow = static_cast<uint64_t>(std::max<LONGLONG>(0, qpc_now_li.QuadPart));
+        const uint64_t qpc_now_100ns = (qnow / qpc_freq) * 10000000ULL +
+                                       ((qnow % qpc_freq) * 10000000ULL) / qpc_freq;
+        const int64_t qpc_age_ns = (qpc > 0 && qpc_now_100ns >= qpc && (qpc_now_100ns - qpc) <= 400000ULL)
+            ? static_cast<int64_t>(qpc_now_100ns - qpc) * 100LL
+            : 0LL;
         const int64_t dev_f = static_cast<int64_t>(
-            static_cast<double>(pos) * static_cast<double>(SAMPLE_RATE) / static_cast<double>(clock_freq));
-        // 设备已播到 dev_f ⇒ 相对最近写过的块起点反推引擎帧（正常情况 dev_f 略早于 blk_cum，
-        //   即"刚写完的这块还在缓冲里、DAC 正在放上一块"）。越界一律钳住，防设备/时钟异常把时间轴甩飞。
-        const int64_t written_end = blk_engine + blk_avail;
-        int64_t ef = blk_engine + (dev_f - blk_cum);
-        ef = std::min(ef, written_end);
-        ef = std::max<int64_t>(0, ef);
+            (static_cast<double>(pos) / static_cast<double>(clock_freq)) * static_cast<double>(SAMPLE_RATE));
         dsp_pos_frames_.store(dev_f, std::memory_order_relaxed);
-        dsp_wall_ns_.store(ho::time::now_ns(), std::memory_order_release);
-        dsp_frame_.store(ef, std::memory_order_release);
-        dsp_live_.store(true, std::memory_order_release);
+        ho::time::DspClockTracker::Snapshot snap{};
+        if (tracker.on_device_sample(pos, clock_freq, now_ns, qpc_age_ns, snap)) {
+            publish_dsp_snap(snap, last_applied_seek_ep);
+        }
     };
 
     struct ActiveVoice {
@@ -970,7 +1145,9 @@ void AudioEngine::audio_thread_func() {
     std::vector<float> fft_x_re(kFftN, 0.0f), fft_x_im(kFftN, 0.0f);
     std::vector<float> fft_y_re(kFftN, 0.0f), fft_y_im(kFftN, 0.0f);
 
-    int64_t last_seen_frame = -1;
+    bool has_seen_frame = false;
+    int64_t last_seen_frame = 0;
+    bool was_paused = true;
     size_t ready_idx = 0;
     size_t hit_idx = 0;
     size_t extra_idx = 0;
@@ -998,11 +1175,21 @@ void AudioEngine::audio_thread_func() {
     float hs_env = 0.75f;
 
     while (running_.load(std::memory_order_relaxed)) {
+        const uint64_t cur_seek_ep = seek_epoch_.load(std::memory_order_acquire);
+        if (cur_seek_ep != last_applied_seek_ep) {
+            const int64_t sf = play_frame_.load(std::memory_order_relaxed);
+            tracker.reset(sf);
+            has_seen_frame = false;
+            last_applied_seek_ep = cur_seek_ep;
+            publish_dsp_snap({ho::time::DspClockTracker::frame_to_ns(sf, SAMPLE_RATE), 0, false, clock != nullptr},
+                             last_applied_seek_ep);
+        }
+
         UINT32 padding = 0;
         if (FAILED(client->GetCurrentPadding(&padding))) break;
         UINT32 avail = buf_frames - padding;
         if (avail == 0) {
-            publish_dsp();   // 缓冲满：设备还在消耗，时钟要照常推进（scrConductor 每帧都在采样）
+            if (!paused_.load(std::memory_order_relaxed)) sample_and_publish();
             Sleep(2);
             continue;
         }
@@ -1012,25 +1199,34 @@ void AudioEngine::audio_thread_func() {
         float* out = reinterpret_cast<float*>(data);
 
         if (paused_.load(std::memory_order_relaxed)) {
+            if (!was_paused) {
+                const int64_t cur_pf = play_frame_.load(std::memory_order_relaxed);
+                const int64_t lt_ns = last_time_ns_.load(std::memory_order_relaxed);
+                const int64_t lt_f = static_cast<int64_t>(std::llround(static_cast<double>(lt_ns) * SAMPLE_RATE / 1e9));
+                const int64_t frozen_f = std::clamp<int64_t>(
+                    lt_f, min_start_frame_.load(std::memory_order_acquire), cur_pf);
+                if (seek_epoch_.load(std::memory_order_acquire) == cur_seek_ep) {
+                    play_frame_.store(frozen_f, std::memory_order_relaxed);
+                }
+                has_seen_frame = false;
+                was_paused = true;
+            }
             std::memset(out, 0, avail * CHANNELS * sizeof(float));
             render->ReleaseBuffer(avail, 0);
-            // 暂停：静音也占设备时间，引擎帧冻结在写游标上
-            blk_cum = cum_written;
-            blk_engine = play_frame_.load(std::memory_order_relaxed);
-            blk_avail = static_cast<int64_t>(avail);
-            cum_written += static_cast<int64_t>(avail);
-            publish_dsp();
+            tracker.on_silence_written(static_cast<int64_t>(avail), play_frame_.load(std::memory_order_relaxed));
+            sample_and_publish();
             Sleep(5);
             continue;
         }
 
         const uint64_t block_seek_ep = seek_epoch_.load(std::memory_order_acquire);
         int64_t cur_f = play_frame_.load(std::memory_order_relaxed);
-        blk_cum = cum_written;
-        blk_engine = cur_f;
-        blk_avail = static_cast<int64_t>(avail);
+        const bool discontinuity = was_paused || !has_seen_frame || cur_f < last_seen_frame ||
+                                   (cur_f - last_seen_frame) > SAMPLE_RATE / 2;
+        was_paused = false;
+        tracker.on_audio_block_begin(cur_f, static_cast<int64_t>(avail), discontinuity);
         // Handle seek / restart
-        if (last_seen_frame < 0 || cur_f < last_seen_frame || (cur_f - last_seen_frame) > SAMPLE_RATE / 2) {
+        if (!has_seen_frame || cur_f < last_seen_frame || (cur_f - last_seen_frame) > SAMPLE_RATE / 2) {
             voices.clear();
             std::fill(ola_ring.begin(), ola_ring.end(), 0.0f);
             ola_head = 0;
@@ -1247,6 +1443,7 @@ void AudioEngine::audio_thread_func() {
                 }
             }
 
+            const float eff_song_gain = song_gain_ * song_vol_scale_.load(std::memory_order_relaxed);
             for (UINT32 i = 0; i < chunk; ++i) {
                 int64_t f = blk_f + i;
                 float l = 0.0f, r = 0.0f;
@@ -1264,8 +1461,8 @@ void AudioEngine::audio_thread_func() {
                 if (std::abs(song_pitch_ - 1.0f) <= 1e-4f) {
                     int64_t mf = f - music_start_frames_ + offset_frames_;
                     if (mf >= 0 && static_cast<size_t>(mf) < music_frames) {
-                        l += music_pcm_[static_cast<size_t>(mf) * 2 + 0] * song_gain_;
-                        r += music_pcm_[static_cast<size_t>(mf) * 2 + 1] * song_gain_;
+                        l += music_pcm_[static_cast<size_t>(mf) * 2 + 0] * eff_song_gain;
+                        r += music_pcm_[static_cast<size_t>(mf) * 2 + 1] * eff_song_gain;
                     }
                 } else if (music_frames > 1) {
                     const double mf = static_cast<double>(f - music_start_frames_) * static_cast<double>(song_pitch_) +
@@ -1275,8 +1472,8 @@ void AudioEngine::audio_thread_func() {
                         const float frac = static_cast<float>(mf - static_cast<double>(i0));
                         const float l0 = music_pcm_[i0 * 2 + 0], l1 = music_pcm_[(i0 + 1) * 2 + 0];
                         const float r0 = music_pcm_[i0 * 2 + 1], r1 = music_pcm_[(i0 + 1) * 2 + 1];
-                        l += (l0 + (l1 - l0) * frac) * song_gain_;
-                        r += (r0 + (r1 - r0) * frac) * song_gain_;
+                        l += (l0 + (l1 - l0) * frac) * eff_song_gain;
+                        r += (r0 + (r1 - r0) * frac) * eff_song_gain;
                     }
                 }
 
@@ -1372,17 +1569,19 @@ void AudioEngine::audio_thread_func() {
         }
         render->ReleaseBuffer(avail, 0);
         fill_calls_.fetch_add(1, std::memory_order_relaxed);
-        cum_written += static_cast<int64_t>(avail);
+        tracker.on_audio_block_end(static_cast<int64_t>(avail));
         int64_t next_f = cur_f + avail;
         if (seek_epoch_.load(std::memory_order_acquire) == block_seek_ep) {
             play_frame_.store(next_f, std::memory_order_relaxed);
-            int64_t dac_f = std::max<int64_t>(0, next_f - static_cast<int64_t>(buf_frames));
+            int64_t dac_f = std::max<int64_t>(min_start_frame_.load(std::memory_order_acquire),
+                                              next_f - static_cast<int64_t>(buf_frames));
             audible_wall_ns_.store(ho::time::now_ns(), std::memory_order_release);
             audible_frame_.store(dac_f, std::memory_order_release);
+            has_seen_frame = true;
             last_seen_frame = next_f;
-            publish_dsp();
+            if (!paused_.load(std::memory_order_relaxed)) sample_and_publish();
         } else {
-            last_seen_frame = -1;
+            has_seen_frame = false;
         }
     }
 
@@ -1406,7 +1605,7 @@ bool AudioEngine::render_mix_wav(const Chart& chart, const std::string& out_wav_
     load_or_synth_sfx();
     build_hit_frames(chart, EngineConfig::get().auto_play);
 
-    const int64_t f_start = std::max<int64_t>(0, static_cast<int64_t>(std::llround(start_sec * SAMPLE_RATE)));
+    const int64_t f_start = static_cast<int64_t>(std::llround(start_sec * SAMPLE_RATE));
     const int64_t f_end = std::max<int64_t>(f_start + 1, static_cast<int64_t>(std::llround(end_sec * SAMPLE_RATE)));
     const size_t total_out_frames = static_cast<size_t>(f_end - f_start);
     std::vector<float> mix(total_out_frames * CHANNELS, 0.0f);

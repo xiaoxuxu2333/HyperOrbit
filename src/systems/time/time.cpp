@@ -33,4 +33,76 @@ int64_t now_ns() {
         .count();
 }
 
+void DspClockTracker::reset(int64_t start_engine_f) {
+    seg_active = false;
+    frozen_engine_f = start_engine_f;
+    written_end_f = start_engine_f;
+    has_last_pos = false;
+}
+
+void DspClockTracker::on_silence_written(int64_t avail_f, int64_t freeze_engine_f) {
+    cum_written += avail_f;
+    seg_active = false;
+    frozen_engine_f = freeze_engine_f;
+    has_last_pos = false;
+}
+
+void DspClockTracker::on_audio_block_begin(int64_t cur_engine_f, int64_t avail_f, bool discontinuity) {
+    if (!seg_active || discontinuity) {
+        seg_active = true;
+        seg_stream_f = cum_written;
+        seg_engine_f = cur_engine_f;
+        frozen_engine_f = cur_engine_f;
+        has_last_pos = false;
+    }
+    written_end_f = cur_engine_f + avail_f;
+}
+
+void DspClockTracker::on_audio_block_end(int64_t avail_f) {
+    cum_written += avail_f;
+}
+
+bool DspClockTracker::on_device_sample(uint64_t raw_pos, uint64_t clock_freq, int64_t now_wall_ns,
+                                       int64_t qpc_age_ns, Snapshot& out_snap) {
+    if (clock_freq == 0) return false;
+    if (!seg_active) {
+        out_snap = {frame_to_ns(frozen_engine_f), 0, false, true};
+        return true;
+    }
+    const double dev_f = (static_cast<double>(raw_pos) / static_cast<double>(clock_freq)) *
+                         static_cast<double>(sample_rate);
+    if (dev_f < static_cast<double>(seg_stream_f)) {
+        out_snap = {frame_to_ns(seg_engine_f), 0, false, true};
+        return true;
+    }
+    if (has_last_pos && raw_pos == last_raw_pos) {
+        return false;
+    }
+    if (dev_f > static_cast<double>(cum_written) + static_cast<double>(sample_rate) * 0.5) {
+        seg_stream_f = static_cast<int64_t>(std::llround(dev_f));
+        seg_engine_f = written_end_f;
+    }
+    const double ef_d = static_cast<double>(seg_engine_f) + (dev_f - static_cast<double>(seg_stream_f));
+    const int64_t min_ns = frame_to_ns(seg_engine_f);
+    const int64_t max_ns = frame_to_ns(written_end_f);
+    const int64_t ef_ns = std::clamp(
+        static_cast<int64_t>(std::llround(ef_d * 1e9 / static_cast<double>(sample_rate))),
+        min_ns, max_ns);
+    const int64_t age = std::clamp<int64_t>(qpc_age_ns, 0LL, 40000000LL);
+    const int64_t sample_wall_ns = now_wall_ns - age;
+    has_last_pos = true;
+    last_raw_pos = raw_pos;
+    out_snap = {ef_ns, sample_wall_ns, true, true};
+    return true;
+}
+
+int64_t DspClockTracker::extrapolate(const Snapshot& s, int64_t now_wall_ns, bool paused, int64_t min_ns) {
+    int64_t ns = s.base_ns;
+    if (!paused && s.extrap_ok && s.wall_ns > 0) {
+        const int64_t dt = std::clamp<int64_t>(now_wall_ns - s.wall_ns, 0LL, 40000000LL);
+        ns = s.base_ns + dt;
+    }
+    return std::max(min_ns, ns);
+}
+
 }  // namespace ho::time

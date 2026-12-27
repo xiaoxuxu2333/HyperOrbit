@@ -176,6 +176,9 @@ public:
     int consec_multipress() const { return consec_mp_; }   // scrPlayer.consecMultipressCounter
     std::size_t current_seq() const { return next_tile_ > 0 ? next_tile_ - 1 : 0; }
     int checkpoint() const { return checkpoint_; }
+    int resolved_checkpoint() const { return cp_floor_; }
+    float checkpoint_volume_scale() const { return cp_vol_scale_; }
+    double checkpoint_entry_sec() const;
     double percent_complete() const;
     double fail_seconds() const { return fail_timer_; }   // 进 Fail 之后过了多久（0.5 s 后 Fail2）
     double won_seconds() const { return won_timer_; }
@@ -207,15 +210,21 @@ private:
     double angle_moved_deg(std::size_t i) const;   // scrMisc.cs:434-438 GetAngleMoved（度）
     void check_post_hold_fail(double t_sec);       // scrPlayer.cs:466-488
 
+    double countdown_control_sec() const;
     const Chart* chart_ = nullptr;
     Settings set_{};
     State state_ = State::kNone;
     Stats stats_{};
     std::size_t next_tile_ = 0;
     int checkpoint_ = 0;
+    int cp_floor_ = 0;
+    double cp_start_sec_ = 0.0;
+    bool cp_entered_ = false;
+    float cp_vol_scale_ = 1.0f;
     double song_sec_ = 0.0;
     double countdown_sec_ = 0.0;
-    double beat_sec_ = 0.5;          // crotchetAtStart = 60/bpm
+    double bpm0_ = 100.0;
+    int countdown_ticks_ = 4;
     double overload_ = 0.0;          // scrFailBar.overloadCounter
     double mp_counter_ = 0.0;        // scrFailBar.multipressCounter
     double mp_reset_ = 0.0;          // scrFailBar.multipressCooldownResetCounter

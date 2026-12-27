@@ -808,6 +808,7 @@ struct VfxState : VfxPostScalars {
     std::vector<ParticleItem> sort_part_tmp;
     std::vector<uint64_t> sort_keys_tmp;
     float volume_tracker = 1.0f;
+    double wall_time_sec = -1.0;  // 6.729：<0 表示离线确定性模式（回落 t_ns）
 };
 
 // half_w / half_h = 相机可视半宽/半高（世界格）。relativeTo:Camera / CameraAspect 的装饰
@@ -816,7 +817,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
               double cam_x, double cam_y, double half_w, double half_h, VfxState& out,
               double red_x = 0.0, double red_y = 0.0, double blue_x = 0.0, double blue_y = 0.0,
               const std::vector<std::pair<uint32_t, uint32_t>>* img_dims = nullptr,
-              double cam_rot_deg = 0.0);
+              double cam_rot_deg = 0.0, double wall_time_sec = -1.0);
 void eval_bg_filters(const Chart& chart, int64_t t_ns, VfxState& out);
 bool has_active_filters(const VfxState& v);
 void eval_deco_filters(const Chart& chart, int64_t t_ns, VfxState& vfx,

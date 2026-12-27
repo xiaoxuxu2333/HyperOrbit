@@ -106,6 +106,14 @@ struct EngineConfig {
     double vol_sfx = 10.0;
     double vol_iface = 10.0;
 
+    // 6.728：时间校准 / 前奏跳过 / 速通倍率（默认与原版一致）
+    double speed_trial = 1.0;        // HYPERORBIT_SPEEDTRIAL（> 0 生效）
+    double input_offset_ms = 0.0;    // HYPERORBIT_INPUT_OFFSET（scrConductor.calibration_i * 1000）
+    double visual_offset_ms = 0.0;   // HYPERORBIT_VISUAL_OFFSET（scrConductor.calibration_v * 1000）
+    int skip_intro_mode = 1;         // HYPERORBIT_SKIP_INTRO（never=0 / after_first=1 默认 / always=2）
+    bool async_input = true;         // HYPERORBIT_ASYNC_INPUT（0 关闭；默认开启独立 RawInput 线程）
+    int checkpoint = 0;              // HYPERORBIT_CHECKPOINT（>0 从指定检查点砖序号起播）
+
     static const EngineConfig& get() {
         static const EngineConfig inst = load_once();
         return inst;
@@ -282,6 +290,23 @@ private:
         if (const char* s = c.raw("HYPERORBIT_VOL_HITS")) c.vol_hits = (std::min)(10.0, (std::max)(0.0, std::atof(s)));
         if (const char* s = c.raw("HYPERORBIT_VOL_SFX")) c.vol_sfx = (std::min)(10.0, (std::max)(0.0, std::atof(s)));
         if (const char* s = c.raw("HYPERORBIT_VOL_INTERFACE")) c.vol_iface = (std::min)(10.0, (std::max)(0.0, std::atof(s)));
+        if (const char* s = c.raw("HYPERORBIT_SPEEDTRIAL")) {
+            const double v = std::atof(s);
+            if (v > 0.0) c.speed_trial = v;
+        }
+        if (const char* s = c.raw("HYPERORBIT_INPUT_OFFSET")) c.input_offset_ms = std::atof(s);
+        if (const char* s = c.raw("HYPERORBIT_VISUAL_OFFSET")) c.visual_offset_ms = std::atof(s);
+        if (const char* s = c.raw("HYPERORBIT_SKIP_INTRO")) {
+            if (std::strcmp(s, "never") == 0 || std::strcmp(s, "0") == 0) c.skip_intro_mode = 0;
+            else if (std::strcmp(s, "always") == 0 || std::strcmp(s, "2") == 0) c.skip_intro_mode = 2;
+            else c.skip_intro_mode = 1;
+        }
+        if (const char* s = c.raw("HYPERORBIT_ASYNC_INPUT")) {
+            c.async_input = (std::strcmp(s, "0") != 0 && std::strcmp(s, "false") != 0);
+        }
+        if (const char* s = c.raw("HYPERORBIT_CHECKPOINT")) {
+            c.checkpoint = (std::max)(0, std::atoi(s));
+        }
         return c;
     }
 };

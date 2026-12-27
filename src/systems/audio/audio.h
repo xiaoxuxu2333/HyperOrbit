@@ -6,6 +6,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "systems/time/time.h"
 #include "systems/track/chart.h"
 
 class AudioEngine {
@@ -42,15 +43,22 @@ public:
         float mix_hitsounds = 1.0f;     // HitsoundsVolume 总线
         float mix_sfx = 1.0f;           // SfxVolume 总线（PlaySound 的 ConductorPlaySound 组）
         std::vector<int8_t> hit_sounds;   // 逐下生效音色（-1 = 关卡默认，6 = None 静音）
+        std::vector<int64_t> hit_frames;
+        std::vector<int64_t> extra_frames;
+        std::vector<int64_t> ready_frames;
     };
     ScheduleDiag schedule_diag() const;
+    static double hitsound_offset_sec(int hs);
 
     void play();
     void pause();
     void toggle_pause();
-    void restart();
+    void restart(int deaths = 0);
     void seek_delta_sec(double delta_sec);
     void toggle_hitsound();
+    void set_checkpoint(int seq) { checkpoint_ = std::max(0, seq); }
+    void set_song_volume_scale(float s) { song_vol_scale_.store(std::clamp(s, 0.0f, 1.0f), std::memory_order_relaxed); }
+    int64_t compute_start_frame(int deaths = 0) const;
 
     // 6.678：静默跑（HYPERORBIT_HIDDEN / HYPERORBIT_MUTE）把输出清零——设备照常拉时钟、DSP 与
     //   voices 一步不改，只是扬声器里没声音。故意不关设备：一关就退回墙钟外推，判定与音频门禁
@@ -154,17 +162,26 @@ private:
     int64_t countdown_frames_ = 0;
     int64_t music_start_frames_ = 0;
     int64_t offset_frames_ = 0;
+    int checkpoint_ = 0;
+    int64_t checkpoint_start_frame_ = 0;
+    std::atomic<float> song_vol_scale_{1.0f};
+    std::atomic<int64_t> min_start_frame_{0};
+    std::atomic<int> clock_mode_{0}; // 0=init, 1=wasapi, 2=fallback
 
     std::atomic<int64_t> play_frame_{0};    // write cursor in audio thread (0 = start of countdown)
     std::atomic<int64_t> audible_frame_{0}; // frame currently leaving DAC（缓冲级推算，做回退/诊断）
     std::atomic<int64_t> audible_wall_ns_{0}; // ho::time::now_ns() when audible_frame_ was sampled
-    // 6.662：IAudioClock::GetPosition 实测的设备出声位置（原版 AudioSettings.dspTime 的等价物）。
-    //   dsp_frame_ = 取样那一刻"正被 DAC 播出的引擎帧"，dsp_wall_ns_ = 取样墙钟。
-    //   缓冲级量化 + 墙钟外推 = scrConductor.cs:792-830 dspTime 的两段式语义。
-    std::atomic<int64_t> dsp_frame_{0};
-    std::atomic<int64_t> dsp_wall_ns_{0};
+    // 6.728：IAudioClock::GetPosition + QPC 补偿 + Seqlock 无锁发布（DspClockTracker 驱动）。
+    mutable std::atomic<uint32_t> dsp_seq_{0};
+    int64_t dsp_ns_ = 0;
+    int64_t dsp_wall_ns_ = 0;
+    uint64_t dsp_seek_ep_ = 0;
+    bool dsp_extrap_ok_ = false;
+    bool dsp_live_ = false;
     std::atomic<int64_t> dsp_pos_frames_{0};   // 设备侧累计已播帧（诊断）
-    std::atomic<bool> dsp_live_{false};
+    // 严格单写者：仅 init()（启动音频线程前）与 audio_thread_func() 可调用
+    void publish_dsp_snap(const ho::time::DspClockTracker::Snapshot& snap, uint64_t seek_ep);
+    ho::time::DspClockTracker::Snapshot read_dsp_snap(uint64_t* out_seek_ep = nullptr) const;
     mutable std::atomic<int64_t> last_time_ns_{0};
     std::atomic<bool> paused_{false};
     std::atomic<bool> hitsound_on_{true};

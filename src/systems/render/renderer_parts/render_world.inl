@@ -236,7 +236,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     const double countdown_s = static_cast<double>(chart.countdown_ns) / 1e9;
     double punch_t0 = 0.0;
     int64_t punch_key = 0;
-    if (t_now < countdown_s) {
+    if (t_now >= 0.0 && t_now < countdown_s) {
         const double k = std::floor(std::max(0.0, t_now) / crotchet0);
         punch_t0 = k * crotchet0;
         punch_key = -1 - static_cast<int64_t>(k);

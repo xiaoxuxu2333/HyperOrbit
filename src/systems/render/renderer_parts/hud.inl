@@ -48,12 +48,7 @@ static int judge_difficulty_env() {
 }
 
 static double judge_speed_trial_env() {
-    static const double v = [] {
-        const char* s = EngineConfig::get().raw("HYPERORBIT_SPEEDTRIAL");
-        const double t = s ? std::atof(s) : 0.0;
-        return (t > 0.0) ? t : 1.0;
-    }();
-    return v;
+    return EngineConfig::get().speed_trial;
 }
 
 // ScaleMargin（"定时窗口大小"）：逐砖判定窗缩放，初值 1.0（scrFloor.cs:320 / scnGame.cs:595-632）

@@ -4,6 +4,7 @@
 #include "config.h"
 #include "systems/post/vfx.h"
 #include "systems/time/time.h"
+#include <climits>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -65,7 +66,7 @@ void CameraController::reset(const Chart& chart) {
     pulse_mag_ = 0.1;
     pulse_on_ = false;
     next_ev_idx_ = 0;
-    last_t_ns_ = -1;
+    last_t_ns_ = LLONG_MIN;
 }
 
 void CameraController::adjust_user_zoom(double factor) {
@@ -85,7 +86,7 @@ void CameraController::toggle_fit_all() {
         user_zoom_ = 1.0;   // 由 apply_fit 按 bbox 反解
     } else {
         // 退出俯视：和自由视角同口径，下一帧从 0 重放相机事件回到谱面运镜
-        last_t_ns_ = -1;
+        last_t_ns_ = LLONG_MIN;
     }
 }
 
@@ -119,7 +120,7 @@ void CameraController::toggle_free_cam() {
     free_cam_ = !free_cam_;
     if (!free_cam_) {
         // 退出自由视角：强制让下一帧从 0 重放相机事件，回到谱面正确的运镜
-        last_t_ns_ = -1;
+        last_t_ns_ = LLONG_MIN;
     }
 }
 

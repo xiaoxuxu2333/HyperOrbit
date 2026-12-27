@@ -247,7 +247,7 @@ void D3D12Renderer::update_bg_video(const Chart& chart, double t_now, UINT frame
     }
 
     // SRC: scrVfxPlus.cs:238-252, scnGame.cs:1596
-    const double pitch_mul = std::max(0.1, static_cast<double>(chart.settings.song_pitch));
+    const double pitch_mul = ho::time::pitch_mul(chart.settings.song_pitch);
     const double t_start = chart.settings.separate_countdown_time
         ? (static_cast<double>(chart.countdown_ns) / 1e9)
         : 0.0;

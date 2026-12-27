@@ -58,6 +58,11 @@ inline void rgb_to_hsv(const float c[3], float& h, float& s, float& v) {
     h = r / 6.0f;
 }
 
+inline double pos_fmod(double x, double m) {
+    const double r = std::fmod(x, m);
+    return (r < 0.0) ? (r + m) : r;
+}
+
 } // namespace
 
 static void eval_filters_for_plane(const Chart& chart, int64_t t_ns, uint8_t target_plane, VfxState& out);
@@ -66,7 +71,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
               double cam_x, double cam_y, double half_w, double half_h, VfxState& out,
               double red_x, double red_y, double blue_x, double blue_y,
               const std::vector<std::pair<uint32_t, uint32_t>>* img_dims,
-              double cam_rot_deg) {
+              double cam_rot_deg, double wall_time_sec) {
+    out.wall_time_sec = wall_time_sec;
     unpack_col(chart.settings.bg_color, out.bg_color);
     bool has_bg_img = chart.settings.bg_has_image;
     // 6.315：settings.bgImage 的图像（scnGame.cs:1905-1912 开局 SetCustomBG）
@@ -1358,14 +1364,15 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     bub_sc = 1.0 - eval_ease(EaseType::InBack, u);
                 }
                 if (bub_sc <= 1e-4) continue;
-                const float dx = static_cast<float>(std::sin(now_sec + 1.5) * (0.1 / 1.5));
-                const float dy = static_cast<float>(std::sin(now_sec * 0.6) * (0.1 / 1.5));
+                const double wall_sec = (wall_time_sec >= 0.0) ? wall_time_sec : now_sec;
+                const float dx = static_cast<float>(std::sin(wall_sec + 1.5) * (0.1 / 1.5));
+                const float dy = static_cast<float>(std::sin(wall_sec * 0.6) * (0.1 / 1.5));
                 ObjBubbleDraw bd{};
                 bd.x = static_cast<float>(chart.tiles[static_cast<size_t>(fl)].x) + dx;
                 bd.y = static_cast<float>(chart.tiles[static_cast<size_t>(fl)].y) + dy;
                 bd.scale = static_cast<float>(bub_sc) * (std::abs(d.scale_x) / 100.0f);
                 bd.alpha = std::clamp(d.opacity / 100.0f, 0.0f, 1.0f);
-                bd.spin_deg = static_cast<float>(std::fmod(now_sec * 180.0, 360.0));
+                bd.spin_deg = static_cast<float>(pos_fmod(wall_sec * 180.0, 360.0));
                 bd.depth = obj_depth;
                 bd.seq = cur_seq;
                 out.obj_bubbles.push_back(bd);
@@ -1398,7 +1405,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             //   ⚠ 原版相位基准是 Unity Time.time（场景启动秒），我方只有谱面时间 ⇒ Glow/Blink/
             //     Switch/Rainbow 的相位是"同周期、不同起点"，Single 类型不受影响。
             const double anim = (obj_st.anim > 1e-4f) ? static_cast<double>(obj_st.anim) : 1.0;
-            const double now = now_sec;
+            const double now = (wall_time_sec >= 0.0) ? wall_time_sec : now_sec;
             constexpr double kPi = 3.14159265358979323846;
             float c1[4], c2[4];
             unpack_col(obj_st.color, c1);
@@ -1413,14 +1420,14 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 break;
             }
             case 2: {   // Blink：线性 0→1
-                const float k = static_cast<float>(std::fmod(now, anim) / anim);
+                const float k = static_cast<float>(pos_fmod(now, anim) / anim);
                 cr = c1[0] + (c2[0] - c1[0]) * k;
                 cg = c1[1] + (c2[1] - c1[1]) * k;
                 cb = c1[2] + (c2[2] - c1[2]) * k;
                 break;
             }
             case 3: {   // Switch：前半/后半
-                const bool second = std::fmod(now, anim) >= anim * 0.5;
+                const bool second = pos_fmod(now, anim) >= anim * 0.5;
                 cr = second ? c2[0] : c1[0];
                 cg = second ? c2[1] : c1[1];
                 cb = second ? c2[2] : c1[2];
@@ -1430,7 +1437,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 float hh = 0.0f, ss = 0.0f, vv = 0.0f;
                 rgb_to_hsv(c1, hh, ss, vv);
                 float rgb[3] = {cr, cg, cb};
-                hsv_to_rgb(static_cast<float>(std::fmod(now / anim, 1.0)), ss, vv, rgb);
+                hsv_to_rgb(static_cast<float>(pos_fmod(now / anim, 1.0)), ss, vv, rgb);
                 cr = rgb[0]; cg = rgb[1]; cb = rgb[2];
                 break;
             }
@@ -2060,7 +2067,10 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
             double off = 0.0;
             if (rc.pulse == 1)      off = (1.0 - seq / pl) * ad;   // Forward
             else if (rc.pulse == 2) off = (seq / pl) * ad;         // Backward
-            const double num = static_cast<double>(dbg_now_ns) * 1e-9 + off;
+            const double base_sec = (vfx.wall_time_sec >= 0.0)
+                                      ? vfx.wall_time_sec
+                                      : static_cast<double>(dbg_now_ns) * 1e-9;
+            const double num = base_sec + off;
             float o[4] = {c1[0], c1[1], c1[2], c1[3]};
             switch (rc.type) {
                 case 2: {   // Glow：余弦往返
@@ -2069,12 +2079,12 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     break;
                 }
                 case 3: {   // Blink：线性锯齿
-                    const double k = std::fmod(num, ad) / ad;
+                    const double k = pos_fmod(num, ad) / ad;
                     for (int i = 0; i < 3; ++i) o[i] = static_cast<float>(c1[i] + (c2[i] - c1[i]) * k);
                     break;
                 }
                 case 4: {   // Switch：前半 color1 / 后半 color2
-                    const bool second = std::fmod(num, ad) >= ad * 0.5;
+                    const bool second = pos_fmod(num, ad) >= ad * 0.5;
                     for (int i = 0; i < 3; ++i) o[i] = second ? c2[i] : c1[i];
                     break;
                 }
@@ -2083,7 +2093,7 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
                     float base[3] = {c1[0], c1[1], c1[2]};
                     rgb_to_hsv(base, hh, ss, vv);
                     float rgb[3] = {o[0], o[1], o[2]};
-                    hsv_to_rgb(static_cast<float>(std::fmod(num / ad, 1.0)), ss, vv, rgb);
+                    hsv_to_rgb(static_cast<float>(pos_fmod(num / ad, 1.0)), ss, vv, rgb);
                     o[0] = rgb[0]; o[1] = rgb[1]; o[2] = rgb[2];
                     o[3] = cur[3];
                     break;

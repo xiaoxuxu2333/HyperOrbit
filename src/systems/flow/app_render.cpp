@@ -335,16 +335,24 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
     AutoPlayKeyViewer kv;
     kv.init(chart);
 
+    AudioEngine offline_audio;
+    offline_audio.prepare_schedule(chart, EngineConfig::get().auto_play);
+
     const double full = chart.total_duration_ns / 1e9;
     double start_sec = 0.0;
-    if (const char* rs = EngineConfig::get().raw("HYPERORBIT_RSTART")) start_sec = std::atof(rs);
+    const bool has_rstart = EngineConfig::get().raw("HYPERORBIT_RSTART") != nullptr;
     // fastTakeoff（自动播放，= 原版 `RDC.auto && seqID == 0`）：原版把 dspTimeSong 往回挪一个倒计时
     //   （scrConductor.cs:700-703）⇒ 整段从砖 0 起，片子不录倒计时那几拍。
     const bool auto_shift = EngineConfig::get().auto_play &&
-                            EngineConfig::get().raw("HYPERORBIT_RSTART") == nullptr &&
+                            !has_rstart &&
                             chart.countdown_ns > 0;
-    if (auto_shift) start_sec = static_cast<double>(chart.countdown_ns) / 1e9;
-    if (start_sec < 0.0) start_sec = 0.0;
+    if (has_rstart) {
+        start_sec = std::atof(EngineConfig::get().raw("HYPERORBIT_RSTART"));
+    } else if (auto_shift) {
+        start_sec = static_cast<double>(chart.countdown_ns) / 1e9;
+    } else {
+        start_sec = static_cast<double>(offline_audio.compute_start_frame(0)) / 48000.0;
+    }
     // 第三参数是"截止秒"；快起飞把起点整体后移了，同样的截止秒会砍短一半片子，故同步后移
     double end_sec = (max_sec > 0.0) ? std::min(max_sec + (auto_shift ? start_sec : 0.0), full) : full;
     if (end_sec <= start_sec) end_sec = full;
@@ -355,7 +363,6 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
     const std::string tmp_wav = out_mp4 + ".tmp_mix.wav";
     const std::wstring tmp_wav_w = utf8_to_wide(tmp_wav);
     const std::wstring out_mp4_w = utf8_to_wide(out_mp4);
-    AudioEngine offline_audio;
     const bool has_audio = offline_audio.render_mix_wav(chart, tmp_wav, start_sec, end_sec);
 
     const std::wstring ffmpeg_exe = assets::find_tool(L"ffmpeg.exe");
@@ -404,7 +411,7 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
     std::vector<uint8_t> rgba;
     for (int w = 0; w < warm_frames; ++w) {
         int64_t tw = start_ns - static_cast<int64_t>((warm_frames - w) * 1000000000LL) / FPS;
-        if (tw < 0) continue;
+        if (tw < std::min<int64_t>(0LL, start_ns)) continue;
         AutoPlayState apw = eval_autoplay(chart, tw);
         cam.set_hold_offset(apw.hold_off_x, apw.hold_off_y);
         cam.update(chart, tw, 1.0 / FPS, apw.pivot_x, apw.pivot_y, apw.bpm, static_cast<int>(apw.cur_tile));

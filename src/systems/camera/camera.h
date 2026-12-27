@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdlib>
 
@@ -157,5 +158,5 @@ private:
     PropTween zoom_tween_{};
 
     size_t next_ev_idx_ = 0;
-    int64_t last_t_ns_ = -1;
+    int64_t last_t_ns_ = LLONG_MIN;
 };

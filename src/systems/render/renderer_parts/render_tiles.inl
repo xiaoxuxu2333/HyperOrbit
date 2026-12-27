@@ -79,6 +79,11 @@ c.budget_blocked = false;
         // Glow/Blink/Switch 的色波只取决于 seq = idx % pulseLen 和当前时间，与砖本身无关。
         // 每帧预先把 seq→k 算成一张小表（EX4096 pulseLen=50，就 50 次 cos），逐砖只做一次 lerp，
         // 省掉每块砖一次 cos + fmod（67 万砖/帧时这是实打实的开销）。
+        const double wall_sec = hud.eff_wall_sec();
+        auto pos_fmod = [](double x, double m) {
+            const double r = std::fmod(x, m);
+            return (r < 0.0) ? (r + m) : r;
+        };
         const uint8_t ct_mode = chart.settings.track_color_type;
         const bool color_wave = (ct_mode == 2 || ct_mode == 3 || ct_mode == 4);
         double wave_anim = chart.settings.track_anim_dur;
@@ -96,10 +101,10 @@ c.budget_blocked = false;
                 double off = 0.0;
                 if (chart.settings.track_pulse_type == 1)      off = (1.0 - static_cast<double>(s) / wave_pl) * wave_anim;
                 else if (chart.settings.track_pulse_type == 2) off = (static_cast<double>(s) / wave_pl) * wave_anim;
-                const double num = hud.time_sec + off;
+                const double num = wall_sec + off;
                 if (ct_mode == 2)      wave_k[s] = (1.0 - std::cos(2.0 * PI * (num / wave_anim))) * 0.5;
-                else if (ct_mode == 3) wave_k[s] = std::fmod(num, wave_anim) / wave_anim;
-                else                   wave_k[s] = (std::fmod(num, wave_anim) < wave_anim * 0.5) ? 0.0 : 1.0;
+                else if (ct_mode == 3) wave_k[s] = pos_fmod(num, wave_anim) / wave_anim;
+                else                   wave_k[s] = (pos_fmod(num, wave_anim) < wave_anim * 0.5) ? 0.0 : 1.0;
             }
             wave_lut = true;
         }
@@ -605,7 +610,7 @@ c.n_tiles = chart.tiles.size();
                 else if (g.pulse == 2) off = (seq / pl) * ad;
                 // 6.646：原来这里写的是 `idx/pl + time/ad`，既多加了 idx/pl，也漏了 pulse 相位，
                 //   原版只有 `num/num2 % 1`，且 num = Time.time + specialTimeOffset。
-                const double h = std::fmod((hud.time_sec + off) / ad, 1.0);
+                const double h = pos_fmod((wall_sec + off) / ad, 1.0);
                 const float mx = std::max(c1[0], std::max(c1[1], c1[2]));
                 const float mn = std::min(c1[0], std::min(c1[1], c1[2]));
                 const double sat = (mx > 1e-6f) ? static_cast<double>((mx - mn) / mx) : 0.0;
@@ -621,11 +626,11 @@ c.n_tiles = chart.tiles.size();
                 double off = 0.0;
                 if (g.pulse == 1)      off = (1.0 - seq / pl) * ad;
                 else if (g.pulse == 2) off = (seq / pl) * ad;
-                const double num = hud.time_sec + off;
+                const double num = wall_sec + off;
                 double k;
                 if (ty == 2)      k = (1.0 - std::cos(2.0 * PI * (num / ad))) * 0.5;
-                else if (ty == 3) k = std::fmod(num, ad) / ad;
-                else              k = (std::fmod(num, ad) < ad * 0.5) ? 0.0 : 1.0;
+                else if (ty == 3) k = pos_fmod(num, ad) / ad;
+                else              k = (pos_fmod(num, ad) < ad * 0.5) ? 0.0 : 1.0;
                 auto q = [](float v) { return static_cast<uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
                 const float fk = static_cast<float>(k);
                 out[0] = kByteToUnit.v[q(c1[0] + (c2[0] - c1[0]) * fk)];
@@ -855,13 +860,13 @@ c.n_tiles = chart.tiles.size();
                     double off = 0.0;
                     if (chart.settings.track_pulse_type == 1)      off = (1.0 - seq / wave_pl) * wave_anim; // Forward
                     else if (chart.settings.track_pulse_type == 2) off = (seq / wave_pl) * wave_anim;       // Backward
-                    const double num = hud.time_sec + off;
+                    const double num = wall_sec + off;
                     if (ct_mode == 2) {                       // Glow: 余弦往返
                         k = (1.0 - std::cos(2.0 * PI * (num / wave_anim))) * 0.5;
                     } else if (ct_mode == 3) {                // Blink: 线性
-                        k = std::fmod(num, wave_anim) / wave_anim;
+                        k = pos_fmod(num, wave_anim) / wave_anim;
                     } else {                                  // Switch: 前半 color1 / 后半 color2
-                        k = (std::fmod(num, wave_anim) < wave_anim * 0.5) ? 0.0 : 1.0;
+                        k = (pos_fmod(num, wave_anim) < wave_anim * 0.5) ? 0.0 : 1.0;
                     }
                 }
                 float c1[4]{};
@@ -1183,10 +1188,10 @@ c.n_tiles = chart.tiles.size();
                     case FI_CHECKPOINT:        cbs = BS_CHECKPOINT; cr = 0.55f; cg = 1.00f; cb = 0.90f; break;
                     case FI_TWIRL:             cbs = BS_TWIRL; break;
                     case FI_SWIRL:             cbs = BS_SWIRL_BLUE; break;
-                    case FI_SPEED_UP:          cbs = pick_speed_sprite(true,  false, custom_gray != 0 || passed, t.bpm, hud.time_sec); break;
-                    case FI_DOUBLE_SPEED_UP:   cbs = pick_speed_sprite(true,  true,  custom_gray != 0 || passed, t.bpm, hud.time_sec); break;
-                    case FI_SPEED_DOWN:        cbs = pick_speed_sprite(false, false, custom_gray != 0 || passed, t.bpm, hud.time_sec); break;
-                    case FI_DOUBLE_SPEED_DOWN: cbs = pick_speed_sprite(false, true,  custom_gray != 0 || passed, t.bpm, hud.time_sec); break;
+                    case FI_SPEED_UP:          cbs = pick_speed_sprite(true,  false, custom_gray != 0 || passed, t.bpm, wall_sec); break;
+                    case FI_DOUBLE_SPEED_UP:   cbs = pick_speed_sprite(true,  true,  custom_gray != 0 || passed, t.bpm, wall_sec); break;
+                    case FI_SPEED_DOWN:        cbs = pick_speed_sprite(false, false, custom_gray != 0 || passed, t.bpm, wall_sec); break;
+                    case FI_DOUBLE_SPEED_DOWN: cbs = pick_speed_sprite(false, true,  custom_gray != 0 || passed, t.bpm, wall_sec); break;
                     case FI_TWO_PLANETS:       cbs = BS_TWO_PLANETS; cr = 0.65f; cg = 0.85f; cb = 1.00f; break;
                     case FI_THREE_PLANETS:     cbs = BS_THREE_PLANETS; cr = 0.35f; cg = 1.00f; cb = 0.55f; break;
                     case FI_CAMERA:            cbs = BS_CAMERA; cr = 1.00f; cg = 0.92f; cb = 0.45f; break;
@@ -1202,8 +1207,8 @@ c.n_tiles = chart.tiles.size();
                     }
                     ilist[icnt++] = {0.5f, cbs, cr, cg, cb, custom_ang, custom_flip};
                 } else {
-                if ((t.icon_flags & ICON_SPEED_UP) && icnt < 4)      ilist[icnt++] = {2.0f, pick_speed_sprite(true,  spd_dbl, passed, t.bpm, hud.time_sec), 1.00f, 1.00f, 1.00f, 0.0f, 0};
-                if ((t.icon_flags & ICON_SPEED_DOWN) && icnt < 4)    ilist[icnt++] = {3.0f, pick_speed_sprite(false, spd_dbl, passed, t.bpm, hud.time_sec), 1.00f, 1.00f, 1.00f, 0.0f, 0};
+                if ((t.icon_flags & ICON_SPEED_UP) && icnt < 4)      ilist[icnt++] = {2.0f, pick_speed_sprite(true,  spd_dbl, passed, t.bpm, wall_sec), 1.00f, 1.00f, 1.00f, 0.0f, 0};
+                if ((t.icon_flags & ICON_SPEED_DOWN) && icnt < 4)    ilist[icnt++] = {3.0f, pick_speed_sprite(false, spd_dbl, passed, t.bpm, wall_sec), 1.00f, 1.00f, 1.00f, 0.0f, 0};
                 if ((t.icon_flags & ICON_TWIRL) && icnt < 4)         ilist[icnt++] = {1.0f, swirl_bs, 1.00f, 1.00f, 1.00f, static_cast<float>(swirl_rot_deg), swirl_flip};
                 if ((t.icon_flags & ICON_THREE_PLANETS) && icnt < 4) ilist[icnt++] = {4.0f, BS_THREE_PLANETS, 0.35f, 1.00f, 0.55f, 0.0f, 0};
                 if ((t.icon_flags & ICON_TWO_PLANETS) && icnt < 4)   ilist[icnt++] = {5.0f, BS_TWO_PLANETS, 0.65f, 0.85f, 1.00f, 0.0f, 0};

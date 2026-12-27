@@ -53,7 +53,9 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 const bool paused = app->audio && app->audio->is_paused();
                 if (!paused && wp != VK_ESCAPE && wp != 'P' && wp != 'R' &&
                     ho::input::is_main_key(wp, false)) {
-                    app->pending_keys.push_back(static_cast<int>(wp));
+                    if (!app->async_input_active) {
+                        app->pending_keys.push_back({static_cast<int>(wp), static_cast<uint32_t>(GetMessageTime()), 0});
+                    }
                     return 0;
                 }
             }
@@ -124,8 +126,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         // 6.662：任意主键的抬起都派发 Up（scrPlayer.cs:435-438），顺序同样按抬起顺序
         if (app) {
             if (app->play) {
-                if (wp != VK_ESCAPE && ho::input::is_main_key(wp, false)) {
-                    app->pending_release_keys.push_back(static_cast<int>(wp));
+                if (!app->async_input_active && wp != VK_ESCAPE && ho::input::is_main_key(wp, false)) {
+                    app->pending_release_keys.push_back({static_cast<int>(wp), static_cast<uint32_t>(GetMessageTime()), 0});
                 }
             } else if (wp == VK_SPACE && app->renderer) {
                 app->renderer->input_event(1, ho::input::bit(ho::input::kAny) |

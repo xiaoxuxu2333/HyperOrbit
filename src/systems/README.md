@@ -43,17 +43,17 @@ src\
 
 | # | 系统 | 目录 | 状态 |
 | --- | --- | --- | --- |
-| 1 | 时间 | `systems\time\`（6.561：`countdown_ns` / `sweep_step_ns` / `eval_progress` / `now_ns`；6.640：+ 拍长唯一式 `beat_s` / `beat_ns` / `pitch_mul`）+ `chart.cpp` 建砖循环调用；SetSpeed 在 `src\events\SetSpeed.cpp` | 部分归位：拍长只剩一式（动画/倒计时/相机/音频 hold 都已接），`now_ns()` 还没接主循环，建砖循环结构未动 |
+| 1 | 时间 | `systems\time\`（6.561/6.640/6.728：`beat_s`/`beat_ns`/`pitch_mul` 唯一式、`countdown_ns`/`sweep_step_ns`/`eval_progress`/`now_ns`、`DspClockTracker`）+ `chart.cpp` 建砖循环调用；SetSpeed 在 `src\events\SetSpeed.cpp` | 已全量对齐（6.728–6.729）：拍长唯一式 + 主循环/工具统一 `now_ns()` + WASAPI DSP 时钟状态机 + 实时 `Time.time` 墙钟相位与离线确定性分离 |
 | 2 | 轨道 | `systems\track\`（6.665–6.667：`chart.cpp` 只留读/摆砖/登录，`chart_util` 工具、`chart_filter_map` 滤镜名、`chart_events` 事件换算各自成 TU）+ `systems\render\renderer_parts\render_tiles.inl` / `tiles.inl`（几何） | 已归位；`chart.cpp` 仍混装时间轴与行星角（建砖循环本轮刻意不动） |
 | 3 | 行星 | `systems\planet\`（6.561：`AutoPlayState` + `eval_autoplay` + `wrap360`）；绘制在 `render\renderer_parts\render_world.inl` | 已归位：行星角只有 planet.cpp 一个实现；6.555「尺寸偏大」已定性为拖尾并集所致，不是尺寸 bug（6.639） |
 | 4 | 事件 | `src\events\`（**不在 systems 下**，6.562 按用户要求搬回） | 已归位。53 个事件 TU 里 38 个只有落库半边，运行侧代码散在各系统（台账 6.557 / 6.648） |
-| 5 | 输入 | `systems\input\keyviewer.*` + `systems\input\keymap.*`（6.662：键→主键/target 唯一映射）+ `systems\input\win32_window.cpp`（6.666：窗口过程 `WM_KEYDOWN` / `WM_KEYUP`） | 玩法层已对齐（6.661+6.662）：任意键都是主键（排除表见 `keymap.cpp`）、`lParam & 0x40000000` 滤自动重复、暂停吞输入、8 target（Any/Action1/Action2/Confirm/Up/Down/Left/Right）按位派发、Down 事件在 `Hit()` 内派发、抬键走 `Flow::release` 结 Hold、同帧多键走 multipress；**无异步按键缓冲 / 输入延迟补偿** |
+| 5 | 输入 | `systems\input\keyviewer.*` + `systems\input\keymap.*` + `systems\input\async_input.*`（6.729：RawInput 独立线程 + QPC 时间戳）+ `systems\input\win32_window.cpp` | 玩法层已全量对齐（6.661+6.662+6.728+6.729）：任意键主键、8 target、RawInput 异步线程 + QPC 纳秒时间戳（`HYPERORBIT_ASYNC_INPUT=0` 退回 `GetMessageTime()`）、`INPUT_OFFSET`/`VISUAL_OFFSET` |
 | 6 | 判定 | `systems\judge\judge.h`（6.659：窗口公式 + 权重，纯算术零依赖） | 已归位：9 档窗口/权重/难度/速通只此一处，`sys_gate` 直接单测 |
-| 7 | 流程 | `systems\flow\flow.{h,cpp}`（状态机/判定接线/失败条/结算）+ `main.cpp`（入口与主循环）+ `app_state.h` / `app_render.cpp` / `app_bench.cpp`（6.666 拆出的跨 TU 状态与离线任务） | 八态已装（6.660）+ 玩法层收口（6.661：Midspin/Hold/漏砖判死/multipress+key limiter/SetInputEvent ignoreInput；6.662：任意键主键、8 target、multipress 两档、判定时钟改 DSP `IAudioClock`）；**未做**：暂停菜单、选歌、cutscene、多行星 coop |
+| 7 | 流程 | `systems\flow\flow.{h,cpp}`（状态机/判定接线/失败条/结算）+ `main.cpp`（入口与主循环）+ `app_state.h` / `app_render.cpp` / `app_bench.cpp`（6.666 拆出的跨 TU 状态与离线任务） | 八态已装（6.660）+ 玩法层与 `Checkpoint` 时间线（6.729 `entryTimeAfterExtraBeats` + 淡入）对齐；**未做**：暂停菜单、选歌、cutscene、多行星 coop |
 | 8 | 渲染 | `systems\render\` | 已归位 |
 | 9 | 相机 | `systems\camera\` + `render_pc.inl` 的矩阵喂参 | 已归位 |
 | 10 | 后处理 | `systems\post\`（链装配）+ `src\filters\`（求值体，**不在 systems 下**，6.562） | 已归位：84 个滤镜 TU 有求值代码，其余 `FilterType` 只解析不生效 |
-| 11 | 音频 | `systems\audio\` | 已归位：音乐 + 打击音 + 混音总线（6.653）；DSP 时钟已接（6.662），**输入偏移补偿未做** |
+| 11 | 音频 | `systems\audio\` | 已归位：音乐 + 打击音 + 混音总线（6.653）；DSP 时钟重构（6.728）+ `RDConstants.hitSoundOffsets`（8 条真值）/负 `offset_ms`/检查点前滚/负前奏 `--render`（6.729） |
 
 ## 三、迁移纪律
 

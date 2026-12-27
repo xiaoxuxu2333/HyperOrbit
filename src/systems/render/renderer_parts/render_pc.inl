@@ -31,7 +31,7 @@ static PostConstants build_pc_impl(
     static const bool kDecoDbg = EngineConfig::get().raw("HYPERORBIT_DECODBG") != nullptr;
     const auto& fc = c.fc;
     PostConstants pc{};
-    pc.time_sec = static_cast<float>(hud.time_sec);
+    pc.time_sec = static_cast<float>(hud.eff_wall_sec());
     pc.inv_w = fc.inv_w;
     pc.inv_h = fc.inv_h;
     // 6.62 调试：bloom 强度增益反解开关（默认 1.0，只用于确定原版等效 w）

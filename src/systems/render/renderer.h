@@ -70,6 +70,8 @@ struct HudStats {
     double cbpm = 0.0;
     double progress_pct = 0.0;
     double time_sec = 0.0;
+    double wall_time_sec = -1.0;  // 6.729：真实 Unity Time.time 墙钟相位（<0 表示离线确定性模式，回落 time_sec）
+    double eff_wall_sec() const { return (wall_time_sec >= 0.0) ? wall_time_sec : time_sec; }
     double total_sec = 0.0;
     bool cam_locked = false;
     bool cam_free = false;
