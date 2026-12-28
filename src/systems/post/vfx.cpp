@@ -2416,6 +2416,19 @@ void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st, bool a
 
 // scrPlanet.cs:904-906 —— 落砖时若该砖 hasConditionalChange 就把 conditionalFloor 换掉；
 //   :1417-1426 的死亡/复活路径也是"往前找最近一条"，语义就是"粘住最后踩过的那条"。
+// 6.741：条件事件六个判定槽里的"无"哨兵值。真源 RDUtils.cs:25 ——
+//   noneTags = { "NONE", "无", "無", "AUCUN", "ŽÁDNÝ", "NICHTS" }（注意是**全大写 NONE**，不是 "None"）；
+//   NullIfEmptyConditionalTag（RDUtils.cs:772-779）把它与空串一起归一成 null，随后
+//   `?? hitTag / barelyTag / missTag` 回落（scnGame.cs:1000-1005）。
+//   lossTag / oncpTag **不走**这个归一（:1006-1007 直接 GetString），所以 "NONE" 在那两槽是有效 tag。
+static bool is_none_cond_tag(const std::string& s) {
+    static const char* const kNone[] = {"NONE", "无", "無", "AUCUN", "ŽÁDNÝ", "NICHTS"};
+    for (const char* n : kNone) {
+        if (s == n) return true;
+    }
+    return false;
+}
+
 const std::string* cond_slot_tag(const Chart& chart, int32_t floor, int margin, VfxState& st) {
     static const std::string kEmpty;
     if (chart.cond_events.empty()) return nullptr;
@@ -2443,7 +2456,7 @@ const std::string* cond_slot_tag(const Chart& chart, int32_t floor, int margin, 
     case 8: tag = &ce.too_late; break;
     default: return nullptr;
     }
-    if (!tag || tag->empty()) return nullptr;
+    if (!tag || tag->empty() || is_none_cond_tag(*tag)) return nullptr;
     return tag;
 }
 

@@ -1463,6 +1463,25 @@ static void test_track_fixes(const fs::path& tmp_dir) {
         }
     }
 
+    // 0e. 6.741 条件事件槽的"无"哨兵值（RDUtils.cs:25 noneTags）：
+    //   六个判定槽遇到 NONE/无/無/AUCUN/ŽÁDNÝ/NICHTS 必须当作没填（回落到 hitTag/barelyTag/missTag），
+    //   lossTag / oncpTag 不走这套归一，所以 "NONE" 在那两槽仍是有效 tag。
+    {
+        Chart c2;
+        ConditionalEv ce{};
+        ce.too_late = "NONE";
+        ce.too_early = "无";
+        ce.very_late = "NICHTS";
+        ce.late = "late_tag";
+        c2.cond_events.push_back(ce);
+        VfxState st2;
+        st2.cond_floor_active = 0;
+        GATE_CHECK(cond_slot_tag(c2, 0, 8, st2) == nullptr, "NONE sentinel in tooLateTag treated as empty");
+        GATE_CHECK(cond_slot_tag(c2, 0, 0, st2) == nullptr, "CJK 'wu' sentinel in tooEarlyTag treated as empty");
+        GATE_CHECK(cond_slot_tag(c2, 0, 7, st2) == nullptr, "NICHTS sentinel in veryLateTag treated as empty");
+        GATE_CHECK(cond_slot_tag(c2, 0, 6, st2) != nullptr, "real tag in latePerfectTag still resolves");
+    }
+
     // 1. PositionTrack.relativeTo（6.720）：后向 ThisTile / Start / 前向 Start / justThisTile
     {
         const std::string js = R"({
