@@ -307,7 +307,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rf : raw_flashes) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rf.floor, rf.angle_offset, rf.duration_beats, t_ns, dur_ns, fl);
-        out.flash_events.push_back({t_ns, dur_ns, rf.start_color, rf.end_color, static_cast<float>(rf.start_opacity / 100.0), static_cast<float>(rf.end_opacity / 100.0), rf.plane, rf.ease, {0, 0}});
+        out.flash_events.push_back({t_ns, dur_ns, rf.start_color, rf.end_color, static_cast<float>(rf.start_opacity / 100.0), static_cast<float>(rf.end_opacity / 100.0), rf.plane, rf.ease, {0, 0}, out.cond_owns(fl, rf.event_tag)});
     }
     if (!std::is_sorted(out.flash_events.begin(), out.flash_events.end(), cmp_t)) std::stable_sort(out.flash_events.begin(), out.flash_events.end(), cmp_t);
 
@@ -316,7 +316,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         if (is_hitbox_manual(rs.event_tag)) continue;
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rs.floor, rs.angle_offset, rs.duration_beats, t_ns, dur_ns, fl);
-        out.shake_events.push_back({t_ns, dur_ns, static_cast<float>(rs.strength), static_cast<float>(rs.intensity), rs.fade_out, rs.ease, {0, 0}});
+        out.shake_events.push_back({t_ns, dur_ns, static_cast<float>(rs.strength), static_cast<float>(rs.intensity), rs.fade_out, rs.ease, {0, 0}, out.cond_owns(fl, rs.event_tag)});
     }
     if (!std::is_sorted(out.shake_events.begin(), out.shake_events.end(), cmp_t)) std::stable_sort(out.shake_events.begin(), out.shake_events.end(), cmp_t);
 
@@ -327,7 +327,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         out.bg_color_events.push_back({t_ns, rb.color, rb.has_image ? 1u : 0u,
                                        rb.image_id, rb.image_color, rb.display_mode, rb.lock_rot,
                                        rb.loop_bg, rb.scaling, rb.orig_w, rb.orig_h,
-                                       rb.image_smoothing, rb.parallax_x, rb.parallax_y});
+                                       rb.image_smoothing, rb.parallax_x, rb.parallax_y, out.cond_owns(fl, rb.event_tag)});
     }
     if (!std::is_sorted(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t)) std::stable_sort(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t);
 
@@ -463,7 +463,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         //        这里再除一次会得到 222/10000 = 0.0222（< AddBloom 的 0.02 早退门限）⇒ bloom 整段静默。
         //        实测：双除后 86.563 与 NOBLOOM=1 完全逐像素相同（mean 25.4/25.4）⇒ bloom 贡献 0。
         //        故这里保持**百分比原值**透传。
-        out.bloom_events.push_back({t_ns, dur_ns, static_cast<float>(rb.threshold), static_cast<float>(rb.intensity), rb.color, rb.enabled, rb.ease, {0, 0}});
+        out.bloom_events.push_back({t_ns, dur_ns, static_cast<float>(rb.threshold), static_cast<float>(rb.intensity), rb.color, rb.enabled, rb.ease, {0, 0}, out.cond_owns(fl, rb.event_tag)});
     }
     if (!std::is_sorted(out.bloom_events.begin(), out.bloom_events.end(), cmp_t)) std::stable_sort(out.bloom_events.begin(), out.bloom_events.end(), cmp_t);
     dump_bloom_events(out);
@@ -492,7 +492,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
             amask = static_cast<uint8_t>((1u << tf.pivot_parity) | (1u << tf.planet_next()));
             if (tf.planets == 3 && tf.planet_third() < 3) amask |= static_cast<uint8_t>(1u << tf.planet_third());
         }
-        out.scale_planet_events.push_back({t_ns, dur_ns, static_cast<float>(rp.scale / 100.0), rp.target, rp.ease, amask, 0});
+        out.scale_planet_events.push_back({t_ns, dur_ns, static_cast<float>(rp.scale / 100.0), rp.target, rp.ease, amask, 0, out.cond_owns(fl, rp.event_tag)});
     }
     if (!std::is_sorted(out.scale_planet_events.begin(), out.scale_planet_events.end(), cmp_t)) std::stable_sort(out.scale_planet_events.begin(), out.scale_planet_events.end(), cmp_t);
 
@@ -500,7 +500,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rr : raw_scale_radii) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rr.floor, rr.angle_offset, 0.0, t_ns, dur_ns, fl);
-        out.scale_radius_events.push_back({t_ns, static_cast<float>(rr.scale / 100.0), 0});
+        out.scale_radius_events.push_back({t_ns, static_cast<float>(rr.scale / 100.0), 0, out.cond_owns(fl, rr.event_tag)});
     }
     if (!std::is_sorted(out.scale_radius_events.begin(), out.scale_radius_events.end(), cmp_t)) std::stable_sort(out.scale_radius_events.begin(), out.scale_radius_events.end(), cmp_t);
 

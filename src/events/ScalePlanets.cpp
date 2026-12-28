@@ -29,6 +29,7 @@ void ev_scale_planets(EvCtx& c) {
     };
     for (const auto& sp : chart.scale_planet_events) {
         if (sp.t_ns > c.t_ns) break;
+        if (sp.manual_only) continue;
         const float target = std::max(0.0f, sp.scale);
         for (int p = 0; p < 3; ++p) {
             const bool hit = (sp.target == 0)

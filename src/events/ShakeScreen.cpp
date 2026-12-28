@@ -67,6 +67,7 @@ void ev_shake_screen(EvCtx& c) {
     for (size_t si = 0; si < chart.shake_events.size(); ++si) {
         const auto& sh = chart.shake_events[si];
         if (sh.t_ns > c.t_ns) break;
+        if (sh.manual_only) continue;
         if (sh.duration_ns > 0) last_idx = static_cast<int>(si);
     }
     if (last_idx < 0) return;

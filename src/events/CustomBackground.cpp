@@ -15,6 +15,7 @@ void ev_bg_color(EvCtx& c) {
     VfxState& out = c.out;
     for (const auto& ev : chart.bg_color_events) {
         if (ev.t_ns > c.t_ns) break;
+        if (ev.manual_only) continue;
         unpack_col(ev.color, out.bg_color);
         // flags&1 = 这次事件同时换了背景图（image 键）；没换图就只改底色
         if (ev.flags & 1u) {

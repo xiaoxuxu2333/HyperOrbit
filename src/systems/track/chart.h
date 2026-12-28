@@ -465,6 +465,8 @@ struct FlashEvent {
     uint8_t plane; // 0 = Background, 1 = Foreground
     EaseType ease;
     uint8_t pad[2];
+    // 6.742：被条件槽收编 -> 不进时间轴（原版 scnGame.cs:1795-1819 把它从 effects 摘掉）
+    bool manual_only = false;
 };
 
 struct ShakeEvent {
@@ -475,6 +477,8 @@ struct ShakeEvent {
     uint8_t fade_out;
     EaseType ease;
     uint8_t pad[2];
+    // 6.742：被条件槽收编 -> 不进时间轴（原版 scnGame.cs:1795-1819 把它从 effects 摘掉）
+    bool manual_only = false;
 };
 
 struct BgColorEvent {
@@ -491,6 +495,8 @@ struct BgColorEvent {
     float orig_w = 0.0f, orig_h = 0.0f;
     uint8_t bg_image_smoothing = 1;
     float bg_parallax_x = 100.0f, bg_parallax_y = 100.0f;
+    // 6.742：被条件槽收编 -> 不进时间轴（原版 scnGame.cs:1795-1819 把它从 effects 摘掉）
+    bool manual_only = false;
 };
 
 struct BloomEvent {
@@ -502,6 +508,8 @@ struct BloomEvent {
     uint8_t enabled;
     EaseType ease;
     uint8_t pad[2];
+    // 6.742：被条件槽收编 -> 不进时间轴（原版 scnGame.cs:1795-1819 把它从 effects 摘掉）
+    bool manual_only = false;
 };
 
 struct ScalePlanetEvent {
@@ -512,12 +520,16 @@ struct ScalePlanetEvent {
     EaseType ease;
     uint8_t active_mask; // 触发时刻在场 planetList 掩码（bit0=Red, bit1=Blue, bit2=Green）
     uint8_t pad;
+    // 6.742：被条件槽收编 -> 不进时间轴（原版 scnGame.cs:1795-1819 把它从 effects 摘掉）
+    bool manual_only = false;
 };
 
 struct ScaleRadiusEvent {
     int64_t t_ns;
     float scale;
     uint32_t pad;
+    // 6.742：被条件槽收编 -> 不进时间轴（原版 scnGame.cs:1795-1819 把它从 effects 摘掉）
+    bool manual_only = false;
 };
 
 struct MoveTrackEvent {

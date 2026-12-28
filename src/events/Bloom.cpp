@@ -20,6 +20,7 @@ void ev_bloom(EvCtx& c) {
     out.bloom_color[0] = out.bloom_color[1] = out.bloom_color[2] = 1.0f;
     for (const auto& bl : chart.bloom_events) {
         if (bl.t_ns > c.t_ns) break;
+        if (bl.manual_only) continue;
         if (!bl.enabled) {
             out.bloom_intensity = 0.0f;
             continue;

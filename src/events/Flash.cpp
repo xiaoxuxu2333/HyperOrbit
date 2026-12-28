@@ -20,6 +20,7 @@ void ev_flash(EvCtx& c) {
     out.fg_flash[0] = out.fg_flash[1] = out.fg_flash[2] = out.fg_flash[3] = 0.0f;
     for (const auto& fl : chart.flash_events) {
         if (fl.t_ns > c.t_ns) break;
+        if (fl.manual_only) continue;
         float u = eval_progress(c.t_ns, fl.t_ns, fl.duration_ns, fl.ease);
         float sc[4], ec[4];
         unpack_col(fl.start_color, sc);
