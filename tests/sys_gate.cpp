@@ -1399,6 +1399,42 @@ static void test_track_fixes(const fs::path& tmp_dir) {
         }
     }
 
+    // 0c. 6.739 PlaySound 的 tag 重放（音频层运行期单发）：
+    //   钉三件事 —— 事件表留了 event_tag、tagged_actions 的 src 指向**排序后**下标、trigger_tag 只
+    //   往 manual_sounds 记账（音频线程的起 voice 在 audio.cpp，那条路径由 ScheduleDiag 与 dev_check 兜）。
+    {
+        const std::string js = R"({
+            "angleData": [0, 0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120, "countdownTicks": 4, "songPitch": 100},
+            "actions": [
+              {"floor": 1, "eventType": "PlaySound", "hitsound": "Hat", "volume": 70, "eventTag": "ps_tag"},
+              {"floor": 3, "eventType": "PlaySound", "hitsound": "Hat", "volume": 40, "eventTag": "ps_tag"}
+            ],
+            "decorations": []})";
+        const fs::path p = tmp_dir / "play_sound_tag.adofai";
+        GATE_CHECK(write_text_file(p, js), "write play_sound_tag chart");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c) && c.tiles.size() == 6, "load play_sound_tag");
+        GATE_CHECK(c.play_sound_events.size() == 2, "two PlaySound events retained");
+        bool ev_tag_ok = c.play_sound_events.size() == 2;
+        for (const auto& pe : c.play_sound_events) if (pe.event_tag != "ps_tag") ev_tag_ok = false;
+        GATE_CHECK(ev_tag_ok, "PlaySoundEv keeps event_tag");
+        int n_snd = 0;
+        bool src_ok = true;
+        for (const auto& ta : c.tagged_actions) {
+            if (ta.kind != TFX_SOUND || ta.tag != "ps_tag") continue;
+            ++n_snd;
+            if (ta.src < 0 || static_cast<size_t>(ta.src) >= c.play_sound_events.size()) src_ok = false;
+        }
+        GATE_CHECK(n_snd == 2 && src_ok, "TFX_SOUND src points into sorted play_sound_events");
+        VfxState st;
+        trigger_tag(c, "ps_tag", c.tiles[2].t_ns, st);
+        GATE_CHECK(st.manual_sounds.size() == 2, "trigger_tag books both PlaySound replays");
+        bool t0_ok = true;
+        for (const auto& r : st.manual_sounds) if (r.t0_ns != c.tiles[2].t_ns) t0_ok = false;
+        GATE_CHECK(t0_ok, "manual sound carries the trigger timestamp");
+    }
+
     // 1. PositionTrack.relativeTo（6.720）：后向 ThisTile / Start / 前向 Start / justThisTile
     {
         const std::string js = R"({

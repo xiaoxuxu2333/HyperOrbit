@@ -786,6 +786,12 @@ struct VfxState : VfxPostScalars {
     std::vector<ManualPtwRef> manual_ptwens;  // 每个装饰只留最后一次覆盖（原版同名 tween 后到 Kill 前者）
     struct ManualPBurstRef { uint32_t di = 0; double t = 0.0; int32_t count = 0; };
     std::vector<ManualPBurstRef> manual_pbursts;   // 可叠加（原版每次重放都 Emit 一次）
+    // ---- 6.739：PlaySound 的 tag 重放 ----
+    //   音频层不在 vfx 里，所以这里只记"要播哪条源事件"（src = 已排序 play_sound_events 下标），
+    //   由 main 每帧抽干交给 AudioEngine::trigger_play_sound（见 renderer::collect_manual_sounds）。
+    struct ManualSoundRef { int32_t src = -1; int64_t t0_ns = 0; };
+    std::vector<ManualSoundRef> manual_sounds;
+    size_t settled_sound_idx = 0;
     // SetObject 改写后的对象装饰运行态（每帧从谱面初值重算再套事件；台账 6.494）
     struct ObjState {
         uint32_t color = 0xFFFFFFFFu;   // planet: planetColor / floor: specialColor1

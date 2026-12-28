@@ -2348,6 +2348,11 @@ void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxSt
             }
             continue;
         }
+        // 6.739：PlaySound —— 音频层在 main 里，这里只记录"要播哪条"，不压 one_shots
+        if (it->kind == TFX_SOUND) {
+            if (it->src >= 0) st.manual_sounds.push_back({it->src, t_ns});
+            continue;
+        }
         if (it->kind == TFX_FPS) {            st.has_dyn_fps = true;
             st.dyn_fps_en = (it->i[0] != 0);
             st.dyn_fps_val = std::max(0.0, static_cast<double>(it->f[0]));

@@ -923,6 +923,7 @@ struct PlaySoundEv {
     float pitch = 1.0f;
     int64_t offset_ns = 0;
     int64_t dur_ns = 0;
+    std::string event_tag;   // 6.739：可被 tag 重放（src 指向本表下标）
 };
 
 // 可被 tag 触发的事件（SetConditionalEvents / SetInputEvent 手动执行时的动作）

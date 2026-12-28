@@ -1028,17 +1028,21 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
                 // SRC: ffxPlaySound.cs:63/83 —— `offset`(ms) 让排程提前、内置采样再跳过开头
                 pe.offset_ns = static_cast<int64_t>(std::llround(rs.offset_ms * 1e6));
                 pe.dur_ns = static_cast<int64_t>(rs.dur_ms * 1e6);
+                pe.event_tag = rs.event_tag;
                 out.play_sound_events.push_back(std::move(pe));
             }
-        }
-        if (!rs.event_tag.empty()) {
-            TaggedAction ta{}; ta.tag = rs.event_tag; ta.kind = TFX_SOUND;
-            ta.f[0] = rs.volume; ta.a = static_cast<int32_t>(hit_sound_index(rs.hitsound));
-            out.tagged_actions.push_back(std::move(ta));
         }
     }
     if (!std::is_sorted(out.hitsound_events.begin(), out.hitsound_events.end(), cmp_t)) std::stable_sort(out.hitsound_events.begin(), out.hitsound_events.end(), cmp_t);
     if (!std::is_sorted(out.play_sound_events.begin(), out.play_sound_events.end(), cmp_t)) std::stable_sort(out.play_sound_events.begin(), out.play_sound_events.end(), cmp_t);
+    // 6.739：PlaySound 的 tag 重放。src 必须是**已排序**表下标（音频层按 src 取音色/增益），
+    //   所以从解析循环里挪到排序之后登记。
+    for (int32_t i = 0; i < static_cast<int32_t>(out.play_sound_events.size()); ++i) {
+        const auto& pe = out.play_sound_events[static_cast<size_t>(i)];
+        if (pe.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = pe.event_tag; ta.kind = TFX_SOUND; ta.src = i;
+        out.tagged_actions.push_back(std::move(ta));
+    }
 
     // ---- 6.737：KillPlayer ----
     //   解析期只存了 floor / angleOffset / eventTag（KillPlayer.cpp），这里补时间轴时刻并登记 tag 动作。

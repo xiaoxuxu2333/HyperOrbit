@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -59,6 +60,9 @@ public:
     void set_checkpoint(int seq) { checkpoint_ = std::max(0, seq); }
     void set_song_volume_scale(float s) { song_vol_scale_.store(std::clamp(s, 0.0f, 1.0f), std::memory_order_relaxed); }
     void trigger_death_sfx(bool explode);
+    // 6.739：PlaySound 的 tag 重放 —— 运行期即时起一路（音色/增益/变速/playDuration 与加载期排程同一套语义）。
+    //   参数是 Chart::play_sound_events 的下标（已排序表），越界或静音项直接忽略。
+    void trigger_play_sound(size_t chart_event_index);
     int64_t compute_start_frame(int deaths = 0) const;
 
     // 6.678：静默跑（HYPERORBIT_HIDDEN / HYPERORBIT_MUTE）把输出清零——设备照常拉时钟、DSP 与
@@ -133,6 +137,13 @@ private:
     std::vector<float> death_pre_pcm_;       // sndPlanetPreExplosion（PlanetarySystem.cs:270）
     std::vector<float> death_exp_pcm_;       // sndPlanetExplosion（PlanetarySystem.cs:304）
     std::atomic<uint32_t> pending_ui_sfx_{0};
+    // 6.739：PlaySound 的运行期单发通路。加载期排程表（extra_*）是有序 vector，音频线程按下标推进，
+    //   不能从主线程插行；所以另开一条队列，音频线程每块 swap 出来直接起 voice。
+    struct SoundCue { uint16_t bank = 0; int8_t hs = -1; float gain = 0.0f; float rate = 1.0f; int64_t dur_f = 0; };
+    std::vector<SoundCue> sound_cues_;   // 与 chart.play_sound_events 一一对应（被跳过的项 gain=0）
+    struct RtSfx { uint16_t bank = 0; int8_t hs = -1; float gain = 0.0f; float rate = 1.0f; int64_t dur_f = 0; };
+    std::mutex rt_sfx_mu_;
+    std::vector<RtSfx> rt_sfx_;
     int64_t cymbal_frame_ = -1;              // 末砖 entry（-1 = 无）
     // hit_mix_gain_ = Hitsounds 总线（含 master）× 关卡 hitSoundVolume：一下 sndHat / 结束镲的总增益
     //   （scrConductor.cs:657/663/840 的 `AudioManager.Play(..., hitSoundVolume)`）

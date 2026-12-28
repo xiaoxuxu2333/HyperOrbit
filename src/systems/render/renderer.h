@@ -161,6 +161,11 @@ public:
         if (!vfx_.pending_cam_triggers.empty())
             out.swap(vfx_.pending_cam_triggers);
     }
+    // 6.739：tag 重放的 PlaySound —— 把"要播哪条源事件"按序交给音频层（main 每帧抽干）
+    void collect_manual_sounds(std::vector<int32_t>& out) {
+        while (vfx_.settled_sound_idx < vfx_.manual_sounds.size())
+            out.push_back(vfx_.manual_sounds[vfx_.settled_sound_idx++].src);
+    }
     bool dyn_fps_state(bool& enabled, double& fps, uint32_t& gen) const {
         if (!vfx_.has_dyn_fps) return false;
         enabled = vfx_.dyn_fps_en;

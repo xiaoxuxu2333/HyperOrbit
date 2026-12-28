@@ -341,6 +341,22 @@ void AudioEngine::load_or_synth_sfx() {
     load_wav_asset("hitsounds\\sndPlanetExplosion.wav", death_exp_pcm_);
 }
 
+// 6.739：PlaySound 的 tag 重放。只往运行期队列里塞一条，音频线程下一块就会起 voice；
+//   静音/被跳过的源事件（volume<=0 / pitch<=0 / 音色为 None）在加载期就已经是 gain=0，这里直接丢掉。
+void AudioEngine::trigger_play_sound(size_t chart_event_index) {
+    if (chart_event_index >= sound_cues_.size()) return;
+    const SoundCue& cue = sound_cues_[chart_event_index];
+    if (cue.gain <= 0.0f) return;
+    RtSfx r{};
+    r.bank = cue.bank;
+    r.hs = cue.hs;
+    r.gain = cue.gain;
+    r.rate = cue.rate;
+    r.dur_f = cue.dur_f;
+    std::lock_guard<std::mutex> lk(rt_sfx_mu_);
+    rt_sfx_.push_back(r);
+}
+
 void AudioEngine::trigger_death_sfx(bool explode) {
     pending_ui_sfx_.fetch_or(explode ? 2u : 1u, std::memory_order_release);
 }
@@ -443,6 +459,7 @@ void AudioEngine::build_hit_frames(const Chart& chart, bool auto_mode) {
     hit_gain_.clear();
     hit_sound_.clear();
     extra_frames_.clear();
+    sound_cues_.clear();
     extra_bank_.clear();
     extra_gain_.clear();
     extra_hs_.clear();
@@ -622,6 +639,7 @@ void AudioEngine::build_hit_frames(const Chart& chart, bool auto_mode) {
     if (!chart.play_sound_events.empty()) {
         std::unordered_map<std::string, uint16_t> wav_cache;
         for (const auto& pe : chart.play_sound_events) {
+            sound_cues_.emplace_back();   // 先占位，保证 cue 下标 == play_sound_events 下标
             // SRC: ffxPlaySound.cs:88-98 —— `hitsound` 是内置枚举名 ⇒ 走内置采样（`useHitSound = true`，
             //   谱面目录里的同名文件不会被用）；不是枚举名 ⇒ 当自定义键（原版 `soundKey = text + "*external"`，
             //   由 AudioManager 从谱面目录加载）。以前一律先找文件，谱面目录恰好有 `Kick.wav` 时会盖掉内置音。
@@ -670,6 +688,15 @@ void AudioEngine::build_hit_frames(const Chart& chart, bool auto_mode) {
             extra_pitch_.push_back(static_cast<float>(pitch));
             extra_skip_.push_back(skip);
             extra_dur_.push_back(dur_f);
+            // 6.739：运行期单发要用同一套音色/增益/变速/时长（加载期排程只负责时间轴那一份）
+            {
+                SoundCue& cue = sound_cues_.back();
+                cue.bank = static_cast<uint16_t>(bank);
+                cue.hs = hs;
+                cue.gain = std::clamp(pe.volume, 0.0f, 2.0f) * sfx_gain_;
+                cue.rate = static_cast<float>(pitch);
+                cue.dur_f = dur_f;
+            }
         }
         if (!std::is_sorted(extra_frames_.begin(), extra_frames_.end())) {
             std::vector<size_t> ord(extra_frames_.size());
@@ -899,6 +926,7 @@ void AudioEngine::shutdown() {
     hit_gain_.clear();
     hit_sound_.clear();
     extra_frames_.clear();
+    sound_cues_.clear();
     extra_bank_.clear();
     extra_gain_.clear();
     extra_hs_.clear();
@@ -1410,6 +1438,33 @@ void AudioEngine::audio_thread_func() {
                             voices.push_back({&hold_sfx_[hc.kind], 0.0, hc.gain, 1.0f, hc.end_f, hc.end_f >= 0, hc.start_f});
                         }
                         hold_idx++;
+                    }
+                    // 6.739：运行期单发的 PlaySound（tag 重放）。起点=本块起点，音色/增益/变速/时长
+                    //   与 extra_* 那一路完全同源（都来自 Chart::play_sound_events 的同一份解码）。
+                    {
+                        std::vector<RtSfx> rt;
+                        {
+                            std::lock_guard<std::mutex> lk(rt_sfx_mu_);
+                            rt.swap(rt_sfx_);
+                        }
+                        for (const auto& r : rt) {
+                            if (r.gain <= 0.0f) continue;
+                            const std::vector<float>* pcm = &hit_pcm_;
+                            if (r.bank != 0 && r.bank <= banks_.size()) {
+                                pcm = &banks_[r.bank - 1];
+                            } else if (r.hs >= 0 && r.hs < static_cast<int8_t>(hs_samples_.size()) &&
+                                       !hs_samples_[static_cast<size_t>(r.hs)].empty() && r.hs != 6) {
+                                pcm = &hs_samples_[static_cast<size_t>(r.hs)];
+                            } else if (r.hs == 6) {
+                                pcm = nullptr;
+                            }
+                            if (!pcm || pcm->empty()) continue;
+                            ActiveVoice av{pcm, 0.0, r.gain};
+                            av.rate = (r.rate > 1e-3f) ? r.rate : 1.0f;
+                            if (r.dur_f > 0) av.end_f = blk_f + static_cast<int64_t>(std::llround(r.dur_f / std::max(1e-3f, av.rate)));
+                            av.start_f = blk_f;
+                            voices.push_back(av);
+                        }
                     }
                 }
 

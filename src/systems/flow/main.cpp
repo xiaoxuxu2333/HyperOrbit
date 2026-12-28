@@ -727,6 +727,13 @@ int main() {
             for (const auto& cev : cam_trigs)
                 cam.trigger_event(chart, cev, t_ns, ap.orbit_cx, ap.orbit_cy);
         }
+        // 6.739：tag 重放的 PlaySound —— 本帧刚被 trigger_tag 记下的都立即交给音频线程
+        {
+            std::vector<int32_t> snd_trigs;
+            renderer.collect_manual_sounds(snd_trigs);
+            for (int32_t si : snd_trigs)
+                if (si >= 0) audio.trigger_play_sound(static_cast<size_t>(si));
+        }
         if (app.play && app.flow && !app.flow->autoplay()) {
             // 6.737：1 = 装饰碰撞体 Kill，2 = KillPlayer 事件（tag 触发）；失败原因分开记，方便回放时对账
             const uint8_t kc = renderer.consume_kill();
