@@ -31,6 +31,7 @@ void ev_screen_tile(EvCtx& c) {
     std::vector<TileEv> merged;
     merged.reserve(chart.screen_tile_events.size() + out.one_shots.size());
     for (const auto& st : chart.screen_tile_events) {
+        if (st.manual_only) continue;   // 6.742
         if (st.t_ns > c.t_ns) break;
         merged.push_back({st.t_ns, st.duration_ns, 0, st.tile_x, st.tile_y, st.ease});
     }

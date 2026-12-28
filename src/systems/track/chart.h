@@ -805,12 +805,16 @@ struct ScreenTileEvent {
     float tile_y;
     EaseType ease;
     uint8_t pad[3];
+    // 6.742：被条件槽收编 -> 不进时间轴（原版 scnGame.cs:1795-1819 把它从 effects 摘掉）
+    bool manual_only = false;
 };
 
 struct HallOfMirrorsEvent {
     int64_t t_ns;
     uint8_t enabled;
     uint8_t pad[7];
+    // 6.742：被条件槽收编 -> 不进时间轴（原版 scnGame.cs:1795-1819 把它从 effects 摘掉）
+    bool manual_only = false;
 };
 
 // SetFrameRate（HORB0031）
@@ -886,6 +890,8 @@ struct ScrollEv {
     int64_t t_ns = 0;
     float x = 0.0f;
     float y = 0.0f;
+    // 6.742：被条件槽收编 -> 不进时间轴（原版 scnGame.cs:1795-1819 把它从 effects 摘掉）
+    bool manual_only = false;
 };
 
 // SetPlanetRotation：行星起始朝向（原版给 player 的 planet 设旋转角）

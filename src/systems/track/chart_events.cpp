@@ -903,7 +903,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         if (is_hitbox_manual(rs.event_tag)) continue;
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rs.floor, rs.angle_offset, rs.duration_beats, t_ns, dur_ns, fl);
-        out.screen_tile_events.push_back({t_ns, dur_ns, static_cast<float>(rs.tile_x), static_cast<float>(rs.tile_y), rs.ease, {0, 0, 0}});
+        out.screen_tile_events.push_back({t_ns, dur_ns, static_cast<float>(rs.tile_x), static_cast<float>(rs.tile_y), rs.ease, {0, 0, 0}, out.cond_owns(fl, rs.event_tag)});
     }
     if (!std::is_sorted(out.screen_tile_events.begin(), out.screen_tile_events.end(), cmp_t)) std::stable_sort(out.screen_tile_events.begin(), out.screen_tile_events.end(), cmp_t);
 
@@ -911,7 +911,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rh : raw_halls) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rh.floor, rh.angle_offset, 0.0, t_ns, dur_ns, fl);
-        out.hall_of_mirrors_events.push_back({t_ns, rh.enabled, {0, 0, 0, 0, 0, 0, 0}});
+        out.hall_of_mirrors_events.push_back({t_ns, rh.enabled, {0, 0, 0, 0, 0, 0, 0}, out.cond_owns(fl, rh.event_tag)});
     }
     if (!std::is_sorted(out.hall_of_mirrors_events.begin(), out.hall_of_mirrors_events.end(), cmp_t)) std::stable_sort(out.hall_of_mirrors_events.begin(), out.hall_of_mirrors_events.end(), cmp_t);
 
@@ -1011,7 +1011,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         floor_time_info(rs.floor, rs.angle_offset, 0.0, t_ns, dur_ns, fl);
         out.scroll_events.push_back({t_ns,
                                      static_cast<float>((rs.sx / 100.0) * pitch_mul),
-                                     static_cast<float>((rs.sy / 100.0) * pitch_mul)});
+                                     static_cast<float>((rs.sy / 100.0) * pitch_mul), out.cond_owns(fl, rs.event_tag)});
     }
     if (!std::is_sorted(out.scroll_events.begin(), out.scroll_events.end(), cmp_t)) std::stable_sort(out.scroll_events.begin(), out.scroll_events.end(), cmp_t);
 

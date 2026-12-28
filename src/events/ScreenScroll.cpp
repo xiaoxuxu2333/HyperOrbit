@@ -31,6 +31,7 @@ void ev_screen_scroll(EvCtx& c) {
     std::vector<ScrollSeg> merged;
     merged.reserve(chart.scroll_events.size() + out.one_shots.size());
     for (const auto& se : chart.scroll_events) {
+        if (se.manual_only) continue;   // 6.742
         if (se.t_ns > c.t_ns) break;
         merged.push_back({se.t_ns, 0, se.x, se.y});
     }

@@ -15,6 +15,7 @@ void ev_hall_of_mirrors(EvCtx& c) {
     VfxState& out = c.out;
     out.hall_of_mirrors = false;
     for (const auto& hm : chart.hall_of_mirrors_events) {
+        if (hm.manual_only) continue;   // 6.742
         if (hm.t_ns > c.t_ns) break;
         out.hall_of_mirrors = (hm.enabled != 0);
     }
