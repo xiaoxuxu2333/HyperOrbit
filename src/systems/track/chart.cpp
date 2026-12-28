@@ -3755,9 +3755,10 @@ std::vector<HoldEv> holds;
         expand_vec(raw_scrolls);
         expand_vec(raw_fps);
         expand_vec(raw_emitparticles);   // 6.735：EmitParticle 带 eventTag，原版 RepeatEvents 同样展开
-        // 6.736：补齐其余带 eventTag 的事件类型（原版 scnGame.cs:1023-1062 对全部带 eventTag
-        //   的事件统一展开，不挑类型），RepeatEvents 现在覆盖 22/22 可重复事件。
-        expand_vec(raw_scale_radii);
+        // 6.736：补齐其余带 eventTag 的事件类型（原版 scnGame.cs:1023-1062 对带 eventTag 的事件统一展开）。
+        // 6.743：覆盖面改为 21/22 —— ScaleRadius 是被排除的那一个：它属原版 soloTypes
+        //   （EditorConstants.cs:247），scnGame.cs:1056 在展开内层循环里对 soloTypes 直接 break，
+        //   即只执行 num=0 那一份、不随 RepeatEvents 复制。原先 expand_vec(raw_scale_radii) 会多展开。
         expand_vec(raw_set_texts);
         expand_vec(raw_set_objects);
         expand_vec(raw_hudtexts);
@@ -3766,40 +3767,11 @@ std::vector<HoldEv> holds;
         if (!std::is_sorted(raw_cams.begin(), raw_cams.end(), cmp_floor)) std::stable_sort(raw_cams.begin(), raw_cams.end(), cmp_floor);
     }
 
-    // SetConditionalEvents 非完美槽位门控：即使谱面没有任何 RepeatEvents 也必须执行
-    if (!raw_conds.empty()) {
-        std::unordered_map<int32_t, std::vector<std::string>> cond_tags;
-        auto none_tag = [](const std::string& s) { return s.empty() || s == "NONE"; };
-        for (const auto& rc : raw_conds) {
-            auto& dst = cond_tags[rc.floor];
-            const std::string& e_tag  = none_tag(rc.early)      ? rc.hit_tag    : rc.early;
-            const std::string& l_tag  = none_tag(rc.late)       ? rc.hit_tag    : rc.late;
-            const std::string& ve_tag = none_tag(rc.very_early) ? rc.barely_tag : rc.very_early;
-            const std::string& vl_tag = none_tag(rc.very_late)  ? rc.barely_tag : rc.very_late;
-            const std::string& tl_tag = none_tag(rc.too_late)   ? rc.miss       : rc.too_late;
-            for (const std::string* p : {&e_tag, &l_tag, &ve_tag, &vl_tag, &rc.too_early, &tl_tag, &rc.loss, &rc.oncp}) {
-                if (!none_tag(*p)) dst.push_back(*p);
-            }
-        }
-        auto is_gated = [&](int32_t f, const std::string& tag) {
-            if (tag.empty()) return false;
-            const auto it = cond_tags.find(f);
-            if (it == cond_tags.end()) return false;
-            for (const std::string& g : it->second) {
-                if (has_tag_token(tag, g)) return true;
-            }
-            return false;
-        };
-        auto gate_vec = [&](auto& vec) {
-            vec.erase(std::remove_if(vec.begin(), vec.end(),
-                      [&](const auto& ev) { return is_gated(ev.floor, ev.event_tag); }), vec.end());
-        };
-        gate_vec(raw_cams); gate_vec(raw_flashes); gate_vec(raw_shakes);
-        gate_vec(raw_bgs); gate_vec(raw_blooms); gate_vec(raw_moves);
-        gate_vec(raw_recolors); gate_vec(raw_filters); gate_vec(raw_move_decos);
-        gate_vec(raw_screen_tiles); gate_vec(raw_halls); gate_vec(raw_sounds);
-        gate_vec(raw_scrolls); gate_vec(raw_fps);
-    }
+    // 6.743：本层不再做条件收编门控（6.736 的 gate_vec 已整体删除）。
+    //   SRC: scnGame.cs:1060-1083 —— 收编判定是**整串**相等（`GetString("eventTag") == 槽值`），
+    //   不看空格分隔多值；noneTags 共 6 个（RDUtils.cs:25），空槽才回落 hitTag/barelyTag/missTag。
+    //   gate_vec 走的是 has_tag_token（逐 token 匹配）+ none 只认 2 值 + 漏 perfect 槽，
+    //   与 chart_events.cpp 的 cond_owns 双套并存且口径不同 ⇒ 唯一口径留给 cond_owns。
 
 
     {
