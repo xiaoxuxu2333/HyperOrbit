@@ -1494,7 +1494,50 @@ static void test_track_fixes(const fs::path& tmp_dir) {
         GATE_CHECK(!c3.cond_owns(7, "a"), "cond_owns rejects unknown floor");
     }
 
-    // 1. PositionTrack.relativeTo（6.720）：后向 ThisTile / Start / 前向 Start / justThisTile
+    // 0g. 6.742 端到端：SetConditionalEvents 九槽引用的"同砖同 tag"事件不进时间轴
+    //   （scnGame.cs:1790-1819 把它从 effects 摘掉）；没被引用的事件照常进表。
+    {
+        const std::string own_js = R"({
+            "angleData": [0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120, "countdownTicks": 4, "songPitch": 100},
+            "actions": [
+              {"floor": 1, "eventType": "Flash", "duration": 1, "plane": "Background",
+               "startColor": "ffffff", "startOpacity": 100, "endColor": "000000", "endOpacity": 0,
+               "eventTag": "fs1"},
+              {"floor": 1, "eventType": "SetFrameRate", "fps": 30, "eventTag": "fps1"},
+              {"floor": 1, "eventType": "SetConditionalEvents", "perfectTag": "fs1", "earlyPerfectTag": "fps1"}
+            ],
+            "decorations": []})";
+        const fs::path own_p = tmp_dir / "cond_own_yes.adofai";
+        GATE_CHECK(write_text_file(own_p, own_js), "write cond_own_yes chart");
+        Chart c_own;
+        GATE_CHECK(load_or_build_chart(own_p.string(), c_own), "load cond_own_yes");
+        GATE_CHECK(c_own.cond_owns(1, "fs1") && c_own.cond_owns(1, "fps1"),
+                   "cond_owned records tags referenced by conditional slots");
+        // Flash 走的是"表内保留 + 标 manual_only",消费端跳过;SetFrameRate 是解析期整条丢弃 —— 两种接法都钉死
+        GATE_CHECK(c_own.flash_events.size() == 1 && c_own.flash_events[0].manual_only,
+                   "Flash owned by a conditional slot is flagged off-timeline");
+        GATE_CHECK(c_own.fps_events.empty(), "SetFrameRate owned by a conditional slot is off-timeline");
+
+        const std::string free_js = R"({
+            "angleData": [0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120, "countdownTicks": 4, "songPitch": 100},
+            "actions": [
+              {"floor": 1, "eventType": "Flash", "duration": 1, "plane": "Background",
+               "startColor": "ffffff", "startOpacity": 100, "endColor": "000000", "endOpacity": 0,
+               "eventTag": "fs1"},
+              {"floor": 1, "eventType": "SetFrameRate", "fps": 30, "eventTag": "fps1"}
+            ],
+            "decorations": []})";
+        const fs::path free_p = tmp_dir / "cond_own_no.adofai";
+        GATE_CHECK(write_text_file(free_p, free_js), "write cond_own_no chart");
+        Chart c_free;
+        GATE_CHECK(load_or_build_chart(free_p.string(), c_free), "load cond_own_no");
+        GATE_CHECK(!c_free.cond_owns(1, "fs1"), "no conditional slot -> tag stays free");
+        GATE_CHECK(c_free.flash_events.size() == 1 && !c_free.flash_events[0].manual_only,
+                   "Flash without conditional owner stays on timeline (unflagged)");
+        GATE_CHECK(c_free.fps_events.size() == 1, "SetFrameRate without conditional owner stays on timeline");
+    }    // 1. PositionTrack.relativeTo（6.720）：后向 ThisTile / Start / 前向 Start / justThisTile
     {
         const std::string js = R"({
             "angleData": [0, 0, 0, 0, 0],
