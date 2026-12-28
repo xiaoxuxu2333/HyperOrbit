@@ -2425,7 +2425,9 @@ void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st, bool a
 //   noneTags = { "NONE", "无", "無", "AUCUN", "ŽÁDNÝ", "NICHTS" }（注意是**全大写 NONE**，不是 "None"）；
 //   NullIfEmptyConditionalTag（RDUtils.cs:772-779）把它与空串一起归一成 null，随后
 //   `?? hitTag / barelyTag / missTag` 回落（scnGame.cs:1000-1005）。
-//   lossTag / oncpTag **不走**这个归一（:1006-1007 直接 GetString），所以 "NONE" 在那两槽是有效 tag。
+//   lossTag / onCheckpointTag 也**不**走"回落兜底"（:1006-1007 直接 GetString），
+//   但 6.744 复查 :1073 的 `!text2.IsNoneConditionalTag() && ...` 是对全部九槽生效的：
+//   这两槽写 "NONE"（或缺键→schema 默认 "NONE"）同样不收编、也不派发 ⇒ 下面同样过 none 过滤。
 static bool is_none_cond_tag(const std::string& s) {
     static const char* const kNone[] = {"NONE", "无", "無", "AUCUN", "ŽÁDNÝ", "NICHTS"};
     for (const char* n : kNone) {
@@ -2471,7 +2473,7 @@ const std::string* cond_loss_tag(const Chart& chart, VfxState& st) {
     if (ai >= chart.cond_events.size()) return nullptr;
     st.cond_loss_done = 1;
     const std::string& t = chart.cond_events[ai].loss;
-    return t.empty() ? nullptr : &t;
+    return (t.empty() || is_none_cond_tag(t)) ? nullptr : &t;   // 6.744：缺键默认 "NONE" 不算 tag
 }
 
 const std::string* cond_checkpoint_tag(const Chart& chart, VfxState& st) {
@@ -2480,7 +2482,7 @@ const std::string* cond_checkpoint_tag(const Chart& chart, VfxState& st) {
     if (ai >= chart.cond_events.size()) return nullptr;
     st.cond_cp_done = 1;
     const std::string& t = chart.cond_events[ai].oncp;
-    return t.empty() ? nullptr : &t;
+    return (t.empty() || is_none_cond_tag(t)) ? nullptr : &t;   // 6.744：同 loss
 }
 
 void reset_runtime_fx(VfxState& st) {

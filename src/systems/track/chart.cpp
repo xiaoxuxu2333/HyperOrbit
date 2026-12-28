@@ -984,6 +984,7 @@ std::vector<HoldEv> holds;
                     // HORB0077：SetPlanetRotation 的缓动三元组（原版 LevelEditorProperties 字段名）
                     int32_t pr_parts = 1; uint8_t pr_behavior = 0;   // behavior: 0 = Mirror, 1 = Repeat
                     std::string cond_p, cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl, cond_miss, cond_loss, cond_oncp, cond_hit, cond_barely;
+                    uint16_t cond_mask = 0;   // 6.744：12 个键的存在位（缺键 → 原版填 schema 默认 "NONE"）
                     std::string in_tag; uint8_t in_target = 0, in_state = 0; bool in_ignore = false;
                     std::string snd_hitsound, hold_start, hold_loop, hold_end, hold_mid;
                     std::string hold_mid_type, hold_mid_rel;
@@ -1211,7 +1212,7 @@ std::vector<HoldEv> holds;
                         dis_txs, cs_tex, cs_txs, cs_glow, cs_has_glow, sc_x,
                         sc_y, sc_has_x, sc_has_y, pr_parts, pr_behavior, cond_p,
                         cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl,
-                        cond_miss, cond_loss, cond_oncp, cond_hit, cond_barely, in_tag,
+                        cond_miss, cond_loss, cond_oncp, cond_hit, cond_barely, cond_mask, in_tag,
                         in_target, in_state, in_ignore, snd_hitsound, hold_start, hold_loop, hold_end,
                         hold_mid, hold_mid_type, hold_mid_rel, snd_vol, snd_pitch, snd_off,
                         snd_dur, hold_vol, hold_mid_delay, hold_landing_anim, dim_len, dim_wid,
@@ -2144,18 +2145,18 @@ std::vector<HoldEv> holds;
                         else if (key == "holdMidSoundTimingRelativeTo") sc.read_string(hold_mid_rel);
                         else if (key == "holdSoundVolume") hold_vol = sc.read_number();
                         else if (key == "landingAnimation") hold_landing_anim = sc.read_bool() ? 1 : 0;
-                        else if (key == "perfectTag") sc.read_string(cond_p);
-                        else if (key == "earlyPerfectTag") sc.read_string(cond_e);
-                        else if (key == "latePerfectTag") sc.read_string(cond_l);
-                        else if (key == "veryEarlyTag") sc.read_string(cond_ve);
-                        else if (key == "veryLateTag") sc.read_string(cond_vl);
-                        else if (key == "tooEarlyTag") sc.read_string(cond_te);
-                        else if (key == "tooLateTag") sc.read_string(cond_tl);
-                        else if (key == "missTag") sc.read_string(cond_miss);
-                        else if (key == "lossTag") sc.read_string(cond_loss);
-                        else if (key == "onCheckpointTag") sc.read_string(cond_oncp);
-                        else if (key == "hitTag") sc.read_string(cond_hit);
-                        else if (key == "barelyTag") sc.read_string(cond_barely);
+                        else if (key == "perfectTag") { sc.read_string(cond_p); cond_mask |= (1u << 0); }
+                        else if (key == "earlyPerfectTag") { sc.read_string(cond_e); cond_mask |= (1u << 1); }
+                        else if (key == "latePerfectTag") { sc.read_string(cond_l); cond_mask |= (1u << 2); }
+                        else if (key == "veryEarlyTag") { sc.read_string(cond_ve); cond_mask |= (1u << 3); }
+                        else if (key == "veryLateTag") { sc.read_string(cond_vl); cond_mask |= (1u << 4); }
+                        else if (key == "tooEarlyTag") { sc.read_string(cond_te); cond_mask |= (1u << 5); }
+                        else if (key == "tooLateTag") { sc.read_string(cond_tl); cond_mask |= (1u << 6); }
+                        else if (key == "missTag") { sc.read_string(cond_miss); cond_mask |= (1u << 7); }
+                        else if (key == "lossTag") { sc.read_string(cond_loss); cond_mask |= (1u << 8); }
+                        else if (key == "onCheckpointTag") { sc.read_string(cond_oncp); cond_mask |= (1u << 9); }
+                        else if (key == "hitTag") { sc.read_string(cond_hit); cond_mask |= (1u << 10); }
+                        else if (key == "barelyTag") { sc.read_string(cond_barely); cond_mask |= (1u << 11); }
                         else if (key == "targetEventTag") sc.read_string(in_tag);
                         else if (key == "ignoreInput") { in_ignore = sc.read_bool(); }
                         else if (key == "target") {
@@ -3684,6 +3685,29 @@ std::vector<HoldEv> holds;
         push_seg(static_cast<int32_t>(N2) - 1);
     }
 
+    // 6.744：收编判定按**事件起始砖**（scnGame.cs:1022 `floor2 = @event.floor`，:1060/:1073 都用它；
+    //   展开循环里 num35 已经换成目标砖，判定仍对起始砖）。先把 origin_floor 记成 clamp 后的原始 floor，
+    //   再按原版九槽建好 cond_owned —— 这样 expand_vec 能查到"这条事件会不会被原版在 num=0 处 break"。
+    {
+        const size_t nt = out.tiles.size();
+        auto clamp_fl = [&](int32_t f) -> int32_t {
+            if (f < 0) return 0;
+            if (static_cast<size_t>(f) >= nt) return static_cast<int32_t>(nt) - 1;
+            return f;
+        };
+        auto stamp_origin = [&](auto& vec) {
+            for (auto& ev : vec) ev.origin_floor = clamp_fl(ev.floor);
+        };
+        stamp_origin(raw_cams); stamp_origin(raw_flashes); stamp_origin(raw_shakes);
+        stamp_origin(raw_blooms); stamp_origin(raw_moves); stamp_origin(raw_recolors);
+        stamp_origin(raw_filters); stamp_origin(raw_move_decos); stamp_origin(raw_bgs);
+        stamp_origin(raw_screen_tiles); stamp_origin(raw_halls); stamp_origin(raw_sounds);
+        stamp_origin(raw_scrolls); stamp_origin(raw_fps); stamp_origin(raw_emitparticles);
+        stamp_origin(raw_set_texts); stamp_origin(raw_set_objects); stamp_origin(raw_hudtexts);
+        stamp_origin(raw_setparticles); stamp_origin(raw_inputs);
+        chart_build_cond_owned(out, raw_conds);
+    }
+
     // Expand RepeatEvents (both Beat and Floor modes)
     if (!raw_repeats.empty()) {
         // 6.723：仅当存在 Floor 模式且 executeOnCurrentFloor==false 时惰性计算 entryBeat
@@ -3711,6 +3735,9 @@ std::vector<HoldEv> holds;
                 for (size_t i = 0; i < orig_sz; ++i) {
                     const auto& ev = vec[i];
                     if (ev.floor != rep.floor || !has_tag_token(ev.event_tag, rep.tag)) continue;
+                    // 6.744：被条件槽收编（起始砖 + 整串 tag）⇒ 原版在 num=0 那次 ApplyEvent 后直接 break
+                    //   （scnGame.cs:1079-1083），后续副本根本不创建。只留原来那条（后续 runtime 打 manual_only）。
+                    if (out.cond_owns(ev.origin_floor, ev.event_tag)) continue;
                     if (rep.is_floor) {
                         const int32_t cnt = std::clamp(rep.floor_count, 0, static_cast<int32_t>(N));
                         const int32_t step = std::max(1, rep.gap_length);

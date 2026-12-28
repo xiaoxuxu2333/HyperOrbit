@@ -1537,7 +1537,109 @@ static void test_track_fixes(const fs::path& tmp_dir) {
         GATE_CHECK(c_free.flash_events.size() == 1 && !c_free.flash_events[0].manual_only,
                    "Flash without conditional owner stays on timeline (unflagged)");
         GATE_CHECK(c_free.fps_events.size() == 1, "SetFrameRate without conditional owner stays on timeline");
-    }    // 1. PositionTrack.relativeTo（6.720）：后向 ThisTile / Start / 前向 Start / justThisTile
+    }
+    // 0h. 6.744：收编判定的三个原版口径（scnGame.cs:1022/1060/1073 + LevelEvent.Decode 的 schema 默认）
+    {
+        // (a) 收编只看**事件起始砖**：Flash 在砖 1、被 RepeatEvents 摊到 2/3，
+        //     SetConditionalEvents 在砖 1 → 原版 num=0 ApplyEvent 后 break，只剩起始砖 1 份 manual_only。
+        const std::string a_js = R"({
+            "angleData": [0, 0, 0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120},
+            "actions": [
+              {"floor": 1, "eventType": "Flash", "duration": 1, "plane": "Background",
+               "startColor": "ffffff", "startOpacity": 100, "endColor": "000000", "endOpacity": 0,
+               "eventTag": "o1"},
+              {"floor": 1, "eventType": "RepeatEvents", "repeatType": "Floor", "floorCount": 2, "gapLength": 1,
+               "executeOnCurrentFloor": true, "tag": "o1"},
+              {"floor": 1, "eventType": "SetConditionalEvents", "perfectTag": "o1"}
+            ],
+            "decorations": []})";
+        const fs::path ap = tmp_dir / "cond_origin_owned.adofai";
+        GATE_CHECK(write_text_file(ap, a_js), "write cond_origin_owned chart");
+        Chart ca;
+        GATE_CHECK(load_or_build_chart(ap.string(), ca), "load cond_origin_owned");
+        GATE_CHECK(ca.cond_owns(1, "o1") && !ca.cond_owns(2, "o1"), "cond_owned keyed by SetConditionalEvents floor");
+        GATE_CHECK(ca.flash_events.size() == 1 && ca.flash_events[0].manual_only,
+                   "origin-floor capture: captured event is not repeated across RepeatEvents copies");
+
+        // (b) 对照：SetConditionalEvents 在砖 2（不是起始砖 1）→ 原版判定看 floor2=1，不收编 → 3 份都照播
+        const std::string b_js = R"({
+            "angleData": [0, 0, 0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120},
+            "actions": [
+              {"floor": 1, "eventType": "Flash", "duration": 1, "plane": "Background",
+               "startColor": "ffffff", "startOpacity": 100, "endColor": "000000", "endOpacity": 0,
+               "eventTag": "o2"},
+              {"floor": 1, "eventType": "RepeatEvents", "repeatType": "Floor", "floorCount": 2, "gapLength": 1,
+               "executeOnCurrentFloor": true, "tag": "o2"},
+              {"floor": 2, "eventType": "SetConditionalEvents", "perfectTag": "o2"}
+            ],
+            "decorations": []})";
+        const fs::path bp = tmp_dir / "cond_origin_free.adofai";
+        GATE_CHECK(write_text_file(bp, b_js), "write cond_origin_free chart");
+        Chart cb;
+        GATE_CHECK(load_or_build_chart(bp.string(), cb), "load cond_origin_free");
+        bool any_manual = false;
+        for (const auto& f : cb.flash_events) any_manual = any_manual || f.manual_only;
+        GATE_CHECK(cb.flash_events.size() == 3 && !any_manual,
+                   "slot on a later floor does not capture the event whose origin floor is 1");
+
+        // (c) 显式空串槽不是 none 哨兵（noneTags 不含 ""）→ 会收编 eventTag=="" 的带 schema 事件；
+        //     ScaleRadius 在原版 schema 里没有 eventTag（GetString 返回 null）→ 永不收编。
+        const std::string c_js = R"({
+            "angleData": [0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120},
+            "actions": [
+              {"floor": 1, "eventType": "Flash", "duration": 1, "plane": "Background",
+               "startColor": "ffffff", "startOpacity": 100, "endColor": "000000", "endOpacity": 0},
+              {"floor": 1, "eventType": "ScaleRadius", "scale": 100, "eventTag": "sr1"},
+              {"floor": 1, "eventType": "SetConditionalEvents", "perfectTag": ""}
+            ],
+            "decorations": []})";
+        const fs::path cp = tmp_dir / "cond_empty_slot.adofai";
+        GATE_CHECK(write_text_file(cp, c_js), "write cond_empty_slot chart");
+        Chart cc;
+        GATE_CHECK(load_or_build_chart(cp.string(), cc), "load cond_empty_slot");
+        GATE_CHECK(cc.cond_owns(1, ""), "explicit empty slot is stored as an owned empty tag");
+        GATE_CHECK(cc.flash_events.size() == 1 && cc.flash_events[0].manual_only,
+                   "explicit empty slot captures tagless schema-event (eventTag default \"\")");
+        GATE_CHECK(cc.scale_radius_events.size() == 1 && !cc.scale_radius_events[0].manual_only,
+                   "ScaleRadius has no eventTag schema -> never captured by an empty slot");
+
+        // (d) 缺键的槽 == schema 默认 "NONE"（不是 ""）→ 不误收编同砖无 tag 事件
+        const std::string d_js = R"({
+            "angleData": [0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120},
+            "actions": [
+              {"floor": 1, "eventType": "Flash", "duration": 1, "plane": "Background",
+               "startColor": "ffffff", "startOpacity": 100, "endColor": "000000", "endOpacity": 0},
+              {"floor": 1, "eventType": "SetConditionalEvents", "perfectTag": "other"}
+            ],
+            "decorations": []})";
+        const fs::path dp = tmp_dir / "cond_none_default.adofai";
+        GATE_CHECK(write_text_file(dp, d_js), "write cond_none_default chart");
+        Chart cd;
+        GATE_CHECK(load_or_build_chart(dp.string(), cd), "load cond_none_default");
+        GATE_CHECK(cd.flash_events.size() == 1 && !cd.flash_events[0].manual_only,
+                   "missing slot keys default to NONE, do not capture tagless events");
+
+        // (e) 兜底前要先把 none 归一成 null（NullIfEmptyConditionalTag）：earlyPerfectTag="NONE" → 回落 hitTag
+        const std::string e_js = R"({
+            "angleData": [0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120},
+            "actions": [
+              {"floor": 1, "eventType": "SetConditionalEvents", "earlyPerfectTag": "NONE", "hitTag": "h1"}
+            ],
+            "decorations": []})";
+        const fs::path ep = tmp_dir / "cond_none_fallback.adofai";
+        GATE_CHECK(write_text_file(ep, e_js), "write cond_none_fallback chart");
+        Chart ce;
+        GATE_CHECK(load_or_build_chart(ep.string(), ce), "load cond_none_fallback");
+        GATE_CHECK(!ce.cond_events.empty() && ce.cond_events[0].early == "h1",
+                   "earlyPerfectTag=NONE falls back to hitTag after none normalization");
+    }
+
+    // 1. PositionTrack.relativeTo（6.720）：后向 ThisTile / Start / 前向 Start / justThisTile
     {
         const std::string js = R"({
             "angleData": [0, 0, 0, 0, 0],

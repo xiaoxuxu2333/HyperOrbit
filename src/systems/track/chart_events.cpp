@@ -63,6 +63,26 @@ static void ho_particle_twens(const RawSetParticleEv& sp, double t0, double dur,
     }
 }
 
+// 6.744：原版 scnGame.cs:1060-1083 的收编判定 —— 起始砖的九槽（已按 schema 默认/兜底归一）与事件
+//   eventTag 做**整串相等**比较，`!IsNoneConditionalTag(槽值)` 才参与。与旧 cond_owned 的两点差别：
+//   ① 空串槽（谱面显式写 ""）不是 none 哨兵（noneTags 不含 ""），会匹配 eventTag=="" 的事件；
+//   ② 槽缺键 == "NONE"，不是 ""（Decode 填 schema 默认，LevelEditorProperties.json）。
+void chart_build_cond_owned(Chart& out, const std::vector<ho::parse::RawCondEv>& raw_conds) {
+    out.cond_owned.clear();
+    const size_t nt = out.tiles.size();
+    for (const auto& rc : raw_conds) {
+        const int32_t f = (rc.floor < 0) ? 0
+                        : (static_cast<size_t>(rc.floor) >= nt ? static_cast<int32_t>(nt) - 1 : rc.floor);
+        std::string sl[9];
+        cond_resolve_slots(rc, sl);
+        for (const std::string& s : sl) {
+            if (!cond_none_tag(s)) out.cond_owned.emplace_back(f, s);   // 空串也收（原版语义）
+        }
+    }
+    std::sort(out.cond_owned.begin(), out.cond_owned.end());
+    out.cond_owned.erase(std::unique(out.cond_owned.begin(), out.cond_owned.end()), out.cond_owned.end());
+}
+
 void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double pitch_mul) {
     auto& hides = raws.hides;
     auto& raw_cams = raws.raw_cams;
@@ -165,7 +185,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         // 6.640：每拍纳秒归时间系统（原来是第 2 份自算式，与 floor_time_info 各写一遍）
         const double beat_ns = ho::time::beat_ns(abs_bpm, pitch_mul);
         int64_t ao_ns = static_cast<int64_t>((rc.angle_offset / 180.0) * beat_ns);
-        if (out.cond_owns(fl, rc.event_tag)) continue;   // 6.742
+        if (out.cond_owns(rc.origin_floor, rc.event_tag)) continue;   // 6.742 / 6.744：起始砖
         CameraEvent ce{};
         ce.floor = static_cast<int32_t>(fl);
         ce.t_ns = out.tiles[fl].t_ns + ao_ns;
@@ -245,19 +265,15 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         floor_time_info(rc.floor, rc.angle_offset, 0.0, t_ns, dur_ns, fl);
         ConditionalEv ce{};
         ce.t_ns = t_ns; ce.floor = fl;
-        ce.perfect = rc.perfect;
-        // SRC: scnGame.cs:999-1007 —— 六个槽各有兜底（`NullIfEmptyConditionalTag() ?? 兜底`）：
-        //   early/late ← hitTag、veryEarly/veryLate ← barelyTag、tooEarly/tooLate ← missTag。
-        //   6.737 之前只做了 tooLate 一条，其余五条是空的 ⇒ 只写兜底 tag 的谱面整段不生效。
-        auto pick = [](const std::string& a, const std::string& b) { return a.empty() ? b : a; };
-        ce.early = pick(rc.early, rc.hit_tag);
-        ce.late = pick(rc.late, rc.hit_tag);
-        ce.very_early = pick(rc.very_early, rc.barely_tag);
-        ce.very_late = pick(rc.very_late, rc.barely_tag);
-        ce.too_early = pick(rc.too_early, rc.miss);
-        ce.too_late = pick(rc.too_late, rc.miss);
-        ce.loss = rc.loss;
-        ce.oncp = rc.oncp;
+        // 6.744：九槽统一走 cond_resolve_slots（raw_events.h）—— 缺键→schema 默认 "NONE"、中间六槽
+        //   `NullIfEmptyConditionalTag() ?? 兜底(read-only 场景 hitTag/barelyTag/missTag)`；
+        //   与 cond_owned 用同一份规则，避免"派发"与"收编"两套口径。
+        std::string sl[9];
+        cond_resolve_slots(rc, sl);
+        ce.perfect = sl[0]; ce.early = sl[1]; ce.late = sl[2];
+        ce.very_early = sl[3]; ce.very_late = sl[4];
+        ce.too_early = sl[5]; ce.too_late = sl[6];
+        ce.loss = sl[7]; ce.oncp = sl[8];
         out.cond_events.push_back(std::move(ce));
     }
     if (!std::is_sorted(out.cond_events.begin(), out.cond_events.end(), cmp_t)) std::stable_sort(out.cond_events.begin(), out.cond_events.end(), cmp_t);
@@ -282,33 +298,14 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     // 6.742：被 SetConditionalEvents 某个槽收编的 (floor, tag) —— 这些效果原版不进时间轴
     //   （scnGame.cs:1790-1819：conditionalInfo 置位 → triggered=true 且不进 scrVfxPlus.effects），
     //   只由判定槽播放。提前建好，下面的解析循环逐个打 manual_only。
-    {
-        auto is_none = [](const std::string& s) {
-            static const char* const kNone[] = {"NONE", "无", "無", "AUCUN", "ŽÁDNÝ", "NICHTS"};
-            for (const char* n : kNone) {
-                if (s == n) return true;
-            }
-            return false;
-        };
-        out.cond_owned.clear();
-        for (const auto& ce : out.cond_events) {
-            const std::string* slots[7] = {&ce.perfect, &ce.early, &ce.late, &ce.very_early,
-                                           &ce.very_late, &ce.too_early, &ce.too_late};
-            for (const std::string* s : slots) {
-                if (!s->empty() && !is_none(*s)) out.cond_owned.emplace_back(ce.floor, *s);
-            }
-            if (!ce.loss.empty() && !is_none(ce.loss)) out.cond_owned.emplace_back(ce.floor, ce.loss);
-            if (!ce.oncp.empty() && !is_none(ce.oncp)) out.cond_owned.emplace_back(ce.floor, ce.oncp);
-        }
-        std::sort(out.cond_owned.begin(), out.cond_owned.end());
-        out.cond_owned.erase(std::unique(out.cond_owned.begin(), out.cond_owned.end()), out.cond_owned.end());
-    }
+    // 6.742（6.744 起重构）：cond_owned 已由 chart.cpp 在 RepeatEvents 展开前用
+    //   chart_build_cond_owned 建好（展开要查"是否已被收编"），这里不再重建。
 
     out.flash_events.reserve(raw_flashes.size());
     for (const auto& rf : raw_flashes) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rf.floor, rf.angle_offset, rf.duration_beats, t_ns, dur_ns, fl);
-        out.flash_events.push_back({t_ns, dur_ns, rf.start_color, rf.end_color, static_cast<float>(rf.start_opacity / 100.0), static_cast<float>(rf.end_opacity / 100.0), rf.plane, rf.ease, {0, 0}, out.cond_owns(fl, rf.event_tag)});
+        out.flash_events.push_back({t_ns, dur_ns, rf.start_color, rf.end_color, static_cast<float>(rf.start_opacity / 100.0), static_cast<float>(rf.end_opacity / 100.0), rf.plane, rf.ease, {0, 0}, out.cond_owns(rf.origin_floor, rf.event_tag)});
     }
     if (!std::is_sorted(out.flash_events.begin(), out.flash_events.end(), cmp_t)) std::stable_sort(out.flash_events.begin(), out.flash_events.end(), cmp_t);
 
@@ -317,7 +314,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         if (is_hitbox_manual(rs.event_tag)) continue;
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rs.floor, rs.angle_offset, rs.duration_beats, t_ns, dur_ns, fl);
-        out.shake_events.push_back({t_ns, dur_ns, static_cast<float>(rs.strength), static_cast<float>(rs.intensity), rs.fade_out, rs.ease, {0, 0}, out.cond_owns(fl, rs.event_tag)});
+        out.shake_events.push_back({t_ns, dur_ns, static_cast<float>(rs.strength), static_cast<float>(rs.intensity), rs.fade_out, rs.ease, {0, 0}, out.cond_owns(rs.origin_floor, rs.event_tag)});
     }
     if (!std::is_sorted(out.shake_events.begin(), out.shake_events.end(), cmp_t)) std::stable_sort(out.shake_events.begin(), out.shake_events.end(), cmp_t);
 
@@ -328,7 +325,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         out.bg_color_events.push_back({t_ns, rb.color, rb.has_image ? 1u : 0u,
                                        rb.image_id, rb.image_color, rb.display_mode, rb.lock_rot,
                                        rb.loop_bg, rb.scaling, rb.orig_w, rb.orig_h,
-                                       rb.image_smoothing, rb.parallax_x, rb.parallax_y, out.cond_owns(fl, rb.event_tag)});
+                                       rb.image_smoothing, rb.parallax_x, rb.parallax_y, out.cond_owns(rb.origin_floor, rb.event_tag)});
     }
     if (!std::is_sorted(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t)) std::stable_sort(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t);
 
@@ -409,7 +406,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
                 if (!tag_hit(d.tag, sp.tag)) continue;
                 int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
                 floor_time_info(sp.floor, sp.angle_offset, sp.duration_beats, t_ns, dur_ns, fl);
-                if (out.cond_owns(fl, sp.event_tag)) continue;   // 6.742：被条件槽收编 → 不进烘焙（原版不进 effects）
+                if (out.cond_owns(sp.origin_floor, sp.event_tag)) continue;   // 6.742：被条件槽收编 → 不进烘焙（原版不进 effects）
                 const double t0 = static_cast<double>(t_ns) / 1e9;
                 const double sec = static_cast<double>(t_ns) / 1e9;
                 if (sp.has_mode) {
@@ -434,7 +431,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
                 if (!tag_hit(d.tag, ep.tag)) continue;
                 int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
                 floor_time_info(ep.floor, ep.angle_offset, 0.0, t_ns, dur_ns, fl);
-                if (out.cond_owns(fl, ep.event_tag)) continue;   // 6.742：同上（EmitParticle）
+                if (out.cond_owns(ep.origin_floor, ep.event_tag)) continue;   // 6.742：同上（EmitParticle）
                 d.p_bursts.push_back({static_cast<double>(t_ns) / 1e9, ep.count});
                 if (EngineConfig::get().raw("HYPERORBIT_PARTDBG")) {
                     std::fprintf(stderr, "[Burst] tag='%.*s' t=%.3f count=%d\n", static_cast<int>(d.tag.size()), d.tag.data(),
@@ -464,7 +461,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         //        这里再除一次会得到 222/10000 = 0.0222（< AddBloom 的 0.02 早退门限）⇒ bloom 整段静默。
         //        实测：双除后 86.563 与 NOBLOOM=1 完全逐像素相同（mean 25.4/25.4）⇒ bloom 贡献 0。
         //        故这里保持**百分比原值**透传。
-        out.bloom_events.push_back({t_ns, dur_ns, static_cast<float>(rb.threshold), static_cast<float>(rb.intensity), rb.color, rb.enabled, rb.ease, {0, 0}, out.cond_owns(fl, rb.event_tag)});
+        out.bloom_events.push_back({t_ns, dur_ns, static_cast<float>(rb.threshold), static_cast<float>(rb.intensity), rb.color, rb.enabled, rb.ease, {0, 0}, out.cond_owns(rb.origin_floor, rb.event_tag)});
     }
     if (!std::is_sorted(out.bloom_events.begin(), out.bloom_events.end(), cmp_t)) std::stable_sort(out.bloom_events.begin(), out.bloom_events.end(), cmp_t);
     dump_bloom_events(out);
@@ -476,7 +473,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rf.floor, rf.angle_offset, 0.0, t_ns, dur_ns, fl);
         // 6.742：被条件槽收编 -> 不进时间轴
-        if (out.cond_owns(fl, rf.event_tag)) continue;
+        if (out.cond_owns(rf.origin_floor, rf.event_tag)) continue;
         out.fps_events.push_back({t_ns, rf.enabled, {0, 0, 0}, rf.fps});
     }
     std::stable_sort(out.fps_events.begin(), out.fps_events.end(),
@@ -495,7 +492,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
             amask = static_cast<uint8_t>((1u << tf.pivot_parity) | (1u << tf.planet_next()));
             if (tf.planets == 3 && tf.planet_third() < 3) amask |= static_cast<uint8_t>(1u << tf.planet_third());
         }
-        out.scale_planet_events.push_back({t_ns, dur_ns, static_cast<float>(rp.scale / 100.0), rp.target, rp.ease, amask, 0, out.cond_owns(fl, rp.event_tag)});
+        out.scale_planet_events.push_back({t_ns, dur_ns, static_cast<float>(rp.scale / 100.0), rp.target, rp.ease, amask, 0, out.cond_owns(rp.origin_floor, rp.event_tag)});
     }
     if (!std::is_sorted(out.scale_planet_events.begin(), out.scale_planet_events.end(), cmp_t)) std::stable_sort(out.scale_planet_events.begin(), out.scale_planet_events.end(), cmp_t);
 
@@ -503,7 +500,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rr : raw_scale_radii) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rr.floor, rr.angle_offset, 0.0, t_ns, dur_ns, fl);
-        out.scale_radius_events.push_back({t_ns, static_cast<float>(rr.scale / 100.0), 0, out.cond_owns(fl, rr.event_tag)});
+        out.scale_radius_events.push_back({t_ns, static_cast<float>(rr.scale / 100.0), 0, false});
     }
     if (!std::is_sorted(out.scale_radius_events.begin(), out.scale_radius_events.end(), cmp_t)) std::stable_sort(out.scale_radius_events.begin(), out.scale_radius_events.end(), cmp_t);
 
@@ -512,7 +509,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rm.floor, rm.angle_offset, rm.duration_beats, t_ns, dur_ns, fl);
         // 6.742：被条件槽收编 -> 不进时间轴
-        if (out.cond_owns(fl, rm.event_tag)) continue;
+        if (out.cond_owns(rm.origin_floor, rm.event_tag)) continue;
         int32_t s_fl = resolve_tile_ref(fl, rm.start_off, rm.start_rel);
         int32_t e_fl = resolve_tile_ref(fl, rm.end_off, rm.end_rel);
         if (s_fl > e_fl) std::swap(s_fl, e_fl);
@@ -797,7 +794,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rf.floor, rf.angle_offset, rf.duration_beats, t_ns, dur_ns, fl);
         // 6.742：被条件槽收编 -> 不进时间轴
-        if (out.cond_owns(fl, rf.event_tag)) continue;
+        if (out.cond_owns(rf.origin_floor, rf.event_tag)) continue;
         if (EngineConfig::get().fdbg)
             std::fprintf(stderr, "[rf] floor=%d t=%.3f id=%u en=%d fade=%g int=%g\n",
                          rf.floor, static_cast<double>(t_ns) / 1e9,
@@ -912,7 +909,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         if (is_hitbox_manual(rs.event_tag)) continue;
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rs.floor, rs.angle_offset, rs.duration_beats, t_ns, dur_ns, fl);
-        out.screen_tile_events.push_back({t_ns, dur_ns, static_cast<float>(rs.tile_x), static_cast<float>(rs.tile_y), rs.ease, {0, 0, 0}, out.cond_owns(fl, rs.event_tag)});
+        out.screen_tile_events.push_back({t_ns, dur_ns, static_cast<float>(rs.tile_x), static_cast<float>(rs.tile_y), rs.ease, {0, 0, 0}, out.cond_owns(rs.origin_floor, rs.event_tag)});
     }
     if (!std::is_sorted(out.screen_tile_events.begin(), out.screen_tile_events.end(), cmp_t)) std::stable_sort(out.screen_tile_events.begin(), out.screen_tile_events.end(), cmp_t);
 
@@ -920,7 +917,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rh : raw_halls) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rh.floor, rh.angle_offset, 0.0, t_ns, dur_ns, fl);
-        out.hall_of_mirrors_events.push_back({t_ns, rh.enabled, {0, 0, 0, 0, 0, 0, 0}, out.cond_owns(fl, rh.event_tag)});
+        out.hall_of_mirrors_events.push_back({t_ns, rh.enabled, {0, 0, 0, 0, 0, 0, 0}, out.cond_owns(rh.origin_floor, rh.event_tag)});
     }
     if (!std::is_sorted(out.hall_of_mirrors_events.begin(), out.hall_of_mirrors_events.end(), cmp_t)) std::stable_sort(out.hall_of_mirrors_events.begin(), out.hall_of_mirrors_events.end(), cmp_t);
 
@@ -929,7 +926,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(md.floor, md.angle_offset, md.duration_beats, t_ns, dur_ns, fl);
         // 6.742：被条件槽收编 -> 不进时间轴（MoveDecoEvent::tag 是目标装饰 tag，匹配用 event_tag）
-        if (out.cond_owns(fl, md.event_tag)) continue;
+        if (out.cond_owns(md.origin_floor, md.event_tag)) continue;
         if (EngineConfig::get().decodbg && (md.mask & (1u << 13))) {
             const char* nm = (md.image_id >= 0 && static_cast<size_t>(md.image_id) < out.image_names.size())
                                  ? out.image_names[static_cast<size_t>(md.image_id)].c_str() : "(none)";
@@ -1022,7 +1019,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         floor_time_info(rs.floor, rs.angle_offset, 0.0, t_ns, dur_ns, fl);
         out.scroll_events.push_back({t_ns,
                                      static_cast<float>((rs.sx / 100.0) * pitch_mul),
-                                     static_cast<float>((rs.sy / 100.0) * pitch_mul), out.cond_owns(fl, rs.event_tag)});
+                                     static_cast<float>((rs.sy / 100.0) * pitch_mul), out.cond_owns(rs.origin_floor, rs.event_tag)});
     }
     if (!std::is_sorted(out.scroll_events.begin(), out.scroll_events.end(), cmp_t)) std::stable_sort(out.scroll_events.begin(), out.scroll_events.end(), cmp_t);
 
@@ -1037,7 +1034,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         floor_time_info(ri.floor, ri.angle_offset, 0.0, t_ns, dur_ns, fl);
         out.input_events.push_back({t_ns, fl, ri.target, ri.state,
                                 static_cast<uint8_t>(ri.ignore_input ? 1 : 0), 0, ri.tag, ri.event_tag,
-                                out.cond_owns(fl, ri.event_tag)});
+                                out.cond_owns(ri.origin_floor, ri.event_tag)});
     }
     if (!std::is_sorted(out.input_events.begin(), out.input_events.end(), cmp_t)) std::stable_sort(out.input_events.begin(), out.input_events.end(), cmp_t);
 
@@ -1074,7 +1071,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
                 pe.dur_ns = static_cast<int64_t>(rs.dur_ms * 1e6);
                 pe.event_tag = rs.event_tag;
                 pe.floor = fl;                                                  // 6.742
-                pe.manual_only = out.cond_owns(fl, rs.event_tag);               // 6.742：被条件槽收编则不自动播
+                pe.manual_only = out.cond_owns(rs.origin_floor, rs.event_tag);               // 6.742：被条件槽收编则不自动播
                 out.play_sound_events.push_back(std::move(pe));
             }
         }
@@ -1180,6 +1177,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         he.congrats_text = rh.congrats_text; he.perfect_text = rh.perfect_text;
         he.event_tag = rh.event_tag;   // 6.738
         he.floor = fl;                 // 6.742
+        he.manual_only = out.cond_owns(rh.origin_floor, rh.event_tag);   // 6.744：收编看起始砖
         out.hud_text_events.push_back(std::move(he));
     }
     if (!std::is_sorted(out.hud_text_events.begin(), out.hud_text_events.end(), cmp_t)) std::stable_sort(out.hud_text_events.begin(), out.hud_text_events.end(), cmp_t);
@@ -1188,7 +1186,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rs : raw_set_texts) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rs.floor, rs.angle_offset, 0.0, t_ns, dur_ns, fl);
-        out.set_text_events.push_back({t_ns, rs.tag, rs.text, rs.event_tag, fl, false});   // 6.738/6.742：带 eventTag + 所在砖
+        out.set_text_events.push_back({t_ns, rs.tag, rs.text, rs.event_tag, fl, out.cond_owns(rs.origin_floor, rs.event_tag)});   // 6.738/6.742/6.744：带 eventTag + 所在砖 + 起始砖收编
     }
     if (!std::is_sorted(out.set_text_events.begin(), out.set_text_events.end(), cmp_t)) std::stable_sort(out.set_text_events.begin(), out.set_text_events.end(), cmp_t);
 
@@ -1201,6 +1199,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         e.t_ns = t_ns; e.dur_ns = dur_ns;
         e.event_tag = rs.event_tag;   // 6.738
         e.floor = fl;                 // 6.742
+        e.manual_only = out.cond_owns(rs.origin_floor, rs.event_tag);   // 6.744：收编看起始砖
         out.set_object_events.push_back(std::move(e));
     }
     if (!std::is_sorted(out.set_object_events.begin(), out.set_object_events.end(), cmp_t)) std::stable_sort(out.set_object_events.begin(), out.set_object_events.end(), cmp_t);
@@ -1369,41 +1368,8 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         std::stable_sort(out.tagged_actions.begin(), out.tagged_actions.end(),
                          [](const TaggedAction& a, const TaggedAction& b) { return a.tag < b.tag; });
     }
-    // 6.742：被条件槽收编的效果不进时间轴。
-    //   SRC: scnGame.cs:1790-1819 —— 砖上每条 plus 效果若 conditionalInfo 有置位（= 它的 eventTag
-    //   等于该砖 SetConditionalEvents 某个槽的值），就 `triggered = true` 且**不** add 进
-    //   scrVfxPlus.effects，也就是只由判定槽播放；没被收编的照常到点自动播。
-    //   我们过去两边都播（时间轴一次 + 判定一次）= 双发，这里给被收编的条目打 manual_only。
-    {
-        auto is_none = [](const std::string& s) {
-            static const char* const kNone[] = {"NONE", "无", "無", "AUCUN", "ŽÁDNÝ", "NICHTS"};
-            for (const char* n : kNone) {
-                if (s == n) return true;
-            }
-            return false;
-        };
-        out.cond_owned.clear();
-        for (const auto& ce : out.cond_events) {
-            const std::string* slots[7] = {&ce.perfect, &ce.early, &ce.late, &ce.very_early,
-                                           &ce.very_late, &ce.too_early, &ce.too_late};
-            for (const std::string* s : slots) {
-                if (!s->empty() && !is_none(*s)) out.cond_owned.emplace_back(ce.floor, *s);
-            }
-            if (!ce.loss.empty() && !is_none(ce.loss)) out.cond_owned.emplace_back(ce.floor, ce.loss);
-            if (!ce.oncp.empty() && !is_none(ce.oncp)) out.cond_owned.emplace_back(ce.floor, ce.oncp);
-        }
-        std::sort(out.cond_owned.begin(), out.cond_owned.end());
-        out.cond_owned.erase(std::unique(out.cond_owned.begin(), out.cond_owned.end()), out.cond_owned.end());
-        for (auto& e : out.set_text_events) {
-            if (!e.event_tag.empty() && out.cond_owns(e.floor, e.event_tag)) e.manual_only = true;
-        }
-        for (auto& e : out.hud_text_events) {
-            if (!e.event_tag.empty() && out.cond_owns(e.floor, e.event_tag)) e.manual_only = true;
-        }
-        for (auto& e : out.set_object_events) {
-            if (!e.event_tag.empty() && out.cond_owns(e.floor, e.event_tag)) e.manual_only = true;
-        }
-    }
+    // 6.744：收编判定(cond_owned)已在 chart.cpp 展开前用 chart_build_cond_owned 建好；
+    //   三种状态型事件在各自构建循环里直接按 origin_floor 打 manual_only（见上）。
 }
 
 

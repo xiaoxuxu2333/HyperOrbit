@@ -76,3 +76,8 @@ FilterType parse_filter_type(std::string_view s);
 // ---- 原始事件 → 运行时结构（chart_events.cpp，另见 chart_raw.h 的引用视图）----
 struct ChartRawEvents;
 void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double pitch_mul);
+
+// 6.744：按原版 scnGame.cs:993-1012 的九槽（缺键→schema 默认 "NONE"、六槽 NullIfEmptyConditionalTag 兜底）
+//   建 Chart::cond_owned。供 chart.cpp 在 RepeatEvents 展开前调用（展开要查"是否已被收编"）。
+namespace ho::parse { struct RawCondEv; }
+void chart_build_cond_owned(Chart& out, const std::vector<ho::parse::RawCondEv>& raw_conds);

@@ -19,7 +19,8 @@ void store_set_conditional_events(ParseTemps& T) {
     auto& cond_oncp = T.cond_oncp;
     auto& cond_hit = T.cond_hit;
     auto& cond_barely = T.cond_barely;
-                        raw_conds.push_back({floor, ao_val, cond_p, cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl, cond_miss, cond_loss, cond_oncp, cond_hit, cond_barely});
+    auto& cond_mask = T.cond_mask;
+                        raw_conds.push_back({floor, ao_val, cond_p, cond_e, cond_l, cond_ve, cond_vl, cond_te, cond_tl, cond_miss, cond_loss, cond_oncp, cond_hit, cond_barely, cond_mask});
 
 }
 

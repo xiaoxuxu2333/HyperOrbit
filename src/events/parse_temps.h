@@ -338,6 +338,7 @@ struct ParseTemps {
     std::string& cond_oncp;
     std::string& cond_hit;
     std::string& cond_barely;
+    uint16_t& cond_mask;   // 6.744：SetConditionalEvents 12 个键的存在位（缺键 → 原版填 schema 默认 "NONE"）
     std::string& in_tag;
     uint8_t& in_target;
     uint8_t& in_state;

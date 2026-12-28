@@ -111,7 +111,7 @@ struct RawCamEv {
     double duration_beats = 0.0;
     double angle_offset = 0.0;
     std::string event_tag;
-};
+    int32_t origin_floor = -1; };
 
 struct RawFlashEv {
     int32_t floor = 0;
@@ -124,7 +124,7 @@ struct RawFlashEv {
     uint8_t plane = 1;
     EaseType ease = EaseType::Linear;
     std::string event_tag;
-};
+    int32_t origin_floor = -1; };
 
 struct RawShakeEv {
     int32_t floor = 0;
@@ -135,7 +135,7 @@ struct RawShakeEv {
     uint8_t fade_out = 1;
     EaseType ease = EaseType::Linear;
     std::string event_tag;
-};
+    int32_t origin_floor = -1; };
 
 struct RawBgEv {
     int32_t floor = 0;
@@ -154,7 +154,7 @@ struct RawBgEv {
     float orig_w = 0.0f, orig_h = 0.0f;
     uint8_t image_smoothing = 1;
     float parallax_x = 100.0f, parallax_y = 100.0f;
-};
+    int32_t origin_floor = -1; };
 
 struct RawFpsEv {   // SetFrameRate（ffxSetFrameRatePlus.cs）
     int32_t floor = 0;
@@ -162,7 +162,7 @@ struct RawFpsEv {   // SetFrameRate（ffxSetFrameRatePlus.cs）
     uint8_t enabled = 0;
     float fps = 0.0f;
     std::string event_tag;
-};
+    int32_t origin_floor = -1; };
 
 struct RawBloomEv {
     int32_t floor = 0;
@@ -174,7 +174,7 @@ struct RawBloomEv {
     uint8_t enabled = 1;
     EaseType ease = EaseType::Linear;
     std::string event_tag;
-};
+    int32_t origin_floor = -1; };
 
 struct RawScalePlanetEv {
     int32_t floor = 0;
@@ -184,7 +184,7 @@ struct RawScalePlanetEv {
     uint8_t target = 0;
     EaseType ease = EaseType::Linear;
     std::string event_tag;
-};
+    int32_t origin_floor = -1; };
 
 struct RawScaleRadiusEv {
     int32_t floor = 0;
@@ -221,7 +221,7 @@ struct RawSetParticleEv {
     double rot_over_time = 0.0;
     double rotot_lo = 0.0, rotot_hi = 0.0;
     uint8_t active = 1;             // 谱面 active:false ⇒ 原版跳过（scnGame.cs:1015）
-};
+    int32_t origin_floor = -1; };
 
 // EmitParticle：立刻喷 count 颗（SRC: ffxEmitParticlePlus.cs:19）
 struct RawEmitParticleEv {
@@ -230,7 +230,7 @@ struct RawEmitParticleEv {
     int32_t count = 0;
     double angle_offset = 0.0;
     std::string event_tag;   // 6.735：EmitParticle 的 eventTag（RepeatEvents / 手动触发都要用）
-};
+    int32_t origin_floor = -1; };
 
 struct RawMoveTrackEv {
     int32_t floor = 0;
@@ -245,7 +245,7 @@ struct RawMoveTrackEv {
     std::string event_tag;
     double scale_y = 100.0;
     uint8_t has_scale_y = 0;
-};
+    int32_t origin_floor = -1; };
 
 struct RawRecolorTrackEv {
     int32_t floor = 0;
@@ -277,7 +277,7 @@ struct RawRecolorTrackEv {
     std::string tex;
     float tex_scale = 1.0f;
     uint8_t has_tex = 0, has_tex_scale = 0;
-};
+    int32_t origin_floor = -1; };
 
 struct RawColorEv {
     int32_t floor = 0;
@@ -396,6 +396,7 @@ struct RawFilterEv {
     uint8_t cp_vintage = 0;   // 1 = TV_VHS vintage（原 cp_zoomfade = −100 的合成哨兵）
     uint8_t pad_m = 0;
     double fp_fly_zoom = -1e9;
+    int32_t origin_floor = -1;
 };
 
 struct RawScreenTileEv {
@@ -405,14 +406,14 @@ struct RawScreenTileEv {
     double tile_x = 1.0, tile_y = 1.0;
     EaseType ease = EaseType::Linear;
     std::string event_tag;
-};
+    int32_t origin_floor = -1; };
 
 struct RawHallEv {
     int32_t floor = 0;
     double angle_offset = 0.0;
     uint8_t enabled = 1;
     std::string event_tag;
-};
+    int32_t origin_floor = -1; };
 
 struct RawMoveDecoEv {
     int32_t floor = 0;
@@ -438,7 +439,7 @@ struct RawMoveDecoEv {
     int32_t mask_back_depth = 0;
     std::string mask_target_tag;
     uint8_t image_smoothing = 1;
-};
+    int32_t origin_floor = -1; };
 
 struct RawRepeatEv {
     int32_t floor = 0;
@@ -465,7 +466,7 @@ struct RawScrollEv {
     double angle_offset = 0.0;
     double sx = 0.0, sy = 0.0;
     std::string event_tag;
-};
+    int32_t origin_floor = -1; };
 
 // HORB0077：SetPlanetRotation（"设置星球轨道"）—— 不再是"角度覆盖"，而是行星位移缓动状态。
 // SRC: LevelEditorProperties SetPlanetRotation = { ease: Enum:Ease, easeParts: Int 1..128,
@@ -490,7 +491,54 @@ struct RawCondEv {
     double angle_offset = 0.0;
     std::string perfect, early, late, very_early, very_late, too_early, too_late, miss, loss, oncp;
     std::string hit_tag, barely_tag;
+    // 6.744：键存在位（bit0..11 = perfectTag / earlyPerfectTag / latePerfectTag / veryEarlyTag /
+    //   veryLateTag / tooEarlyTag / tooLateTag / missTag / lossTag / onCheckpointTag / hitTag / barelyTag）。
+    //   原版 LevelEvent.Decode（ADOFAI/LevelEvent.cs:299-321）对**缺键**的属性填 schema 默认值：
+    //   SetConditionalEvents 这 12 个 String 在 LevelEditorProperties.json 里默认全是 "NONE"，
+    //   所以"没写"≠"写了空串"—— 缺键 == "NONE"（none 哨兵，不收编）；显式写 "" 才是空串，
+    //   而 noneTags（RDUtils.cs:25）不含空串 ⇒ 空串槽会以 `eventTag == ""` 收编**无 tag 的事件**。
+    uint16_t has_mask = 0;
 };
+
+// 6.744：RDUtils.cs:25 noneTags 六个哨兵 + :767-779 NullIfEmptyConditionalTag。
+//   返回 true 表示这个字符串是"无"（含空串归一前的判断由调用方决定）。
+inline bool cond_none_tag(const std::string& s) {
+    static const char* const kNone[] = {"NONE", "无", "無", "AUCUN", "ŽÁDNÝ", "NICHTS"};
+    for (const char* n : kNone) {
+        if (s == n) return true;
+    }
+    return false;
+}
+
+// 6.744：scnGame.cs:993-1012 的九槽（ConditionalEventTags 顺序同 scnGame.cs:26）：
+//   perfect / early / late / veryEarly / veryLate / tooEarly / tooLate / loss / onCheckpoint。
+//   缺键 → schema 默认 "NONE"；中间六槽 `NullIfEmptyConditionalTag() ?? hitTag|barelyTag|missTag`；
+//   loss / oncp 不过归一（"NONE" 在那两槽是有效 tag）。空槽（显式 ""）保留为空串，不当 none。
+inline void cond_resolve_slots(const RawCondEv& rc, std::string out[9]) {
+    auto raw = [&](int bit, const std::string& v) -> std::string {
+        return (rc.has_mask & (1u << bit)) ? v : std::string("NONE");
+    };
+    auto nullif = [](const std::string& s) -> std::string {
+        if (!s.empty() && !cond_none_tag(s)) return s;
+        return std::string();
+    };
+    auto fallback = [](const std::string& a, const std::string& b) -> std::string {
+        const std::string t = a;   // 已 nullif：空串=null
+        return t.empty() ? b : t;
+    };
+    const std::string hit = raw(10, rc.hit_tag);
+    const std::string barely = raw(11, rc.barely_tag);
+    const std::string miss = raw(7, rc.miss);
+    out[0] = raw(0, rc.perfect);
+    out[1] = fallback(nullif(raw(1, rc.early)), hit);
+    out[2] = fallback(nullif(raw(2, rc.late)), hit);
+    out[3] = fallback(nullif(raw(3, rc.very_early)), barely);
+    out[4] = fallback(nullif(raw(4, rc.very_late)), barely);
+    out[5] = fallback(nullif(raw(5, rc.too_early)), miss);
+    out[6] = fallback(nullif(raw(6, rc.too_late)), miss);
+    out[7] = raw(8, rc.loss);
+    out[8] = raw(9, rc.oncp);
+}
 
 struct RawInputEv {
     int32_t floor = 0;
@@ -499,7 +547,7 @@ struct RawInputEv {
     bool ignore_input = false;   // ffxSetInputEventPlus.ignoreInput：Down 事件吞掉这次击打
     std::string tag;
     std::string event_tag;   // 6.736
-};
+    int32_t origin_floor = -1; };
 
 struct RawSoundEv {
     int32_t floor = 0;
@@ -516,7 +564,7 @@ struct RawSoundEv {
     std::string event_tag;
     // SetHitsound 的 gameSound（0 = Hitsound, 1 = Midspin，见 GameSound.cs）
     uint8_t game_sound = 0;
-};
+    int32_t origin_floor = -1; };
 
 struct RawDimEv {
     int32_t floor = 0;
@@ -550,14 +598,14 @@ struct RawHudTextEv {
     std::string congrats_text;
     std::string perfect_text;
     std::string event_tag;   // 6.736
-};
+    int32_t origin_floor = -1; };
 
     struct RawSetTextEv { int32_t floor = 0; double angle_offset = 0.0; std::string tag; std::string text;
-                          std::string event_tag; };   // 6.736
+                          std::string event_tag;  int32_t origin_floor = -1; };   // 6.736
 
     // SRC: ffxSetObjectPlus.cs:238-283 —— SetObject 原始参数（时序在收尾统一换算）
     struct RawSetObjEv { int32_t floor = 0; double angle_offset = 0.0; SetObjectEv ev{}; double duration_beats = 0.0;
-                         std::string event_tag; };   // 6.736
+                         std::string event_tag; int32_t origin_floor = -1; };   // 6.736
 
     struct RawChk { int32_t floor; double ao; int32_t off; std::string event_tag; };
 
