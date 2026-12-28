@@ -2214,8 +2214,13 @@ void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxSt
             st.pending_cam_triggers.push_back(ce);
             continue;
         }
-        if (it->kind == TFX_FPS) {
-            st.has_dyn_fps = true;
+        // 6.737：KillPlayer —— 只置一个待杀标志，真正的失败交给 Flow（autoplay / noFail / 已 Fail 都不杀，
+        //   ffxKillPlayer.cs:11）。
+        if (it->kind == TFX_KILL) {
+            st.kill_player = true;
+            continue;
+        }
+        if (it->kind == TFX_FPS) {            st.has_dyn_fps = true;
             st.dyn_fps_en = (it->i[0] != 0);
             st.dyn_fps_val = std::max(0.0, static_cast<double>(it->f[0]));
             ++st.dyn_fps_gen;
@@ -2234,28 +2239,84 @@ void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxSt
     }
 }
 
-void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st) {
+// 6.737：事件里的 tag 串可能是空格分隔的多个 tag（原版 `output11.Split(" ")`），逐个派发。
+void trigger_tags(const Chart& chart, const std::string& multi, int64_t t_ns, VfxState& st) {
+    size_t p = 0;
+    while (p <= multi.size()) {
+        size_t sp = multi.find(' ', p);
+        if (sp == std::string::npos) sp = multi.size();
+        if (sp > p) trigger_tag(chart, multi.substr(p, sp - p), t_ns, st);
+        if (sp == multi.size()) break;
+        p = sp + 1;
+    }
+}
+
+// 自动播放通道：RDC.auto 时 hitMargin 恒 Auto（scrPlanet.cs:889-905 的 IsPerfect 分支），
+//   所以到砖就发 perfect 槽。玩家模式这里只推进游标，发不发由 cond_slot_tag 按判定结果决定。
+void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st, bool autoplay) {
     if (chart.cond_events.empty()) return;
     if (t_ns < st.cond_base_ns) {
         reset_runtime_fx(st);
     }
     while (st.cond_cursor < chart.cond_events.size() && chart.cond_events[st.cond_cursor].t_ns <= t_ns) {
         const auto& ce = chart.cond_events[st.cond_cursor];
-        if (!ce.perfect.empty()) {
-            size_t p = 0;
-            while (p <= ce.perfect.size()) {
-                size_t sp = ce.perfect.find(' ', p);
-                if (sp == std::string::npos) sp = ce.perfect.size();
-                if (sp > p) {
-                    trigger_tag(chart, ce.perfect.substr(p, sp - p), ce.t_ns, st);
-                }
-                if (sp == ce.perfect.size()) break;
-                p = sp + 1;
-            }
+        if (autoplay) {
+            if (!ce.perfect.empty()) trigger_tags(chart, ce.perfect, ce.t_ns, st);
         }
         ++st.cond_cursor;
     }
     st.cond_base_ns = t_ns;
+}
+
+// scrPlanet.cs:904-906 —— 落砖时若该砖 hasConditionalChange 就把 conditionalFloor 换掉；
+//   :1417-1426 的死亡/复活路径也是"往前找最近一条"，语义就是"粘住最后踩过的那条"。
+const std::string* cond_slot_tag(const Chart& chart, int32_t floor, int margin, VfxState& st) {
+    static const std::string kEmpty;
+    if (chart.cond_events.empty()) return nullptr;
+    const int32_t idx = chart.cond_index_at_floor(floor);
+    if (idx >= 0) {
+        st.cond_floor_active = idx;
+        st.cond_loss_done = 0;
+        st.cond_cp_done = 0;
+    }
+    if (st.cond_floor_active < 0) return nullptr;
+    const size_t ai = static_cast<size_t>(st.cond_floor_active);
+    if (ai >= chart.cond_events.size()) return nullptr;
+    const ConditionalEv& ce = chart.cond_events[ai];
+    // margin → 槽：0 TooEarly / 1 VeryEarly / 2 EarlyPerfect / 3 PerfectMinus / 4 XPerfect /
+    //   5 PerfectPlus / 6 LatePerfect / 7 VeryLate / 8 TooLate（ho::judge::margin_of 的编号）
+    //   IsPerfect()（XPerfect / PerfectMinus / PerfectPlus）统一走 perfect 槽（scrPlanet.cs:911）。
+    const std::string* tag = nullptr;
+    switch (margin) {
+    case 0: tag = &ce.too_early; break;
+    case 1: tag = &ce.very_early; break;
+    case 2: tag = &ce.early; break;
+    case 3: case 4: case 5: tag = &ce.perfect; break;
+    case 6: tag = &ce.late; break;
+    case 7: tag = &ce.very_late; break;
+    case 8: tag = &ce.too_late; break;
+    default: return nullptr;
+    }
+    if (!tag || tag->empty()) return nullptr;
+    return tag;
+}
+
+const std::string* cond_loss_tag(const Chart& chart, VfxState& st) {
+    if (chart.cond_events.empty() || st.cond_floor_active < 0 || st.cond_loss_done) return nullptr;
+    const size_t ai = static_cast<size_t>(st.cond_floor_active);
+    if (ai >= chart.cond_events.size()) return nullptr;
+    st.cond_loss_done = 1;
+    const std::string& t = chart.cond_events[ai].loss;
+    return t.empty() ? nullptr : &t;
+}
+
+const std::string* cond_checkpoint_tag(const Chart& chart, VfxState& st) {
+    if (chart.cond_events.empty() || st.cond_floor_active < 0 || st.cond_cp_done) return nullptr;
+    const size_t ai = static_cast<size_t>(st.cond_floor_active);
+    if (ai >= chart.cond_events.size()) return nullptr;
+    st.cond_cp_done = 1;
+    const std::string& t = chart.cond_events[ai].oncp;
+    return t.empty() ? nullptr : &t;
 }
 
 void reset_runtime_fx(VfxState& st) {
@@ -2268,9 +2329,13 @@ void reset_runtime_fx(VfxState& st) {
     st.shake_last_t0_ns = LLONG_MIN;
     st.cond_cursor = 0;
     st.cond_base_ns = 0;
+    st.cond_floor_active = -1;
+    st.cond_loss_done = 0;
+    st.cond_cp_done = 0;
     st.hitbox_states.clear();
     st.hitbox_frame = 0;
     st.hitbox_killed = false;
+    st.kill_player = false;
 }
 
 bool eval_planet_hitboxes(const Chart& chart, int64_t t_ns, double wall_s, bool autoplay,

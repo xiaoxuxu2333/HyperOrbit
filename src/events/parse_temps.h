@@ -501,6 +501,8 @@ void store_tile_dimensions(ParseTemps&);
 void store_set_default_text(ParseTemps&);
 void store_set_text(ParseTemps&);
 void store_set_object(ParseTemps&);
+// 6.737：KillPlayer 直接写 T.out.kill_events（不走 raw 向量 —— 它只需要 floor / angleOffset / eventTag）
+void store_kill_player(ParseTemps&);
 
 // 6.558：SetFilterAdvanced 转发的 1 个 + 6 个「原版无播放侧效果 / 未实装」的事件 ID，也各占一个 TU
 void store_set_filter_advanced(ParseTemps&);

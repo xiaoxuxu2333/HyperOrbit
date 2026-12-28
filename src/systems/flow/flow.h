@@ -169,6 +169,8 @@ public:
     bool paused() const { return paused_; }
     void set_paused(bool p) { paused_ = p; }
     void fail_by_hitbox();
+    // 6.737：KillPlayer（ffxKillPlayer.cs:11 —— autoplay / noFail / 已 Fail 三种情况都不杀）
+    void fail_by_kill();
     bool autoplay() const { return set_.autoplay; }
     void set_autoplay(bool on) { set_.autoplay = on; }
     bool holding() const { return hold_active_; }

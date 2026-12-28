@@ -273,6 +273,12 @@ void Flow::fail_by_hitbox() {
     if (state_ == State::kPlayerControl) fail("hitbox", false);
 }
 
+// 6.737：KillPlayer。ffxKillPlayer.cs:11 的守卫（RDC.auto / currentState >= Fail / ctrl.noFail）
+//   在这里分别对应 set_.autoplay / state_ 判断 / fail() 里的 no_fail 分支。
+void Flow::fail_by_kill() {
+    if (state_ == State::kPlayerControl) fail("KillPlayer", false);
+}
+
 double Flow::bpm_at(std::size_t tile) const {
     // 「进这块砖时」生效的 bpm：前一块砖的 |bpm|（scrPlanet.cs:942 判 → :943 才换速，见 6.659）
     const std::size_t src = (tile > 0) ? tile - 1 : tile;

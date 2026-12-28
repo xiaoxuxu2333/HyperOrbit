@@ -390,7 +390,32 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
     if (!builtin_sprites_loaded_) ensure_builtin_sprites(frame_idx);
     if (!hud_font_loaded_) ensure_hud_font(frame_idx);
     // 按块铺的时候视口里可能是谱面任意一段，VFX 事件就不能只收“进度窗口”里的，否则那些圈不会跟着动
-    dispatch_cond_events(chart, static_cast<int64_t>(hud.time_sec * 1e9), vfx_);
+    // 6.737：判定驱动的 SetConditionalEvents —— 先消化上一帧到这一帧之间的玩家命中：
+    //   落在带 SetConditionalEvents 的砖上就换成那条（粘住），再按判定档位发对应槽的 tag
+    //   （scrPlanet.cs:904-930）。自动播放走下面的 dispatch_cond_events（恒 Perfect）。
+    if (!cond_hits_.empty()) {
+        if (!chart.cond_events.empty()) {
+            for (const auto& ph : cond_hits_) {
+                if (const std::string* tagp = cond_slot_tag(chart, static_cast<int32_t>(ph.tile), ph.margin, vfx_)) {
+                    trigger_tags(chart, *tagp, static_cast<int64_t>(ph.t_sec * 1e9), vfx_);
+                }
+            }
+        }
+        cond_hits_.clear();
+    }
+    // flow_state：0 None / 1 Start / 2 Countdown / 3 Checkpoint / 4 PlayerControl / 5 Fail / 6 Fail2 / 7 Won
+    if (hud.flow_state >= 5 && prev_flow_state_ < 5 && prev_flow_state_ != 0) {
+        if (const std::string* tagp = cond_loss_tag(chart, vfx_)) {
+            trigger_tags(chart, *tagp, static_cast<int64_t>(hud.time_sec * 1e9), vfx_);
+        }
+    }
+    if (hud.flow_state == 3 && prev_flow_state_ != 3) {
+        if (const std::string* tagp = cond_checkpoint_tag(chart, vfx_)) {
+            trigger_tags(chart, *tagp, static_cast<int64_t>(hud.time_sec * 1e9), vfx_);
+        }
+    }
+    prev_flow_state_ = hud.flow_state;
+    dispatch_cond_events(chart, static_cast<int64_t>(hud.time_sec * 1e9), vfx_, !hud.flow_play);
     // SetInputEvent：按原版语义派发——inputEventFfx[state][target] 存"当前生效"的那条，
     // 键按下/抬起时按 target 顺序 Any → Action1 → Action2 → Confirm → Up → Down → Left → Right
     // 处理（scrPlayer.cs:647-675）；哪个 target 真的命中由调用端的 mask 决定（systems/input/keymap.h），
@@ -462,8 +487,14 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
         if (eval_planet_hitboxes(chart, vfx_t_ns, hud.eff_wall_sec(), !hud.flow_play,
                                  cam_x, cam_y, units_half_w, units_half_h,
                                  px_arr, py_arr, ap.active_mask, ap.p0_id, &deco_img_dims_, vfx_)) {
-            hitbox_kill_pending_ = true;
+            kill_cause_ = 1;
         }
+    }
+    // 6.737：KillPlayer 只被 tag 触发（SetConditionalEvents / SetInputEvent），
+    //   是否真的失败由 Flow 的门控决定 —— 这里只把"这一帧要死"传出去。
+    if (vfx_.kill_player) {
+        vfx_.kill_player = false;
+        if (kill_cause_ == 0) kill_cause_ = 2;
     }
     c.post_cb_slot = 0;
     if (chart.has_bg_filters) {

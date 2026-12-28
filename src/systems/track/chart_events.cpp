@@ -922,15 +922,39 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         ConditionalEv ce{};
         ce.t_ns = t_ns; ce.floor = fl;
         ce.perfect = rc.perfect;
-        // 原版：earlyPerfectTag 为空时回退 hitTag，veryEarly 回退 barelyTag…
+        // SRC: scnGame.cs:999-1007 —— 六个槽各有兜底（`NullIfEmptyConditionalTag() ?? 兜底`）：
+        //   early/late ← hitTag、veryEarly/veryLate ← barelyTag、tooEarly/tooLate ← missTag。
+        //   6.737 之前只做了 tooLate 一条，其余五条是空的 ⇒ 只写兜底 tag 的谱面整段不生效。
         auto pick = [](const std::string& a, const std::string& b) { return a.empty() ? b : a; };
-        ce.early = rc.early; ce.late = rc.late;
-        ce.very_early = rc.very_early; ce.very_late = rc.very_late;
-        ce.too_early = rc.too_early; ce.too_late = pick(rc.too_late, rc.miss);
+        ce.early = pick(rc.early, rc.hit_tag);
+        ce.late = pick(rc.late, rc.hit_tag);
+        ce.very_early = pick(rc.very_early, rc.barely_tag);
+        ce.very_late = pick(rc.very_late, rc.barely_tag);
+        ce.too_early = pick(rc.too_early, rc.miss);
+        ce.too_late = pick(rc.too_late, rc.miss);
         ce.loss = rc.loss;
+        ce.oncp = rc.oncp;
         out.cond_events.push_back(std::move(ce));
     }
     if (!std::is_sorted(out.cond_events.begin(), out.cond_events.end(), cmp_t)) std::stable_sort(out.cond_events.begin(), out.cond_events.end(), cmp_t);
+    // 6.737：floor → 条件事件下标表（同一 floor 多条时后者生效，与原版"dictionary2[floor] 只留一条"同义）
+    out.cond_floor_index.clear();
+    out.cond_floor_index.reserve(out.cond_events.size());
+    for (int32_t i = 0; i < static_cast<int32_t>(out.cond_events.size()); ++i) {
+        out.cond_floor_index.emplace_back(out.cond_events[static_cast<size_t>(i)].floor, i);
+    }
+    std::stable_sort(out.cond_floor_index.begin(), out.cond_floor_index.end(),
+                     [](const std::pair<int32_t, int32_t>& a, const std::pair<int32_t, int32_t>& b) {
+                         return a.first < b.first;
+                     });
+    {
+        size_t w = 0;
+        for (size_t r = 0; r < out.cond_floor_index.size(); ++r) {
+            if (w > 0 && out.cond_floor_index[w - 1].first == out.cond_floor_index[r].first) out.cond_floor_index[w - 1] = out.cond_floor_index[r];
+            else out.cond_floor_index[w++] = out.cond_floor_index[r];
+        }
+        out.cond_floor_index.resize(w);
+    }
 
     out.input_events.reserve(raw_inputs.size());
     for (const auto& ri : raw_inputs) {
@@ -983,6 +1007,22 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     }
     if (!std::is_sorted(out.hitsound_events.begin(), out.hitsound_events.end(), cmp_t)) std::stable_sort(out.hitsound_events.begin(), out.hitsound_events.end(), cmp_t);
     if (!std::is_sorted(out.play_sound_events.begin(), out.play_sound_events.end(), cmp_t)) std::stable_sort(out.play_sound_events.begin(), out.play_sound_events.end(), cmp_t);
+
+    // ---- 6.737：KillPlayer ----
+    //   解析期只存了 floor / angleOffset / eventTag（KillPlayer.cpp），这里补时间轴时刻并登记 tag 动作。
+    //   不给时间轴通道：ffxKillPlayer.cs:15-28 —— conditionalInfo 全 false（= 没被条件事件引用）时它什么都不做。
+    for (size_t ki = 0; ki < out.kill_events.size(); ++ki) {
+        KillEv& ke = out.kill_events[ki];
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(ke.floor, ke.angle_offset, 0.0, t_ns, dur_ns, fl);
+        ke.t_ns = t_ns;
+        ke.floor = fl;
+        if (!ke.event_tag.empty()) {
+            TaggedAction ta{}; ta.tag = ke.event_tag; ta.kind = TFX_KILL;
+            ta.src = static_cast<int32_t>(ki);
+            out.tagged_actions.push_back(std::move(ta));
+        }
+    }
 
     out.holdsound_events.reserve(raw_holdsounds.size());
     for (const auto& rhs : raw_holdsounds) {

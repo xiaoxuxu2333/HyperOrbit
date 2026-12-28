@@ -149,6 +149,8 @@ public:
     };
     void note_player_hit(std::size_t tile, int margin, double t_sec) {
         player_hits_.push_back({tile, margin, t_sec});
+        // 6.737：同一条命中还要喂 SetConditionalEvents 的判定槽（下一帧 build_frame 里派发）
+        cond_hits_.push_back({tile, margin, t_sec});
     }
     // F7：轨道动画（trackAnimation / trackDisappearAnimation：Fade / Grow / Assemble / Drop…）
     // 的实时开关。关掉后每块砖直接按"动画跑完的终态"绘制，只影响运行时，不改谱面数据。
@@ -191,6 +193,8 @@ private:
     std::uint8_t pending_input_[2] = {0, 0};   // 待派发的 target 位（每帧消费）
     bool pending_input_any_[2] = {false, false};
     std::vector<PlayerHit> player_hits_;   // 6.660 玩家模式命中队列（build_decos 每帧抽干）
+    std::vector<PlayerHit> cond_hits_;     // 6.737 条件事件判定槽队列（build_frame 每帧抽干）
+    int prev_flow_state_ = 0;              // 6.737 上一帧 flow 状态（判 Fail / Checkpoint 跳变）
     bool track_anim_on_ = true;       // F7 切换：轨道动画实时开关（默认开）
     static constexpr UINT FRAME_COUNT = 3;
     // 实例容量：起步 262144，视口里砖更多时按需翻倍扩容（不设上限）
@@ -1050,11 +1054,14 @@ private:
     VfxState vfx_;
     VfxState bg_vfx_;
     std::vector<VfxState> deco_filter_states_;
-    bool hitbox_kill_pending_ = false;
+    // 6.737：死亡原因 0 = 无 / 1 = 装饰碰撞体（HitboxDetectTarget.Planet Kill）/ 2 = KillPlayer 事件
+    uint8_t kill_cause_ = 0;
 public:
-    bool consume_hitbox_kill() {
-        const bool k = hitbox_kill_pending_;
-        hitbox_kill_pending_ = false;
+    // 兼容旧调用：只看"这一帧有没有要死"
+    bool consume_hitbox_kill() { return consume_kill() != 0; }
+    uint8_t consume_kill() {
+        const uint8_t k = kill_cause_;
+        kill_cause_ = 0;
         return k;
     }
 };

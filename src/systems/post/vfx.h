@@ -824,6 +824,14 @@ struct VfxState : VfxPostScalars {
     std::vector<HitboxState> hitbox_states;
     uint32_t hitbox_frame = 0;
     bool hitbox_killed = false;
+    // 6.737：KillPlayer（只有被 tag 触发时才置位，原版没有"到点必杀"，见 chart.h KillEv 注释）。
+    //   渲染层每帧消费后清掉，真正的失败由 Flow 决定（autoplay / noFail / 已 Fail 都不杀）。
+    bool kill_player = false;
+    // 6.737：SetConditionalEvents 的"粘住的那块砖"。下标进 chart.cond_events；-1 = 还没踩到任何一条。
+    int32_t cond_floor_active = -1;
+    // lossTag / onCheckpointTag 每段只触发一次（原版是 HashSet<ffxPlusBase> 集合，同一事件不会重复入列）
+    uint8_t cond_loss_done = 0;
+    uint8_t cond_cp_done = 0;
 };
 
 // half_w / half_h = 相机可视半宽/半高（世界格）。relativeTo:Camera / CameraAspect 的装饰
@@ -840,8 +848,19 @@ void eval_deco_filters(const Chart& chart, int64_t t_ns, VfxState& vfx,
                        std::vector<VfxState>& out_states);
 // 2.9：把一个 tag 对应的动作立刻派发成一次性效果（SetConditionalEvents / SetInputEvent 用）
 void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxState& st);
-// 每帧推进 SetConditionalEvents（自动播放恒 Perfect）
-void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st);
+// 一条事件里的 tag 串（空格分隔的多个 tag）→ 逐个 trigger_tag
+void trigger_tags(const Chart& chart, const std::string& multi, int64_t t_ns, VfxState& st);
+// 每帧推进 SetConditionalEvents 的**自动播放**通道（自动播放恒 Perfect；玩家模式走 cond_slot_tag）
+void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st, bool autoplay = true);
+// 6.737：一次玩家判定 → 返回当前生效 SetConditionalEvents 的对应判定槽 tag 串（空 ⇒ 不动）。
+//   顺带维护"粘住的 conditionalFloor"（scrPlanet.cs:904-906 / :1417-1426）：
+//   落在带 SetConditionalEvents 的砖上就换成那条，落别的砖沿用上一条。
+//   margin = ho::judge 的 0..8（0 TooEarly … 4 XPerfect … 8 TooLate）
+const std::string* cond_slot_tag(const Chart& chart, int32_t floor, int margin, VfxState& st);
+// 6.737：死亡 → 当前生效条件事件的 lossTag（scrFloor.lossEffects）；同一段死亡只取一次
+const std::string* cond_loss_tag(const Chart& chart, VfxState& st);
+// 6.737：过存档点 → onCheckpointTag
+const std::string* cond_checkpoint_tag(const Chart& chart, VfxState& st);
 // 进度条/玩家历史回退时清掉一次性状态
 void reset_runtime_fx(VfxState& st);
 // 6.731：装饰物 HitboxDetectTarget.Planet 碰撞检测（返回 true = Kill 命中且非自动播放）

@@ -2,7 +2,9 @@
 #pragma once
 
 #include <cstdint>
+#include <algorithm>
 #include <string>
+#include <utility>
 #include <vector>
 #include "easing.h"
 
@@ -944,6 +946,10 @@ enum TfxKind : uint8_t {
     TFX_SOUND,
     TFX_MOVE_DECO,
     TFX_FPS,
+    // 6.737：KillPlayer —— 原版只有在被 SetConditionalEvents 引用时才真的杀玩家
+    //   （ffxKillPlayer.cs:16-28 先看 conditionalInfo 有没有置位，没置位就什么都不做）；
+    //   所以它没有"到点必杀"的时间轴通道，只能被 tag 触发。
+    TFX_KILL,
 };
 
 struct TaggedAction {
@@ -956,13 +962,34 @@ struct TaggedAction {
     uint8_t i[6] = {0, 0, 0, 0, 0, 0};
     int32_t a = 0, b = 0;
     int32_t gap_length = 0;
+    // 6.737：源事件在对应 chart.*_events 里的下标。只有带字符串/大载荷的事件
+    //   （SetText / SetObject / SetDefaultText / SetParticle / EmitParticle / PlaySound …）
+    //   用得上 —— TaggedAction 塞不进整条事件，手动触发时按这个下标回查源事件。
+    int32_t src = -1;
 };
 
-// SetConditionalEvents：按判定结果跑别的 tag 事件。自动播放恒 Perfect。
+// KillPlayer（6.737）—— SRC: ffxKillPlayer.cs / LevelEditorProperties.json（KillPlayer 三项属性：
+//   playAnimation:Bool 默认 true、failMessage:String、eventTag:String）。
+//   注意：原版**没有**"到点必杀"的时间轴语义，StartEffect 里 `conditionalInfo` 全 false 时直接返回，
+//   也就是说独立摆一条 KillPlayer 不会杀玩家，必须被 SetConditionalEvents 的某个判定槽引用。
+struct KillEv {
+    int64_t t_ns = 0;
+    int32_t floor = 0;
+    float angle_offset = 0.0f;
+    std::string event_tag;
+};
+
+// SetConditionalEvents：按**踩到这块砖时的判定结果**跑别的 tag 事件（6.737 起由判定驱动）。
+//   SRC: scnGame.cs:997-1010 —— 九个槽按固定顺序落盘（槽位 = ffxPlusBase.conditionalInfo 的下标）：
+//     0 perfectTag / 1 earlyPerfectTag / 2 latePerfectTag / 3 veryEarlyTag / 4 veryLateTag /
+//     5 tooEarlyTag / 6 tooLateTag / 7 lossTag / 8 onCheckpointTag
+//   并且 1..6 槽各有兜底：early/late ← hitTag、veryEarly/veryLate ← barelyTag、tooEarly/tooLate ← missTag
+//   （`NullIfEmptyConditionalTag() ?? ...`，即该槽为空就用兜底 tag）。兜底在读谱时已经解析进字段里。
+//   自动播放恒 Perfect（scrPlanet.cs:889-905 hitMargin = Auto → IsPerfect）。
 struct ConditionalEv {
     int64_t t_ns = 0;
     int32_t floor = 0;
-    std::string perfect, early, late, very_early, very_late, too_early, too_late, loss;
+    std::string perfect, early, late, very_early, very_late, too_early, too_late, loss, oncp;
 };
 
 // SetInputEvent：把某个按键动作映射到 tag 事件
@@ -1455,8 +1482,20 @@ struct Chart {
     std::vector<HitsoundEv> hitsound_events;  // SetHitsound
     std::vector<HoldSoundEv> holdsound_events; // HORB0075: SetHoldsound
     std::vector<PlaySoundEv> play_sound_events;  // PlaySound
+    std::vector<KillEv> kill_events;             // 6.737：KillPlayer（只被 tag 触发，见 KillEv 注释）
     std::vector<TaggedAction> tagged_actions; // 所有带 eventTag 的可重放事件
     std::vector<ConditionalEv> cond_events;   // SetConditionalEvents
+    // 6.737：floor → cond_events 下标（按 floor 升序，同一 floor 多条时取最后一条，与原版
+    //   `dictionary2.Add` 对同 floor 重复会抛异常不同 —— 这里按"后面的生效"处理）。
+    std::vector<std::pair<int32_t, int32_t>> cond_floor_index;
+    // 落到某块砖时生效的条件事件下标；-1 = 该砖没有条件事件（调用方沿用上一次的 sticky 值，
+    //   见 scrPlanet.cs:1417-1426 —— 死亡/回退时也是往前找最近一条带 hasConditionalChange 的砖）。
+    int32_t cond_index_at_floor(int32_t f) const {
+        auto it = std::lower_bound(cond_floor_index.begin(), cond_floor_index.end(), f,
+                                   [](const std::pair<int32_t, int32_t>& a, int32_t v) { return a.first < v; });
+        if (it != cond_floor_index.end() && it->first == f) return it->second;
+        return -1;
+    }
     std::vector<InputEv> input_events;        // SetInputEvent
     std::vector<HudTextEv> hud_text_events;   // SetDefaultText
     // 6.735：Hide.hideJudgment 是**状态延续**，不是单砖效果。

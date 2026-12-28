@@ -2336,6 +2336,10 @@ std::vector<HoldEv> holds;
                         ho::events::store_set_text(T);
                     } else if (et == "SetObject") {
                         ho::events::store_set_object(T);
+                    } else if (et == "KillPlayer") {
+                        // 6.737：只存 floor/angleOffset/eventTag —— 原版独立 KillPlayer 不杀玩家，
+                        //   必须被 SetConditionalEvents 判定槽引用（ffxKillPlayer.cs:15-28），见 KillPlayer.cpp
+                        ho::events::store_kill_player(T);
                     } else if (et == "FreeRoam") {
                         ho::events::store_freeroam(T);
                     } else if (et == "FreeRoamTwirl") {
