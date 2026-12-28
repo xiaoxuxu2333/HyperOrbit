@@ -188,7 +188,9 @@ struct RawScalePlanetEv {
 
 struct RawScaleRadiusEv {
     int32_t floor = 0;
+    double angle_offset = 0.0;
     double scale = 100.0;
+    std::string event_tag;   // 6.736：ScaleRadius 带 eventTag，可被 RepeatEvents 复制 / 手动触发
 };
 
 // SetParticle：按 tag 启动/停止某个粒子发射器（原版语义：autoPlay=false 的发射器只有在 Start 之后才发）
@@ -198,6 +200,7 @@ struct RawScaleRadiusEv {
 struct RawSetParticleEv {
     int32_t floor = 0;
     std::string tag;
+    std::string event_tag;   // 6.736：SetParticle 自身的 eventTag（`tag` 是目标发射器）
     uint8_t mode = 0;               // 0=Start 1=Stop 2=Clear（原版 targetMode 是三态）
     double duration_beats = 0.0;
     double angle_offset = 0.0;
@@ -495,6 +498,7 @@ struct RawInputEv {
     uint8_t target = 0, state = 0;
     bool ignore_input = false;   // ffxSetInputEventPlus.ignoreInput：Down 事件吞掉这次击打
     std::string tag;
+    std::string event_tag;   // 6.736
 };
 
 struct RawSoundEv {
@@ -545,12 +549,15 @@ struct RawHudTextEv {
     uint8_t has_shadow = 0;
     std::string congrats_text;
     std::string perfect_text;
+    std::string event_tag;   // 6.736
 };
 
-    struct RawSetTextEv { int32_t floor = 0; double angle_offset = 0.0; std::string tag; std::string text; };
+    struct RawSetTextEv { int32_t floor = 0; double angle_offset = 0.0; std::string tag; std::string text;
+                          std::string event_tag; };   // 6.736
 
     // SRC: ffxSetObjectPlus.cs:238-283 —— SetObject 原始参数（时序在收尾统一换算）
-    struct RawSetObjEv { int32_t floor = 0; double angle_offset = 0.0; SetObjectEv ev{}; double duration_beats = 0.0; };
+    struct RawSetObjEv { int32_t floor = 0; double angle_offset = 0.0; SetObjectEv ev{}; double duration_beats = 0.0;
+                         std::string event_tag; };   // 6.736
 
     struct RawChk { int32_t floor; double ao; int32_t off; };
 

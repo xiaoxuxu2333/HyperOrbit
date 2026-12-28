@@ -3751,6 +3751,14 @@ std::vector<HoldEv> holds;
         expand_vec(raw_scrolls);
         expand_vec(raw_fps);
         expand_vec(raw_emitparticles);   // 6.735：EmitParticle 带 eventTag，原版 RepeatEvents 同样展开
+        // 6.736：补齐其余带 eventTag 的事件类型（原版 scnGame.cs:1023-1062 对全部带 eventTag
+        //   的事件统一展开，不挑类型），RepeatEvents 现在覆盖 22/22 可重复事件。
+        expand_vec(raw_scale_radii);
+        expand_vec(raw_set_texts);
+        expand_vec(raw_set_objects);
+        expand_vec(raw_hudtexts);
+        expand_vec(raw_setparticles);
+        expand_vec(raw_inputs);
         if (!std::is_sorted(raw_cams.begin(), raw_cams.end(), cmp_floor)) std::stable_sort(raw_cams.begin(), raw_cams.end(), cmp_floor);
     }
 

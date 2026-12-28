@@ -10,8 +10,7 @@
 
 namespace ho::events {
 
-void ev_scale_radius(EvCtx& c) {
-    const Chart& chart = c.chart;
+void ev_scale_radius(EvCtx& c) {    const Chart& chart = c.chart;
     VfxState& out = c.out;
     out.orbit_radius = 1.0f;
     if (!chart.scale_radius_events.empty()) {
@@ -21,11 +20,19 @@ void ev_scale_radius(EvCtx& c) {
     }
 }
 
-void store_scale_radius(ParseTemps& T) {
-    auto& raw_scale_radii = T.raw_scale_radii;
+// 6.736：TFX_SCALE_RADIUS —— tag 触发的一次性版本。原版 ffxScaleRadiusPlus 也是 ffxPlusBase，
+//   没有 duration/ease（就是跳变），所以这里直接写 orbit_radius。
+//   求值顺序上 ev_scale_radius（:153）先跑、ev_one_shots（:192）后跑，手动触发能压过时间轴最后一条。
+void os_scale_radius(const VfxState::OneShot& o, float prog, VfxState& out) {
+    (void)prog;
+    out.orbit_radius = std::max(1e-4f, o.f[0]);
+}
+
+void store_scale_radius(ParseTemps& T) {    auto& raw_scale_radii = T.raw_scale_radii;
     auto& floor = T.floor;
     auto& pscale = T.pscale;
-                        raw_scale_radii.push_back({floor, pscale});
+    auto& ev_tag = T.ev_tag;
+                        raw_scale_radii.push_back({floor, T.ao_val, pscale, ev_tag});
 
 }
 

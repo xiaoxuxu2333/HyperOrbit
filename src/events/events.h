@@ -52,6 +52,7 @@ void os_screen_tile(const VfxState::OneShot& o, float prog, VfxState& out);
 void os_screen_scroll(const VfxState::OneShot& o, float prog, int64_t t_ns, VfxState& out);
 void os_hall_of_mirrors(const VfxState::OneShot& o, float prog, VfxState& out);
 void os_cam(EvCtx& c, const VfxState::OneShot& o, float prog);                        // TFX_CAMERA
+void os_scale_radius(const VfxState::OneShot& o, float prog, VfxState& out);          // TFX_SCALE_RADIUS（6.736）
 void os_scale_planets(const VfxState::OneShot& o, float prog, VfxState& out);
 void os_move_track(const VfxState::OneShot& o, float prog, int32_t vis_start, int32_t vis_end, VfxState& out);
 void os_recolor_track(const VfxState::OneShot& o, float prog, int32_t vis_start, int32_t vis_end, VfxState& out);

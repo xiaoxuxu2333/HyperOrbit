@@ -58,6 +58,7 @@ void store_set_particle(ParseTemps& T) {
                         RawSetParticleEv sp{};
                         sp.floor = floor;
                         sp.tag = deco_tag;
+                        sp.event_tag = T.ev_tag;
                         // SRC: ffxSetParticlePlus.cs:295 `useTargetMode = !evnt.disabled["targetMode"]`
                         //   6.735：targetMode 键缺席 ⇒ 不补间播放模式（旧实现按空串落成 Start，没写也强行开火）。
                         sp.has_mode = ev_target_mode.empty() ? 0 : 1;

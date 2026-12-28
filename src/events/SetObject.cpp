@@ -79,7 +79,7 @@ void store_set_object(ParseTemps& T) {
                         so.track_glow_color = so_glow_col; so.has_track_glow_color = so_has_glow_col;
                         so.track_icon_outlines = so_outline; so.has_track_icon_outlines = so_has_outline;
                         so.sync_floor_depth = so_sync_depth; so.has_sync_floor_depth = so_has_sync_depth;
-                        raw_set_objects.push_back({floor, ao_val, so, dur_val});
+                        raw_set_objects.push_back({floor, ao_val, so, dur_val, T.ev_tag});
 
 }
 

@@ -40,6 +40,7 @@ void ev_one_shots(EvCtx& c) {
         case TFX_HALL: os_hall_of_mirrors(o, prog, out); break;
         case TFX_CAMERA: os_cam(c, o, prog); break;
         case TFX_SCALE_PLANETS: os_scale_planets(o, prog, out); break;
+        case TFX_SCALE_RADIUS: os_scale_radius(o, prog, out); break;
         case TFX_MOVETRACK: os_move_track(o, prog, c.vis_start, c.vis_end, out); break;
         case TFX_RECOLOR: os_recolor_track(o, prog, c.vis_start, c.vis_end, out); break;
         default: break;

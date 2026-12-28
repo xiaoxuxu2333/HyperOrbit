@@ -396,7 +396,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     out.scale_radius_events.reserve(raw_scale_radii.size());
     for (const auto& rr : raw_scale_radii) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
-        floor_time_info(rr.floor, 0.0, 0.0, t_ns, dur_ns, fl);
+        floor_time_info(rr.floor, rr.angle_offset, 0.0, t_ns, dur_ns, fl);
         out.scale_radius_events.push_back({t_ns, static_cast<float>(rr.scale / 100.0), 0});
     }
     if (!std::is_sorted(out.scale_radius_events.begin(), out.scale_radius_events.end(), cmp_t)) std::stable_sort(out.scale_radius_events.begin(), out.scale_radius_events.end(), cmp_t);
@@ -1180,6 +1180,13 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         TaggedAction ta{}; ta.tag = rsp.event_tag; ta.kind = TFX_SCALE_PLANETS; ta.ease = rsp.ease;
         ta.dur_ns = dur_from_beats(rsp.floor, rsp.duration_beats);
         ta.f[0] = static_cast<float>(rsp.scale / 100.0); ta.i[0] = rsp.target;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    // 6.736：ScaleRadius 支持手动触发（原版 ffxScaleRadiusPlus 同样继承 ffxPlusBase，可被 tag 重放）
+    for (const auto& rr : raw_scale_radii) {
+        if (rr.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = rr.event_tag; ta.kind = TFX_SCALE_RADIUS;
+        ta.f[0] = static_cast<float>(rr.scale / 100.0);
         out.tagged_actions.push_back(std::move(ta));
     }
     {
