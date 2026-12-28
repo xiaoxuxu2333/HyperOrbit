@@ -946,12 +946,34 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             unpack_col(d.color, col);
             const double t0 = static_cast<double>(d.p_start);
             if (now_sec < t0) continue;   // 还没被 SetParticle 点火的发射器不发粒子
+            // 6.739：tag 手动重放的补间 / 模式与本装饰的烘焙表合并成一份视图（烘焙数据不动）。
+            //   原版 runManually 是往同一个 DOTween 序列里追一条，这里用「合并 + 按 t0 稳定排序」等价。
+            const std::vector<ParticleTween>* tws = &dc.p_twens;
+            const std::vector<ParticleMode>* pms = &dc.p_modes;
+            std::vector<ParticleTween> tws_merge;
+            std::vector<ParticleMode> pms_merge;
+            for (const auto& mr : out.manual_ptwens) {
+                if (mr.di != orig_di) continue;
+                tws_merge = dc.p_twens;
+                tws_merge.insert(tws_merge.end(), mr.twens.begin(), mr.twens.end());
+                std::stable_sort(tws_merge.begin(), tws_merge.end(),
+                                 [](const ParticleTween& x, const ParticleTween& y) { return x.t0 < y.t0; });
+                tws = &tws_merge;
+                if (!mr.modes.empty()) {
+                    pms_merge = dc.p_modes;
+                    pms_merge.insert(pms_merge.end(), mr.modes.begin(), mr.modes.end());
+                    std::stable_sort(pms_merge.begin(), pms_merge.end(),
+                                     [](const ParticleMode& x, const ParticleMode& y) { return x.t < y.t; });
+                    pms = &pms_merge;
+                }
+                break;
+            }
             // ---- HORB0078：SetParticle 的参数补间 + 三态开关 + EmitParticle 爆发 ----
             // SRC: ffxSetParticlePlus.cs:128-241 —— 每个参数各自一条 DOTween，起点=事件时刻的当前值。
             //   求值方式：从 AddParticle 的初值出发，按时间顺序把 ≤ t 的段落走一遍（上一段末值即下一段起点）。
             auto tw_at = [&](uint8_t field, double base, double t) -> double {
                 double v = base;
-                for (const auto& tw : dc.p_twens) {
+                for (const auto& tw : *tws) {
                     if (tw.field != field) continue;
                     if (t <= tw.t0) break;
                     const double dur = (tw.dur > 1e-6) ? tw.dur : 1e-6;
@@ -965,7 +987,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             double since = (d.p_auto != 0) ? 0.0 : 1.0e18;
             double off_at = 1.0e18;
             double clear_at = -1.0e18;
-            for (const auto& m : dc.p_modes) {
+            for (const auto& m : *pms) {
                 if (m.t > now_sec) break;
                 if (m.mode == 0) {
                     if (!on) { on = true; since = m.t; off_at = 1.0e18; }
@@ -992,7 +1014,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             const float sz_big = std::max(d.p_size, d.p_size_end);
             bool has_size_tw = false;
             bool has_life_or_sim_tw = false;
-            for (const auto& tw : dc.p_twens) {
+            for (const auto& tw : *tws) {
                 if (tw.field == PF_SIZE_LO || tw.field == PF_SIZE_HI) has_size_tw = true;
                 if (tw.field == PF_LIFE || tw.field == PF_SIM) has_life_or_sim_tw = true;
             }
@@ -1258,8 +1280,20 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 }
             }
             // ---- EmitParticle 爆发（SRC: ffxEmitParticlePlus.cs:19 particleSystem.Emit(count)）----
+            //   6.739：tag 重放的爆发并进同一条有序时间线（原版每次重放就 Emit 一次，故可叠加）
+            const std::vector<ParticleBurst>* bst = &dc.p_bursts;
+            std::vector<ParticleBurst> bst_merge;
+            bool has_manual_burst = false;
+            for (const auto& mr : out.manual_pbursts) if (mr.di == orig_di) { has_manual_burst = true; break; }
+            if (has_manual_burst) {
+                bst_merge = dc.p_bursts;
+                for (const auto& mr : out.manual_pbursts) if (mr.di == orig_di) bst_merge.push_back({mr.t, mr.count});
+                std::stable_sort(bst_merge.begin(), bst_merge.end(),
+                                 [](const ParticleBurst& x, const ParticleBurst& y) { return x.t < y.t; });
+                bst = &bst_merge;
+            }
             seq = 100000;
-            for (const auto& b : dc.p_bursts) {
+            for (const auto& b : *bst) {
                 if (b.t > now_sec) break;
                 if (b.t <= clear_at) { seq += b.count; continue; }
                 const size_t before = out.particles.size();
@@ -2265,6 +2299,55 @@ void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxSt
             st.manual_inputs.push_back({it->src, t_ns});
             continue;
         }
+        // 6.739：SetParticle / EmitParticle 的 tag 重放。原版按 tag 找到 decoration 再重放这一条
+        //   （scnGame.cs 的 tag 分派），所以这里按 tag 匹配粒子装饰；补间整体平移到触发时刻。
+        if (it->kind == TFX_PTW) {
+            const int32_t si = it->src;
+            if (si < 0 || static_cast<size_t>(si) >= chart.particle_set_events.size()) continue;
+            const auto& ev = chart.particle_set_events[static_cast<size_t>(si)];
+            const double t_trig = static_cast<double>(t_ns) / 1e9;
+            const double shift = t_trig - static_cast<double>(ev.t_ns) / 1e9;
+            for (uint32_t di = 0; di < chart.decorations.size(); ++di) {
+                const Decoration& dec = chart.decorations[di];
+                if (dec.kind != 2 || dec.tag != ev.tag) continue;
+                auto ex = std::find_if(st.manual_ptwens.begin(), st.manual_ptwens.end(),
+                                       [di](const VfxState::ManualPtwRef& r) { return r.di == di; });
+                const size_t ex_idx = (ex == st.manual_ptwens.end())
+                                          ? st.manual_ptwens.size()
+                                          : static_cast<size_t>(ex - st.manual_ptwens.begin());
+                VfxState::ManualPtwRef slot{};
+                if (ex_idx < st.manual_ptwens.size()) slot = std::move(st.manual_ptwens[ex_idx]);
+                slot.di = di;
+                slot.twens.reserve(slot.twens.size() + ev.twens.size());
+                // 原版是同一条 DOTween 序列：同字段后到者 Kill 前者，不同字段各自累积。
+                //   （所以这里不能整表清空 —— 同一 eventTag 往往挂着多条 SetParticle）
+                for (auto tw : ev.twens) {
+                    slot.twens.erase(std::remove_if(slot.twens.begin(), slot.twens.end(),
+                                                    [&tw](const ParticleTween& x) { return x.field == tw.field; }),
+                                     slot.twens.end());
+                    tw.t0 += shift;
+                    slot.twens.push_back(tw);
+                }
+                std::stable_sort(slot.twens.begin(), slot.twens.end(),
+                                 [](const ParticleTween& x, const ParticleTween& y) { return x.t0 < y.t0; });
+                if (ev.has_mode) slot.modes.push_back({t_trig, ev.mode});
+                if (ex_idx < st.manual_ptwens.size()) st.manual_ptwens[ex_idx] = std::move(slot);
+                else st.manual_ptwens.push_back(std::move(slot));
+            }
+            continue;
+        }
+        if (it->kind == TFX_PEMIT) {
+            const int32_t si = it->src;
+            if (si < 0 || static_cast<size_t>(si) >= chart.particle_emit_events.size()) continue;
+            const auto& ev = chart.particle_emit_events[static_cast<size_t>(si)];
+            const double t_trig = static_cast<double>(t_ns) / 1e9;
+            for (uint32_t di = 0; di < chart.decorations.size(); ++di) {
+                const Decoration& dec = chart.decorations[di];
+                if (dec.kind != 2 || dec.tag != ev.tag) continue;
+                st.manual_pbursts.push_back({di, t_trig, ev.count});
+            }
+            continue;
+        }
         if (it->kind == TFX_FPS) {            st.has_dyn_fps = true;
             st.dyn_fps_en = (it->i[0] != 0);
             st.dyn_fps_val = std::max(0.0, static_cast<double>(it->f[0]));
@@ -2381,6 +2464,8 @@ void reset_runtime_fx(VfxState& st) {
     st.manual_hud.clear();
     st.manual_objs.clear();
     st.manual_inputs.clear();
+    st.manual_ptwens.clear();
+    st.manual_pbursts.clear();
     st.hitbox_states.clear();
     st.hitbox_frame = 0;
     st.hitbox_killed = false;

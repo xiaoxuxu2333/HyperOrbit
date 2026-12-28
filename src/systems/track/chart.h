@@ -955,6 +955,10 @@ enum TfxKind : uint8_t {
     TFX_HUD,       // SetDefaultText（src → hud_text_events）
     TFX_OBJ,       // SetObject（src → set_object_events，目标表 set_obj_targets）
     TFX_INPUT,     // SetInputEvent（src → input_events；重放 = 立刻装上这条闸门）
+    // 6.739：粒子两类（src → particle_set_events / particle_emit_events；
+    //   重放 = 把该条事件的补间整体平移到触发时刻，叠进装饰的粒子求值表）
+    TFX_PTW,       // SetParticle
+    TFX_PEMIT,     // EmitParticle
 };
 
 struct TaggedAction {
@@ -1434,6 +1438,7 @@ struct ParticleSetEv {
 
 struct ParticleEmitEv {
     std::string tag;
+    std::string event_tag;
     int64_t t_ns = 0;
     int32_t count = 0;
 };

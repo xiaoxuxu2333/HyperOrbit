@@ -318,6 +318,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
             floor_time_info(ep.floor, ep.angle_offset, 0.0, t_ns, dur_ns, fl);
             ParticleEmitEv ev{};
             ev.tag = ep.tag;
+            ev.event_tag = ep.event_tag;
             ev.t_ns = t_ns;
             ev.count = ep.count;
             out.particle_emit_events.push_back(std::move(ev));
@@ -1175,6 +1176,19 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         const auto& e = out.input_events[static_cast<size_t>(i)];
         if (e.event_tag.empty()) continue;
         TaggedAction ta{}; ta.tag = e.event_tag; ta.kind = TFX_INPUT; ta.src = i;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    // 6.739：SetParticle / EmitParticle 的 tag 重放（消费端见 vfx 粒子求值块的 manual_ptwens / manual_pbursts）
+    for (int32_t i = 0; i < static_cast<int32_t>(out.particle_set_events.size()); ++i) {
+        const auto& e = out.particle_set_events[static_cast<size_t>(i)];
+        if (e.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = e.event_tag; ta.kind = TFX_PTW; ta.src = i;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (int32_t i = 0; i < static_cast<int32_t>(out.particle_emit_events.size()); ++i) {
+        const auto& e = out.particle_emit_events[static_cast<size_t>(i)];
+        if (e.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = e.event_tag; ta.kind = TFX_PEMIT; ta.src = i;
         out.tagged_actions.push_back(std::move(ta));
     }
     for (const auto& rf : raw_flashes) {

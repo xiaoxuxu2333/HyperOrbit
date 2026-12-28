@@ -1329,10 +1329,10 @@ static void test_track_fixes(const fs::path& tmp_dir) {
             "angleData": [0, 0, 0, 0, 0],
             "settings": {"version": 15, "bpm": 120, "countdownTicks": 4, "songPitch": 100},
             "actions": [
-              {"floor": 1, "eventType": "SetParticle", "tag": "pb", "startColor": ["ffffffff", "ffffffff"],
+              {"floor": 1, "eventType": "SetParticle", "tag": "pb", "eventTag": "pe1", "startColor": ["ffffffff", "ffffffff"],
                "emissionRate": 250, "particleLifetime": [1.5, 1.5], "duration": 1, "targetMode": "Start"},
-              {"floor": 2, "eventType": "SetParticle", "tag": "pb", "emissionRate": 400, "duration": 0},
-              {"floor": 2, "eventType": "EmitParticle", "tag": "pb", "count": 7}
+              {"floor": 2, "eventType": "SetParticle", "tag": "pb", "eventTag": "pe1", "emissionRate": 400, "duration": 0},
+              {"floor": 2, "eventType": "EmitParticle", "tag": "pb", "eventTag": "pe2", "count": 7}
             ],
             "decorations": [
               {"floor": 0, "eventType": "AddParticle", "tag": "pb", "position": [0, 0], "maxParticles": 100}
@@ -1366,6 +1366,36 @@ static void test_track_fixes(const fs::path& tmp_dir) {
             for (size_t i = 1; i < pb->p_twens.size(); ++i)
                 if (pb->p_twens[i].t0 < pb->p_twens[i - 1].t0) sorted_ok = false;
             GATE_CHECK(sorted_ok, "p_twens sorted by t0");
+            // 6.739：逐事件副本 + tag 重放（生产端和消费端一起钉）。
+            //   断言点选在"副本条数 / 补间平移 / 模式带上 / 爆发带上 / 烘焙表没被改写"，
+            //   都是这次改动会直接算错的地方；原版语义对不对仍然只能靠台账 + 目检。
+            GATE_CHECK(c.particle_set_events.size() == 2, "two retained SetParticle events");
+            GATE_CHECK(c.particle_emit_events.size() == 1, "one retained EmitParticle event");
+            int n_pa = 0, n_pe = 0;
+            for (const auto& ta : c.tagged_actions) {
+                if (ta.kind == TFX_PTW) ++n_pa;
+                if (ta.kind == TFX_PEMIT) ++n_pe;
+            }
+            GATE_CHECK(n_pa == 2 && n_pe == 1, "tagged actions carry TFX_PTW x2 + TFX_PEMIT x1");
+            uint32_t pb_di = 0;
+            for (uint32_t i = 0; i < c.decorations.size(); ++i) if (c.decorations[i].tag == "pb") pb_di = i;
+            if (!c.particle_set_events.empty()) {
+                VfxState st;
+                const int64_t trig = c.tiles[3].t_ns;
+                trigger_tag(c, "pe1", trig, st);
+                const bool hit = !st.manual_ptwens.empty() && st.manual_ptwens[0].di == pb_di;
+                GATE_CHECK(hit, "TFX_PTW lands a manual ptw on the particle decoration");
+                if (hit) {
+                    const double want = static_cast<double>(trig) / 1e9;
+                    const auto& m = st.manual_ptwens[0].twens;
+                    GATE_CHECK(!m.empty() && std::fabs(m[0].t0 - want) < 1e-6, "manual tween t0 shifted to trigger time");
+                    GATE_CHECK(st.manual_ptwens[0].modes.size() == 1 && st.manual_ptwens[0].modes[0].mode == 0,
+                               "manual mode carries targetMode:Start");
+                }
+                trigger_tag(c, "pe2", trig, st);
+                GATE_CHECK(st.manual_pbursts.size() == 1 && st.manual_pbursts[0].count == 7, "TFX_PEMIT lands a manual burst");
+                GATE_CHECK(pb->p_twens.size() == 3 && pb->p_bursts.size() == 1, "baked tables untouched by manual replay");
+            }
         }
     }
 

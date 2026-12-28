@@ -773,6 +773,19 @@ struct VfxState : VfxPostScalars {
     // SetInputEvent 的 tag 重放：装上一条闸门（state/target + tag），t0 决定它压过时间轴上的旧闸门
     struct ManualInputRef { int32_t src = -1; int64_t t0_ns = 0; };
     std::vector<ManualInputRef> manual_inputs;
+    // ---- 6.739：SetParticle / EmitParticle 的 tag 重放 ----
+    //   这两类事件读谱时就把补间烘进了 Decoration::p_twens / p_modes / p_bursts，chart 里另存了
+    //   逐事件副本（Chart::particle_set_events / particle_emit_events）。手动触发时把副本的 t0
+    //   整体平移到触发时刻，粒子求值块再把「烘焙表 ∪ 本表」按 t0 合并成一份视图求值 —— 烘焙数据
+    //   本身一个字节都不改，所以冻帧基线不受影响。
+    struct ManualPtwRef {
+        uint32_t di = 0;                      // 目标粒子装饰
+        std::vector<ParticleTween> twens;     // 已平移到触发时刻的补间
+        std::vector<ParticleMode> modes;      // 触发时刻的 Start/Stop/Clear（无 targetMode 时为空）
+    };
+    std::vector<ManualPtwRef> manual_ptwens;  // 每个装饰只留最后一次覆盖（原版同名 tween 后到 Kill 前者）
+    struct ManualPBurstRef { uint32_t di = 0; double t = 0.0; int32_t count = 0; };
+    std::vector<ManualPBurstRef> manual_pbursts;   // 可叠加（原版每次重放都 Emit 一次）
     // SetObject 改写后的对象装饰运行态（每帧从谱面初值重算再套事件；台账 6.494）
     struct ObjState {
         uint32_t color = 0xFFFFFFFFu;   // planet: planetColor / floor: specialColor1
