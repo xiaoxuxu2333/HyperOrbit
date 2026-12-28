@@ -925,6 +925,8 @@ struct PlaySoundEv {
     int64_t offset_ns = 0;
     int64_t dur_ns = 0;
     std::string event_tag;   // 6.739：可被 tag 重放（src 指向本表下标）
+    int32_t floor = -1;      // 6.742：见 SetTextEvent 的同名字段
+    bool manual_only = false;
 };
 
 // 可被 tag 触发的事件（SetConditionalEvents / SetInputEvent 手动执行时的动作）
@@ -1005,6 +1007,9 @@ struct ConditionalEv {
     int64_t t_ns = 0;
     int32_t floor = 0;
     std::string perfect, early, late, very_early, very_late, too_early, too_late, loss, oncp;
+    // 6.742：被这条条件事件收编的效果 tag 集合（(floor, tag)，用于把效果从时间轴摘掉）。
+    //   原版：scnGame.cs:1068-1083 给每条 plus 效果置 conditionalInfo，再 :1795-1819 把置位的
+    //   效果 `triggered = true` 且**不再** add 进 scrVfxPlus.effects —— 也就是"只由判定播放"。
 };
 
 // SetInputEvent：把某个按键动作映射到 tag 事件
@@ -1045,6 +1050,8 @@ struct HudTextEv {
     std::string congrats_text;
     std::string perfect_text;
     std::string event_tag;   // 6.738：tag 手动重放用
+    int32_t floor = -1;      // 6.742：见 SetTextEvent 的同名字段
+    bool manual_only = false;
 };
 
 // ---- 粒子参数时间线（HORB0078：SetParticle / EmitParticle）----
@@ -1389,6 +1396,11 @@ struct SetTextEvent {
     // 6.738：eventTag —— 让 SetText 能被 tag 手动重放（原版 ffxSetTextPlus 继承 ffxPlusBase，
     //   同样吃 eventTag / RepeatEvents / 条件事件槽）。
     std::string event_tag;
+    // 6.742：所在砖 seqID + "被条件槽收编"标记。原版 scnGame.cs:1790-1819 把 conditionalInfo
+    //   置位的效果从 scrVfxPlus.effects 里摘掉（triggered=true，不进时间轴），只由判定播放；
+    //   我们过去只在时间轴播、判定时再播一遍 = 双发。manual_only 为真时时间轴通道跳过。
+    int32_t floor = -1;
+    bool manual_only = false;
 };
 
 // SRC: ffxSetObjectPlus.cs:238-283（Decode）+ :104-236（StartEffect）
@@ -1425,6 +1437,8 @@ struct SetObjectEv {
     uint8_t sync_floor_depth = 0;    uint8_t has_sync_floor_depth = 0;
     // 6.738：eventTag —— tag 手动重放用（原版 ffxSetObjectPlus 继承 ffxPlusBase）
     std::string event_tag;
+    int32_t floor = -1;          // 6.742：见 SetTextEvent 的同名字段
+    bool manual_only = false;
 };
 
 // 6.739：SetParticle / EmitParticle 的"逐事件副本"。
@@ -1440,6 +1454,8 @@ struct ParticleSetEv {
     uint8_t has_mode = 0;
     uint8_t mode = 0;      // 0 Start / 1 Stop / 2 Clear
     std::vector<ParticleTween> twens;
+    int32_t floor = -1;    // 6.742：见 SetTextEvent 的同名字段
+    bool manual_only = false;
 };
 
 struct ParticleEmitEv {
@@ -1447,6 +1463,8 @@ struct ParticleEmitEv {
     std::string event_tag;
     int64_t t_ns = 0;
     int32_t count = 0;
+    int32_t floor = -1;
+    bool manual_only = false;
 };
 
 struct Chart {
@@ -1536,6 +1554,19 @@ struct Chart {
     std::vector<ConditionalEv> cond_events;   // SetConditionalEvents
     // 6.737：floor → cond_events 下标（按 floor 升序，同一 floor 多条时取最后一条，与原版
     //   `dictionary2.Add` 对同 floor 重复会抛异常不同 —— 这里按"后面的生效"处理）。
+    // 6.742：(floor, tag) —— 被 SetConditionalEvents 某个槽收编的效果 tag。这些效果原版**不进时间轴**
+    //   （scnGame.cs:1795-1819），只由判定槽播放；查表用二分（已排序、去重）。
+    std::vector<std::pair<int32_t, std::string>> cond_owned;
+    bool cond_owns(int32_t floor, const std::string& tag) const {
+        if (cond_owned.empty()) return false;
+        auto it = std::lower_bound(cond_owned.begin(), cond_owned.end(),
+                                   std::make_pair(floor, tag),
+                                   [](const std::pair<int32_t, std::string>& a,
+                                      const std::pair<int32_t, std::string>& b) {
+                                       return a.first < b.first || (a.first == b.first && a.second < b.second);
+                                   });
+        return it != cond_owned.end() && it->first == floor && it->second == tag;
+    }
     std::vector<std::pair<int32_t, int32_t>> cond_floor_index;
     // 落到某块砖时生效的条件事件下标；-1 = 该砖没有条件事件（调用方沿用上一次的 sticky 值，
     //   见 scrPlanet.cs:1417-1426 —— 死亡/回退时也是往前找最近一条带 hasConditionalChange 的砖）。

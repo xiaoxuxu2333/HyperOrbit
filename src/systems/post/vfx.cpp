@@ -570,10 +570,13 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     while (out.settled_text_idx < chart.set_text_events.size()) {
         const auto& st = chart.set_text_events[out.settled_text_idx];
         if (st.t_ns > t_ns) break;
-        for (uint32_t di : out.set_text_targets[out.settled_text_idx]) {
-            if (di < out.settled_work_decos.size() && out.settled_work_decos[di].kind == 1) {
-                out.settled_work_decos[di].text_ptr = &st.text;
-                out.work_decos[di].text_ptr = &st.text;
+        // 6.742：被条件槽收编的 SetText 不走时间轴（原版 scnGame.cs:1790-1819），只在判定命中时铺。
+        if (!st.manual_only) {
+            for (uint32_t di : out.set_text_targets[out.settled_text_idx]) {
+                if (di < out.settled_work_decos.size() && out.settled_work_decos[di].kind == 1) {
+                    out.settled_work_decos[di].text_ptr = &st.text;
+                    out.work_decos[di].text_ptr = &st.text;
+                }
             }
         }
         ++out.settled_text_idx;
@@ -712,6 +715,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     for (size_t hi = 0; hi < chart.hud_text_events.size(); ++hi) {
         const HudTextEv& e = chart.hud_text_events[hi];
         if (e.t_ns > t_ns) break;
+        if (e.manual_only) continue;   // 6.742：被条件槽收编，只由判定槽播
         apply_hud_text(e, eval_progress(t_ns, e.t_ns, e.dur_ns, e.ease));
     }
     // 6.738：SetDefaultText 的 tag 手动重放（u 从手动触发时刻算起，叠在时间轴结果之后）

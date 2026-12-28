@@ -309,6 +309,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
             ev.dur_ns = dur_ns;
             ev.has_mode = sp.has_mode;
             ev.mode = sp.mode;
+            ev.floor = fl;            // 6.742
             ho_particle_twens(sp, static_cast<double>(t_ns) / 1e9, static_cast<double>(dur_ns) / 1e9, ev.twens);
             out.particle_set_events.push_back(std::move(ev));
         }
@@ -321,6 +322,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
             ev.event_tag = ep.event_tag;
             ev.t_ns = t_ns;
             ev.count = ep.count;
+            ev.floor = fl;            // 6.742
             out.particle_emit_events.push_back(std::move(ev));
         }
         for (auto& d : out.decorations) {
@@ -1133,6 +1135,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         he.shadow_color = rh.shadow; he.has_shadow = rh.has_shadow;
         he.congrats_text = rh.congrats_text; he.perfect_text = rh.perfect_text;
         he.event_tag = rh.event_tag;   // 6.738
+        he.floor = fl;                 // 6.742
         out.hud_text_events.push_back(std::move(he));
     }
     if (!std::is_sorted(out.hud_text_events.begin(), out.hud_text_events.end(), cmp_t)) std::stable_sort(out.hud_text_events.begin(), out.hud_text_events.end(), cmp_t);
@@ -1141,7 +1144,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rs : raw_set_texts) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rs.floor, rs.angle_offset, 0.0, t_ns, dur_ns, fl);
-        out.set_text_events.push_back({t_ns, rs.tag, rs.text, rs.event_tag});   // 6.738：带 eventTag
+        out.set_text_events.push_back({t_ns, rs.tag, rs.text, rs.event_tag, fl, false});   // 6.738/6.742：带 eventTag + 所在砖
     }
     if (!std::is_sorted(out.set_text_events.begin(), out.set_text_events.end(), cmp_t)) std::stable_sort(out.set_text_events.begin(), out.set_text_events.end(), cmp_t);
 
@@ -1153,6 +1156,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         SetObjectEv e = rs.ev;
         e.t_ns = t_ns; e.dur_ns = dur_ns;
         e.event_tag = rs.event_tag;   // 6.738
+        e.floor = fl;                 // 6.742
         out.set_object_events.push_back(std::move(e));
     }
     if (!std::is_sorted(out.set_object_events.begin(), out.set_object_events.end(), cmp_t)) std::stable_sort(out.set_object_events.begin(), out.set_object_events.end(), cmp_t);
@@ -1320,7 +1324,42 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     {
         std::stable_sort(out.tagged_actions.begin(), out.tagged_actions.end(),
                          [](const TaggedAction& a, const TaggedAction& b) { return a.tag < b.tag; });
-}
+    }
+    // 6.742：被条件槽收编的效果不进时间轴。
+    //   SRC: scnGame.cs:1790-1819 —— 砖上每条 plus 效果若 conditionalInfo 有置位（= 它的 eventTag
+    //   等于该砖 SetConditionalEvents 某个槽的值），就 `triggered = true` 且**不** add 进
+    //   scrVfxPlus.effects，也就是只由判定槽播放；没被收编的照常到点自动播。
+    //   我们过去两边都播（时间轴一次 + 判定一次）= 双发，这里给被收编的条目打 manual_only。
+    {
+        auto is_none = [](const std::string& s) {
+            static const char* const kNone[] = {"NONE", "无", "無", "AUCUN", "ŽÁDNÝ", "NICHTS"};
+            for (const char* n : kNone) {
+                if (s == n) return true;
+            }
+            return false;
+        };
+        out.cond_owned.clear();
+        for (const auto& ce : out.cond_events) {
+            const std::string* slots[7] = {&ce.perfect, &ce.early, &ce.late, &ce.very_early,
+                                           &ce.very_late, &ce.too_early, &ce.too_late};
+            for (const std::string* s : slots) {
+                if (!s->empty() && !is_none(*s)) out.cond_owned.emplace_back(ce.floor, *s);
+            }
+            if (!ce.loss.empty() && !is_none(ce.loss)) out.cond_owned.emplace_back(ce.floor, ce.loss);
+            if (!ce.oncp.empty() && !is_none(ce.oncp)) out.cond_owned.emplace_back(ce.floor, ce.oncp);
+        }
+        std::sort(out.cond_owned.begin(), out.cond_owned.end());
+        out.cond_owned.erase(std::unique(out.cond_owned.begin(), out.cond_owned.end()), out.cond_owned.end());
+        for (auto& e : out.set_text_events) {
+            if (!e.event_tag.empty() && out.cond_owns(e.floor, e.event_tag)) e.manual_only = true;
+        }
+        for (auto& e : out.hud_text_events) {
+            if (!e.event_tag.empty() && out.cond_owns(e.floor, e.event_tag)) e.manual_only = true;
+        }
+        for (auto& e : out.set_object_events) {
+            if (!e.event_tag.empty() && out.cond_owns(e.floor, e.event_tag)) e.manual_only = true;
+        }
+    }
 }
 
 

@@ -1482,6 +1482,18 @@ static void test_track_fixes(const fs::path& tmp_dir) {
         GATE_CHECK(cond_slot_tag(c2, 0, 6, st2) != nullptr, "real tag in latePerfectTag still resolves");
     }
 
+    // 0f. 6.742 (floor, tag) 二分表 —— 被条件槽收编的效果靠它从时间轴摘掉（scnGame.cs:1795-1819）
+    {
+        Chart c3;
+        c3.cond_owned = {{5, "a"}, {5, "b"}, {9, "c"}};
+        GATE_CHECK(c3.cond_owns(5, "a"), "cond_owns hits first tag on floor 5");
+        GATE_CHECK(c3.cond_owns(5, "b"), "cond_owns hits second tag on floor 5");
+        GATE_CHECK(c3.cond_owns(9, "c"), "cond_owns hits tag on another floor");
+        GATE_CHECK(!c3.cond_owns(5, "c"), "cond_owns rejects tag owned by another floor");
+        GATE_CHECK(!c3.cond_owns(5, "z"), "cond_owns rejects unknown tag");
+        GATE_CHECK(!c3.cond_owns(7, "a"), "cond_owns rejects unknown floor");
+    }
+
     // 1. PositionTrack.relativeTo（6.720）：后向 ThisTile / Start / 前向 Start / justThisTile
     {
         const std::string js = R"({
