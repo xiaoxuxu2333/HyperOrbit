@@ -435,6 +435,7 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
             int64_t latest_t = INT64_MIN;
             for (const auto& ie : chart.input_events) {
                 if (ie.t_ns > now_ns) break;
+                if (ie.manual_only) continue;   // 6.742：被条件槽收编的闸门不参与时间轴挑选
                 if (ie.state == st && ie.target == ti) { latest = &ie; latest_t = ie.t_ns; }
             }
             // 6.738：被 tag 重放装上的闸门，触发时刻晚于时间轴上的旧闸门时生效（后装覆盖先装）

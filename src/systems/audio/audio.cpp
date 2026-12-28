@@ -683,7 +683,10 @@ void AudioEngine::build_hit_frames(const Chart& chart, bool auto_mode) {
                                          : 0;
             extra_frames_.push_back(f - (pe.offset_ns * SAMPLE_RATE) / 1000000000LL - hs_off_f);
             extra_bank_.push_back(static_cast<uint16_t>(bank));
-            extra_gain_.push_back(std::clamp(pe.volume, 0.0f, 2.0f) * sfx_gain_);   // ConductorPlaySound → SfxVolume 总线
+            // 6.742：被 SetConditionalEvents 某个槽收编的 PlaySound 不进时间轴（原版 scnGame.cs:1795-1819
+            //   把它从 effects 里摘掉，只由判定槽播）。这里只把"自动播放"那一份的增益压到 0，
+            //   sound_cues_ 里保留真实增益 —— 手动触发（trigger_play_sound）要按事件下标取音色/增益。
+            extra_gain_.push_back(pe.manual_only ? 0.0f : std::clamp(pe.volume, 0.0f, 2.0f) * sfx_gain_);
             extra_hs_.push_back(hs);
             extra_pitch_.push_back(static_cast<float>(pitch));
             extra_skip_.push_back(skip);

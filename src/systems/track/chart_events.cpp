@@ -1025,7 +1025,8 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(ri.floor, ri.angle_offset, 0.0, t_ns, dur_ns, fl);
         out.input_events.push_back({t_ns, fl, ri.target, ri.state,
-                                static_cast<uint8_t>(ri.ignore_input ? 1 : 0), 0, ri.tag, ri.event_tag});
+                                static_cast<uint8_t>(ri.ignore_input ? 1 : 0), 0, ri.tag, ri.event_tag,
+                                out.cond_owns(fl, ri.event_tag)});
     }
     if (!std::is_sorted(out.input_events.begin(), out.input_events.end(), cmp_t)) std::stable_sort(out.input_events.begin(), out.input_events.end(), cmp_t);
 
@@ -1061,6 +1062,8 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
                 pe.offset_ns = static_cast<int64_t>(std::llround(rs.offset_ms * 1e6));
                 pe.dur_ns = static_cast<int64_t>(rs.dur_ms * 1e6);
                 pe.event_tag = rs.event_tag;
+                pe.floor = fl;                                                  // 6.742
+                pe.manual_only = out.cond_owns(fl, rs.event_tag);               // 6.742：被条件槽收编则不自动播
                 out.play_sound_events.push_back(std::move(pe));
             }
         }

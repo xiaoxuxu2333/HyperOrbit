@@ -1026,6 +1026,8 @@ struct InputEv {
     // 6.738：eventTag —— 让 SetInputEvent 能被 tag 手动重放（重放 = 立刻把这条闸门装上，
     //   之后按下对应 state/target 就派发它的 tag；ffxSetInputEventPlus 继承 ffxPlusBase）。
     std::string event_tag;
+    // 6.742：被条件槽收编 → 时间轴的闸门不生效，只由判定槽装（scnGame.cs:1795-1819）
+    bool manual_only = false;
 };
 
 // SetDefaultText / SetText：HUD 文字（标题、congrats 等）
