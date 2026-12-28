@@ -20,6 +20,49 @@
 
 static void dump_bloom_events(const Chart& c);   // 定义在文件末尾（HYPERORBIT_DUMPBLOOM）
 
+// 6.739：SetParticle 的"参数补间表"生成器。**同一份算法**同时喂两处：
+//   1) 烘焙进 Decoration::p_twens（时间轴直接读，行为不变）；
+//   2) Chart::particle_set_events 的逐事件副本（tag 手动重放用）。
+//   SRC: ffxSetParticlePlus.cs:128-241 —— 每个出现过的参数各自一条 DOTween，起点=事件时刻当前值，
+//   终点=to，时长=duration，缓动=eventEase。顺序必须稳定（p_twens 依赖 t0 升序 + 同刻按字段顺序）。
+static void ho_particle_twens(const RawSetParticleEv& sp, double t0, double dur, std::vector<ParticleTween>& dst) {
+    auto push = [&](uint8_t f, float to) { dst.push_back({t0, dur, f, sp.ease, to}); };
+    if (sp.has_rate) push(PF_RATE, static_cast<float>(std::llround(sp.rate)));   // :286 GetInt
+    if (sp.has_life) push(PF_LIFE, static_cast<float>(sp.life));
+    if (sp.has_size) {   // :281 ToRandomCurve(0.01f) → 世界单位直径
+        push(PF_SIZE_LO, static_cast<float>(sp.size_lo * 0.01));
+        push(PF_SIZE_HI, static_cast<float>(sp.size_hi * 0.01));
+    }
+    if (sp.has_sol) {    // :160-165 非补间直接赋值 ⇒ dur=0 的瞬时切换
+        dst.push_back({t0, 0.0, PF_SOL0, sp.ease, static_cast<float>(sp.sol0 / 100.0)});
+        dst.push_back({t0, 0.0, PF_SOL1, sp.ease, static_cast<float>(sp.sol1 / 100.0)});
+    }
+    if (sp.has_vel) {
+        push(PF_VX_MEAN, static_cast<float>(0.5 * (sp.vx0 + sp.vx1)));
+        push(PF_VX_HALF, static_cast<float>(0.5 * std::fabs(sp.vx1 - sp.vx0)));
+        push(PF_VY_MEAN, static_cast<float>(0.5 * (sp.vy0 + sp.vy1)));
+        push(PF_VY_HALF, static_cast<float>(0.5 * std::fabs(sp.vy1 - sp.vy0)));
+    }
+    if (sp.has_radius) push(PF_SPREAD, static_cast<float>(sp.radius));
+    if (sp.has_max) push(PF_MAX, static_cast<float>(sp.maxp));
+    if (sp.has_sim) push(PF_SIM, static_cast<float>(sp.sim));   // :287 直接写，不除 100（原版就不一致）
+    if (sp.has_arc) push(PF_ARC, static_cast<float>(sp.arc));
+    if (sp.has_color) {
+        auto ub = [](uint32_t c) { return static_cast<float>((c >> 16) & 0xFF); };
+        auto ug = [](uint32_t c) { return static_cast<float>((c >> 8) & 0xFF); };
+        auto ur = [](uint32_t c) { return static_cast<float>(c & 0xFF); };
+        auto ua = [](uint32_t c) { return static_cast<float>((c >> 24) & 0xFF); };
+        push(PF_C_R, ur(sp.color) / 255.0f);
+        push(PF_C_G, ug(sp.color) / 255.0f);
+        push(PF_C_B, ub(sp.color) / 255.0f);
+        push(PF_C_A, ua(sp.color) / 255.0f);
+    }
+    if (sp.has_rotot) {
+        push(PF_ROTOT_LO, static_cast<float>(sp.rotot_lo));
+        push(PF_ROTOT_HI, static_cast<float>(sp.rotot_hi));
+    }
+}
+
 void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double pitch_mul) {
     auto& hides = raws.hides;
     auto& raw_cams = raws.raw_cams;
@@ -251,6 +294,34 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
             d.crop_pivot_x *= inv_ts;
             d.crop_pivot_y *= inv_ts;
         }
+        // 6.739：SetParticle / EmitParticle 的逐事件副本（tag 手动重放的前提）。
+        //   与下面的烘焙共用 ho_particle_twens，两处算法只有一份；这一轮不改任何渲染路径。
+        out.particle_set_events.clear();
+        out.particle_emit_events.clear();
+        for (const auto& sp : raw_setparticles) {
+            if (!sp.active || sp.tag.empty()) continue;
+            int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+            floor_time_info(sp.floor, sp.angle_offset, sp.duration_beats, t_ns, dur_ns, fl);
+            ParticleSetEv ev{};
+            ev.tag = sp.tag;
+            ev.event_tag = sp.event_tag;
+            ev.t_ns = t_ns;
+            ev.dur_ns = dur_ns;
+            ev.has_mode = sp.has_mode;
+            ev.mode = sp.mode;
+            ho_particle_twens(sp, static_cast<double>(t_ns) / 1e9, static_cast<double>(dur_ns) / 1e9, ev.twens);
+            out.particle_set_events.push_back(std::move(ev));
+        }
+        for (const auto& ep : raw_emitparticles) {
+            if (ep.tag.empty() || ep.count <= 0) continue;
+            int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+            floor_time_info(ep.floor, ep.angle_offset, 0.0, t_ns, dur_ns, fl);
+            ParticleEmitEv ev{};
+            ev.tag = ep.tag;
+            ev.t_ns = t_ns;
+            ev.count = ep.count;
+            out.particle_emit_events.push_back(std::move(ev));
+        }
         for (auto& d : out.decorations) {
             if (d.kind != 2) continue;
             // ---- 单位换算（vfx.cpp 粒子位置 rx,ry 为砖距单位，1 砖 = 1.0；p_spread/velocity 直接以砖距为单位）----
@@ -279,51 +350,11 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
                     d.p_modes.push_back({t0, sp.mode});
                 }
                 // SRC: :128-241 —— 每个出现过的参数各自一条 DOTween（起点=事件时刻当前值，终点=to）
-                const double dur = static_cast<double>(dur_ns) / 1e9;
-                auto push = [&](uint8_t f, float to) { d.p_twens.push_back({t0, dur, f, sp.ease, to}); };
-                // SRC: ffxSetParticlePlus.cs:286 `evnt.GetInt("emissionRate")` —— 原版取整
-                if (sp.has_rate) push(PF_RATE, static_cast<float>(std::llround(sp.rate)));
-                if (sp.has_life) push(PF_LIFE, static_cast<float>(sp.life));
-                // SRC: ffxSetParticlePlus.cs:281 `ToRandomCurve(0.01f)` —— 补间目标是世界单位直径
-                if (sp.has_size) {
-                    push(PF_SIZE_LO, static_cast<float>(sp.size_lo * 0.01));
-                    push(PF_SIZE_HI, static_cast<float>(sp.size_hi * 0.01));
-                }
-                if (sp.has_sol) {
-                    // SRC: :160-165 sizeOverLifetime 是**非补间**直接赋值（size = curve），
-                    //   所以按 dur=0 的瞬时切换处理，两条曲线端点各自一条。
-                    d.p_twens.push_back({t0, 0.0, PF_SOL0, sp.ease, static_cast<float>(sp.sol0 / 100.0)});
-                    d.p_twens.push_back({t0, 0.0, PF_SOL1, sp.ease, static_cast<float>(sp.sol1 / 100.0)});
-                }
-                if (sp.has_vel) {
-                    push(PF_VX_MEAN, static_cast<float>(0.5 * (sp.vx0 + sp.vx1)));
-                    push(PF_VX_HALF, static_cast<float>(0.5 * std::fabs(sp.vx1 - sp.vx0)));
-                    push(PF_VY_MEAN, static_cast<float>(0.5 * (sp.vy0 + sp.vy1)));
-                    push(PF_VY_HALF, static_cast<float>(0.5 * std::fabs(sp.vy1 - sp.vy0)));
-                }
-                if (sp.has_radius) push(PF_SPREAD, static_cast<float>(sp.radius));
-                if (sp.has_max) push(PF_MAX, static_cast<float>(sp.maxp));
-                // SRC: ffxSetParticlePlus.cs:287+224-227 —— 补间目标直接写 dec.simulationSpeed（**不除 100**），
-                //   而 ResetParticle(:157) 建的是 发/100。原版这里就是不一致的，如实复刻。
-                if (sp.has_sim) push(PF_SIM, static_cast<float>(sp.sim));
-                if (sp.has_arc) push(PF_ARC, static_cast<float>(sp.arc));
-                if (sp.has_color) {
-                    auto ub = [](uint32_t c) { return static_cast<float>((c >> 16) & 0xFF); };
-                    auto ug = [](uint32_t c) { return static_cast<float>((c >> 8) & 0xFF); };
-                    auto ur = [](uint32_t c) { return static_cast<float>(c & 0xFF); };
-                    auto ua = [](uint32_t c) { return static_cast<float>((c >> 24) & 0xFF); };
-                    push(PF_C_R, ur(sp.color) / 255.0f);
-                    push(PF_C_G, ug(sp.color) / 255.0f);
-                    push(PF_C_B, ub(sp.color) / 255.0f);
-                    push(PF_C_A, ua(sp.color) / 255.0f);
-                }
+                //   6.739：算法抽到 ho_particle_twens，与 Chart::particle_set_events 共用一份
+                ho_particle_twens(sp, t0, static_cast<double>(dur_ns) / 1e9, d.p_twens);
                 if (sp.has_shape) d.p_shape = sp.shape;
                 if (sp.has_lockrot) d.lock_rot = sp.lock_rot;
                 if (sp.has_lockscale) d.lock_scale = sp.lock_scale;
-                if (sp.has_rotot) {
-                    push(PF_ROTOT_LO, static_cast<float>(sp.rotot_lo));
-                    push(PF_ROTOT_HI, static_cast<float>(sp.rotot_hi));
-                }
             }
             // SRC: ffxEmitParticlePlus.cs:19 —— 到点就喷 count 颗
             for (const auto& ep : raw_emitparticles) {

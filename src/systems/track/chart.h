@@ -1417,6 +1417,27 @@ struct SetObjectEv {
     std::string event_tag;
 };
 
+// 6.739：SetParticle / EmitParticle 的"逐事件副本"。
+//   为什么需要：这两类事件在读谱时就把补间表烘进了 Decoration::p_twens / p_modes / p_bursts，
+//   chart 里没有留下"每条事件一条记录"，于是 tag 手动重放无从下手。这里按事件保留一份同构表
+//   （t0 是事件时刻；手动触发时整体平移到触发时刻），由 chart_events.cpp 的同一个生成函数产出，
+//   保证"烘焙表"与"事件副本"不会各写一套算法。
+struct ParticleSetEv {
+    std::string tag;
+    std::string event_tag;
+    int64_t t_ns = 0;      // 事件时刻（= twens 里的 t0 来源）
+    int64_t dur_ns = 0;    // 事件 duration（拍 → ns）
+    uint8_t has_mode = 0;
+    uint8_t mode = 0;      // 0 Start / 1 Stop / 2 Clear
+    std::vector<ParticleTween> twens;
+};
+
+struct ParticleEmitEv {
+    std::string tag;
+    int64_t t_ns = 0;
+    int32_t count = 0;
+};
+
 struct Chart {
     // 每 256 块砖的包围盒（只含砖心坐标），用于渲染时整块跳过屏幕外区段
     struct TileBlock { float minx, miny, maxx, maxy; };
@@ -1497,6 +1518,9 @@ struct Chart {
     std::vector<HoldSoundEv> holdsound_events; // HORB0075: SetHoldsound
     std::vector<PlaySoundEv> play_sound_events;  // PlaySound
     std::vector<KillEv> kill_events;             // 6.737：KillPlayer（只被 tag 触发，见 KillEv 注释）
+    // 6.739：粒子的逐事件副本（手动重放用；烘焙表仍在 Decoration::p_* 里，这里不改任何渲染路径）
+    std::vector<ParticleSetEv> particle_set_events;
+    std::vector<ParticleEmitEv> particle_emit_events;
     std::vector<TaggedAction> tagged_actions; // 所有带 eventTag 的可重放事件
     std::vector<ConditionalEv> cond_events;   // SetConditionalEvents
     // 6.737：floor → cond_events 下标（按 floor 升序，同一 floor 多条时取最后一条，与原版
