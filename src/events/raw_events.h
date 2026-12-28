@@ -212,6 +212,9 @@ struct RawSetParticleEv {
     double radius = 1.0, rate = 10.0, maxp = 1000.0, sim = 1.0, arc = 360.0;
     uint8_t shape = 0;
     uint8_t lock_rot = 0, lock_scale = 0;
+    // 6.735：`useTargetMode = !evnt.disabled["targetMode"]`（ffxSetParticlePlus.cs:295）——
+    //   谱面没写 targetMode 就**不补间播放模式**；旧实现一律按 Start 落库，没写也强行开火。
+    uint8_t has_mode = 0;
     double rot_over_time = 0.0;
     double rotot_lo = 0.0, rotot_hi = 0.0;
     uint8_t active = 1;             // 谱面 active:false ⇒ 原版跳过（scnGame.cs:1015）
@@ -223,6 +226,7 @@ struct RawEmitParticleEv {
     std::string tag;
     int32_t count = 0;
     double angle_offset = 0.0;
+    std::string event_tag;   // 6.735：EmitParticle 的 eventTag（RepeatEvents / 手动触发都要用）
 };
 
 struct RawMoveTrackEv {

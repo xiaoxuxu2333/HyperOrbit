@@ -104,6 +104,9 @@ struct HudStats {
     int flow_last_grade = 0;       // 0..4 顶部判定字（与 judge_grade_for 同一折叠）
     double flow_last_hit_sec = -1.0;
     std::uint64_t flow_margins[9] = {};
+    double flow_fail_seconds = 0.0;
+    double flow_fail_t_sec = 0.0;
+    bool flow_fail_was_hold = false;
 };
 
 struct InstanceData {
@@ -973,14 +976,8 @@ private:
     ID3D12Resource* popup_upload_ = nullptr;
     uint8_t* popup_mapped_ = nullptr;
 
-    struct TrailPoint {
-        float x = 0.0f;
-        float y = 0.0f;
-        double time_sec = 0.0;
-    };
-    std::deque<TrailPoint> trails_[3]; // 0 = Fire (Red), 1 = Ice (Blue), 2 = Green
+    std::vector<TrailPrimitive> trail_prims_;
     double last_trail_time_ = -1.0;
-    size_t last_trail_tile_ = 0;
 
     // 6.292：行星虚线圈（原版 scrRing）
     //   SRC: scrRing.cs Update/UpdateScale/Switch —— 环半径 = tileSize（= 两球距离），

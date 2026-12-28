@@ -13,6 +13,7 @@
 #include <cstring>
 #include <string>
 #include <unordered_set>
+#include <utility>
 
 #include "config.h"
 #include "systems/time/time.h"
@@ -268,13 +269,15 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
                 floor_time_info(sp.floor, sp.angle_offset, sp.duration_beats, t_ns, dur_ns, fl);
                 const double t0 = static_cast<double>(t_ns) / 1e9;
                 const double sec = static_cast<double>(t_ns) / 1e9;
-                if (sp.mode == 0) {
-                    if (first_start < 0.0f || sec < first_start) first_start = static_cast<float>(sec);
-                } else if (sec < stop) {
-                    stop = static_cast<float>(sec);
+                if (sp.has_mode) {
+                    if (sp.mode == 0) {
+                        if (first_start < 0.0f || sec < first_start) first_start = static_cast<float>(sec);
+                    } else if (sec < stop) {
+                        stop = static_cast<float>(sec);
+                    }
+                    // SRC: ffxSetParticlePlus.cs:113-127 —— 三态时间线（同一 tag 可以反复 Start/Stop）
+                    d.p_modes.push_back({t0, sp.mode});
                 }
-                // SRC: ffxSetParticlePlus.cs:113-127 —— 三态时间线（同一 tag 可以反复 Start/Stop）
-                d.p_modes.push_back({t0, sp.mode});
                 // SRC: :128-241 —— 每个出现过的参数各自一条 DOTween（起点=事件时刻当前值，终点=to）
                 const double dur = static_cast<double>(dur_ns) / 1e9;
                 auto push = [&](uint8_t f, float to) { d.p_twens.push_back({t0, dur, f, sp.ease, to}); };
@@ -868,14 +871,34 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
                          static_cast<double>(out.tiles[k].dt_ns) * 1e-9);
         }
     }
-    // ---------- Hide.hideJudgment：按砖升序去重 ----------
-    out.hide_judge_floors.reserve(hides.size());
-    for (const auto& hd : hides) {
-        if (hd.hide_judgment) out.hide_judge_floors.push_back(hd.floor);
+    // ---------- Hide.hideJudgment：状态延续，不是单砖 ----------
+    // SRC: scnGame.cs:598-631 —— 沿事件序列维护 `hideJudgment`，每块砖写自己的 floor.hideJudgment：
+    //   从该砖起持续生效，直到下一条 Hide 把它改回 false（与 hideTileIcon 同一口径）。
+    {
+        auto& hj = out.hide_judge_state;
+        hj.assign(n_tiles, 0);
+        if (!hides.empty()) {
+            std::vector<std::pair<int32_t, uint8_t>> marks;
+            marks.reserve(hides.size());
+            for (const auto& hd : hides) {
+                marks.emplace_back(std::clamp(hd.floor, 0, static_cast<int32_t>(n_tiles) - 1),
+                                   static_cast<uint8_t>(hd.hide_judgment ? 1 : 0));
+            }
+            std::stable_sort(marks.begin(), marks.end(),
+                             [](const std::pair<int32_t, uint8_t>& a, const std::pair<int32_t, uint8_t>& b) {
+                                 return a.first < b.first;
+                             });
+            size_t mi = 0;
+            uint8_t cur = 0;
+            for (size_t k = 0; k < n_tiles; ++k) {
+                while (mi < marks.size() && marks[mi].first <= static_cast<int32_t>(k)) {
+                    cur = marks[mi].second;
+                    ++mi;
+                }
+                hj[k] = cur;
+            }
+        }
     }
-    std::sort(out.hide_judge_floors.begin(), out.hide_judge_floors.end());
-    out.hide_judge_floors.erase(std::unique(out.hide_judge_floors.begin(), out.hide_judge_floors.end()),
-                                out.hide_judge_floors.end());
 
     // ---------- 2.9 新事件：原始记录 → 运行时结构（HORB0023） ----------
     out.scroll_events.reserve(raw_scrolls.size());

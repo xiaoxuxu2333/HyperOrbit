@@ -1253,8 +1253,16 @@ std::vector<HoldEv> holds;
                         //   所以这里只记「出现过」的键，事件分支按 has_* 决定要不要生成补间。
                         else if (key == "count") { emit_count_v = static_cast<int32_t>(sc.read_int()); }
                         else if (key == "emissionRate") {
-                            double a = 10.0, b = 10.0;
-                            if (read_fpair(a, b)) { spc_rate = 1; spc_rate_v = 0.5 * (a + b); }
+                            // SRC: ffxSetParticlePlus.cs:286 `emissionRate = evnt.GetInt("emissionRate")` —— Int 标量
+                            //   （LevelEditorProperties：SetParticle.emissionRate = Int 10；AddParticle 才是 FloatPair）。
+                            // 6.735：旧代码走 read_fpair（要求 '[' 开头），数字被 skip_value 吞掉 ⇒ emissionRate 100% 静默丢弃。
+                            spc_rate = 1;
+                            if (sc.peek() == '[') {
+                                double a = 10.0, b = 10.0;
+                                if (read_fpair(a, b)) spc_rate_v = 0.5 * (a + b);
+                            } else {
+                                spc_rate_v = sc.read_number();
+                            }
                         }
                         else if (key == "maxParticles") { spc_max = 1; spc_max_v = static_cast<double>(sc.read_int()); }
                         else if (key == "particleSize") {
@@ -1468,7 +1476,10 @@ std::vector<HoldEv> holds;
                         else if (key == "endOpacity") fl_eop = sc.read_number();
                         else if (key == "plane") { sc.read_string(val_str); fl_plane = (val_str == "Background") ? 0 : 1; }
                         else if (key == "targetType") { sc.read_string(val_str); f_target_type = (val_str == "Decoration") ? 1 : 0; }
-                        else if (key == "decorationTag") sc.read_string(f_deco_tag);
+                        // 6.735：SetFilterAdvanced 的目标装饰 tag 键名在 LevelEditorProperties 里是 `targetTag`
+                        //   （ffxSetFilterAdvancedPlus.cs:435 `GetString("targetTag")`；实测 charts\ 里 4411 处 targetTag、0 处 decorationTag），
+                        //   旧代码只认 decorationTag ⇒ targetType=Decoration 的高级滤镜全部落到空 tag。
+                        else if (key == "targetTag" || key == "decorationTag") sc.read_string(f_deco_tag);
                         else if (key == "strength") sh_str = sc.read_number();
                         else if (key == "intensity") { ev_int = sc.read_number(); has_ev_int = true; }
                         else if (key == "fadeOut") sh_fade = sc.read_bool() ? 1 : 0;
@@ -2358,6 +2369,9 @@ std::vector<HoldEv> holds;
 
                     Decoration d{};
                     std::string et, img_fn;
+                    // 6.735：`active` —— LevelData.cs:606 `if (levelEvent.info.isActive && ...)`，
+                    //   scnGame.cs:1411 `if (!decoration.active) continue;`。谱面里 active:false 的装饰/文字/粒子/对象原版不创建。
+                    bool deco_active = true;
                     // SRC: scrVisualDecoration.cs:434-435
                     //   spriteRenderer.enabled = !isMask() && visible;
                     //   spriteMask.enabled     =  isMask() && visible;
@@ -2418,7 +2432,16 @@ std::vector<HoldEv> holds;
                                 while (sc.peek() >= 0 && sc.peek() != ']' && sc.peek() != ',') sc.next();
                                 if (sc.peek() == ',') { sc.next(); sc.skip_ws(); hi = sc.read_number(); }
                             } else if (sc.peek() >= 0 && sc.peek() != ']') {
+                                // 6.735：原版 FloatPair 是**扁平**的 [lo, hi]
+                                //   （LevelEditorProperties：AddParticle.particleLifetime = FloatPair；实测谱面 "particleLifetime": [0.1, 1]）。
+                                //   旧代码只读第一个数、把 hi 丢掉写回 lo，随机区间整体退化成单值。
                                 lo = sc.read_number(); hi = lo;
+                                sc.skip_ws();
+                                while (sc.peek() >= 0 && sc.peek() != ']' && sc.peek() != ',') sc.next();
+                                if (sc.peek() == ',') {
+                                    sc.next(); sc.skip_ws();
+                                    if (sc.peek() >= 0 && sc.peek() != ']') hi = sc.read_number();
+                                }
                             }
                             int g = 0;
                             while (sc.peek() >= 0 && g < 4096) { if (sc.next() == ']') break; ++g; }
@@ -2552,6 +2575,7 @@ std::vector<HoldEv> holds;
                         else if (key == "eventType") { sc.read_string(et); et = ho::parse::canon_event_type(et); }
                         else if (key == "decorationImage") { if (sc.peek() == '"') sc.read_string(img_fn); else sc.skip_value(); }
                         else if (key == "tag") { if (sc.peek() == '"') sc.read_string(d.tag); else sc.skip_value(); }
+                        else if (key == "active") deco_active = sc.read_bool() ? true : false;
                         else if (key == "visible") d.visible = sc.read_bool() ? 1 : 0;
                         else if (key == "maskingType") {
                             if (sc.peek() == '"') {
@@ -2914,6 +2938,7 @@ std::vector<HoldEv> holds;
                         }
                         else sc.skip_value();
                     }
+                    if (!deco_active) continue;   // 6.735：active:false 的装饰原版不创建（scnGame.cs:1411）
                     if (et.empty() || et == "AddDecoration") {
                         if (d.hitbox_type != 0 && d.hitbox_detect == 0) out.has_planet_hitboxes = true;
                         ho::events::store_add_decoration(D);
@@ -3725,6 +3750,7 @@ std::vector<HoldEv> holds;
         expand_vec(raw_sounds);
         expand_vec(raw_scrolls);
         expand_vec(raw_fps);
+        expand_vec(raw_emitparticles);   // 6.735：EmitParticle 带 eventTag，原版 RepeatEvents 同样展开
         if (!std::is_sorted(raw_cams.begin(), raw_cams.end(), cmp_floor)) std::stable_sort(raw_cams.begin(), raw_cams.end(), cmp_floor);
     }
 

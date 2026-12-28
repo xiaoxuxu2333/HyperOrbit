@@ -150,6 +150,10 @@ PSIn VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         float y_k = max(0.50, (by_vs / ts_vs) * 1.35 / 0.95);
         local = uv * float2(abs(inst.half_ext.x) * 0.70 + pad_s,
                             abs(inst.half_ext.y) * y_k + pad_s);
+    } else if (inst.shape >= 1.25 && inst.shape < 1.95) {
+        // 6.734: 解析圆弧 (1.5) 与胶囊段 (1.75) 拖尾，CPU 已计算含光晕/AA 的紧凑包围盒
+        local = uv * inst.half_ext;
+        if (inst.shape < 1.75) local.x += inst.in_rot;
     } else {
         float y_scale = max(1.0, (by_vs / ts_vs) / 0.275);
         local = (inst.shape < 0.5)
@@ -780,7 +784,7 @@ float4 PSMain(PSIn i) : SV_TARGET {
             c = float4(body * baseMul, i.col.a * fill_a);
         }
         return c;
-    } else if (i.shape < 1.5) {
+    } else if (i.shape < 1.25) {
         float r_core = i.corner_r;
         float r_max = min(i.half_ext.x, i.half_ext.y);
         float dist = length(i.local);
@@ -791,6 +795,81 @@ float4 PSMain(PSIn i) : SV_TARGET {
         float4 c = i.col;
         c.rgb = lerp(c.rgb, float3(1.0, 1.0, 1.0), core * 0.25);
         c.a *= saturate(core + glow);
+        return c;
+    } else if (i.shape < 1.75) {
+        // 6.734: 解析圆弧拖尾 SDF（局部系原点=圆心，+X=弧中点，|half_sw| <= PI/2）
+        float half_sw = i.corner_r;
+        float H = abs(half_sw);
+        float sgn = (half_sw >= 0.0) ? 1.0 : -1.0;
+        float life0 = i.bcol.x;
+        float life1 = i.bcol.y;
+        float r0 = i.bcol.z;
+        float r1 = i.bcol.w;
+        float cap0 = i.uvoff.x;
+        float cap1 = i.uvoff.y;
+
+        float2 p = i.local;
+        float r = length(p);
+        float ang = (r > 1e-6) ? atan2(p.y, p.x) : 0.0;
+        bool near_pos = (ang >= 0.0);
+        bool is_end1 = (sgn > 0.0) ? near_pos : !near_pos;
+        float cap_on = is_end1 ? cap1 : cap0;
+        float h_eps = (cap_on < 0.5) ? 1e-5 : 0.0;
+
+        float dist = 1e9;
+        float s = 0.0;
+        if (abs(ang) <= H + h_eps) {
+            s = (H > 1e-6) ? saturate(0.5 + (sgn * ang) / (2.0 * H)) : 0.5;
+            float r_arc = lerp(r0, r1, s);
+            float slope = (r1 - r0) / max(r_arc * max(2.0 * H, 1e-4), 1e-4);
+            dist = abs(r - r_arc) * rsqrt(1.0 + slope * slope);
+        } else {
+            if (cap_on < 0.5) return float4(0.0, 0.0, 0.0, 0.0);
+            s = is_end1 ? 1.0 : 0.0;
+            float re = is_end1 ? r1 : r0;
+            float end_ang = near_pos ? H : -H;
+            dist = length(p - float2(cos(end_ang), sin(end_ang)) * re);
+        }
+
+        float life = lerp(life0, life1, s);
+        if (life <= 0.004) return float4(0.0, 0.0, 0.0, 0.0);
+        float r_core = 0.13 * (0.20 + 0.80 * life);
+        float r_max = r_core * 1.9;
+        if (dist >= r_max + aa) return float4(0.0, 0.0, 0.0, 0.0);
+        float d = dist - r_core;
+        float core = 1.0 - smoothstep(-aa, aa, d);
+        float edge_fade = 1.0 - smoothstep(r_core, r_max, dist);
+        float glow = exp(-max(d, 0.0) * 8.5) * 0.48 * edge_fade * edge_fade;
+        float4 c = i.col;
+        c.rgb = lerp(c.rgb, float3(1.0, 1.0, 1.0), core * 0.25);
+        c.a *= (life * life) * saturate(core + glow);
+        return c;
+    } else if (i.shape < 1.95) {
+        // 6.734: 解析胶囊段拖尾 SDF（局部系原点=线段中点，+X=线段方向）
+        float hl = i.corner_r;
+        float life0 = i.bcol.x;
+        float life1 = i.bcol.y;
+        float cap0 = i.uvoff.x;
+        float cap1 = i.uvoff.y;
+        float2 p = i.local;
+        if (p.x < -hl - 1.5e-4 && cap0 < 0.5) return float4(0.0, 0.0, 0.0, 0.0);
+        if (p.x > hl + 1.5e-4 && cap1 < 0.5) return float4(0.0, 0.0, 0.0, 0.0);
+        float cx = clamp(p.x, -hl, hl);
+        float s = (hl > 1e-6) ? saturate((cx + hl) / (2.0 * hl)) : 0.5;
+        float dist = length(float2(p.x - cx, p.y));
+
+        float life = lerp(life0, life1, s);
+        if (life <= 0.004) return float4(0.0, 0.0, 0.0, 0.0);
+        float r_core = 0.13 * (0.20 + 0.80 * life);
+        float r_max = r_core * 1.9;
+        if (dist >= r_max + aa) return float4(0.0, 0.0, 0.0, 0.0);
+        float d = dist - r_core;
+        float core = 1.0 - smoothstep(-aa, aa, d);
+        float edge_fade = 1.0 - smoothstep(r_core, r_max, dist);
+        float glow = exp(-max(d, 0.0) * 8.5) * 0.48 * edge_fade * edge_fade;
+        float4 c = i.col;
+        c.rgb = lerp(c.rgb, float3(1.0, 1.0, 1.0), core * 0.25);
+        c.a *= (life * life) * saturate(core + glow);
         return c;
     } else if (i.shape < 2.5) {
         float r_ring = i.corner_r;

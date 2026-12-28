@@ -6,6 +6,7 @@
 // 渲染（render_world / render_tiles）、相机、判定都只读它，没有人反写。
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 #include "systems/track/chart.h"
 
@@ -64,3 +65,38 @@ struct PlayPlanetInput {
 // Evaluated per frame in O(log N)
 AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns);
 AutoPlayState eval_planet_play(const Chart& chart, int64_t t_ns, const PlayPlanetInput& in);
+
+struct TrailPrimitive {
+    enum class Kind : uint8_t { Arc = 0, Segment = 1 };
+    Kind kind = Kind::Arc;
+    uint8_t planet_id = 0;   // 0=Fire(Red), 1=Ice(Blue), 2=Green
+    float life0 = 0.0f;      // 起点生命值 [0, 1]（较旧）
+    float life1 = 0.0f;      // 终点生命值 [0, 1]（较新）
+    bool cap0 = true;        // true=圆头端帽，false=无缝平切接口
+    bool cap1 = true;
+    // Kind::Arc 参数（保证 |sweep_rad| <= PI）
+    float cx = 0.0f, cy = 0.0f;
+    float r0 = 1.0f, r1 = 1.0f;
+    float ang0_rad = 0.0f;
+    float sweep_rad = 0.0f;
+    // Kind::Segment 参数（非圆曲线微段：Hold 摆线 / stick_to_floor 移动 / swirlTween / endingTween / Crumble 飞出）
+    float x0 = 0.0f, y0 = 0.0f;
+    float x1 = 0.0f, y1 = 0.0f;
+};
+
+struct TrailBuildInput {
+    double t_now_sec = 0.0;
+    double trail_life_sec = 1.0;
+    double t_origin_sec = 0.0;
+    bool play_mode = false;
+    size_t play_cur_tile = 0;
+    int flow_state = 0;            // 5=kFail, 6=kFail2
+    double fail_t_sec = 0.0;
+    double fail_seconds = 0.0;
+    bool fail_was_hold = false;
+    double last_hit_sec = -1.0;    // 手玩早按时记录当前砖实际起算时刻
+};
+
+// 6.734：按谱面时间轴解析构建 [t_now - trail_life, t_now] 拖尾图元（与帧率无关）
+void build_planet_trails(const Chart& chart, const TrailBuildInput& in,
+                         std::vector<TrailPrimitive>& out);

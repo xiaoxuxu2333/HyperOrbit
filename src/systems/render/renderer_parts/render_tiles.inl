@@ -1116,19 +1116,24 @@ c.n_tiles = chart.tiles.size();
             uint8_t custom_icon = FI_NONE;
             float custom_ang = 0.0f;
             int custom_flip = 0, custom_gray = 0;
+            // 6.735：区分「本砖有 SetFloorIcon 事件」与「图标值正好是 FI_NONE」——
+            //   原版 icon: "None" 是显式清空（scnGame.cs:940-948），不能让砖自身的 Twirl/SetSpeed 图标继续画。
+            bool has_custom_icon = false;
             if (!chart.floor_icons.empty()) {
                 // 原版 SetFloorIcon 只作用于事件所在的那一块砖（scnGame: list2 是"本砖上的事件"）
                 auto it = std::lower_bound(chart.floor_icons.begin(), chart.floor_icons.end(),
                                            static_cast<int32_t>(idx),
                                            [](const FloorIconEv& e, int32_t v) { return e.floor < v; });
-                if (it != chart.floor_icons.end() && it->floor == static_cast<int32_t>(idx) && it->icon != FI_NONE) {
+                if (it != chart.floor_icons.end() && it->floor == static_cast<int32_t>(idx)) {
+                    has_custom_icon = true;
                     custom_icon = it->icon;
                     custom_ang = it->angle_deg;
                     custom_flip = it->flipped;
                     custom_gray = it->gray;
                 }
             }
-            if (icons_on && (custom_icon != FI_NONE || ((t.icon_flags != ICON_NONE || t.hold_length >= 0 || (t.hold_flags & 6) != 0) && t.hide_icon == 0)) &&
+            if (icons_on && (has_custom_icon ? (custom_icon != FI_NONE)
+                                             : ((t.icon_flags != ICON_NONE || t.hold_length >= 0 || (t.hold_flags & 6) != 0) && t.hide_icon == 0)) &&
                 out.size() + 6144 < inst_cap_) {
                 // Swirl（Twirl 事件）图标：原版 scrFloor.UpdateIconSprite L993-1032
                 //   num  = GetAngleMoved(entryangle, exitangle, !isCCW)   // mod((exit-entry)*(isCCW?-1:+1), 2π)
@@ -1181,7 +1186,7 @@ c.n_tiles = chart.tiles.size();
                 struct IconEntry { float id; int bs; float r, g, b; float rot; int flip; };
                 IconEntry ilist[4]{};
                 int icnt = 0;
-                if (custom_icon != FI_NONE) {
+                if (has_custom_icon) {
                     int cbs = BS_TWIRL;
                     float cr = 1.0f, cg = 1.0f, cb = 1.0f;
                     switch (custom_icon) {
@@ -1199,6 +1204,11 @@ c.n_tiles = chart.tiles.size();
                     case FI_HOLD:              cbs = BS_HOLD; break;
                     case FI_MULTITAP:          cbs = BS_MULTITAP; break;
                     case FI_PORTAL:            cbs = BS_PORTAL_CAP; cr = 0.96f; cg = 0.96f; cb = 0.96f; break;
+                    // 6.735：CustomFloorIcon 的四个 Hold 图标
+                    case FI_HOLD_ARROW_SHORT:   cbs = BS_HOLD_ARROW_SHORT; break;
+                    case FI_HOLD_ARROW_LONG:    cbs = BS_HOLD_ARROW_LONG; break;
+                    case FI_HOLD_RELEASE_SHORT: cbs = BS_HOLD_RELEASE_SHORT; break;
+                    case FI_HOLD_RELEASE_LONG:  cbs = BS_HOLD_RELEASE_LONG; break;
                     default:                   cbs = BS_TWIRL; cr = 0.80f; cg = 0.80f; cb = 0.80f; break;
                     }
                     if (custom_gray && custom_icon != FI_SPEED_UP && custom_icon != FI_DOUBLE_SPEED_UP &&

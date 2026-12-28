@@ -226,6 +226,10 @@ int hit_sound_index(const std::string& s) {
 
 
 uint8_t parse_floor_icon(const std::string& s) {
+    // 6.735：`None` 是显式取值（CustomFloorIcon.None = 0）。原版 SetFloorIcon icon=None 会
+    //   把该砖图标真的清成空（scnGame.cs:940-948 `if (eventIcon == custom) floorIcon = FloorIcon.None`），
+    //   旧实现落到 FI_OTHER（画默认圆点）⇒ 清不掉。
+    if (s == "None") return FI_NONE;
     if (s == "Checkpoint") return FI_CHECKPOINT;
     if (s == "Twirl") return FI_TWIRL;
     if (s == "Swirl") return FI_SWIRL;
@@ -240,6 +244,11 @@ uint8_t parse_floor_icon(const std::string& s) {
     if (s == "Hold") return FI_HOLD;
     if (s == "Multitap") return FI_MULTITAP;
     if (s == "Portal") return FI_PORTAL;
+    // 6.735：CustomFloorIcon.cs:7-10
+    if (s == "HoldArrowShort") return FI_HOLD_ARROW_SHORT;
+    if (s == "HoldArrowLong") return FI_HOLD_ARROW_LONG;
+    if (s == "HoldReleaseShort") return FI_HOLD_RELEASE_SHORT;
+    if (s == "HoldReleaseLong") return FI_HOLD_RELEASE_LONG;
     return FI_OTHER;
 }
 
@@ -247,13 +256,26 @@ uint8_t parse_floor_icon(const std::string& s) {
 
 bool has_tag_token(std::string_view tag_str, std::string_view target) {
     if (tag_str.empty() || target.empty()) return false;
-    size_t i = 0;
-    while (i < tag_str.size()) {
-        while (i < tag_str.size() && (tag_str[i] == ' ' || tag_str[i] == '\t')) ++i;
+    // 6.735：两侧都要按空格切分。原版 scnGame.cs:978 先 `RepeatEvents.tag.Split(" ")` 再逐个 token
+    //   去和事件的 `eventTag`（:1026 同样 Split(" ")）比对；旧实现只切左侧，`"tag": "a b"` 永远命中不了任何事件。
+    auto next_token = [](std::string_view s, size_t& i) -> std::string_view {
+        while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
         size_t j = i;
-        while (j < tag_str.size() && tag_str[j] != ' ' && tag_str[j] != '\t') ++j;
-        if (j > i && tag_str.substr(i, j - i) == target) return true;
+        while (j < s.size() && s[j] != ' ' && s[j] != '\t') ++j;
+        std::string_view tok = s.substr(i, j - i);
         i = j;
+        return tok;
+    };
+    size_t ti = 0;
+    while (true) {
+        const std::string_view t = next_token(target, ti);
+        if (t.empty()) break;
+        size_t si = 0;
+        while (true) {
+            const std::string_view s = next_token(tag_str, si);
+            if (s.empty()) break;
+            if (s == t) return true;
+        }
     }
     return false;
 }

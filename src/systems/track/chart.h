@@ -833,6 +833,11 @@ enum FloorIconId : uint8_t {
     FI_HOLD,
     FI_MULTITAP,
     FI_PORTAL,
+    // 6.735：补 CustomFloorIcon 的四个 Hold 图标（CustomFloorIcon.cs:7-10）
+    FI_HOLD_ARROW_SHORT,
+    FI_HOLD_ARROW_LONG,
+    FI_HOLD_RELEASE_SHORT,
+    FI_HOLD_RELEASE_LONG,
     FI_OTHER,
 };
 
@@ -1454,7 +1459,11 @@ struct Chart {
     std::vector<ConditionalEv> cond_events;   // SetConditionalEvents
     std::vector<InputEv> input_events;        // SetInputEvent
     std::vector<HudTextEv> hud_text_events;   // SetDefaultText
-    std::vector<int32_t> hide_judge_floors;   // Hide.hideJudgment 命中的砖（升序）
+    // 6.735：Hide.hideJudgment 是**状态延续**，不是单砖效果。
+    //   SRC: scnGame.cs:598-631 —— 逐砖沿事件序列维护 `hideJudgment`，每块砖写 floor.hideJudgment；
+    //   从该砖起持续生效，直到下一条 Hide 把它改回 false（与 hideTileIcon 同口径）。
+    //   下标 = 砖号（0..N），值 1 = 该砖隐藏判定文字。
+    std::vector<uint8_t> hide_judge_state;
     std::vector<int32_t> mp_change_floors;    // 发生 MultiPlanet 2<->3 切换的砖下标（PlanetDummy/Line/爆炸）
     bool has_planet_hitboxes = false;         // 存在 HitboxDetectTarget.Planet 的装饰碰撞体
     int64_t countdown_ns = 0;

@@ -708,6 +708,9 @@ int main() {
             hud.flow_xacc = fst.percent_xacc(app.flow->started_from_checkpoint() ? 1 : 0);
             hud.flow_all_pure = fst.all_pure_perfect(app.flow->started_from_checkpoint());
             hud.flow_last_hit_sec = app.flow->last_hit_sec();
+            hud.flow_fail_seconds = app.flow->fail_seconds();
+            hud.flow_fail_t_sec = app.flow->fail_t_sec();
+            hud.flow_fail_was_hold = app.flow->fail_was_hold();
             for (int i = 0; i < 9; ++i) hud.flow_margins[i] = fst.counts[i];
             // 进度条与砖号跟玩家实际打到的砖，不跟自动播放的时间轴；
             // 百分比用 flow 的 percent_complete（原版 currentSeqID 口径），和失败页同一个数

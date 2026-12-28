@@ -419,9 +419,12 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
                     if (sp == std::string::npos) sp = latest->tag.size();
                     if (sp > p) {
                         const std::string one = latest->tag.substr(p, sp - p);
-                        if (fired.find(one) == std::string::npos) {   // 同帧多 target 命中同一 tag 只触发一次
+                        // 同帧多 target 命中同一 tag 只触发一次：用 '\x1f' 包住做**整词**比对
+                        //   （旧代码直接 find 子串，触发 "ab" 会把 "a" / "b" 一起挡掉）
+                        const std::string key = std::string(1, '\x1f') + one;
+                        if (fired.find(key) == std::string::npos) {
                             trigger_tag(chart, one, now_ns, vfx_);
-                            fired += one;
+                            fired += key;
                             fired += '\x1f';
                         }
                     }
@@ -429,6 +432,10 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
                     p = sp + 1;
                 }
             }
+            // SRC: scrPlayer.cs:746 `HitInputEvent(..., handleAll: false)` —— 按下只认**顺序上第一个**
+            //   有对应事件的 target（Any → Action1 → … → Right），其余即使也按下也不派发；
+            //   抬起走 :435 的默认 handleAll: true，全部放行。
+            if (st == 0) break;
         }
     }
     double px_arr[3] = {ap.pivot_x, ap.pivot_x, ap.pivot_x};

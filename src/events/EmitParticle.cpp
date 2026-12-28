@@ -10,8 +10,9 @@ void store_emit_particle(ParseTemps& T) {
     auto& ao_val = T.ao_val;
     auto& deco_tag = T.deco_tag;
     auto& emit_count_v = T.emit_count_v;
+    auto& ev_tag = T.ev_tag;
                         // SRC: ffxEmitParticlePlus.cs:15-21+26 —— 立刻对命中 tag 的发射器 Emit(count)
-                        if (ev_active) raw_emitparticles.push_back({floor, deco_tag, emit_count_v, ao_val});
+                        if (ev_active) raw_emitparticles.push_back({floor, deco_tag, emit_count_v, ao_val, ev_tag});
 
 }
 

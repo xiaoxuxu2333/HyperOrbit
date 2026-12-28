@@ -18,6 +18,7 @@
 #include "systems/post/vfx.h"
 #include "systems/time/time.h"
 #include "systems/track/chart.h"
+#include "systems/track/chart_internal.h"
 
 namespace fs = std::filesystem;
 
@@ -1259,6 +1260,67 @@ static void test_flow_system(const fs::path& tmp_dir) {
 }
 
 static void test_track_fixes(const fs::path& tmp_dir) {
+    // 0. 6.735 读谱层：Hide 状态延续 / SetFloorIcon(None) / SetParticle.emissionRate(Int) 不吃 targetMode
+    {
+        const std::string js = R"({
+            "angleData": [0, 0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120, "countdownTicks": 4, "songPitch": 100},
+            "actions": [
+              {"floor": 1, "eventType": "Hide", "hideJudgment": true, "hideTileIcon": false},
+              {"floor": 2, "eventType": "SetFloorIcon", "icon": "None"},
+              {"floor": 3, "eventType": "Hide", "hideJudgment": false, "hideTileIcon": false},
+              {"floor": 2, "eventType": "SetParticle", "tag": "pk", "emissionRate": 77, "duration": 0}
+            ],
+            "decorations": [
+              {"floor": 0, "eventType": "AddParticle", "tag": "pk", "position": [0, 0]}
+            ]})";
+        const fs::path p = tmp_dir / "read_layer_parity.adofai";
+        GATE_CHECK(write_text_file(p, js), "write read_layer_parity chart");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c) && c.tiles.size() == 6, "load read_layer_parity");
+
+        // Hide.hideJudgment 是状态延续（scnGame.cs:598-631）：砖 1 打开、砖 3 关闭
+        GATE_CHECK(c.hide_judge_state.size() == c.tiles.size(), "hide_judge_state sized like tiles");
+        if (c.hide_judge_state.size() == c.tiles.size()) {
+            GATE_CHECK(c.hide_judge_state[0] == 0 && c.hide_judge_state[1] == 1 && c.hide_judge_state[2] == 1 &&
+                           c.hide_judge_state[3] == 0 && c.hide_judge_state[4] == 0,
+                       "hideJudgment carries over and turns off at the next Hide");
+        }
+
+        // SetFloorIcon icon=None 要落成 FI_NONE（显式清空），不是 FI_OTHER 的灰点
+        bool icon_none = false;
+        for (const auto& it : c.floor_icons) {
+            if (it.floor == 2 && it.icon == FI_NONE) icon_none = true;
+        }
+        GATE_CHECK(icon_none, "SetFloorIcon None lands as FI_NONE");
+
+        // SetParticle.emissionRate 是 Int（ffxSetParticlePlus.cs:286）；targetMode 缺席 ⇒ 不补间播放模式
+        const Decoration* pk = nullptr;
+        for (const auto& dc : c.decorations) {
+            if (dc.tag == "pk") pk = &dc;
+        }
+        GATE_CHECK(pk != nullptr, "SetParticle target decoration present");
+        if (pk) {
+            bool rate_ok = false;
+            for (const auto& tw : pk->p_twens) {
+                if (tw.field == PF_RATE && std::fabs(tw.to - 77.0f) < 0.51f) rate_ok = true;
+            }
+            GATE_CHECK(rate_ok, "SetParticle emissionRate=77 lands as PF_RATE");
+            GATE_CHECK(pk->p_modes.empty(), "missing targetMode does not emit a mode change");
+        }
+
+        // 纯函数：四类 Hold 图标 / None / 两侧空格切分
+        GATE_CHECK(parse_floor_icon("HoldArrowShort") == FI_HOLD_ARROW_SHORT &&
+                       parse_floor_icon("HoldArrowLong") == FI_HOLD_ARROW_LONG &&
+                       parse_floor_icon("HoldReleaseShort") == FI_HOLD_RELEASE_SHORT &&
+                       parse_floor_icon("HoldReleaseLong") == FI_HOLD_RELEASE_LONG,
+                   "CustomFloorIcon Hold* enums parsed");
+        GATE_CHECK(parse_floor_icon("None") == FI_NONE && parse_floor_icon("NoSuchIcon") == FI_OTHER,
+                   "CustomFloorIcon None vs unknown");
+        GATE_CHECK(has_tag_token("a b", "b") && has_tag_token("b", "a b") && !has_tag_token("ab", "a"),
+                   "has_tag_token splits both sides");
+    }
+
     // 1. PositionTrack.relativeTo（6.720）：后向 ThisTile / Start / 前向 Start / justThisTile
     {
         const std::string js = R"({
@@ -2154,6 +2216,256 @@ static void test_camera_full_parity(const fs::path& tmp_dir) {
     }
 }
 
+static void test_planet_trail_system(const fs::path& tmp_dir) {
+    constexpr double kPi = 3.14159265358979323846;
+
+    // 1. 常规 120 BPM 与 300 BPM：纯圆弧精度、|sweep|<=PI、末端贴合 eval_autoplay
+    {
+        const std::string j_basic = R"({
+            "angleData": [0, 90, 0, -90, 0, 180, 90, 0],
+            "settings": { "version": 13, "bpm": 300, "countdownTicks": 0, "separateCountdownTime": true },
+            "actions": []
+        })";
+        const fs::path p = tmp_dir / "trail_basic.adofai";
+        GATE_CHECK(write_text_file(p, j_basic), "write trail_basic");
+        Chart ch;
+        GATE_CHECK(load_or_build_chart(p.string(), ch), "load trail_basic");
+
+        const int64_t t_ns = ch.tiles[4].t_ns + ch.tiles[5].dt_ns / 2;
+        const AutoPlayState ap = eval_autoplay(ch, t_ns);
+        TrailBuildInput in{};
+        in.t_now_sec = static_cast<double>(t_ns) * 1e-9;
+        in.trail_life_sec = 1.0;
+        std::vector<TrailPrimitive> prims;
+        build_planet_trails(ch, in, prims);
+
+        GATE_CHECK(!prims.empty(), "trail_basic produces primitives");
+        bool all_arc = true;
+        bool sweep_ok = true;
+        for (const auto& tp : prims) {
+            if (tp.kind != TrailPrimitive::Kind::Arc) all_arc = false;
+            if (std::abs(tp.sweep_rad) > static_cast<float>(kPi) + 1e-4f) sweep_ok = false;
+        }
+        GATE_CHECK(all_arc, "trail_basic emits only Kind::Arc");
+        GATE_CHECK(sweep_ok, "trail_basic all arcs have |sweep| <= PI");
+
+        const TrailPrimitive& last_arc = prims.back();
+        const double ex = last_arc.cx + last_arc.r1 * std::cos(last_arc.ang0_rad + last_arc.sweep_rad);
+        const double ey = last_arc.cy + last_arc.r1 * std::sin(last_arc.ang0_rad + last_arc.sweep_rad);
+        GATE_NEAR(ex, ap.p1_x, 1e-4, "trail_basic latest arc end_x matches eval_autoplay");
+        GATE_NEAR(ey, ap.p1_y, 1e-4, "trail_basic latest arc end_y matches eval_autoplay");
+    }
+
+    // 2. 极高 BPM (60,000 BPM, 1,200 砖)：无 64 砖上限截断、全圆弧
+    {
+        std::string angles = "0";
+        for (int i = 1; i < 1200; ++i) angles += ", 0";
+        const std::string j_high = std::string(R"({
+            "angleData": [)") + angles + R"(],
+            "settings": { "version": 13, "bpm": 60000, "countdownTicks": 0, "separateCountdownTime": true },
+            "actions": []
+        })";
+        const fs::path p = tmp_dir / "trail_extreme_bpm.adofai";
+        GATE_CHECK(write_text_file(p, j_high), "write trail_extreme_bpm");
+        Chart ch;
+        GATE_CHECK(load_or_build_chart(p.string(), ch), "load trail_extreme_bpm");
+
+        const int64_t t_ns = 1100000000LL; // 1.1s (1,100 tiles into 60,000 BPM -> 1,000 tiles/sec)
+        TrailBuildInput in{};
+        in.t_now_sec = static_cast<double>(t_ns) * 1e-9;
+        in.trail_life_sec = 1.0;
+        std::vector<TrailPrimitive> prims;
+        build_planet_trails(ch, in, prims);
+
+        GATE_CHECK(prims.size() >= 950, "extreme 60,000 BPM emits >= 950 arcs in 1s (no 64-tile cap)");
+        bool all_arc = true;
+        bool life_ok = true;
+        for (const auto& tp : prims) {
+            if (tp.kind != TrailPrimitive::Kind::Arc) all_arc = false;
+            if (tp.life0 < -1e-4f || tp.life1 > 1.0001f || tp.life1 + 1e-5f < tp.life0) life_ok = false;
+        }
+        GATE_CHECK(all_arc, "extreme BPM emits only Kind::Arc");
+        GATE_CHECK(life_ok, "extreme BPM life monotonic in [0, 1]");
+    }
+
+    // 3. 超 180° / 超 360° 拆分 (Pause 2.5 拍)
+    {
+        const std::string j_pause = R"({
+            "angleData": [0, 0, 0, 0],
+            "settings": { "version": 13, "bpm": 120, "countdownTicks": 0, "separateCountdownTime": true },
+            "actions": [
+                { "floor": 1, "eventType": "Pause", "duration": 2.5, "countdownTicks": 0 }
+            ]
+        })";
+        const fs::path p = tmp_dir / "trail_pause.adofai";
+        GATE_CHECK(write_text_file(p, j_pause), "write trail_pause");
+        Chart ch;
+        GATE_CHECK(load_or_build_chart(p.string(), ch), "load trail_pause");
+
+        const int64_t t_ns = ch.tiles[2].t_ns - 1000000LL; // near end of floor 1 (total sweep 180 + 450 = 630 deg)
+        TrailBuildInput in{};
+        in.t_now_sec = static_cast<double>(t_ns) * 1e-9;
+        in.trail_life_sec = 3.0;
+        std::vector<TrailPrimitive> prims;
+        build_planet_trails(ch, in, prims);
+
+        int f1_arcs = 0;
+        double sum_sweep = 0.0;
+        bool internal_caps_ok = true;
+        for (size_t i = 0; i < prims.size(); ++i) {
+            if (prims[i].kind == TrailPrimitive::Kind::Arc &&
+                std::abs(prims[i].cx - ch.tiles[1].x) < 1e-3f) {
+                ++f1_arcs;
+                sum_sweep += std::abs(prims[i].sweep_rad);
+                GATE_CHECK(std::abs(prims[i].sweep_rad) <= static_cast<float>(kPi) + 1e-4f,
+                           "Pause split arc |sweep| <= PI");
+            }
+        }
+        GATE_CHECK(f1_arcs >= 3, "2.5-beat Pause splits into >= 3 arcs");
+        GATE_CHECK(sum_sweep > 2.5 * kPi, "Pause total sweep exceeds 2.5*PI");
+        if (f1_arcs >= 2) {
+            // 至少存在内部接口 cap==false
+            bool has_seamless = false;
+            for (const auto& tp : prims) {
+                if (!tp.cap0 || !tp.cap1) { has_seamless = true; break; }
+            }
+            GATE_CHECK(has_seamless && internal_caps_ok, "Pause split arcs use seamless internal joins");
+        }
+    }
+
+    // 4. 3 球等边三角圆弧 + PositionTrack 跳转
+    {
+        const std::string j_mp_pos = R"({
+            "angleData": [0, 0, 0, 0, 0, 0],
+            "settings": { "version": 13, "bpm": 240, "countdownTicks": 0, "separateCountdownTime": true },
+            "actions": [
+                { "floor": 1, "eventType": "MultiPlanet", "planets": "ThreePlanets" },
+                { "floor": 3, "eventType": "PositionTrack", "positionOffset": [20, 0], "editorOnly": false }
+            ]
+        })";
+        const fs::path p = tmp_dir / "trail_mp_pos.adofai";
+        GATE_CHECK(write_text_file(p, j_mp_pos), "write trail_mp_pos");
+        Chart ch;
+        GATE_CHECK(load_or_build_chart(p.string(), ch), "load trail_mp_pos");
+
+        const int64_t t_ns = ch.tiles[4].t_ns + ch.tiles[5].dt_ns / 2;
+        const AutoPlayState ap = eval_autoplay(ch, t_ns);
+        TrailBuildInput in{};
+        in.t_now_sec = static_cast<double>(t_ns) * 1e-9;
+        in.trail_life_sec = 2.0;
+        std::vector<TrailPrimitive> prims;
+        build_planet_trails(ch, in, prims);
+
+        bool has_p2 = false;
+        bool has_seg = false;
+        for (const auto& tp : prims) {
+            if (tp.kind != TrailPrimitive::Kind::Arc) has_seg = true;
+            if (tp.planet_id == 2) has_p2 = true;
+        }
+        GATE_CHECK(has_p2 && !has_seg, "3-planet + PositionTrack emits pure arcs for all 3 planets with zero bridging segments");
+
+        // 找到最后两条不同球 ID 的圆弧，验证末端分别贴合 p1 与 p3
+        const TrailPrimitive* last_p1 = nullptr;
+        const TrailPrimitive* last_p2 = nullptr;
+        for (auto it = prims.rbegin(); it != prims.rend(); ++it) {
+            if (!last_p1 && it->planet_id == ap.p1_id) last_p1 = &(*it);
+            if (!last_p2 && it->planet_id == ap.p2_id) last_p2 = &(*it);
+            if (last_p1 && last_p2) break;
+        }
+        GATE_CHECK(last_p1 && last_p2, "3-planet emits arcs for both p1 and p2");
+        if (last_p1 && last_p2) {
+            const double x1 = last_p1->cx + last_p1->r1 * std::cos(last_p1->ang0_rad + last_p1->sweep_rad);
+            const double y1 = last_p1->cy + last_p1->r1 * std::sin(last_p1->ang0_rad + last_p1->sweep_rad);
+            const double x2 = last_p2->cx + last_p2->r1 * std::cos(last_p2->ang0_rad + last_p2->sweep_rad);
+            const double y2 = last_p2->cy + last_p2->r1 * std::sin(last_p2->ang0_rad + last_p2->sweep_rad);
+            GATE_NEAR(x1, ap.p1_x, 1e-4, "3-planet p1 arc end_x matches eval_autoplay");
+            GATE_NEAR(y1, ap.p1_y, 1e-4, "3-planet p1 arc end_y matches eval_autoplay");
+            GATE_NEAR(x2, ap.p3_x, 1e-4, "3-planet p2 arc end_x matches eval_autoplay");
+            GATE_NEAR(y2, ap.p3_y, 1e-4, "3-planet p2 arc end_y matches eval_autoplay");
+        }
+    }
+
+    // 5. SetPlanetRotation(InOutExpo) + ScaleRadius + Hold + 手玩超转 & kFail2
+    {
+        const std::string j_mix = R"({
+            "angleData": [0, 0, 0, 0, 0, 0],
+            "settings": { "version": 13, "bpm": 120, "countdownTicks": 0, "separateCountdownTime": true },
+            "actions": [
+                { "floor": 1, "eventType": "SetPlanetRotation", "ease": "InOutExpo", "easeParts": 1 },
+                { "floor": 2, "eventType": "ScaleRadius", "scale": 150 },
+                { "floor": 3, "eventType": "Hold", "duration": 1, "distanceMultiplier": 100 }
+            ]
+        })";
+        const fs::path p = tmp_dir / "trail_mix.adofai";
+        GATE_CHECK(write_text_file(p, j_mix), "write trail_mix");
+        Chart ch;
+        GATE_CHECK(load_or_build_chart(p.string(), ch), "load trail_mix");
+
+        // 在 floor 2 末检查 SetPlanetRotation + ScaleRadius 仍全为 Kind::Arc 且存在 r0 != r1
+        {
+            const int64_t t_ns = ch.tiles[3].t_ns - 1000000LL;
+            TrailBuildInput in{};
+            in.t_now_sec = static_cast<double>(t_ns) * 1e-9;
+            in.trail_life_sec = 1.5;
+            std::vector<TrailPrimitive> prims;
+            build_planet_trails(ch, in, prims);
+            bool all_arc = !prims.empty();
+            bool has_spiral = false;
+            for (const auto& tp : prims) {
+                if (tp.kind != TrailPrimitive::Kind::Arc) all_arc = false;
+                if (std::abs(tp.r1 - tp.r0) > 1e-3f) has_spiral = true;
+            }
+            GATE_CHECK(all_arc && has_spiral, "SetPlanetRotation + ScaleRadius emit spiral Kind::Arc");
+        }
+
+        // 在 floor 3 (Hold) 中段检查 Segment 贴合 eval_autoplay
+        {
+            const int64_t t_ns = ch.tiles[3].t_ns + ch.tiles[4].dt_ns / 2;
+            const AutoPlayState ap = eval_autoplay(ch, t_ns);
+            TrailBuildInput in{};
+            in.t_now_sec = static_cast<double>(t_ns) * 1e-9;
+            in.trail_life_sec = 0.4;
+            std::vector<TrailPrimitive> prims;
+            build_planet_trails(ch, in, prims);
+            bool has_seg = false;
+            for (const auto& tp : prims) {
+                if (tp.kind == TrailPrimitive::Kind::Segment) has_seg = true;
+            }
+            const TrailPrimitive* last_p1_seg = nullptr;
+            for (auto it = prims.rbegin(); it != prims.rend(); ++it) {
+                if (it->kind == TrailPrimitive::Kind::Segment && it->planet_id == ap.p1_id) {
+                    last_p1_seg = &(*it);
+                    break;
+                }
+            }
+            GATE_CHECK(has_seg && last_p1_seg != nullptr, "Hold emits Segment primitives for p1");
+            if (last_p1_seg) {
+                GATE_NEAR(last_p1_seg->x1, ap.p1_x, 1e-3, "Hold trail end_x matches eval_autoplay");
+                GATE_NEAR(last_p1_seg->y1, ap.p1_y, 1e-3, "Hold trail end_y matches eval_autoplay");
+            }
+        }
+
+        // 手玩超转与 kFail2 衰减归零
+        {
+            TrailBuildInput in{};
+            in.t_now_sec = static_cast<double>(ch.tiles[1].t_ns + ch.tiles[2].dt_ns * 2) * 1e-9;
+            in.trail_life_sec = 1.0;
+            in.play_mode = true;
+            in.play_cur_tile = 1;
+            in.flow_state = 4;
+            std::vector<TrailPrimitive> prims;
+            build_planet_trails(ch, in, prims);
+            GATE_CHECK(!prims.empty(), "play overrun emits trail arcs");
+
+            in.flow_state = 6; // kFail2
+            in.fail_t_sec = static_cast<double>(ch.tiles[2].t_ns) * 1e-9;
+            in.fail_seconds = 1.6;
+            build_planet_trails(ch, in, prims);
+            GATE_CHECK(prims.empty(), "kFail2 trail clears completely after 0.5 + 1.0s");
+        }
+    }
+}
+
 int main() {
     test_time_system();
     test_judge_system();
@@ -2166,6 +2478,7 @@ int main() {
     test_time_full_parity(tmp_dir);
     test_planet_full_parity(tmp_dir);
     test_camera_full_parity(tmp_dir);
+    test_planet_trail_system(tmp_dir);
     std::error_code ec;
     fs::remove_all(tmp_dir, ec);
     if (g_fails > 0) {

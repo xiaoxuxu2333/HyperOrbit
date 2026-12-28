@@ -637,95 +637,11 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                          ap.orbit_deg, fire_x, fire_y);
         }
 
-        // Update planet motion trails
+        // 6.734: 拖尾已改为时间解析重建，这里仅保留回退/跳转时对 HallOfMirrors 反馈缓冲的失效通知
         if (seek_frame || hud.time_sec < last_trail_time_) {
-            for (int p = 0; p < 3; ++p) trails_[p].clear();
-            last_trail_tile_ = ap.cur_tile;
             feedback_valid_ = false;
         }
-        if (no_planet) {
-            // NOPLANET 时连拖尾一起清掉：否则本体虽隐藏，1 s 生命期的拖尾残影还在场
-            for (int p = 0; p < 3; ++p) trails_[p].clear();
-        }
         last_trail_time_ = hud.time_sec;
-
-        constexpr double trail_life = 1.0;
-        if (!hud.paused && !no_planet) {
-            auto push_trail = [&](int p, double px, double py, double t_sec) {
-                auto& tr = trails_[p];
-                if (!tr.empty()) {
-                    double dx = px - tr.back().x;
-                    double dy = py - tr.back().y;
-                    double dist = std::hypot(dx, dy);
-                    if (dist > 3.5) {
-                        // PositionTrack jump: push new point without clearing history or bridging across the gap
-                        tr.push_back({static_cast<float>(px), static_cast<float>(py), t_sec});
-                    } else if (dist >= 0.025) {
-                        if (dist > 0.14) {
-                            int steps = std::min(3, static_cast<int>(dist / 0.10));
-                            double t0 = tr.back().time_sec;
-                            float x0 = tr.back().x, y0 = tr.back().y;
-                            for (int s = 1; s <= steps; ++s) {
-                                double f = static_cast<double>(s) / static_cast<double>(steps + 1);
-                                tr.push_back({
-                                    static_cast<float>(x0 + dx * f),
-                                    static_cast<float>(y0 + dy * f),
-                                    t0 + (t_sec - t0) * f
-                                });
-                            }
-                        }
-                        tr.push_back({static_cast<float>(px), static_cast<float>(py), t_sec});
-                    }
-                } else {
-                    tr.push_back({static_cast<float>(px), static_cast<float>(py), t_sec});
-                }
-            };
-
-            if (ap.cur_tile > last_trail_tile_ + 1 && ap.cur_tile < N) {
-                size_t span = ap.cur_tile - last_trail_tile_ - 1;
-                size_t samples = std::min<size_t>(span, 64);
-                for (size_t s = 1; s <= samples; ++s) {
-                    size_t k = last_trail_tile_ + (span * s) / (samples + 1);
-                    if (k >= N) break;
-                    const Tile& tk = chart.tiles[k];
-                    if (tk.is_midspin) continue;
-                    double kt = static_cast<double>(tk.t_ns) / 1e9;
-                    double tkx = tk.x, tky = tk.y;
-                    double krad = tk.angle_deg * (PI / 180.0);
-                    if (tk.stick_to_floor) {
-                        const TileMoveEval mk = eval_tile_move_at(chart, static_cast<int32_t>(k), tk.t_ns);
-                        tkx += mk.dx;
-                        tky += mk.dy;
-                        krad += mk.drot_deg * (PI / 180.0);
-                    }
-                    const double kr = static_cast<double>(tk.radius_scale);
-                    const int k_count = (tk.planets == 3) ? 3 : 2;
-                    const int kpiv = static_cast<int>(tk.pivot_parity);
-                    const int korb = tk.planet_next();
-                    push_trail(kpiv, tkx, tky, kt);
-                    push_trail(korb, tkx + std::cos(krad) * kr, tky + std::sin(krad) * kr, kt);
-                    if (k_count == 3) {
-                        const int korb2 = tk.planet_third();
-                        const double krad3 = krad + ((tk.chir >= 0 ? 60.0 : -60.0) * (PI / 180.0));
-                        push_trail(korb2, tkx + std::cos(krad3) * kr, tky + std::sin(krad3) * kr, kt);
-                    }
-                }
-            }
-
-            if (!ap.planets_dead) {
-                if (ap.active_mask & 1u) push_trail(0, fire_x, fire_y, hud.time_sec);
-                if (ap.active_mask & 2u) push_trail(1, ice_x, ice_y, hud.time_sec);
-                if (ap.active_mask & 4u) push_trail(2, grn_x, grn_y, hud.time_sec);
-            }
-
-            for (int p = 0; p < 3; ++p) {
-                auto& tr = trails_[p];
-                while (!tr.empty() && (hud.time_sec - tr.front().time_sec) > trail_life) {
-                    tr.pop_front();
-                }
-            }
-            last_trail_tile_ = ap.cur_tile;
-        }
 
         const float trail_cols[3][3] = {
             {1.00f, 0.18f, 0.05f},
@@ -768,25 +684,99 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
         const bool entered_portal = EngineConfig::get().raw("HYPERORBIT_PORTALEXIT") && n_tiles > 0 &&
                                     ap.cur_tile + 1 >= n_tiles;
         trail_begin = instances_.size();
-        for (int p = 0; p < (no_planet || entered_portal ? 0 : 3); ++p) {
-            for (const auto& pt : trails_[p]) {
+        if (!no_planet && !entered_portal) {
+            TrailBuildInput tbi{};
+            tbi.t_now_sec = hud.time_sec;
+            tbi.trail_life_sec = 1.0;
+            tbi.t_origin_sec = 0.0;
+            tbi.play_mode = hud.flow_play;
+            tbi.play_cur_tile = ap.cur_tile;
+            tbi.flow_state = hud.flow_state;
+            tbi.fail_t_sec = hud.flow_fail_t_sec;
+            tbi.fail_seconds = hud.flow_fail_seconds;
+            tbi.fail_was_hold = hud.flow_fail_was_hold;
+            tbi.last_hit_sec = hud.flow_last_hit_sec;
+            build_planet_trails(chart, tbi, trail_prims_);
+
+            constexpr float kTrailAlpha = 0.80f;
+            const float aa_pad = std::max(0.05f, 2.0f / std::max(static_cast<float>(px_per_unit), 1.0f));
+            const size_t need_cap = instances_.size() + tile_span + trail_prims_.size() + 4096;
+            if (need_cap > inst_cap_) {
+                std::vector<InstanceData> saved_tiles;
+                if (c.tile_direct && inst_mapped_ && tile_phys_end > tile_base) {
+                    const size_t cnt = tile_phys_end - tile_base;
+                    saved_tiles.resize(cnt);
+                    const InstanceData* src = reinterpret_cast<const InstanceData*>(
+                        inst_mapped_ + static_cast<size_t>(frame_idx) * inst_cap_ * sizeof(InstanceData));
+                    std::memcpy(saved_tiles.data(), src + tile_base, cnt * sizeof(InstanceData));
+                }
+                if (ensure_inst_capacity(need_cap) && !saved_tiles.empty() && inst_mapped_) {
+                    InstanceData* dst = reinterpret_cast<InstanceData*>(
+                        inst_mapped_ + static_cast<size_t>(frame_idx) * inst_cap_ * sizeof(InstanceData));
+                    std::memcpy(dst + tile_base, saved_tiles.data(), saved_tiles.size() * sizeof(InstanceData));
+                }
+            }
+
+            for (const TrailPrimitive& tp : trail_prims_) {
                 if (instances_.size() + tile_span + 4096 >= inst_cap_) break;
-                if (std::abs(pt.x - cam.world_x) > cull_r || std::abs(pt.y - cam.world_y) > cull_r) continue;
-                double age = std::max(0.0, hud.time_sec - pt.time_sec);
-                double life = std::clamp(1.0 - age / trail_life, 0.0, 1.0);
-                if (life <= 0.02) continue;
-                float r_core = 0.13f * (0.20f + 0.80f * static_cast<float>(life));
+                const uint8_t pid = tp.planet_id % 3;
+                const float life_peak = std::max(tp.life0, tp.life1);
+                const float pad = 0.13f * (0.20f + 0.80f * life_peak) * 1.9f + aa_pad;
+
                 InstanceData td{};
-                td.x = pt.x;
-                td.y = pt.y;
-                td.half_w = r_core * 1.9f;
-                td.half_h = r_core * 1.9f;
-                td.shape_type = 1.0f;
-                td.corner_r = r_core;
-                td.r = trail_cols[p][0];
-                td.g = trail_cols[p][1];
-                td.b = trail_cols[p][2];
-                td.a = 0.50f * static_cast<float>(life * life);
+                td.r = trail_cols[pid][0];
+                td.g = trail_cols[pid][1];
+                td.b = trail_cols[pid][2];
+                td.a = kTrailAlpha;
+                td.br = tp.life0;
+                td.bg = tp.life1;
+                td.uo_x = tp.cap0 ? 1.0f : 0.0f;
+                td.uo_y = tp.cap1 ? 1.0f : 0.0f;
+
+                if (tp.kind == TrailPrimitive::Kind::Arc) {
+                    const float r_max_val = std::max(tp.r0, tp.r1);
+                    const float r_min_val = std::min(tp.r0, tp.r1);
+                    if (std::abs(tp.cx - cam.world_x) > cull_r + r_max_val + pad ||
+                        std::abs(tp.cy - cam.world_y) > cull_r + r_max_val + pad) {
+                        continue;
+                    }
+                    const float ang_mid = tp.ang0_rad + 0.5f * tp.sweep_rad;
+                    const float H = 0.5f * std::abs(tp.sweep_rad);
+                    const float x_max = r_max_val;
+                    const float x_min = (H < static_cast<float>(PI * 0.5))
+                        ? (r_min_val * std::cos(H))
+                        : (r_max_val * std::cos(H));
+                    const float y_max = (H >= static_cast<float>(PI * 0.5))
+                        ? r_max_val
+                        : (r_max_val * std::sin(H));
+                    td.x = tp.cx;
+                    td.y = tp.cy;
+                    td.rot_rad = ang_mid;
+                    td.half_w = 0.5f * (x_max - x_min) + pad;
+                    td.half_h = y_max + pad;
+                    td.shape_type = 1.5f;
+                    td.corner_r = 0.5f * tp.sweep_rad;
+                    td.in_rot_rad = 0.5f * (x_min + x_max);
+                    td.bb = tp.r0;
+                    td.ba = tp.r1;
+                } else {
+                    const float mx = 0.5f * (tp.x0 + tp.x1);
+                    const float my = 0.5f * (tp.y0 + tp.y1);
+                    const float dx = tp.x1 - tp.x0;
+                    const float dy = tp.y1 - tp.y0;
+                    const float hl = 0.5f * std::hypot(dx, dy);
+                    if (std::abs(mx - cam.world_x) > cull_r + hl + pad ||
+                        std::abs(my - cam.world_y) > cull_r + hl + pad) {
+                        continue;
+                    }
+                    td.x = mx;
+                    td.y = my;
+                    td.rot_rad = std::atan2(dy, dx);
+                    td.half_w = hl + pad;
+                    td.half_h = pad;
+                    td.shape_type = 1.75f;
+                    td.corner_r = hl;
+                }
                 instances_.push_back(td);
             }
         }
@@ -1021,9 +1011,8 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                 margin_count_[(ph.margin >= 0 && ph.margin <= 8) ? ph.margin : 0]++;
                 last_play_gr = pgr;
                 if (!popup_ok) continue;
-                if (!chart.hide_judge_floors.empty() &&
-                    std::binary_search(chart.hide_judge_floors.begin(), chart.hide_judge_floors.end(),
-                                       static_cast<int32_t>(ph.tile))) continue;
+                if (static_cast<size_t>(ph.tile) < chart.hide_judge_state.size() &&
+                    chart.hide_judge_state[static_cast<size_t>(ph.tile)]) continue;
                 const Tile& pt = chart.tiles[ph.tile];
                 const TileMoveEval jmv = eval_tile_move_at(chart, static_cast<int32_t>(ph.tile), pt.t_ns);
                 push_popup(static_cast<float>(pt.x + jmv.dx), static_cast<float>(pt.y + jmv.dy), hud.time_sec, pgr);
@@ -1043,7 +1032,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                 const double song_pitch_raw = static_cast<double>(chart.settings.song_pitch);
                 const double song_pitch = (song_pitch_raw > 0.0) ? song_pitch_raw : 1.0;
                 const bool has_moves = !chart.move_track_events.empty();
-                const bool has_hide = !chart.hide_judge_floors.empty();
+                const bool has_hide = !chart.hide_judge_state.empty();
                 ensure_popup_xy_ring_capacity(popup_alive() + (hi - lo + 1u));
                 if (popup_xy_ring_cap_ > 0) {
                     const uint64_t rmask = static_cast<uint64_t>(popup_xy_ring_cap_ - 1u);
@@ -1087,9 +1076,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                         l_jc[gr]++;
                         l_mc[m]++;
                         if (pgdbg) gh[gr]++;
-                        if (has_hide &&
-                            std::binary_search(chart.hide_judge_floors.begin(), chart.hide_judge_floors.end(),
-                                               static_cast<int32_t>(k))) continue;
+                        if (has_hide && k < chart.hide_judge_state.size() && chart.hide_judge_state[k]) continue;
                         float jpx = static_cast<float>(jt.x);
                         float jpy = static_cast<float>(jt.y);
                         if (has_moves) {
