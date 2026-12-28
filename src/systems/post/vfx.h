@@ -856,6 +856,10 @@ struct VfxState : VfxPostScalars {
     std::vector<HitboxState> hitbox_states;
     uint32_t hitbox_frame = 0;
     bool hitbox_killed = false;
+    // 6.740：检查点序号推进。原版 ffxCheckpoint.StartEffect 是 `num = seqID + tileOffset`，只有 num 比
+    //   GCS.checkpointNum 大才生效（ffxCheckpoint.cs:28-29）。时间轴与 tag 重放共用一个"待推进"槽，
+    //   main 每帧抽干后调 Flow::set_checkpoint（同时同步 AudioEngine 的 checkpoint）。
+    int32_t checkpoint_advance = -1;
     // 6.737：KillPlayer（只有被 tag 触发时才置位，原版没有"到点必杀"，见 chart.h KillEv 注释）。
     //   渲染层每帧消费后清掉，真正的失败由 Flow 决定（autoplay / noFail / 已 Fail 都不杀）。
     bool kill_player = false;

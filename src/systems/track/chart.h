@@ -887,6 +887,7 @@ struct CheckpointEv {
     int64_t t_ns = 0;
     int32_t floor = 0;
     int32_t tile_offset = 0;
+    std::string event_tag;   // 6.740：可被 tag 重放（src → 本表下标）
 };
 
 // SetHitsound / SetHoldsound：从该砖起改击打音（gameSound 索引 + hitsound 索引 + 音量）
@@ -960,6 +961,10 @@ enum TfxKind : uint8_t {
     //   重放 = 把该条事件的补间整体平移到触发时刻，叠进装饰的粒子求值表）
     TFX_PTW,       // SetParticle
     TFX_PEMIT,     // EmitParticle
+    // 6.740：Checkpoint（ffxCheckpoint）—— 原版 StartEffect 有实质效果（checkpointNum 前进 + 复活 + 白闪），
+    //   所以它必须能被 tag 重放；SetHitsound / SetHoldsound 的 StartEffect 是空的（效果在 Decode 里挂到砖上），
+    //   重放空转，故不给它们开通道。
+    TFX_CHECKPOINT,
 };
 
 struct TaggedAction {

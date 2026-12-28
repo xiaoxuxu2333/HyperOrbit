@@ -734,6 +734,15 @@ int main() {
             for (int32_t si : snd_trigs)
                 if (si >= 0) audio.trigger_play_sound(static_cast<size_t>(si));
         }
+        // 6.740：检查点序号推进（时间轴 Checkpoint + tag 重放）。原版只在 num 更大时生效
+        //   （ffxCheckpoint.cs:28-29），所以这里跟当前 checkpoint 比一次。
+        if (app.flow) {
+            const int cp_adv = renderer.take_checkpoint_advance();
+            if (cp_adv > app.flow->checkpoint()) {
+                app.flow->set_checkpoint(cp_adv);
+                audio.set_checkpoint(cp_adv);
+            }
+        }
         if (app.play && app.flow && !app.flow->autoplay()) {
             // 6.737：1 = 装饰碰撞体 Kill，2 = KillPlayer 事件（tag 触发）；失败原因分开记，方便回放时对账
             const uint8_t kc = renderer.consume_kill();

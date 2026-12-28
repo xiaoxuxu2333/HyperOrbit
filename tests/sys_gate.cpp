@@ -1435,6 +1435,34 @@ static void test_track_fixes(const fs::path& tmp_dir) {
         GATE_CHECK(t0_ok, "manual sound carries the trigger timestamp");
     }
 
+    // 0d. 6.740 Checkpoint 的 tag 重放（唯一一条"原版重放有实质效果"的 plus 事件）：
+    //   钉住 event_tag 落到 checkpoints、tagged_actions 有 TFX_CHECKPOINT、trigger 推进 checkpoint_advance。
+    //   （SetHitsound / SetHoldsound 的 StartEffect 是空的，效果在 Decode 里，故不给它们开通道。）
+    {
+        const std::string js = R"({
+            "angleData": [0, 0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120, "countdownTicks": 4, "songPitch": 100},
+            "actions": [
+              {"floor": 2, "eventType": "Checkpoint", "tileOffset": 0, "eventTag": "cp_tag"}
+            ],
+            "decorations": []})";
+        const fs::path p = tmp_dir / "checkpoint_tag.adofai";
+        GATE_CHECK(write_text_file(p, js), "write checkpoint_tag chart");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c) && c.tiles.size() == 6, "load checkpoint_tag");
+        GATE_CHECK(c.checkpoints.size() == 1 && c.checkpoints[0].event_tag == "cp_tag",
+                   "CheckpointEv keeps event_tag");
+        int n_cp = 0;
+        for (const auto& ta : c.tagged_actions) if (ta.kind == TFX_CHECKPOINT && ta.tag == "cp_tag") ++n_cp;
+        GATE_CHECK(n_cp == 1, "tagged_actions carry TFX_CHECKPOINT");
+        if (c.checkpoints.size() == 1) {
+            VfxState st;
+            trigger_tag(c, "cp_tag", c.tiles[2].t_ns, st);
+            GATE_CHECK(st.checkpoint_advance == c.checkpoints[0].floor + c.checkpoints[0].tile_offset,
+                       "TFX_CHECKPOINT advances checkpoint_advance");
+        }
+    }
+
     // 1. PositionTrack.relativeTo（6.720）：后向 ThisTile / Start / 前向 Start / justThisTile
     {
         const std::string js = R"({

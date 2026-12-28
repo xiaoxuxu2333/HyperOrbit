@@ -173,6 +173,12 @@ public:
         gen = vfx_.dyn_fps_gen;
         return true;
     }
+    // 6.740：检查点序号推进（时间轴 Checkpoint 与 tag 重放共用）—— 抽干后由 main 交给 Flow
+    int take_checkpoint_advance() {
+        const int v = vfx_.checkpoint_advance;
+        vfx_.checkpoint_advance = -1;
+        return v;
+    }
     void render(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud,
                 const CameraState* prev_cam = nullptr);
     bool render_and_capture(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, const HudStats& hud,

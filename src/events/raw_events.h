@@ -559,6 +559,6 @@ struct RawHudTextEv {
     struct RawSetObjEv { int32_t floor = 0; double angle_offset = 0.0; SetObjectEv ev{}; double duration_beats = 0.0;
                          std::string event_tag; };   // 6.736
 
-    struct RawChk { int32_t floor; double ao; int32_t off; };
+    struct RawChk { int32_t floor; double ao; int32_t off; std::string event_tag; };
 
 }  // namespace ho::parse

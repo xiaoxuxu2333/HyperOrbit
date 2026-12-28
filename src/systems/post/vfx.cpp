@@ -2348,6 +2348,19 @@ void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxSt
             }
             continue;
         }
+        // 6.740：Checkpoint —— 原版 StartEffect 有实质效果（复活 + checkpointNum 前进 + 白闪），
+        //   所以 tag 重放要推进检查点序号；"只有更大才生效"的比较留给 main 与 ev_checkpoint。
+        if (it->kind == TFX_CHECKPOINT) {
+            const int32_t si = it->src;
+            if (si < 0 || static_cast<size_t>(si) >= chart.checkpoints.size()) continue;
+            const auto& cp = chart.checkpoints[static_cast<size_t>(si)];
+            int32_t seq = cp.floor + cp.tile_offset;
+            if (seq < 0) seq = 0;
+            if (chart.tiles.size() >= 2 && seq > static_cast<int32_t>(chart.tiles.size()) - 2)
+                seq = static_cast<int32_t>(chart.tiles.size()) - 2;
+            if (seq > st.checkpoint_advance) st.checkpoint_advance = seq;
+            continue;
+        }
         // 6.739：PlaySound —— 音频层在 main 里，这里只记录"要播哪条"，不压 one_shots
         if (it->kind == TFX_SOUND) {
             if (it->src >= 0) st.manual_sounds.push_back({it->src, t_ns});
@@ -2471,6 +2484,9 @@ void reset_runtime_fx(VfxState& st) {
     st.manual_inputs.clear();
     st.manual_ptwens.clear();
     st.manual_pbursts.clear();
+    st.manual_sounds.clear();
+    st.settled_sound_idx = 0;
+    st.checkpoint_advance = -1;
     st.hitbox_states.clear();
     st.hitbox_frame = 0;
     st.hitbox_killed = false;

@@ -1110,9 +1110,16 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rch : raw_checks) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rch.floor, rch.ao, 0.0, t_ns, dur_ns, fl);
-        out.checkpoints.push_back({t_ns, fl, rch.off});
+        out.checkpoints.push_back({t_ns, fl, rch.off, rch.event_tag});
     }
     if (!std::is_sorted(out.checkpoints.begin(), out.checkpoints.end(), cmp_t)) std::stable_sort(out.checkpoints.begin(), out.checkpoints.end(), cmp_t);
+    // 6.740：Checkpoint 的 tag 重放（src → 排序后 checkpoints 下标）
+    for (int32_t i = 0; i < static_cast<int32_t>(out.checkpoints.size()); ++i) {
+        const auto& cp = out.checkpoints[static_cast<size_t>(i)];
+        if (cp.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = cp.event_tag; ta.kind = TFX_CHECKPOINT; ta.src = i;
+        out.tagged_actions.push_back(std::move(ta));
+    }
 
     out.hud_text_events.reserve(raw_hudtexts.size());
     for (const auto& rh : raw_hudtexts) {

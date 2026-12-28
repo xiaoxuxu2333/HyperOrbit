@@ -15,6 +15,13 @@ void ev_checkpoint(EvCtx& c) {
     out.extra_flash[0] = out.extra_flash[1] = out.extra_flash[2] = out.extra_flash[3] = 0.0f;
     for (const auto& cp : chart.checkpoints) {
         if (cp.t_ns > c.t_ns) break;
+        // 6.740：原版 StartEffect 的实质是"checkpointNum 前进"（ffxCheckpoint.cs:28-49）：
+        //   num = seqID + tileOffset，只有比当前大才生效；砖序号按 Decode 的 clamp 夹在 [0, 末砖-2]。
+        int32_t seq = cp.floor + cp.tile_offset;
+        if (seq < 0) seq = 0;
+        if (chart.tiles.size() >= 2 && seq > static_cast<int32_t>(chart.tiles.size()) - 2)
+            seq = static_cast<int32_t>(chart.tiles.size()) - 2;
+        if (seq > out.checkpoint_advance) out.checkpoint_advance = seq;
         double dt = static_cast<double>(c.t_ns - cp.t_ns) / 1e9;
         if (dt < 0.4) {
             const float inv = static_cast<float>(1.0 - dt / 0.4);
@@ -32,7 +39,7 @@ void store_checkpoint(ParseTemps& T) {
     auto& ao_val = T.ao_val;
     auto& chk_off = T.chk_off;
                         raw_icons.push_back({floor, FI_CHECKPOINT, 0, 0, 0.0f});
-                        raw_checks.push_back({floor, ao_val, chk_off});
+                        raw_checks.push_back({floor, ao_val, chk_off, T.ev_tag});
 
 }
 
