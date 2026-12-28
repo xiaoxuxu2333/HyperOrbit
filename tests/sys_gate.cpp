@@ -1321,6 +1321,54 @@ static void test_track_fixes(const fs::path& tmp_dir) {
                    "has_tag_token splits both sides");
     }
 
+    // 0b. 6.738 粒子烘焙真值锁定（给"SetParticle/EmitParticle 手动重放"改动铺网）：
+    //   这两类事件在读谱时被烘进 Decoration::p_twens / p_modes / p_bursts，后面要按事件保留副本
+    //   并接手动通道，所以先把"烘出来的表长什么样"钉死 —— 值一旦漂，这里立刻红。
+    {
+        const std::string js = R"({
+            "angleData": [0, 0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120, "countdownTicks": 4, "songPitch": 100},
+            "actions": [
+              {"floor": 1, "eventType": "SetParticle", "tag": "pb", "startColor": ["ffffffff", "ffffffff"],
+               "emissionRate": 250, "particleLifetime": [1.5, 1.5], "duration": 1, "targetMode": "Start"},
+              {"floor": 2, "eventType": "SetParticle", "tag": "pb", "emissionRate": 400, "duration": 0},
+              {"floor": 2, "eventType": "EmitParticle", "tag": "pb", "count": 7}
+            ],
+            "decorations": [
+              {"floor": 0, "eventType": "AddParticle", "tag": "pb", "position": [0, 0], "maxParticles": 100}
+            ]})";
+        const fs::path p = tmp_dir / "particle_bake.adofai";
+        GATE_CHECK(write_text_file(p, js), "write particle_bake chart");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c) && c.tiles.size() == 6, "load particle_bake");
+        const Decoration* pb = nullptr;
+        for (const auto& dc : c.decorations) {
+            if (dc.tag == "pb") pb = &dc;
+        }
+        GATE_CHECK(pb != nullptr, "particle_bake decoration present");
+        if (pb) {
+            // 两条 SetParticle 都命中这个 tag：mode 一条（floor 1 只有第一条带 targetMode）、
+            //   补间按字段各一条（rate 250 / rate 400 / life 1.5）
+            GATE_CHECK(pb->p_modes.size() == 1, "one mode change from targetMode:Start");
+            GATE_CHECK(pb->p_twens.size() == 3, "three tweens (rate250 + rate400 + life)");
+            int n_rate = 0;
+            bool life_ok = false;
+            for (const auto& tw : pb->p_twens) {
+                if (tw.field == PF_RATE && std::fabs(tw.to - 250.0f) < 0.51f) ++n_rate;
+                if (tw.field == PF_RATE && std::fabs(tw.to - 400.0f) < 0.51f) ++n_rate;
+                if (tw.field == PF_LIFE) life_ok = true;
+            }
+            GATE_CHECK(n_rate == 2, "both emissionRate tweens present (250 and 400)");
+            GATE_CHECK(life_ok, "life tween present");
+            GATE_CHECK(pb->p_bursts.size() == 1 && pb->p_bursts[0].count == 7, "EmitParticle burst count=7");
+            // 补间表必须按 t0 升序（手动通道要按时刻插入，顺序错了插值就错）
+            bool sorted_ok = true;
+            for (size_t i = 1; i < pb->p_twens.size(); ++i)
+                if (pb->p_twens[i].t0 < pb->p_twens[i - 1].t0) sorted_ok = false;
+            GATE_CHECK(sorted_ok, "p_twens sorted by t0");
+        }
+    }
+
     // 1. PositionTrack.relativeTo（6.720）：后向 ThisTile / Start / 前向 Start / justThisTile
     {
         const std::string js = R"({
