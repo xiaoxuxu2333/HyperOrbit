@@ -58,6 +58,7 @@ public:
     void toggle_hitsound();
     void set_checkpoint(int seq) { checkpoint_ = std::max(0, seq); }
     void set_song_volume_scale(float s) { song_vol_scale_.store(std::clamp(s, 0.0f, 1.0f), std::memory_order_relaxed); }
+    void trigger_death_sfx(bool explode);
     int64_t compute_start_frame(int deaths = 0) const;
 
     // 6.678：静默跑（HYPERORBIT_HIDDEN / HYPERORBIT_MUTE）把输出清零——设备照常拉时钟、DSP 与
@@ -129,6 +130,9 @@ private:
     std::vector<int8_t> veh_hs_;
     std::vector<float> hihat_pcm_;           // sndHat：倒计时踩点 + 暂停倒数（scrConductor.cs:657/840）
     std::vector<float> cymbal_pcm_;          // sndCymbalCrash：结束镲（scrConductor.cs:663）
+    std::vector<float> death_pre_pcm_;       // sndPlanetPreExplosion（PlanetarySystem.cs:270）
+    std::vector<float> death_exp_pcm_;       // sndPlanetExplosion（PlanetarySystem.cs:304）
+    std::atomic<uint32_t> pending_ui_sfx_{0};
     int64_t cymbal_frame_ = -1;              // 末砖 entry（-1 = 无）
     // hit_mix_gain_ = Hitsounds 总线（含 master）× 关卡 hitSoundVolume：一下 sndHat / 结束镲的总增益
     //   （scrConductor.cs:657/663/840 的 `AudioManager.Play(..., hitSoundVolume)`）

@@ -38,7 +38,29 @@ struct AutoPlayState {
     float p3_y = 0.0f;
     float planet3_t = 0.0f;
     bool p3_visible = false;
+    // 在场球 ID 与最终坐标（唯一真源，渲染/VFX 直接读取）
+    uint8_t p0_id = 0;          // 当前被选球（站砖）
+    uint8_t p1_id = 1;          // 当前公转球（movingToNext）
+    uint8_t p2_id = 3;          // 第三球（3=无）
+    uint8_t active_mask = 0x3;  // 在场球掩码（bit 0=Red, 1=Blue, 2=Green）
+    int8_t chir = 1;            // +1=CW, -1=CCW
+    double p1_x = 0.0;          // 公转球最终世界坐标（含 swirlTween 镜像插值）
+    double p1_y = 0.0;
+    float ring_target_radius = 1.0f; // (nextfloor ?? currfloor).radiusScale（scrRing 锁半径用）
+    bool planets_dead = false;       // 手玩 kFail2 爆炸后隐藏本体/环
+    float explode_age = -1.0f;       // >=0 表示手玩死亡爆炸已过秒数
+    float explode_size = 1.0f;
+};
+
+struct PlayPlanetInput {
+    size_t cur_tile = 0;         // Flow::current_seq()
+    int flow_state = 0;          // ho::flow::State
+    double fail_seconds = 0.0;   // Flow::fail_seconds()
+    bool fail_was_hold = false;  // 死前是否处于 Hold
+    int64_t fail_t_ns = 0;       // 进入 kFail 瞬间的歌曲时间
+    bool allow_overrun = true;   // kPlayerControl 下未按键时允许 u > 1.0 继续转
 };
 
 // Evaluated per frame in O(log N)
 AutoPlayState eval_autoplay(const Chart& chart, int64_t t_ns);
+AutoPlayState eval_planet_play(const Chart& chart, int64_t t_ns, const PlayPlanetInput& in);

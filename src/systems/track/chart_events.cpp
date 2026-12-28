@@ -351,7 +351,16 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rp : raw_scale_planets) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rp.floor, rp.angle_offset, rp.duration_beats, t_ns, dur_ns, fl);
-        out.scale_planet_events.push_back({t_ns, dur_ns, static_cast<float>(rp.scale / 100.0), rp.target, rp.ease, {0, 0}});
+        uint8_t amask = 0x7u;
+        if (!out.tiles.empty()) {
+            auto it_t = std::upper_bound(out.tiles.begin(), out.tiles.end(), t_ns,
+                [](int64_t val, const Tile& t) { return val < t.t_ns; });
+            const size_t idx = (it_t == out.tiles.begin()) ? 0 : static_cast<size_t>((it_t - out.tiles.begin()) - 1);
+            const Tile& tf = out.tiles[idx];
+            amask = static_cast<uint8_t>((1u << tf.pivot_parity) | (1u << tf.planet_next()));
+            if (tf.planets == 3 && tf.planet_third() < 3) amask |= static_cast<uint8_t>(1u << tf.planet_third());
+        }
+        out.scale_planet_events.push_back({t_ns, dur_ns, static_cast<float>(rp.scale / 100.0), rp.target, rp.ease, amask, 0});
     }
     if (!std::is_sorted(out.scale_planet_events.begin(), out.scale_planet_events.end(), cmp_t)) std::stable_sort(out.scale_planet_events.begin(), out.scale_planet_events.end(), cmp_t);
 

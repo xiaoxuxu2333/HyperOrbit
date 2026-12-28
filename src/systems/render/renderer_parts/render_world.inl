@@ -1382,7 +1382,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 const GpuTexture& pg = builtin_sprites_[tex_slot];
                 float tile_u = 1.0f, uv_ox = 0.0f;
                 if (pg.orig_w >= 512) {
-                    const int pframe = static_cast<int>(std::floor(std::fmod(std::max(0.0, hud.time_sec) * 12.0, 11.0)));
+                    const int pframe = static_cast<int>(std::floor(std::fmod(std::max(0.0, hud.eff_wall_sec()) * 12.0, 11.0)));
                     tile_u = 93.0f / static_cast<float>(pg.orig_w);
                     uv_ox = static_cast<float>(pframe) * tile_u;
                 }

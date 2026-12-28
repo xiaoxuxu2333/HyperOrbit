@@ -427,10 +427,20 @@ int main() {
             }
             // FailAction：停歌（scrController.cs:616 conductor.song.Stop）；这里用暂停冻结时钟
             if (app.flow->state() == ho::flow::State::kFail && !audio.is_paused()) audio.pause();
+            static int prev_death_sfx_state = -1;
+            {
+                const int cur_ds = static_cast<int>(app.flow->state());
+                if (cur_ds != prev_death_sfx_state) {
+                    if (app.flow->state() == ho::flow::State::kFail) audio.trigger_death_sfx(false);
+                    else if (app.flow->state() == ho::flow::State::kFail2) audio.trigger_death_sfx(true);
+                    prev_death_sfx_state = cur_ds;
+                }
+            }
             // Fail2 任意键重开 / Won 等 1 s 后任意键重开（scrController.cs:743-760、:555-570）
             const bool won_ready = (app.flow->state() == ho::flow::State::kWon) && app.flow->won_seconds() >= 1.0;
             const bool can_retry = (app.flow->state() == ho::flow::State::kFail2) || won_ready;
             if (app.want_restart || (can_retry && app.pending_any_key)) {
+                prev_death_sfx_state = -1;
                 const int deaths = static_cast<int>(app.flow->stats().deaths);
                 audio.restart(deaths);
                 audio.play();
@@ -564,7 +574,19 @@ int main() {
         }
         wall_since_log += dt_sec;
 
-        AutoPlayState ap = eval_autoplay(chart, t_ns);
+        AutoPlayState ap{};
+        if (app.play && app.flow && !app.flow->autoplay()) {
+            PlayPlanetInput pin;
+            pin.cur_tile = app.flow->current_seq();
+            pin.flow_state = static_cast<int>(app.flow->state());
+            pin.fail_seconds = app.flow->fail_seconds();
+            pin.fail_was_hold = app.flow->fail_was_hold();
+            pin.fail_t_ns = static_cast<int64_t>(app.flow->fail_t_sec() * 1e9);
+            pin.allow_overrun = true;
+            ap = eval_planet_play(chart, t_ns, pin);
+        } else {
+            ap = eval_autoplay(chart, t_ns);
+        }
         cam.set_aspect(static_cast<double>(renderer.width()) / static_cast<double>(std::max(1, renderer.height())));
         if (cam.free_cam() && !cam.fit_all()) {
             // 自由视角：左键按住拖动平移，Q/E 旋转，Shift 加速旋转，滚轮缩放
@@ -696,6 +718,9 @@ int main() {
         }
 
         renderer.render(chart, cam.state(), cam.user_zoom(), ap, app.vsync, hud, &cam.prev_state());
+        if (app.play && app.flow && !app.flow->autoplay() && renderer.consume_hitbox_kill()) {
+            app.flow->fail_by_hitbox();
+        }
 
         // 6.681：首帧时延（启动 → 第一帧真的画出来）。滤镜链/RT/PSO 的首次创建全在这一帧里，
         //   它是"按开游戏到看见画面"的用户体感，也是冷启动性能唯一的端到端读数。

@@ -149,6 +149,9 @@ void Flow::reset() {
     mp_floor_ = 0;
     avg_frame_sec_ = 1.0 / 60.0;
     fail_timer_ = won_timer_ = 0.0;
+    fail_t_sec_ = 0.0;
+    fail_was_hold_ = false;
+    fail_tile_ = 0;
     last_hit_sec_ = -1.0;
     fail_reason_ = "";
     paused_ = false;
@@ -255,11 +258,20 @@ void Flow::fail(const char* reason, bool overload) {
     // scrMarginTracker.RegisterDeadTiles：死亡时把没打的砖记成 FailedFloor
     const std::size_t n = chart_ ? chart_->playable() : 0;
     if (next_tile_ < n) stats_.add_failed_floors(n - next_tile_);
+    if (state_ == State::kPlayerControl) {
+        fail_t_sec_ = song_sec_;
+        fail_was_hold_ = hold_active_;
+        fail_tile_ = hold_active_ ? hold_tile_ : next_tile_;
+    }
     hold_active_ = false;
     change(State::kFail);
 }
 
 void Flow::win() { change(State::kWon); }
+
+void Flow::fail_by_hitbox() {
+    if (state_ == State::kPlayerControl) fail("hitbox", false);
+}
 
 double Flow::bpm_at(std::size_t tile) const {
     // 「进这块砖时」生效的 bpm：前一块砖的 |bpm|（scrPlanet.cs:942 判 → :943 才换速，见 6.659）
@@ -446,6 +458,9 @@ void Flow::tick(double t_sec, double dt_sec, double wall_dt_sec) {
     case State::kFail:
         fail_timer_ += wall_dt;
         if (fail_timer_ >= 0.5) change(State::kFail2);   // PlanetarySystem.cs:293-296
+        break;
+    case State::kFail2:
+        fail_timer_ += wall_dt;
         break;
     case State::kWon:
         won_timer_ += wall_dt;

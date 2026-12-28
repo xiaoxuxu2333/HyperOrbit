@@ -1308,7 +1308,8 @@ std::vector<HoldEv> holds;
                             sc.read_string(val_str);
                             mrel = (val_str == "Tile") ? 0 : (val_str == "Camera") ? 1
                                  : (val_str == "Global") ? 2 : (val_str == "RedPlanet") ? 3
-                                 : (val_str == "BluePlanet") ? 4 : (val_str == "LastPosition") ? 6 : 5;
+                                 : (val_str == "BluePlanet") ? 4 : (val_str == "GreenPlanet") ? 7
+                                 : (val_str == "LastPosition") ? 6 : 5;
                             md_mask |= (1u << 20);
                         }
                         else if (key == "decorationImage") { sc.read_string(deco_img); if (!deco_img.empty()) md_mask |= (1u << 13); }
@@ -2561,6 +2562,7 @@ std::vector<HoldEv> holds;
                                 else if (val_str == "Global") d.rel_to = 2;
                                 else if (val_str == "RedPlanet") d.rel_to = 3;
                                 else if (val_str == "BluePlanet") d.rel_to = 4;
+                                else if (val_str == "GreenPlanet") d.rel_to = 7;
                                 else if (val_str == "CameraAspect") d.rel_to = 5;
                                 else d.rel_to = 0;
                             } else sc.skip_value();
@@ -2591,6 +2593,65 @@ std::vector<HoldEv> holds;
                         else if (key == "parallaxOffset") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.parallax_ox=static_cast<float>(x); if(hy) d.parallax_oy=static_cast<float>(y); }
                         else if (key == "rotation") d.rot_deg = static_cast<float>(sc.read_number());
                         else if (key == "opacity") d.opacity = static_cast<float>(sc.read_number());
+                        else if (key == "hitbox") {
+                            if (sc.peek() == '"') {
+                                sc.read_string(val_str);
+                                d.hitbox_type = (val_str == "Kill") ? 1 : (val_str == "Event") ? 2 : 0;
+                            } else sc.skip_value();
+                        }
+                        else if (key == "failHitboxType") {
+                            if (sc.peek() == '"') {
+                                sc.read_string(val_str);
+                                d.hitbox_shape = (val_str == "Circle") ? 1 : (val_str == "Capsule") ? 2 : 0;
+                            } else sc.skip_value();
+                        }
+                        else if (key == "failHitboxScale") {
+                            double x = 100.0, y = 100.0; uint8_t hx = 0, hy = 0;
+                            sc.read_nullable_vec2(x, y, hx, hy);
+                            if (hx) d.hitbox_sx = static_cast<float>(x / 100.0);
+                            if (hy) d.hitbox_sy = static_cast<float>(y / 100.0);
+                        }
+                        else if (key == "failHitboxOffset") {
+                            double x = 0.0, y = 0.0; uint8_t hx = 0, hy = 0;
+                            sc.read_nullable_vec2(x, y, hx, hy);
+                            if (hx) d.hitbox_ox = static_cast<float>(x);
+                            if (hy) d.hitbox_oy = static_cast<float>(y);
+                        }
+                        else if (key == "failHitboxRotation") d.hitbox_rot_deg = static_cast<float>(sc.read_number());
+                        else if (key == "hitboxDetectTarget") {
+                            if (sc.peek() == '"') {
+                                sc.read_string(val_str);
+                                d.hitbox_detect = (val_str == "Decoration") ? 1 : 0;
+                            } else sc.skip_value();
+                        }
+                        else if (key == "hitboxTargetPlanet") {
+                            if (sc.peek() == '"') {
+                                sc.read_string(val_str);
+                                d.hitbox_target_planet = (val_str == "Center") ? 1 : (val_str == "Orbiting") ? 2 : 0;
+                            } else sc.skip_value();
+                        }
+                        else if (key == "hitboxTriggerType") {
+                            if (sc.peek() == '"') {
+                                sc.read_string(val_str);
+                                d.hitbox_trigger = (val_str == "PerTouch") ? 1 : (val_str == "Repeat") ? 2 : 0;
+                            } else sc.skip_value();
+                        }
+                        else if (key == "hitboxRepeatInterval") {
+                            d.hitbox_repeat_s = static_cast<float>(std::max(0.0, sc.read_number() / 1000.0));
+                        }
+                        else if (key == "hitboxEventTag") {
+                            if (sc.peek() == '"') {
+                                sc.read_string(val_str);
+                                size_t p0 = 0;
+                                while (p0 < val_str.size()) {
+                                    while (p0 < val_str.size() && val_str[p0] == ' ') ++p0;
+                                    size_t p1 = p0;
+                                    while (p1 < val_str.size() && val_str[p1] != ' ') ++p1;
+                                    if (p1 > p0) d.hitbox_event_tags.push_back(val_str.substr(p0, p1 - p0));
+                                    p0 = p1;
+                                }
+                            } else sc.skip_value();
+                        }
                         // ---- 2.9：文字 / 粒子 装饰 ----
                         else if (key == "decText") { sc.read_string(d.text); }
                         // 字号不在事件里（scrTextDecoration.cs:50-56 startingSize 取自 prefab、:64-77 ×fontData.fontScale）
@@ -2842,6 +2903,7 @@ std::vector<HoldEv> holds;
                         else sc.skip_value();
                     }
                     if (et.empty() || et == "AddDecoration") {
+                        if (d.hitbox_type != 0 && d.hitbox_detect == 0) out.has_planet_hitboxes = true;
                         ho::events::store_add_decoration(D);
                     } else if (et == "AddText") {
                         ho::events::store_add_text(D);
@@ -2936,13 +2998,13 @@ std::vector<HoldEv> holds;
     uint8_t plist[3] = {0, 1, 2};
     int plen = 2;
     int pidx = 0;
+    uint8_t avail_planet = 2;
 
     double prev_exit_deg = 0.0;
     double prev_start_deg = 180.0;
     bool prev_is_mid = false;
     double prev_bpm = bpm;
     int prev_sign = sign;
-    uint8_t prev_planets = planets;
     int32_t prev_hold_length = -1;
     double prev_hold_dist = 0.0;
     double prev_pause_beats = 0.0;
@@ -2996,7 +3058,7 @@ std::vector<HoldEv> holds;
     std::stable_sort(raw_scale_radii.begin(), raw_scale_radii.end(), cmp_floor);
     size_t pe_i = 0, sm_i = 0, sr_i = 0;
     EaseType cur_planet_ease = out.settings.planet_ease;
-    int32_t cur_planet_ease_parts = std::max(1, out.settings.planet_ease_parts);
+    int32_t cur_planet_ease_parts = out.settings.planet_ease_parts;
     uint8_t cur_planet_ease_behavior = out.settings.planet_ease_behavior;
     double cur_margin_scale = 1.0;
     uint8_t cur_stick = out.settings.stick_to_floors;
@@ -3047,10 +3109,6 @@ std::vector<HoldEv> holds;
                 dt_ns = ho::time::sweep_step_ns(deg, prev_bpm, pitch_mul, prev_hold_length, prev_pause_beats);
                 cur_t_ns += dt_ns;
             }
-
-            pidx = (prev_is_mid && prev_planets > 2)
-                ? (pidx - 1 + plen) % plen
-                : (pidx + 1) % plen;
         }
 
         uint8_t icons = ICON_NONE;
@@ -3059,6 +3117,7 @@ std::vector<HoldEv> holds;
             icons |= ICON_TWIRL;
         }
 
+        const bool this_is_mid = (i < N) && (raw_angles[i] == 999.0);
         while (sp_i < setspeeds.size() && setspeeds[sp_i].floor < fl) sp_i++;
         const size_t sp_begin = sp_i;
         while (sp_i < setspeeds.size() && setspeeds[sp_i].floor == fl) sp_i++;
@@ -3069,20 +3128,45 @@ std::vector<HoldEv> holds;
             icons |= (planets == 3) ? ICON_THREE_PLANETS : ICON_TWO_PLANETS;
             mp_i++;
         }
-        if (planets == 3 && plen == 2) {
+        // scnGame.cs:1199-1202：MultiPlanet 紧跟中旋砖后时回写 prevfloor.numPlanets
+        if (this_is_mid) {
+            for (size_t mk = mp_i; mk < multiplanets.size() && multiplanets[mk].floor <= fl + 1; ++mk) {
+                if (multiplanets[mk].floor == fl + 1) planets = multiplanets[mk].planets;
+            }
+        }
+
+        uint8_t mp_dead = 3;
+        uint8_t mp_added = 0;
+        if (i >= 1) {
+            // scrPlanet.cs:987-990：先在旧队列中选定 movingToNext，再按新 numPlanets 增删球
+            const uint8_t next_id = (this_is_mid && planets > 2)
+                ? plist[(pidx - 1 + plen) % plen]
+                : plist[(pidx + 1) % plen];
+            if (planets == 3 && plen == 2) {
+                for (int k = 2; k > pidx; --k) plist[k] = plist[k - 1];
+                plist[pidx] = avail_planet;
+                plen = 3;
+                mp_added = 1;
+                out.mp_change_floors.push_back(fl);
+            } else if (planets == 2 && plen == 3) {
+                const int rem = (pidx - 1 + plen) % plen;
+                mp_dead = plist[rem];
+                avail_planet = mp_dead;
+                for (int k = rem; k < plen - 1; ++k) plist[k] = plist[k + 1];
+                plen = 2;
+                out.mp_change_floors.push_back(fl);
+            }
+            for (int k = 0; k < plen; ++k) {
+                if (plist[k] == next_id) { pidx = k; break; }
+            }
+        } else if (planets == 3 && plen == 2) {
             for (int k = 2; k > pidx; --k) plist[k] = plist[k - 1];
-            plist[pidx] = 2;
+            plist[pidx] = avail_planet;
             plen = 3;
             ++pidx;
-        } else if (planets == 2 && plen == 3) {
-            int rem = (pidx - 1 + plen) % plen;
-            for (int k = rem; k < plen - 1; ++k) plist[k] = plist[k + 1];
-            plen = 2;
-            if (rem < pidx) --pidx;
+            mp_added = 1;
+            out.mp_change_floors.push_back(fl);
         }
-        // 6.648：本砖是不是 midspin（angleData==999）—— Pause/FreeRoam 的原版门控都要它，
-        //   原来这个判断在砖体落库处（原 3650 行）才出现，门控只能提前自己算一遍。
-        const bool this_is_mid = (i < N) && (raw_angles[i] == 999.0);
         double pause_beats = 0.0;
         int32_t pause_ticks = 0;
         int8_t pause_corr = -1;
@@ -3104,7 +3188,7 @@ std::vector<HoldEv> holds;
         // HORB0077：SetPlanetRotation（状态延续）与 ScaleMargin（原版 scnGame.cs:632/635-637）
         while (pe_i < raw_planet_eases.size() && raw_planet_eases[pe_i].floor == fl) {
             cur_planet_ease = raw_planet_eases[pe_i].ease;
-            cur_planet_ease_parts = std::max(1, raw_planet_eases[pe_i].parts);
+            cur_planet_ease_parts = raw_planet_eases[pe_i].parts;
             cur_planet_ease_behavior = raw_planet_eases[pe_i].behavior;
             pe_i++;
         }
@@ -3432,13 +3516,23 @@ std::vector<HoldEv> holds;
         t.is_midspin = is_mid ? 1 : 0;
         t.icon_flags = icons;
         t.pivot_parity = plist[pidx];
+        {
+            const uint8_t p1_id = plist[(pidx + 1) % plen];
+            const uint8_t p2_id = (plen == 3) ? plist[(pidx + 2) % 3] : 3u;
+            t.planet_order = static_cast<uint8_t>(
+                (p1_id & 0x3u) |
+                ((p2_id & 0x3u) << 2) |
+                ((mp_dead & 0x3u) << 4) |
+                (mp_added ? 0x40u : 0u) |
+                (prev_is_mid ? 0x80u : 0u));
+        }
         t.track_color = tile_color;
         t.track_style = static_cast<uint8_t>(tile_style);
         t.hide_icon = cur_hide_icon;
         t.color_seg = tile_seg;
         t.chir = static_cast<int8_t>(sign);
         t.planet_ease = static_cast<uint8_t>(cur_planet_ease);
-        t.planet_ease_parts = static_cast<uint8_t>(std::clamp(cur_planet_ease_parts, 1, 128));
+        t.planet_ease_parts = cur_planet_ease_parts;
         t.planet_ease_behavior = cur_planet_ease_behavior;
         t.icon_outline = tile_icon_outline;
         t.margin_scale = static_cast<float>(cur_margin_scale);
@@ -3458,7 +3552,6 @@ std::vector<HoldEv> holds;
         prev_is_mid = is_mid;
         prev_bpm = tile_bpm;
         prev_sign = sign;
-        prev_planets = planets;
         prev_hold_length = cur_hold_length;
         prev_hold_dist = cur_hold_dist;
         prev_pause_beats = pause_beats;
@@ -3468,10 +3561,10 @@ std::vector<HoldEv> holds;
 
     if (EngineConfig::get().tdbg) {
         for (size_t i = 0; i < out.tiles.size(); ++i)
-            std::fprintf(stderr, "[Tdbg] %zu t=%.3f dt=%.3f x=%.3f y=%.3f pe=%u pparts=%u pbeh=%u ms=%.3f\n", i,
+            std::fprintf(stderr, "[Tdbg] %zu t=%.3f dt=%.3f x=%.3f y=%.3f pe=%u pparts=%d pbeh=%u ms=%.3f\n", i,
                          out.tiles[i].t_ns / 1e9, out.tiles[i].dt_ns / 1e9, out.tiles[i].x, out.tiles[i].y,
                          static_cast<unsigned>(out.tiles[i].planet_ease),
-                         static_cast<unsigned>(out.tiles[i].planet_ease_parts),
+                         static_cast<int>(out.tiles[i].planet_ease_parts),
                          static_cast<unsigned>(out.tiles[i].planet_ease_behavior),
                          static_cast<double>(out.tiles[i].margin_scale));
         std::fprintf(stderr, "[Tdbg] countdown=%.3f total=%.3f n=%zu\n",

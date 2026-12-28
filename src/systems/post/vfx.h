@@ -809,6 +809,14 @@ struct VfxState : VfxPostScalars {
     std::vector<uint64_t> sort_keys_tmp;
     float volume_tracker = 1.0f;
     double wall_time_sec = -1.0;  // 6.729：<0 表示离线确定性模式（回落 t_ns）
+    struct HitboxState {
+        uint8_t hit_once = 0;
+        uint32_t last_hit_frame = 0;
+        double last_trigger_s = -1e9;
+    };
+    std::vector<HitboxState> hitbox_states;
+    uint32_t hitbox_frame = 0;
+    bool hitbox_killed = false;
 };
 
 // half_w / half_h = 相机可视半宽/半高（世界格）。relativeTo:Camera / CameraAspect 的装饰
@@ -817,7 +825,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
               double cam_x, double cam_y, double half_w, double half_h, VfxState& out,
               double red_x = 0.0, double red_y = 0.0, double blue_x = 0.0, double blue_y = 0.0,
               const std::vector<std::pair<uint32_t, uint32_t>>* img_dims = nullptr,
-              double cam_rot_deg = 0.0, double wall_time_sec = -1.0);
+              double cam_rot_deg = 0.0, double wall_time_sec = -1.0,
+              double green_x = 0.0, double green_y = 0.0);
 void eval_bg_filters(const Chart& chart, int64_t t_ns, VfxState& out);
 bool has_active_filters(const VfxState& v);
 void eval_deco_filters(const Chart& chart, int64_t t_ns, VfxState& vfx,
@@ -828,6 +837,11 @@ void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxSt
 void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st);
 // 进度条/玩家历史回退时清掉一次性状态
 void reset_runtime_fx(VfxState& st);
+// 6.731：装饰物 HitboxDetectTarget.Planet 碰撞检测（返回 true = Kill 命中且非自动播放）
+bool eval_planet_hitboxes(const Chart& chart, int64_t t_ns, double wall_s, bool autoplay,
+                          double cam_x, double cam_y, double half_w, double half_h,
+                          const double px[3], const double py[3], uint8_t active_mask, uint8_t p0_id,
+                          const std::vector<std::pair<uint32_t, uint32_t>>* img_dims, VfxState& st);
 
 struct TileMoveEval {
     double dx = 0.0;

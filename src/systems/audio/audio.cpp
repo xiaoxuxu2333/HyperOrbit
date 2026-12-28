@@ -335,6 +335,14 @@ void AudioEngine::load_or_synth_sfx() {
     if (!load_wav_asset("hitsounds\\sndCymbalCrash.wav", cymbal_pcm_)) {
         std::fprintf(stderr, "[Audio] sndCymbalCrash.wav 缺失：结束镲静音（scrConductor.cs:663）\n");
     }
+    death_pre_pcm_.clear();
+    death_exp_pcm_.clear();
+    load_wav_asset("hitsounds\\sndPlanetPreExplosion.wav", death_pre_pcm_);
+    load_wav_asset("hitsounds\\sndPlanetExplosion.wav", death_exp_pcm_);
+}
+
+void AudioEngine::trigger_death_sfx(bool explode) {
+    pending_ui_sfx_.fetch_or(explode ? 2u : 1u, std::memory_order_release);
 }
 
 double AudioEngine::hitsound_offset_sec(int hs) {
@@ -1107,6 +1115,31 @@ void AudioEngine::audio_thread_func() {
     };
     std::vector<ActiveVoice> voices;
     voices.reserve(32);   // 只是预分配：不设声部上限（AGENTS「禁止设人为上限」）
+    std::vector<ActiveVoice> ui_voices;
+    auto mix_ui_voices = [&](float* dst, UINT32 count) {
+        if (ui_voices.empty() || count == 0) return;
+        for (UINT32 i = 0; i < count; ++i) {
+            float ul = 0.0f, ur = 0.0f;
+            for (size_t v = 0; v < ui_voices.size();) {
+                auto& vc = ui_voices[v];
+                const size_t vf = vc.pcm ? (vc.pcm->size() / 2) : 0;
+                if (vf == 0 || vc.pos >= static_cast<double>(vf)) {
+                    ui_voices[v] = ui_voices.back();
+                    ui_voices.pop_back();
+                    continue;
+                }
+                const size_t i0 = static_cast<size_t>(vc.pos);
+                const size_t i1 = std::min(i0 + 1, vf - 1);
+                const float fr = static_cast<float>(vc.pos - static_cast<double>(i0));
+                ul += ((*vc.pcm)[i0 * 2 + 0] + ((*vc.pcm)[i1 * 2 + 0] - (*vc.pcm)[i0 * 2 + 0]) * fr) * vc.gain;
+                ur += ((*vc.pcm)[i0 * 2 + 1] + ((*vc.pcm)[i1 * 2 + 1] - (*vc.pcm)[i0 * 2 + 1]) * fr) * vc.gain;
+                vc.pos += 1.0;
+                ++v;
+            }
+            dst[i * 2 + 0] = std::clamp(dst[i * 2 + 0] + ul, -1.0f, 1.0f);
+            dst[i * 2 + 1] = std::clamp(dst[i * 2 + 1] + ur, -1.0f, 1.0f);
+        }
+    };
 
     Fft2048Plan fft_plan;
     size_t ola_cap = 16384;
@@ -1180,6 +1213,8 @@ void AudioEngine::audio_thread_func() {
             const int64_t sf = play_frame_.load(std::memory_order_relaxed);
             tracker.reset(sf);
             has_seen_frame = false;
+            ui_voices.clear();
+            pending_ui_sfx_.store(0u, std::memory_order_relaxed);
             last_applied_seek_ep = cur_seek_ep;
             publish_dsp_snap({ho::time::DspClockTracker::frame_to_ns(sf, SAMPLE_RATE), 0, false, clock != nullptr},
                              last_applied_seek_ep);
@@ -1198,6 +1233,14 @@ void AudioEngine::audio_thread_func() {
         if (FAILED(render->GetBuffer(avail, &data))) break;
         float* out = reinterpret_cast<float*>(data);
 
+        const uint32_t sfx_bits = pending_ui_sfx_.exchange(0u, std::memory_order_acq_rel);
+        if (sfx_bits & 1u) {
+            if (!death_pre_pcm_.empty()) ui_voices.push_back({&death_pre_pcm_, 0.0, 0.5f * sfx_gain_});
+        }
+        if (sfx_bits & 2u) {
+            if (!death_exp_pcm_.empty()) ui_voices.push_back({&death_exp_pcm_, 0.0, 0.5f * sfx_gain_});
+        }
+
         if (paused_.load(std::memory_order_relaxed)) {
             if (!was_paused) {
                 const int64_t cur_pf = play_frame_.load(std::memory_order_relaxed);
@@ -1212,6 +1255,10 @@ void AudioEngine::audio_thread_func() {
                 was_paused = true;
             }
             std::memset(out, 0, avail * CHANNELS * sizeof(float));
+            mix_ui_voices(out, avail);
+            if (muted_.load(std::memory_order_relaxed)) {
+                std::memset(out, 0, static_cast<size_t>(avail) * CHANNELS * sizeof(float));
+            }
             render->ReleaseBuffer(avail, 0);
             tracker.on_silence_written(static_cast<int64_t>(avail), play_frame_.load(std::memory_order_relaxed));
             sample_and_publish();
@@ -1563,6 +1610,7 @@ void AudioEngine::audio_thread_func() {
             done += chunk;
         }
 
+        mix_ui_voices(out, avail);
         // 6.678：静默——清零输出，但混音状态与写游标照常推进，帧时/判定口径与有声跑完全一致
         if (muted_.load(std::memory_order_relaxed)) {
             std::memset(out, 0, static_cast<size_t>(avail) * CHANNELS * sizeof(float));

@@ -161,7 +161,7 @@ static void test_mid_tile_setspeed_and_pitch(const fs::path& tmp_dir) {
         "actions": [
             { "floor": 1, "eventType": "Pause", "duration": 2 },
             { "floor": 1, "eventType": "ScalePlanets", "duration": 0, "scale": 1200, "targetPlanet": "All" },
-            { "floor": 2, "eventType": "ScalePlanets", "duration": 0, "scale": 0, "targetPlanet": "Red" },
+            { "floor": 2, "eventType": "ScalePlanets", "duration": 0, "scale": 0, "targetPlanet": "FirePlanet" },
             { "floor": 3, "eventType": "MultiPlanet", "planets": "ThreePlanets" }
         ]
     })";
@@ -180,18 +180,20 @@ static void test_mid_tile_setspeed_and_pitch(const fs::path& tmp_dir) {
         GATE_NEAR(wrap360(ap_end.orbit_deg), 0.0, 1e-2, "Pause(2) ends at exit_deg 0");
 
         const int64_t t3 = cpl.tiles[3].t_ns;
-        const AutoPlayState ap_mp = eval_autoplay(cpl, (t2 + t3) / 2);
-        GATE_NEAR(ap_mp.planet3_t, 0.5f, 0.02f, "MultiPlanet 2->3 midpoint t=0.5");
-        GATE_NEAR(std::hypot(ap_mp.p3_x - ap_mp.orbit_cx, ap_mp.p3_y - ap_mp.orbit_cy),
-                  0.618 * ap_mp.orbit_radius, 0.01, "third planet 0.618R at 2->3 midpoint");
-        const AutoPlayState ap_3 = eval_autoplay(cpl, t3 + 1);
-        GATE_CHECK(ap_3.p3_visible, "third planet visible when settled at 3");
-        GATE_NEAR(std::hypot(ap_3.p3_x - ap_3.orbit_cx, ap_3.p3_y - ap_3.orbit_cy),
-                  ap_3.orbit_radius, 0.01, "third planet at R when settled");
+        const int64_t t4 = cpl.tiles[4].t_ns;
+        const AutoPlayState ap_pre = eval_autoplay(cpl, (t2 + t3) / 2);
+        GATE_CHECK(!ap_pre.p3_visible && ap_pre.active_mask == 0x3u, "third planet hidden before ThreePlanets tile");
+        const AutoPlayState ap_mp = eval_autoplay(cpl, (t3 + t4) / 2);
+        GATE_CHECK(ap_mp.p3_visible && ap_mp.active_mask == 0x7u, "third planet visible on ThreePlanets tile");
+        GATE_NEAR(ap_mp.planet3_t, 1.0f, 0.02f, "MultiPlanet 2->3 n3=3 on tile");
+        const AutoPlayState ap_4 = eval_autoplay(cpl, t4 + 1);
+        GATE_CHECK(ap_4.p3_visible, "third planet visible when settled at 4");
+        GATE_NEAR(std::hypot(ap_4.p3_x - ap_4.orbit_cx, ap_4.p3_y - ap_4.orbit_cy),
+                  ap_4.orbit_radius, 0.01, "third planet at R when settled");
         {
-            const double deg3 = std::atan2(ap_3.p3_y - ap_3.orbit_cy, ap_3.p3_x - ap_3.orbit_cx) *
+            const double deg3 = std::atan2(ap_4.p3_y - ap_4.orbit_cy, ap_4.p3_x - ap_4.orbit_cx) *
                                 (180.0 / 3.14159265358979323846);
-            GATE_NEAR(wrap360(ap_3.orbit_deg - deg3), 60.0, 0.5, "third planet trails p1 by 60 deg");
+            GATE_NEAR(wrap360(deg3 - ap_4.orbit_deg), 60.0, 0.5, "third planet CW offset +60 deg");
         }
 
         VfxState vpl1, vpl2;
@@ -236,16 +238,12 @@ static void test_mid_tile_setspeed_and_pitch(const fs::path& tmp_dir) {
         GATE_CHECK(false, "pause_fields tiles >= 7");
     }
 
-    // 5c. 6.649：暂停段"每拍恒 180°"的恒等式（= 原版 num5 锚点律的等价条件，也是 pause_corr 没有消费端的原因）
-    //   我方砖长 = extraBeats + (180° − 转向)/180 拍，本砖总扫角 = (180° − 转向) + 180°·extraBeats
-    //   ⇒ 扫角 ≡ 180°·dwell_拍，与 scrPlanet.cs:1581-1608 换锚后的 180°/拍 逐位同锚 ⇒ num2 ≡ num6 ⇒
-    //   cosmeticAngle 的输入恒为 0（Backward/Forward/None 三个取值在连续式模型里都无差别）。
-    //   这里对 90° / 45° 两种转向各钉一次：半程扫角 = 180°/拍 × 半程拍数、入口连续。
+    // 5c. HandlePause（scrPlanet.cs:1581-1608）：入口连续，cosmeticAngle 在 1 拍内 OutSine 归零，出口收敛到下砖入口角
     auto wrap180 = [](double d) {
         d = wrap360(d);
         return (d > 180.0) ? d - 360.0 : d;
     };
-    auto check_pause_dwell = [&](const char* name, const std::string& json, double expect_sweep_at_mid) {
+    auto check_pause_dwell = [&](const char* name, const std::string& json) {
         const fs::path path = tmp_dir / ("pause_dwell_" + std::string(name) + "_gate.adofai");
         GATE_CHECK(write_text_file(path, json), "write pause_dwell chart");
         Chart c;
@@ -254,24 +252,27 @@ static void test_mid_tile_setspeed_and_pitch(const fs::path& tmp_dir) {
         if (c.tiles.size() < 3) return;
         const int64_t t1 = c.tiles[1].t_ns;
         const int64_t t2 = c.tiles[2].t_ns;
-        const double a0 = eval_autoplay(c, t1 - 1000000LL).orbit_deg;
-        const double a_enter = eval_autoplay(c, t1 + 1000000LL).orbit_deg;
-        const double a_mid = eval_autoplay(c, (t1 + t2) / 2).orbit_deg;
-        GATE_NEAR(wrap180(a_enter - a0), 0.0, 1.0, "pause entry is continuous (no snap to hide)");
-        GATE_NEAR(std::fabs(wrap180(a_mid - a0)), expect_sweep_at_mid, 3.0,
-                  "pause dwell sweeps 180 deg per beat (90/45 turn)");
+        const AutoPlayState ap_before = eval_autoplay(c, t1 - 1000000LL);
+        const AutoPlayState ap_enter = eval_autoplay(c, t1 + 1000000LL);
+        const double a0 = ap_before.orbit_deg;
+        const double a_enter = ap_enter.orbit_deg;
+        const double a_exit = eval_autoplay(c, t2 - 1000000LL).orbit_deg;
+        const double a_next = eval_autoplay(c, t2 + 1000000LL).orbit_deg;
+        GATE_NEAR(wrap180(a_enter - wrap360(a0 + 180.0)), 0.0, 2.0, "pause entry swaps pivot/orbiter smoothly");
+        GATE_CHECK(std::hypot(ap_enter.p1_x - ap_before.pivot_x, ap_enter.p1_y - ap_before.pivot_y) < 0.05,
+                   "pause entry world pos is continuous");
+        GATE_NEAR(wrap180(a_next - wrap360(a_exit + 180.0)), 0.0, 2.0, "pause exit arrives at next tile entry");
     };
-    // 90° 转向：本砖扫角 270°、dwell 1.5 拍 ⇒ 半程 135°；45° 转向：扫角 315°、dwell 1.75 拍 ⇒ 半程 157.5°
     check_pause_dwell("turn90", R"({
         "angleData": [0, 90, 90, 90],
         "settings": { "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
         "actions": [ { "floor": 1, "eventType": "Pause", "duration": 1, "angleCorrectionDir": -1 } ]
-    })", 135.0);
+    })");
     check_pause_dwell("turn45", R"({
         "angleData": [0, 45, 45, 45],
         "settings": { "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
         "actions": [ { "floor": 1, "eventType": "Pause", "duration": 1, "angleCorrectionDir": "Forward" } ]
-    })", 157.5);
+    })");
     // 6. 6.640：动画层拍长与砖时轴同一口径 —— pitch=200% 时 anim_segs 的 beat_ev_ns 必须是
     //   60e9/(120*2)=0.25s（旧式 60e9/120=0.5s 丢 pitch，appear/disappear 会按 1/pitch 缩放错）
     const std::string anim_json = R"({
@@ -1866,6 +1867,113 @@ static void test_time_full_parity(const fs::path& tmp_dir) {
     }
 }
 
+static void test_planet_full_parity(const fs::path& tmp_dir) {
+    const std::string json = R"({
+        "angleData": [0, 0, 0, 0, 0, 0],
+        "settings": { "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
+        "actions": [
+            { "floor": 2, "eventType": "MultiPlanet", "planets": "ThreePlanets" },
+            { "floor": 4, "eventType": "MultiPlanet", "planets": "TwoPlanets" },
+            { "floor": 1, "eventType": "ScalePlanets", "duration": 2, "scale": 200, "targetPlanet": "All" },
+            { "floor": 2, "eventType": "ScalePlanets", "duration": 2, "scale": 100, "targetPlanet": "GreenPlanet" },
+            { "floor": 1, "eventType": "AddDecoration", "decorationImage": "dot.png", "tag": "gp", "relativeTo": "GreenPlanet", "position": [0, 0] }
+        ]
+    })";
+    const fs::path p = tmp_dir / "planet_full_parity.adofai";
+    GATE_CHECK(write_text_file(p, json), "write planet_full_parity");
+    Chart c;
+    GATE_CHECK(load_or_build_chart(p.string(), c), "load planet_full_parity");
+    GATE_CHECK(c.tiles.size() >= 6, "planet_full_parity tiles >= 6");
+    if (c.tiles.size() < 6) return;
+
+    const AutoPlayState ap1 = eval_autoplay(c, c.tiles[1].t_ns + 1000);
+    GATE_CHECK(ap1.active_mask == 0x3u && !ap1.p3_visible, "2-planet active_mask = 0x3 before ThreePlanets");
+
+    const AutoPlayState ap2 = eval_autoplay(c, c.tiles[2].t_ns + 1000);
+    GATE_CHECK(ap2.active_mask == 0x7u && ap2.p3_visible, "3-planet active_mask = 0x7 at ThreePlanets");
+
+    const AutoPlayState ap4 = eval_autoplay(c, c.tiles[4].t_ns + 1000);
+    GATE_CHECK(ap4.active_mask == 0x6u && ap4.p0_id == 1 && ap4.p1_id == 2 &&
+               c.tiles[4].mp_dead_id() == 0 && !ap4.p3_visible,
+               "2-planet active_mask = 0x6 (Blue+Green, Red removed) after TwoPlanets");
+
+    VfxState v1, v2;
+    eval_vfx(c, c.tiles[1].t_ns + 250000000LL, 0, 6, 0.0, 0.0, 16.0, 9.0, v1);
+    GATE_NEAR(v1.planet_scale[0], 1.25f, 0.05f, "ScalePlanets(All, 200, dur=2) at 0.5 beat = 1.25");
+    eval_vfx(c, c.tiles[2].t_ns + 250000000LL, 0, 6, 0.0, 0.0, 16.0, 9.0, v2);
+    GATE_NEAR(v2.planet_scale[2], 1.0f, 0.05f, "ScalePlanets(GreenPlanet) unaffected by earlier All when inactive");
+
+    PlayPlanetInput pin;
+    pin.cur_tile = 2;
+    pin.flow_state = static_cast<int>(ho::flow::State::kFail2);
+    pin.fail_seconds = 0.7;
+    pin.fail_t_ns = c.tiles[2].t_ns + 100000000LL;
+    const AutoPlayState ap_fail = eval_planet_play(c, c.tiles[2].t_ns + 100000000LL, pin);
+    GATE_CHECK(ap_fail.planets_dead, "eval_planet_play Fail2 sets planets_dead");
+    GATE_NEAR(ap_fail.explode_age, 0.2f, 1e-3, "eval_planet_play explode_age = fail_timer - 0.5");
+
+    // 6.731: Hold Fail1 deterministic scatter flyout + Decoration Planet Hitboxes
+    {
+        const std::string hb_json = R"({
+            "angleData": [0, 0, 0, 0],
+            "settings": { "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
+            "actions": [
+                { "floor": 1, "eventType": "Hold", "duration": 1, "distanceMultiplier": 100 },
+                { "floor": 1, "eventType": "Flash", "duration": 1, "plane": "Background", "startColor": "ffffff", "startOpacity": 100, "endColor": "000000", "endOpacity": 0, "eventTag": "hb_ev" }
+            ],
+            "decorations": [
+                { "floor": 2, "eventType": "AddDecoration", "decorationImage": "dot.png", "position": [0, 0], "hitbox": "Event", "failHitboxType": "Circle", "failHitboxScale": [100, 100], "hitboxDetectTarget": "Planet", "hitboxTargetPlanet": "Center", "hitboxTriggerType": "Repeat", "hitboxRepeatInterval": 500, "hitboxEventTag": "hb_ev" },
+                { "floor": 3, "eventType": "AddDecoration", "decorationImage": "kill.png", "position": [0, 0], "hitbox": "Kill", "failHitboxType": "Box", "failHitboxScale": [100, 100], "hitboxDetectTarget": "Planet", "hitboxTargetPlanet": "Orbiting", "hitboxTriggerType": "Once" }
+            ]
+        })";
+        const fs::path hp = tmp_dir / "planet_hitbox_hold.adofai";
+        GATE_CHECK(write_text_file(hp, hb_json), "write planet_hitbox_hold");
+        Chart ch;
+        GATE_CHECK(load_or_build_chart(hp.string(), ch), "load planet_hitbox_hold");
+        GATE_CHECK(ch.has_planet_hitboxes, "chart sets has_planet_hitboxes");
+
+        PlayPlanetInput hpin;
+        hpin.cur_tile = 1;
+        hpin.flow_state = static_cast<int>(ho::flow::State::kFail);
+        hpin.fail_was_hold = true;
+        hpin.fail_seconds = 0.25;
+        hpin.fail_t_ns = ch.tiles[1].t_ns + 100000000LL;
+        const AutoPlayState aph = eval_planet_play(ch, hpin.fail_t_ns, hpin);
+        GATE_CHECK(std::isfinite(aph.pivot_x) && std::isfinite(aph.pivot_y) &&
+                   std::hypot(aph.pivot_x - ch.tiles[1].x, aph.pivot_y - ch.tiles[1].y) > 0.1,
+                   "Hold Fail1 deterministic scatter flyout moves pivot");
+
+        VfxState vh;
+        const int64_t t2 = ch.tiles[2].t_ns + 1000;
+        eval_vfx(ch, t2, 0, ch.tiles.size(), 0.0, 0.0, 16.0, 9.0, vh);
+        double px[3] = {ch.tiles[2].x, ch.tiles[2].x + 1.0, 0.0};
+        double py[3] = {ch.tiles[2].y, ch.tiles[2].y, 0.0};
+        GATE_CHECK(!eval_planet_hitboxes(ch, t2, 1.0, true, 0.0, 0.0, 16.0, 9.0, px, py, 0x3u, 0, nullptr, vh),
+                   "Hitbox Event does not kill");
+        GATE_CHECK(!vh.one_shots.empty(), "Hitbox Event triggers tagged one_shot");
+        vh.one_shots.clear();
+        GATE_CHECK(!eval_planet_hitboxes(ch, t2, 1.2, true, 0.0, 0.0, 16.0, 9.0, px, py, 0x3u, 0, nullptr, vh) &&
+                   vh.one_shots.empty(), "Hitbox Repeat respects 500ms cooldown");
+        GATE_CHECK(!eval_planet_hitboxes(ch, t2, 1.6, true, 0.0, 0.0, 16.0, 9.0, px, py, 0x3u, 0, nullptr, vh) &&
+                   !vh.one_shots.empty(), "Hitbox Repeat re-triggers after 500ms");
+
+        double px_k[3] = {0.0, ch.tiles[3].x, 0.0};
+        double py_k[3] = {0.0, ch.tiles[3].y, 0.0};
+        GATE_CHECK(!eval_planet_hitboxes(ch, ch.tiles[3].t_ns, 2.0, true, 0.0, 0.0, 16.0, 9.0, px_k, py_k, 0x3u, 0, nullptr, vh),
+                   "Hitbox Kill ignored in autoplay");
+        GATE_CHECK(eval_planet_hitboxes(ch, ch.tiles[3].t_ns, 2.0, false, 0.0, 0.0, 16.0, 9.0, px_k, py_k, 0x3u, 0, nullptr, vh),
+                   "Hitbox Kill triggers in play mode for Orbiting target");
+
+        ho::flow::Flow ff;
+        ff.attach(&ch);
+        ff.begin();
+        ff.tick(static_cast<double>(ch.countdown_ns) * 1e-9, 0.01);
+        ff.fail_by_hitbox();
+        GATE_CHECK(ff.state() == ho::flow::State::kFail && std::string(ff.fail_reason()) == "hitbox",
+                   "Flow::fail_by_hitbox transitions PlayerControl -> kFail");
+    }
+}
+
 int main() {
     test_time_system();
     test_judge_system();
@@ -1876,6 +1984,7 @@ int main() {
     test_track_fixes(tmp_dir);
     test_time_alignment_and_dsp(tmp_dir);
     test_time_full_parity(tmp_dir);
+    test_planet_full_parity(tmp_dir);
     std::error_code ec;
     fs::remove_all(tmp_dir, ec);
     if (g_fails > 0) {

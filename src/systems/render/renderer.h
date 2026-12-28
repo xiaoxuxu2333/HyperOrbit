@@ -968,6 +968,8 @@ private:
     //   整圈每帧自转 `eulerAngles.z = -(isCW?1:-1) * timeSinceLevelLoad * 30`。
     //   每颗行星各一份（Fire/Ice/Green），互不共享。
     float ring_scale_[3] = {1.0f, 0.0f, 0.0f};
+    float ring_radius_[3] = {1.0f, 1.0f, 1.0f};
+    int last_ring_piv_ = -1;
     double ring_rot_deg_ = 0.0;
     double last_ring_time_ = -1.0;
 
@@ -1031,4 +1033,11 @@ private:
     VfxState vfx_;
     VfxState bg_vfx_;
     std::vector<VfxState> deco_filter_states_;
+    bool hitbox_kill_pending_ = false;
+public:
+    bool consume_hitbox_kill() {
+        const bool k = hitbox_kill_pending_;
+        hitbox_kill_pending_ = false;
+        return k;
+    }
 };

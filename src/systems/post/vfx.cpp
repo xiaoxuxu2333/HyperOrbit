@@ -71,7 +71,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
               double cam_x, double cam_y, double half_w, double half_h, VfxState& out,
               double red_x, double red_y, double blue_x, double blue_y,
               const std::vector<std::pair<uint32_t, uint32_t>>* img_dims,
-              double cam_rot_deg, double wall_time_sec) {
+              double cam_rot_deg, double wall_time_sec,
+              double green_x, double green_y) {
     out.wall_time_sec = wall_time_sec;
     unpack_col(chart.settings.bg_color, out.bg_color);
     bool has_bg_img = chart.settings.bg_has_image;
@@ -516,7 +517,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             if (md.mask & (1u << 0)) d.visible = md.visible;
             const bool rel_used = (md.mask & (1u << 20)) != 0;
             const bool rel_last = rel_used && md.rel_to == 6;
-            if (rel_used && md.rel_to <= 5) d.rel_to = md.rel_to;
+            if (rel_used && md.rel_to != 6) d.rel_to = md.rel_to;
             const float pos_mul = (d.rel_to == 1 || d.rel_to == 5) ? chart.settings.tile_size : 1.0f;
             if (md.mask & (1u << 1)) { const float uk = prop_u(0); const float x0 = d.pos_x; const float bx = rel_last ? x0 : orig.pos_x; d.pos_x = x0 + (bx + md.pos_x * pos_mul - x0) * uk; }
             if (md.mask & (1u << 2)) { const float uk = prop_u(1); const float y0 = d.pos_y; const float by = rel_last ? y0 : orig.pos_y; d.pos_y = y0 + (by + md.pos_y * pos_mul - y0) * uk; }
@@ -844,6 +845,9 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             } else if (d.rel_to == 4) {
                 ax = blue_x;
                 ay = blue_y;
+            } else if (d.rel_to == 7) {
+                ax = green_x;
+                ay = green_y;
             }
             double rx = 0.0, ry = 0.0;
             if (d.rel_to == 1 || d.rel_to == 5) {
@@ -902,6 +906,9 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             } else if (d.rel_to == 4) {
                 ax = blue_x;
                 ay = blue_y;
+            } else if (d.rel_to == 7) {
+                ax = green_x;
+                ay = green_y;
             }
             double rx = 0.0, ry = 0.0;
             if (d.rel_to == 1 || d.rel_to == 5) {
@@ -1040,7 +1047,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                         const float mu = eval_progress(b_ns, md.t_ns, md.duration_ns, md.ease);
                         const bool r_used = (md.mask & (1u << 20)) != 0;
                         const bool r_last = r_used && md.rel_to == 6;
-                        if (r_used && md.rel_to <= 4) bw.rel_to = md.rel_to;
+                        if (r_used && md.rel_to != 6) bw.rel_to = md.rel_to;
                         const float pmul = (bw.rel_to == 1) ? chart.settings.tile_size : 1.0f;
                         if (md.mask & (1u << 1)) { const float x0 = bw.pos_x; const float bx = r_last ? x0 : dc.pos_x; bw.pos_x = x0 + (bx + md.pos_x * pmul - x0) * mu; }
                         if (md.mask & (1u << 2)) { const float y0 = bw.pos_y; const float by = r_last ? y0 : dc.pos_y; bw.pos_y = y0 + (by + md.pos_y * pmul - y0) * mu; }
@@ -1541,6 +1548,9 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         } else if (d.rel_to == 4) {
             ax = blue_x;
             ay = blue_y;
+        } else if (d.rel_to == 7) {
+            ax = green_x;
+            ay = green_y;
         }
         const float eff_piv_x = d.pivot_x + d.crop_pivot_x;
         const float eff_piv_y = d.pivot_y + d.crop_pivot_y;
@@ -2227,6 +2237,151 @@ void reset_runtime_fx(VfxState& st) {
     st.one_shots.clear();
     st.cond_cursor = 0;
     st.cond_base_ns = 0;
+    st.hitbox_states.clear();
+    st.hitbox_frame = 0;
+    st.hitbox_killed = false;
+}
+
+bool eval_planet_hitboxes(const Chart& chart, int64_t t_ns, double wall_s, bool autoplay,
+                          double cam_x, double cam_y, double half_w, double half_h,
+                          const double px[3], const double py[3], uint8_t active_mask, uint8_t p0_id,
+                          const std::vector<std::pair<uint32_t, uint32_t>>* img_dims, VfxState& st) {
+    if (!chart.has_planet_hitboxes) return false;
+    const size_t n = st.work_decos.size();
+    if (st.hitbox_states.size() != chart.decorations.size()) {
+        st.hitbox_states.assign(chart.decorations.size(), VfxState::HitboxState{});
+    }
+    ++st.hitbox_frame;
+    bool killed = false;
+    const double rp = 0.2;
+    for (size_t si = 0; si < n; ++si) {
+        const auto& w = st.work_decos[si];
+        if (w.orig_idx >= chart.decorations.size()) continue;
+        const Decoration& d_src = chart.decorations[w.orig_idx];
+        if (d_src.hitbox_type == 0 || d_src.hitbox_detect != 0) continue;
+        if (d_src.hitbox_type == 1 && autoplay) continue;
+        auto& hs = st.hitbox_states[w.orig_idx];
+        if (d_src.hitbox_trigger == 1) {
+            if (st.hitbox_frame != hs.last_hit_frame + 1) hs.hit_once = 0;
+        } else if (d_src.hitbox_trigger == 2) {
+            if (hs.hit_once && (wall_s - hs.last_trigger_s) >= static_cast<double>(d_src.hitbox_repeat_s)) {
+                hs.hit_once = 0;
+            }
+        }
+        if (!w.visible || w.opacity <= 0.01f) continue;
+
+        double ax = 0.0, ay = 0.0;
+        TileMoveEval fm{};
+        if (w.rel_to == 0) {
+            const size_t fl = (!chart.tiles.empty())
+                ? static_cast<size_t>(std::clamp<int32_t>(w.floor, 0, static_cast<int32_t>(chart.tiles.size() - 1)))
+                : 0;
+            if (!chart.tiles.empty()) {
+                ax = chart.tiles[fl].x;
+                ay = chart.tiles[fl].y;
+            }
+            if (w.stick_to_floor) {
+                fm = eval_tile_move_vfx(st, static_cast<int32_t>(fl), chart.tiles[fl].scale, chart.tiles[fl].opacity);
+                ax += fm.dx;
+                ay += fm.dy;
+            }
+        } else if (w.rel_to == 3) {
+            ax = px[0]; ay = py[0];
+        } else if (w.rel_to == 4) {
+            ax = px[1]; ay = py[1];
+        } else if (w.rel_to == 7) {
+            ax = px[2]; ay = py[2];
+        }
+        const float eff_piv_x = w.pivot_x + w.crop_pivot_x;
+        const float eff_piv_y = w.pivot_y + w.crop_pivot_y;
+        double rx = 0.0, ry = 0.0;
+        if (w.rel_to == 1 || w.rel_to == 5) {
+            const double aspect_inv = (w.rel_to == 5 && half_w > 1e-9) ? (half_h / half_w) : 1.0;
+            const double sx_c = (w.pos_x + eff_piv_x) * aspect_inv / 20.0 + 0.5;
+            const double sy_c = (w.pos_y + eff_piv_y) / 20.0 + 0.5;
+            rx = cam_x + (sx_c - 0.5) * 2.0 * half_w + w.parallax_ox;
+            ry = cam_y + (sy_c - 0.5) * 2.0 * half_h + w.parallax_oy;
+        } else {
+            const double pxf = w.parallax_x / 100.0;
+            const double pyf = w.parallax_y / 100.0;
+            double p_lm = 1.0;
+            if (w.lock_scale != 0) {
+                const double ortho_orig = half_h * 1.5;
+                const double cz = (chart.settings.cam_zoom > 1.0) ? (chart.settings.cam_zoom / 100.0) : 1.0;
+                p_lm = ortho_orig * 0.2 / cz;
+            }
+            rx = cam_x * pxf + (ax + w.pos_x) * (1.0 - pxf) + w.parallax_ox * p_lm;
+            ry = cam_y * pyf + (ay + w.pos_y) * (1.0 - pyf) + w.parallax_oy * p_lm;
+        }
+
+        static const double deco_ppu = [] {
+            const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_PPU");
+            return (s && *s) ? std::atof(s) : 150.0;
+        }();
+        double bw = 1.0, bh = 1.0;
+        if (w.orig_w > 0.0f && w.orig_h > 0.0f) {
+            bw = static_cast<double>(w.orig_w) / deco_ppu;
+            bh = static_cast<double>(w.orig_h) / deco_ppu;
+        } else if (w.image_id >= 0 && img_dims && static_cast<size_t>(w.image_id) < img_dims->size()) {
+            const auto [ow, oh] = (*img_dims)[static_cast<size_t>(w.image_id)];
+            if (ow > 0 && oh > 0) {
+                bw = static_cast<double>(ow) / deco_ppu;
+                bh = static_cast<double>(oh) / deco_ppu;
+            }
+        }
+        const double sx = static_cast<double>(w.scale_x) * static_cast<double>(fm.scale) * 0.01;
+        const double sy = static_cast<double>(w.scale_y) * static_cast<double>(fm.scale) * 0.01;
+        const double rot_rad = (static_cast<double>(w.rot_deg) + fm.drot_deg + static_cast<double>(d_src.hitbox_rot_deg)) *
+                               (3.14159265358979323846 / 180.0);
+        const double cs = std::cos(rot_rad);
+        const double sn = std::sin(rot_rad);
+        const double hx = 0.5 * bw * static_cast<double>(d_src.hitbox_sx) * std::abs(sx);
+        const double hy = 0.5 * bh * static_cast<double>(d_src.hitbox_sy) * std::abs(sy);
+
+        bool overlap = false;
+        for (uint8_t p = 0; p < 3; ++p) {
+            if ((active_mask & (1u << p)) == 0) continue;
+            if (d_src.hitbox_target_planet == 1 && p != p0_id) continue;
+            if (d_src.hitbox_target_planet == 2 && p == p0_id) continue;
+            const double dx = px[p] - rx;
+            const double dy = py[p] - ry;
+            const double lx = dx * cs + dy * sn - static_cast<double>(d_src.hitbox_ox) * sx;
+            const double ly = -dx * sn + dy * cs - static_cast<double>(d_src.hitbox_oy) * sy;
+            double dist = 1e9;
+            if (d_src.hitbox_shape == 1) {
+                const double rad = 0.5 * bw * std::hypot(static_cast<double>(d_src.hitbox_sx),
+                                                         static_cast<double>(d_src.hitbox_sy)) *
+                                   std::max(std::abs(sx), std::abs(sy));
+                dist = std::hypot(lx, ly) - rad;
+            } else if (d_src.hitbox_shape == 2) {
+                const double r_cap = std::min(hx, hy);
+                const double seg = std::max(0.0, std::max(hx, hy) - r_cap);
+                const double cx_p = (hx >= hy) ? std::clamp(lx, -seg, seg) : 0.0;
+                const double cy_p = (hy > hx) ? std::clamp(ly, -seg, seg) : 0.0;
+                dist = std::hypot(lx - cx_p, ly - cy_p) - r_cap;
+            } else {
+                const double qx = std::abs(lx) - hx;
+                const double qy = std::abs(ly) - hy;
+                dist = std::hypot(std::max(qx, 0.0), std::max(qy, 0.0)) + std::min(std::max(qx, qy), 0.0);
+            }
+            if (dist <= rp) { overlap = true; break; }
+        }
+        if (overlap) {
+            hs.last_hit_frame = st.hitbox_frame;
+            if (!hs.hit_once) {
+                hs.hit_once = 1;
+                hs.last_trigger_s = wall_s;
+                if (d_src.hitbox_type == 1) {
+                    if (!autoplay) { st.hitbox_killed = true; killed = true; }
+                } else if (d_src.hitbox_type == 2) {
+                    for (const auto& tag : d_src.hitbox_event_tags) {
+                        trigger_tag(chart, tag, t_ns, st);
+                    }
+                }
+            }
+        }
+    }
+    return killed;
 }
 
 static void eval_filters_from_list(const std::vector<FilterEvent>& events, int64_t t_ns,

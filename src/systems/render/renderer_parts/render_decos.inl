@@ -153,11 +153,10 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     }
                     comp = static_cast<float>(u_e);
                 }
-                const int hc = (st.planets == 3) ? 3 : 2;
-                const int horb = (static_cast<int>(st.pivot_parity) + 1) % hc;
-                const float fr = (horb == 0) ? 1.0f : ((horb == 2) ? 0.10f : 0.0f);
-                const float fg = (horb == 2) ? 0.90f : 0.0f;
-                const float fb = (horb == 1) ? 1.0f : ((horb == 2) ? 0.15f : 0.0f);
+                const int horb = st.planet_next();
+                const float fr = (horb == 0) ? 1.0f : ((horb == 2) ? 0.30f : 0.0f);
+                const float fg = (horb == 2) ? 0.70f : 0.0f;
+                const float fb = (horb == 1) ? 1.0f : 0.0f;
                 hold_draws_.push_back({voff, static_cast<uint32_t>((num_segs + 1) * 2), comp, static_cast<float>(angle_len), fr, fg, fb, 1.0f});
 
                 // landingAnimation（showHoldTiming）：尾砖收缩白环（scrHoldRenderer.cs:350-380）
@@ -412,11 +411,11 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                 if (pct > 0.01f) {
                     const GpuTexture& rg = builtin_sprites_[BS_PLANET_RING];
                     // 贴图里头 dash 环半径 217 / 半幅 223，故 ×(223/217) 后屏幕半径 = orbit_radius（实测原版 162 px、砖距 163 px）。
-                    const float rh = ap.orbit_radius * pct * (223.0f / 217.0f);
+                    const float rh = ring_radius_[ring_idx] * pct * (223.0f / 217.0f);
                     // alpha 口径（6.639）：PlanetRenderer.cs:295 `ringComp.color = color.WithAlpha(color.a * 0.4f)`
                     //   ⇒ 环 alpha = 0.4（原来写的 0.34 是拍的）。
-                    //   残留：原版 LineRenderer 还有一条 colorGradient（key0 a=1 → key1 a=0.4902），
-                    //   沿一圈把 alpha 从 0.4 压到 0.196；我方是一张整环 sprite，只能取起始值。
+                    // 6.731：prefab_planet_parts.json 实测 m_NumAlphaKeys = 2（key0 a=1, key1 a=1, key2 未启用），
+                    //   整圈恒定 0.40 alpha，与原版一致。
                     world_sprites_.push_back({
                         static_cast<int>(rg.srv_slot),
                         static_cast<float>(px), static_cast<float>(py),
@@ -441,7 +440,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             // 本体：原版 11 帧横排图集（PlanetSprite.cs:84 `_Frame = unscaledTime * 12 % 11`）
             if (tex_bs >= 0 && builtin_sprites_[tex_bs].res) {
                 const GpuTexture& pg = builtin_sprites_[tex_bs];
-                const float hs = 0.253f * pscale;
+                const float hs = 0.2320f * pscale;
                 // 乘色口径（6.638）：原版默认红/蓝走 `sprite.color = Color.white`
                 // （PlanetRenderer.cs:252-278 `EnableDefaultFireAndIceColor`），颜色已经烘在
                 // tex_planetRed/Blue 图集里 —— 再乘基色会把高光 (255,80,42) 压成 (255,0,0)。
@@ -457,7 +456,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                 const float pb = body_precolored ? p_unshade : b;
                 float tile_u = 1.0f, uv_ox = 0.0f;
                 if (pg.orig_w >= 512) {
-                    const int pframe = static_cast<int>(std::floor(std::fmod(std::max(0.0, hud.time_sec) * 12.0, 11.0)));
+                    const int pframe = static_cast<int>(std::floor(std::fmod(std::max(0.0, hud.eff_wall_sec()) * 12.0, 11.0)));
                     tile_u = 93.0f / static_cast<float>(pg.orig_w);
                     uv_ox = static_cast<float>(pframe) * tile_u;
                 }
@@ -504,14 +503,18 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             const uint32_t h = hash_u32(static_cast<uint32_t>(m >> 32) ^ static_cast<uint32_t>(m));
             return static_cast<double>(h & 0xFFFFFFu) / 16777216.0;
         };
-        // 预制体 SizeModule 单曲线：1 → 0（拐点 0.5039），拐点之后保持 0
-        auto size_curve = [](double u) { return (u < 0.503937) ? (1.0 - u / 0.503937) : 0.0; };
+        // 预制体 SizeModule 单曲线：1 → 0（拐点 0.503937），三次 Hermite 平滑下降，拐点之后保持 0
+        auto size_curve = [](double u) {
+            constexpr double kT = 0.5039370059967041;
+            if (u >= kT) return 0.0;
+            const double t = std::max(0.0, u / kT);
+            return (1.0 - t) * (1.0 - t) * (1.0 + 2.0 * t);
+        };
         auto planet_particles = [&](double cxp, double cyp, float pscale, float cr, float cg, float cb, bool chosen) {
             if (no_planet || !builtin_sprites_[BS_PLANET_PARTICLE].res) return;
             const int pslot = static_cast<int>(builtin_sprites_[BS_PLANET_PARTICLE].srv_slot);
             const double tnow = hud.time_sec;
-            const double br = 0.253 * static_cast<double>(pscale);
-            const double w2t = br / 0.3867;
+            const double w2t = 0.6 * static_cast<double>(pscale);
             auto emit_dot = [&](double x, double y, double halfw, float r, float g, float b, float a) {
                 if (halfw <= 0.0004 || a <= 0.002f) return;
                 planet_fx_sprites_.push_back({pslot, static_cast<float>(x), static_cast<float>(y),
@@ -559,12 +562,15 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     const double u = age / kLife;
                     const double hw = half0 * size_curve(u);
                     if (hw <= 0.0) continue;
-                    const double z = 2.0 * hash01(k, 11) - 1.0;
-                    const double phi = 6.283185307179586 * hash01(k, 12);
-                    const double sr = std::sqrt(std::max(0.0, 1.0 - z * z));
-                    const double dx = sr * std::cos(phi), dy = sr * std::sin(phi);
+                    const double sz = 2.0 * hash01(k, 11) - 1.0;
+                    const double sphi = 6.283185307179586 * hash01(k, 12);
+                    const double ssr = std::sqrt(std::max(0.0, 1.0 - sz * sz));
+                    const double dz = 2.0 * hash01(k, 13) - 1.0;
+                    const double dphi = 6.283185307179586 * hash01(k, 14);
+                    const double dsr = std::sqrt(std::max(0.0, 1.0 - dz * dz));
                     const double travel = spd * age;
-                    emit_dot(cxp + dx * (r_spawn + travel), cyp + dy * (r_spawn + travel), hw,
+                    emit_dot(cxp + ssr * std::cos(sphi) * r_spawn + dsr * std::cos(dphi) * travel,
+                             cyp + ssr * std::sin(sphi) * r_spawn + dsr * std::sin(dphi) * travel, hw,
                              static_cast<float>(1.0 + (0.6117 - 1.0) * u),
                              static_cast<float>(0.8196 - 0.8196 * u),
                              static_cast<float>(0.6823 - 0.6823 * u),
@@ -575,50 +581,49 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
 
         const bool seek_frame = (hud.seek_epoch != last_seek_epoch_);
         last_seek_epoch_ = hud.seek_epoch;
-        const int p_count = (ap.planets == 3) ? 3 : 2;
-        const int piv = static_cast<int>(ap.pivot_parity) % p_count;
+        const int piv = static_cast<int>(ap.p0_id) % 3;
         // 6.292：scrRing 状态推进（源码口径见 renderer.h 的 ring_scale_ 注释）
         //   scalePercent 0.1 s 线性补间、整圈 30°/s 自转；chosen = 站砖那颗。
         {
+            const double ring_t = hud.eff_wall_sec();
             const double dt_ring = (last_ring_time_ < 0.0)
                                        ? 0.0
-                                       : std::clamp(hud.time_sec - last_ring_time_, -0.5, 0.25);
-            last_ring_time_ = hud.time_sec;
-            const bool cw = (ap.bpm >= 0.0);
+                                       : std::clamp(ring_t - last_ring_time_, -0.5, 0.25);
+            last_ring_time_ = ring_t;
+            const bool cw = (ap.chir >= 0);
             if (dt_ring > 0.0 && !hud.paused) ring_rot_deg_ += (cw ? 1.0 : -1.0) * dt_ring * 30.0;
             const float tgt[3] = {
-                (piv == 0) ? 1.0f : 0.0f,
-                (piv == 1) ? 1.0f : 0.0f,
-                (p_count == 3 && piv == 2) ? 1.0f : 0.0f
+                (!ap.planets_dead && piv == 0 && (ap.active_mask & 1u)) ? 1.0f : 0.0f,
+                (!ap.planets_dead && piv == 1 && (ap.active_mask & 2u)) ? 1.0f : 0.0f,
+                (!ap.planets_dead && piv == 2 && (ap.active_mask & 4u)) ? 1.0f : 0.0f
             };
             if (seek_frame || dt_ring < 0.0) {         // 拖进度条/seek：直接归位，不做补间穿越
-                ring_scale_[0] = tgt[0];
-                ring_scale_[1] = tgt[1];
-                ring_scale_[2] = tgt[2];
-            } else if (dt_ring > 0.0 && !hud.paused) {
-                const float step = static_cast<float>(dt_ring / 0.1);   // DOTween 0.1 s 线性
                 for (int k = 0; k < 3; ++k) {
-                    float& v = ring_scale_[k];
-                    v = (v < tgt[k]) ? std::min(tgt[k], v + step) : std::max(tgt[k], v - step);
+                    ring_scale_[k] = tgt[k];
+                    ring_radius_[k] = ap.ring_target_radius;
+                }
+            } else {
+                if (last_ring_piv_ != piv) {
+                    ring_radius_[piv] = ap.ring_target_radius;
+                }
+                if (dt_ring > 0.0 && !hud.paused) {
+                    const float step = static_cast<float>(dt_ring / 0.1);   // DOTween 0.1 s 线性
+                    for (int k = 0; k < 3; ++k) {
+                        float& v = ring_scale_[k];
+                        v = (v < tgt[k]) ? std::min(tgt[k], v + step) : std::max(tgt[k], v - step);
+                    }
                 }
             }
+            last_ring_piv_ = piv;
         }
-        // HORB0077：行星角（含 SetPlanetRotation 的位移缓动）全在 eval_autoplay 里算完，这里不再叠加偏置。
-        const double orbit_deg_draw = ap.orbit_deg;
-        const double p_rad = static_cast<double>(ap.orbit_radius);
-        const double rad = orbit_deg_draw * (PI / 180.0);
         double px_arr[3] = {ap.pivot_x, ap.pivot_x, ap.pivot_x};
         double py_arr[3] = {ap.pivot_y, ap.pivot_y, ap.pivot_y};
-        const int p1 = (piv + 1) % p_count;
-        px_arr[p1] = ap.orbit_cx + std::cos(rad) * p_rad;
-        py_arr[p1] = ap.orbit_cy + std::sin(rad) * p_rad;
-        // 第三颗行星：位置在 planet.cpp 的 place_planet3 里按原版三段式算完（边长一砖的正三角），
-        // 这里只取结果，不再自己拼角度（6.638 删掉旧的 ±120° 均分写法）。
+        px_arr[ap.p1_id % 3] = ap.p1_x;
+        py_arr[ap.p1_id % 3] = ap.p1_y;
         const bool show_p3 = ap.p3_visible;
         if (show_p3) {
-            const int p2 = (p_count == 3) ? ((piv + 2) % 3) : 2;
-            px_arr[p2] = ap.p3_x;
-            py_arr[p2] = ap.p3_y;
+            px_arr[ap.p2_id % 3] = ap.p3_x;
+            py_arr[ap.p2_id % 3] = ap.p3_y;
         }
         const double fire_x = px_arr[0];
         const double fire_y = py_arr[0];
@@ -695,24 +700,22 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     }
                     const double kr = static_cast<double>(tk.radius_scale);
                     const int k_count = (tk.planets == 3) ? 3 : 2;
-                    const int kpiv = static_cast<int>(tk.pivot_parity) % k_count;
-                    const int korb = (kpiv + 1) % k_count;
+                    const int kpiv = static_cast<int>(tk.pivot_parity);
+                    const int korb = tk.planet_next();
                     push_trail(kpiv, tkx, tky, kt);
                     push_trail(korb, tkx + std::cos(krad) * kr, tky + std::sin(krad) * kr, kt);
                     if (k_count == 3) {
-                        const int korb2 = (kpiv + 2) % 3;
-                        const double krad3 = krad + ((tk.bpm >= 0.0 ? 120.0 : -120.0) * (PI / 180.0));
+                        const int korb2 = tk.planet_third();
+                        const double krad3 = krad + ((tk.chir >= 0 ? 60.0 : -60.0) * (PI / 180.0));
                         push_trail(korb2, tkx + std::cos(krad3) * kr, tky + std::sin(krad3) * kr, kt);
                     }
                 }
             }
 
-            push_trail(0, fire_x, fire_y, hud.time_sec);
-            push_trail(1, ice_x, ice_y, hud.time_sec);
-            if (show_p3) {
-                push_trail(2, grn_x, grn_y, hud.time_sec);
-            } else {
-                trails_[2].clear();
+            if (!ap.planets_dead) {
+                if (ap.active_mask & 1u) push_trail(0, fire_x, fire_y, hud.time_sec);
+                if (ap.active_mask & 2u) push_trail(1, ice_x, ice_y, hud.time_sec);
+                if (ap.active_mask & 4u) push_trail(2, grn_x, grn_y, hud.time_sec);
             }
 
             for (int p = 0; p < 3; ++p) {
@@ -727,7 +730,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
         const float trail_cols[3][3] = {
             {1.00f, 0.18f, 0.05f},
             {0.11f, 0.19f, 1.00f},
-            {0.10f, 0.90f, 0.15f},
+            {0.30f, 0.70f, 0.00f},
         };
         // 6.302：砖体发光盘在这里统一入队 —— 此刻 instances_ 里砖块已经全部发完，
         //   位置取 instances_.size() 就落在"最后一块砖之后、第一条拖尾之前"，
@@ -788,19 +791,168 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             }
         }
 
-        if (!entered_portal) {
-            add_planet(fire_x, fire_y, vfx_.planet_scale[0], 1.00f, 0.00f, 0.00f, BS_OBJ_PLANET_R, 0);
-            add_planet(ice_x, ice_y, vfx_.planet_scale[1], 0.00f, 0.00f, 1.00f, BS_OBJ_PLANET_B, 1);
-            if (show_p3) {
-                // 绿球真值色 (0.3,0.7,0)：PlanetarySystem.cs:373 `planetGreen.SetColor(new PlanetColor(new Color(0.3f,0.7f,0f,1f)))`
-                // （走 EnableCustomColor ⇒ 白图集 × 该色，环/光晕同色）
-                add_planet(grn_x, grn_y, vfx_.planet_scale[2], 0.30f, 0.70f, 0.00f, BS_OBJ_PLANET_W, 2);
+        if (!entered_portal && !ap.planets_dead) {
+            if (ap.active_mask & 1u) {
+                add_planet(fire_x, fire_y, vfx_.planet_scale[0], 1.00f, 0.00f, 0.00f, BS_OBJ_PLANET_R, 0);
+                planet_particles(fire_x, fire_y, vfx_.planet_scale[0], 1.00f, 0.00f, 0.00f, piv == 0);
             }
-            // 粒子：Core 只给被选球（站在砖上的那颗 = 下标 piv），Sparks 两颗都给（6.639 真值口径）
-            planet_particles(fire_x, fire_y, vfx_.planet_scale[0], 1.00f, 0.00f, 0.00f, piv == 0);
-            planet_particles(ice_x, ice_y, vfx_.planet_scale[1], 0.00f, 0.00f, 1.00f, piv == 1);
-            if (show_p3) {
+            if (ap.active_mask & 2u) {
+                add_planet(ice_x, ice_y, vfx_.planet_scale[1], 0.00f, 0.00f, 1.00f, BS_OBJ_PLANET_B, 1);
+                planet_particles(ice_x, ice_y, vfx_.planet_scale[1], 0.00f, 0.00f, 1.00f, piv == 1);
+            }
+            if (ap.active_mask & 4u) {
+                // 绿球真值色 (0.3,0.7,0)：PlanetarySystem.cs:373 `planetGreen.SetColor(new PlanetColor(new Color(0.3f,0.7f,0f,1f)))`
+                add_planet(grn_x, grn_y, vfx_.planet_scale[2], 0.30f, 0.70f, 0.00f, BS_OBJ_PLANET_W, 2);
                 planet_particles(grn_x, grn_y, vfx_.planet_scale[2], 0.30f, 0.70f, 0.00f, piv == 2);
+            }
+        }
+        auto hermite_val_int = [](double u, double T, double v0, double m0, double v1, double m1,
+                                double& out_val, double& out_int) {
+            const double s = std::clamp(u / T, 0.0, 1.0);
+            const double dm0 = m0 * T;
+            const double dm1 = m1 * T;
+            const double s2 = s * s;
+            const double s3 = s2 * s;
+            const double s4 = s2 * s2;
+            out_val = (u >= T) ? 0.0 : ((2.0 * s3 - 3.0 * s2 + 1.0) * v0 + (s3 - 2.0 * s2 + s) * dm0 +
+                                        (-2.0 * s3 + 3.0 * s2) * v1 + (s3 - s2) * dm1);
+            out_int = T * ((0.5 * s4 - s3 + s) * v0 + (0.25 * s4 - (2.0 / 3.0) * s3 + 0.5 * s2) * dm0 +
+                           (-0.5 * s4 + s3) * v1 + (0.25 * s4 - (1.0 / 3.0) * s3) * dm1);
+        };
+        auto emit_death_explosion = [&](double ex, double ey, int pid, double age, float explode_size) {
+            if (!builtin_sprites_[BS_PLANET_PARTICLE].res || explode_size <= 0.0f) return;
+            const double life = 1.2 * static_cast<double>(explode_size);
+            if (age < 0.0 || age >= life) return;
+            const int pslot = static_cast<int>(builtin_sprites_[BS_PLANET_PARTICLE].srv_slot);
+            const double u = age / life;
+            const int burst = static_cast<int>(2000.0 * static_cast<double>(explode_size));
+            double r_val_max = 0.0, r_int_max = 0.0;
+            double r_val_min = 0.0, r_int_min = 0.0;
+            hermite_val_int(u, 0.4871232509613037, 1.0, -6.362749099731445,
+                            0.009427931159734726, -0.21819861233234406, r_val_max, r_int_max);
+            hermite_val_int(u, 0.12307673692703247, 0.029758453369140625, -0.7033314108848572,
+                            1.0207295417785645e-6, -0.10242720693349838, r_val_min, r_int_min);
+            r_val_max = std::max(0.0, r_val_max);
+            r_val_min = std::max(0.0, r_val_min);
+            double o_val_max = 0.0, o_int_max = 0.0;
+            double o_val_min = 0.0, o_int_min = 0.0;
+            hermite_val_int(u, 1.0, 0.49113330245018005, -0.17922821640968323,
+                            0.01813565380871296, 0.0, o_val_max, o_int_max);
+            hermite_val_int(u, 0.9986265897750854, -0.4774806499481201, 0.4279986619949341,
+                            -0.018449386581778526, 0.0, o_val_min, o_int_min);
+            constexpr double kAtMax1 = 17155.0 / 65535.0;
+            const double a_max = (u <= kAtMax1)
+                ? (1.0 + (0.96875 - 1.0) * (u / kAtMax1))
+                : (0.96875 * (1.0 - (u - kAtMax1) / (1.0 - kAtMax1)));
+            constexpr double kAtMin1 = 13300.0 / 65535.0;
+            constexpr double kAtMin2 = 33346.0 / 65535.0;
+            const double a_min = (u <= kAtMin1)
+                ? (1.0 + (0.9530519 - 1.0) * (u / kAtMin1))
+                : ((u <= kAtMin2) ? (0.9530519 * (1.0 - (u - kAtMin1) / (kAtMin2 - kAtMin1))) : 0.0);
+            const float pcols[3][3] = {
+                {1.00f, 0.00f, 0.00f},
+                {0.00f, 0.00f, 1.00f},
+                {0.30f, 0.70f, 0.00f},
+            };
+            const int cidx = (pid >= 0 && pid < 3) ? pid : 0;
+            const float cr = pcols[cidx][0];
+            const float cg = pcols[cidx][1];
+            const float cb = pcols[cidx][2];
+            for (int i = 0; i < burst; ++i) {
+                const int64_t seed = static_cast<int64_t>(i) + static_cast<int64_t>(cidx) * 100000;
+                const double sz = 2.0 * hash01(seed, 21) - 1.0;
+                const double phi = 6.283185307179586 * hash01(seed, 22);
+                const double sr = std::sqrt(std::max(0.0, 1.0 - sz * sz));
+                const double r_mix = hash01(seed, 23);
+                const double o_mix = hash01(seed, 24);
+                const double c_mix = hash01(seed, 26);
+                const double dist = 8.0 * 0.6 * life * std::max(0.0, r_int_min + (r_int_max - r_int_min) * r_mix);
+                const double cur_spd = 8.0 * std::max(0.0, r_val_min + (r_val_max - r_val_min) * r_mix);
+                const double orb = life * (o_int_min + (o_int_max - o_int_min) * o_mix);
+                const double ang = phi + orb;
+                const double st = std::clamp(cur_spd, 0.0, 1.0);
+                double sbs_val = 1.0, sbs_int = 0.0;
+                hermite_val_int(st, 1.0, 0.41986084, 0.83962828, 1.0, 0.0, sbs_val, sbs_int);
+                const double size_mul = std::clamp(sbs_val, 0.41986084, 1.0);
+                const double hw = 0.5 * (0.04 + 0.11 * hash01(seed, 25)) * 0.6 * size_mul;
+                const float pa = static_cast<float>(std::clamp(a_min + (a_max - a_min) * c_mix, 0.0, 1.0));
+                if (hw <= 0.0004 || pa <= 0.002f) continue;
+                planet_fx_sprites_.push_back({
+                    pslot,
+                    static_cast<float>(ex + sr * std::cos(ang) * dist),
+                    static_cast<float>(ey + sr * std::sin(ang) * dist),
+                    static_cast<float>(hw), static_cast<float>(hw), 0.0f,
+                    cr, cg, cb, pa, 0
+                });
+            }
+        };
+        // PlanetDummy + multiplanetLine（2 -> 3 闭合白线三角 + 灰白虚球）与 3 -> 2 减球 Die(0.3f) 爆炸
+        if (!no_planet && !entered_portal && !chart.mp_change_floors.empty()) {
+            auto emit_tri_edge = [&](double ax, double ay, double bx, double by, float alpha) {
+                if (alpha <= 0.002f || !builtin_sprites_[BS_TILE_CEMENT].res) return;
+                world_sprites_.push_back({
+                    static_cast<int>(builtin_sprites_[BS_TILE_CEMENT].srv_slot),
+                    static_cast<float>(0.5 * (ax + bx)),
+                    static_cast<float>(0.5 * (ay + by)),
+                    static_cast<float>(0.5 * std::hypot(bx - ax, by - ay)),
+                    0.01667f,
+                    static_cast<float>(std::atan2(by - ay, bx - ax)),
+                    1.0f, 1.0f, 1.0f, alpha, 0
+                });
+            };
+            const int64_t now_ns = static_cast<int64_t>(hud.time_sec * 1e9);
+            for (const size_t mk : chart.mp_change_floors) {
+                if (mk >= N) continue;
+                const Tile& mt = chart.tiles[mk];
+                double tx = mt.x;
+                double ty = mt.y;
+                double m_entry_deg = (mk > 0) ? wrap360(static_cast<double>(chart.tiles[mk - 1].angle_deg) + 180.0) : 180.0;
+                if (mt.stick_to_floor) {
+                    const TileMoveEval mm = eval_tile_move_at(chart, static_cast<int32_t>(mk), now_ns);
+                    tx += mm.dx;
+                    ty += mm.dy;
+                    m_entry_deg += mm.drot_deg;
+                }
+                if (std::abs(tx - cam.world_x) > cull_r + 2.0 || std::abs(ty - cam.world_y) > cull_r + 2.0) continue;
+                if (mt.mp_added()) {
+                    const double mchir = (mt.chir >= 0) ? 1.0 : -1.0;
+                    const double mr = static_cast<double>(mt.radius_scale);
+                    const double e_rad = m_entry_deg * (PI / 180.0);
+                    const double d_rad = (m_entry_deg - mchir * 60.0) * (PI / 180.0);
+                    const double v0x = tx + std::cos(e_rad) * mr;
+                    const double v0y = ty + std::sin(e_rad) * mr;
+                    const double v2x = tx + std::cos(d_rad) * mr;
+                    const double v2y = ty + std::sin(d_rad) * mr;
+                    float line_a = mt.opacity * 0.5f;
+                    if (ap.cur_tile >= mk) {
+                        const double fade_age = hud.time_sec - static_cast<double>(mt.t_ns) * 1e-9;
+                        line_a *= static_cast<float>(std::clamp(1.0 - fade_age / 0.5, 0.0, 1.0));
+                    }
+                    if (line_a > 0.002f) {
+                        emit_tri_edge(v0x, v0y, tx, ty, line_a);
+                        emit_tri_edge(tx, ty, v2x, v2y, line_a);
+                        emit_tri_edge(v2x, v2y, v0x, v0y, line_a);
+                    }
+                    if (ap.cur_tile < mk) {
+                        add_planet(v2x, v2y, 1.0f, 0.90f, 0.90f, 0.90f, BS_OBJ_PLANET_W, -1);
+                    }
+                } else if (mt.mp_dead_id() < 3 && ap.cur_tile >= mk) {
+                    const double die_age = hud.time_sec - static_cast<double>(mt.t_ns) * 1e-9;
+                    if (die_age >= 0.0 && die_age < 1.2 * 0.3) {
+                        const double prev_chir = (mk > 0 && chart.tiles[mk - 1].chir < 0) ? -1.0 : 1.0;
+                        const double d_rad = (m_entry_deg - prev_chir * 60.0) * (PI / 180.0);
+                        const double mr = static_cast<double>(mt.radius_scale);
+                        emit_death_explosion(tx + std::cos(d_rad) * mr, ty + std::sin(d_rad) * mr,
+                                             mt.mp_dead_id(), die_age, 0.3f);
+                    }
+                }
+            }
+        }
+        // DeathExplosion（Fail2 时从死球位置爆开）
+        if (ap.planets_dead && !no_planet && ap.explode_age >= 0.0f && ap.explode_size > 0.0f) {
+            for (int p = 0; p < 3; ++p) {
+                if ((ap.active_mask & (1u << p)) == 0) continue;
+                emit_death_explosion(px_arr[p], py_arr[p], p, static_cast<double>(ap.explode_age), ap.explode_size);
             }
         }
 

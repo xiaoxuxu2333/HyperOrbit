@@ -402,33 +402,40 @@ struct Tile {
     // SRC: scnGame.cs:385-387 事件写 planetEase / planetEaseParts / planetEasePartBehavior；
     //      scnGame.cs:635-637 逐砖落库；消费端 scrPlanet.cs:460 scrMisc.EasedAngle。
     //   planet_ease = EaseType（0 = Linear ⇒ 原版 `if (rotationEase != Ease.Linear)` 不缓动）
-    //   planet_ease_parts ≥ 1；planet_ease_behavior: 0 = Mirror, 1 = Repeat
+    //   planet_ease_parts <= 0 不缓动（scrMisc.cs:458，无 128 上限）；planet_ease_behavior: 0 = Mirror, 1 = Repeat
     uint8_t planet_ease = 0;
-    uint8_t planet_ease_parts = 1;
     uint8_t planet_ease_behavior = 0;
     uint8_t icon_outline = 0;
+    // 三球队列与切换打包（bits 0..1: p1 公转球, 2..3: p2 第三球/3=无, 4..5: mp_dead 3→2爆炸球/3=无,
+    //   bit 6: mp_added 2→3新增, bit 7: prev_midspin 前砖为中旋）
+    uint8_t planet_order = 0x31;
     // HORB0077：ScaleMargin（编辑器中文名"定时窗口大小"）逐砖判定窗缩放
     // SRC: scnGame.cs:595 `num8 = item5.GetFloat("scale") / 100f`；:632 `floor4.marginScale = num8`；
     //      scrFloor.cs:320 字段初值 1.0。
     float margin_scale = 1.0f;
     // SRC: scnGame.cs:638/677 `floor4.stickToFloor`（行星/装饰是否跟随移动旋转砖）
     uint8_t stick_to_floor = 0;
+    // 6.648：Pause 的另两个量（scnGame.cs:1149-1159 一次写三个进 floor）。
+    //   pause_corr = floor.angleCorrectionType（-1 Backward / 0 None / 1 Forward，scrFloor.cs:301 初值 -1）。
+    int8_t pause_corr = -1;
+    // 6.697：FreeRoam 的命中音（scnGame.cs:1172-1173）。-1 = 没写这个键。
+    int8_t fr_snd_on = -1;
+    int8_t fr_snd_off = -1;
     // SRC: scnGame.cs:1176-1177/1262 `floor7.radiusScale`（ScaleRadius 逐砖轨道半径倍率）
     float radius_scale = 1.0f;
     // SRC: scnGame.cs:1152/1165 `floor7.extraBeats`（Pause + FreeRoam 额外拍数，供行星多转 extraBeats*180°）
     float extra_beats = 0.0f;
-    // 6.648：Pause 的另两个量（scnGame.cs:1149-1159 一次写三个进 floor）。
-    //   pause_ticks = floor.countdownTicks：暂停末尾 countdownTicks 下"倒数"击打
-    //     （scrConductor.cs:442-455：t = nextfloor.entryTime − (ticks−j)·crotchet/speed/pitch）；
-    //   pause_corr = floor.angleCorrectionType（-1 Backward / 0 None / 1 Forward，scrFloor.cs:301 初值 -1）。
-    //   原版门控 `nextfloor != null && !midSpin` 在建砖时已判，落库的都是"有效"的 Pause。
+    // pause_ticks = floor.countdownTicks：暂停末尾 countdownTicks 下"倒数"击打
     int32_t pause_ticks = 0;
-    int8_t pause_corr = -1;
-    // 6.697：FreeRoam 的命中音（scnGame.cs:1172-1173）。原版落在 floor.freeroamSoundOnBeat /
-    //   freeroamSoundOffBeat 上，是自由漫游格子的"拍上/拍间"击打音；-1 = 没写这个键。
-    int8_t fr_snd_on = -1;
-    int8_t fr_snd_off = -1;
+    int32_t planet_ease_parts = 1;
+
+    uint8_t planet_next() const { return planet_order & 0x3u; }
+    uint8_t planet_third() const { return (planet_order >> 2) & 0x3u; }
+    uint8_t mp_dead_id() const { return (planet_order >> 4) & 0x3u; }
+    bool mp_added() const { return (planet_order & 0x40u) != 0; }
+    bool prev_midspin() const { return (planet_order & 0x80u) != 0; }
 };
+static_assert(sizeof(Tile) == 112, "Tile must stay 112B for EX4096 RSS");
 
 struct CameraEvent {
     int32_t floor;
@@ -501,7 +508,8 @@ struct ScalePlanetEvent {
     float scale;
     uint8_t target; // 0=All, 1=Fire, 2=Ice, 3=Green
     EaseType ease;
-    uint8_t pad[2];
+    uint8_t active_mask; // 触发时刻在场 planetList 掩码（bit0=Red, bit1=Blue, bit2=Green）
+    uint8_t pad;
 };
 
 struct ScaleRadiusEvent {
@@ -1136,6 +1144,16 @@ struct Decoration {
     float p_srot_lo = 0.0f, p_srot_hi = 0.0f;   // startRotation (rad)
     float p_rotot_lo = 0.0f, p_rotot_hi = 0.0f; // rotationOverTime (rad/s)
     float p_drag0 = 0.0f, p_drag1 = 0.0f;       // velocityLimitOverLifetime / 100
+    uint8_t hitbox_type = 0;          // 0=None, 1=Kill, 2=Event
+    uint8_t hitbox_shape = 0;         // 0=Box, 1=Circle, 2=Capsule
+    uint8_t hitbox_detect = 0;        // 0=Planet, 1=Decoration
+    uint8_t hitbox_target_planet = 0; // 0=Any, 1=Center, 2=Orbiting
+    uint8_t hitbox_trigger = 0;       // 0=Once, 1=PerTouch, 2=Repeat
+    float hitbox_repeat_s = 1.0f;
+    float hitbox_sx = 1.0f, hitbox_sy = 1.0f;
+    float hitbox_ox = 0.0f, hitbox_oy = 0.0f;
+    float hitbox_rot_deg = 0.0f;
+    std::vector<std::string> hitbox_event_tags;
     std::vector<ParticleMode> p_modes;     // Start/Stop/Clear 时间线
     std::vector<ParticleBurst> p_bursts;   // EmitParticle 爆发
     std::vector<ParticleTween> p_twens;    // 参数补间
@@ -1424,6 +1442,8 @@ struct Chart {
     std::vector<InputEv> input_events;        // SetInputEvent
     std::vector<HudTextEv> hud_text_events;   // SetDefaultText
     std::vector<int32_t> hide_judge_floors;   // Hide.hideJudgment 命中的砖（升序）
+    std::vector<int32_t> mp_change_floors;    // 发生 MultiPlanet 2<->3 切换的砖下标（PlanetDummy/Line/爆炸）
+    bool has_planet_hitboxes = false;         // 存在 HitboxDetectTarget.Planet 的装饰碰撞体
     int64_t countdown_ns = 0;
     int64_t total_duration_ns = 0;
     double parse_ms = 0.0;

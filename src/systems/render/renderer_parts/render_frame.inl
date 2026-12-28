@@ -431,31 +431,33 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
             }
         }
     }
-    const int p_count = (ap.planets == 3) ? 3 : 2;
-    const int piv = static_cast<int>(ap.pivot_parity) % p_count;
-    const double p_rad = static_cast<double>(ap.orbit_radius);
-    const double orb_rad = ap.orbit_deg * (PI / 180.0);
     double px_arr[3] = {ap.pivot_x, ap.pivot_x, ap.pivot_x};
     double py_arr[3] = {ap.pivot_y, ap.pivot_y, ap.pivot_y};
-    const int p1 = (piv + 1) % p_count;
-    px_arr[p1] = ap.orbit_cx + p_rad * std::cos(orb_rad);
-    py_arr[p1] = ap.orbit_cy + p_rad * std::sin(orb_rad);
-    // 第三颗行星的位置只由 planet.cpp 的 place_planet3 给出（原版三段式正三角）；
-    // 这里不再自己按固定角度拼（6.638 删掉写死的 ±120°）。
+    px_arr[ap.p1_id % 3] = ap.p1_x;
+    py_arr[ap.p1_id % 3] = ap.p1_y;
     if (ap.p3_visible) {
-        const int p2 = (p_count == 3) ? ((piv + 2) % 3) : 2;
-        px_arr[p2] = ap.p3_x;
-        py_arr[p2] = ap.p3_y;
+        px_arr[ap.p2_id % 3] = ap.p3_x;
+        py_arr[ap.p2_id % 3] = ap.p3_y;
     }
     const double rx_p = px_arr[0];
     const double ry_p = py_arr[0];
     const double bx_p = px_arr[1];
     const double by_p = py_arr[1];
+    const double gx_p = px_arr[2];
+    const double gy_p = py_arr[2];
     vfx_.volume_tracker = hud.volume_tracker;
-    eval_vfx(chart, static_cast<int64_t>(hud.time_sec * 1e9),
+    const int64_t vfx_t_ns = static_cast<int64_t>(hud.time_sec * 1e9);
+    eval_vfx(chart, vfx_t_ns,
              blocks_ok ? size_t(0) : start, blocks_ok ? N : end, cam_x, cam_y,
              units_half_w, units_half_h, vfx_, rx_p, ry_p, bx_p, by_p, &deco_img_dims_,
-             cam.rot_deg, hud.wall_time_sec);
+             cam.rot_deg, hud.wall_time_sec, gx_p, gy_p);
+    if (chart.has_planet_hitboxes) {
+        if (eval_planet_hitboxes(chart, vfx_t_ns, hud.eff_wall_sec(), !hud.flow_play,
+                                 cam_x, cam_y, units_half_w, units_half_h,
+                                 px_arr, py_arr, ap.active_mask, ap.p0_id, &deco_img_dims_, vfx_)) {
+            hitbox_kill_pending_ = true;
+        }
+    }
     c.post_cb_slot = 0;
     if (chart.has_bg_filters) {
         eval_bg_filters(chart, static_cast<int64_t>(hud.time_sec * 1e9), bg_vfx_);
@@ -820,6 +822,11 @@ c.hom_flash_pack = 0.0f;
 
     emit_fullscreen_flash(homFlashPost ? bg_flash_emit : vfx_.bg_flash);
     if (!homFlashPost && vfx_.extra_flash[3] > 0.002f) emit_fullscreen_flash(vfx_.extra_flash);
+    if (ap.planets_dead && ap.explode_age >= 0.0f && ap.explode_age < 0.40f) {
+        const float k = 1.0f - ap.explode_age / 0.40f;
+        const float df[4] = {k, k, k, 0.30f * k};
+        emit_fullscreen_flash(df);
+    }
 c.bg_flash_end = instances_.size();
 
     // 手动拉远（视口超出默认视角）时干脆不逐砖画了：外面本来就是概览层的活，

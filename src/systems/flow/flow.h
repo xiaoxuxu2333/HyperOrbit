@@ -168,6 +168,7 @@ public:
     State state() const { return state_; }
     bool paused() const { return paused_; }
     void set_paused(bool p) { paused_ = p; }
+    void fail_by_hitbox();
     bool autoplay() const { return set_.autoplay; }
     void set_autoplay(bool on) { set_.autoplay = on; }
     bool holding() const { return hold_active_; }
@@ -181,6 +182,9 @@ public:
     double checkpoint_entry_sec() const;
     double percent_complete() const;
     double fail_seconds() const { return fail_timer_; }   // 进 Fail 之后过了多久（0.5 s 后 Fail2）
+    double fail_t_sec() const { return fail_t_sec_; }
+    bool fail_was_hold() const { return fail_was_hold_; }
+    std::size_t fail_tile() const { return fail_tile_; }
     double won_seconds() const { return won_timer_; }
     double last_hit_sec() const { return last_hit_sec_; }
     const Stats& stats() const { return stats_; }
@@ -230,6 +234,9 @@ private:
     double mp_reset_ = 0.0;          // scrFailBar.multipressCooldownResetCounter
     int consec_mp_ = 0;              // scrPlayer.consecMultipressCounter
     double fail_timer_ = 0.0;
+    double fail_t_sec_ = 0.0;
+    bool fail_was_hold_ = false;
+    std::size_t fail_tile_ = 0;
     double won_timer_ = 0.0;
     double last_hit_sec_ = -1.0;
     bool paused_ = false;

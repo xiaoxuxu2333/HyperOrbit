@@ -14,15 +14,37 @@ namespace ho::events {
 void ev_scale_planets(EvCtx& c) {
     const Chart& chart = c.chart;
     VfxState& out = c.out;
-    out.planet_scale[0] = out.planet_scale[1] = out.planet_scale[2] = 1.0f;
+    struct TweenState {
+        float start = 1.0f;
+        float target = 1.0f;
+        int64_t t0_ns = 0;
+        int64_t dur_ns = 0;
+        EaseType ease = EaseType::Linear;
+        bool active = false;
+    } tw[3];
+    auto eval_tw = [](const TweenState& s, int64_t t_ns) -> float {
+        if (!s.active) return s.target;
+        const float u = eval_progress(t_ns, s.t0_ns, s.dur_ns, s.ease);
+        return s.start + (s.target - s.start) * u;
+    };
     for (const auto& sp : chart.scale_planet_events) {
         if (sp.t_ns > c.t_ns) break;
-        float u = eval_progress(c.t_ns, sp.t_ns, sp.duration_ns, sp.ease);
-        float target = std::max(0.0f, sp.scale);
-        if (sp.target == 0 || sp.target == 1) out.planet_scale[0] += (target - out.planet_scale[0]) * u;
-        if (sp.target == 0 || sp.target == 2) out.planet_scale[1] += (target - out.planet_scale[1]) * u;
-        if (sp.target == 0 || sp.target == 3) out.planet_scale[2] += (target - out.planet_scale[2]) * u;
+        const float target = std::max(0.0f, sp.scale);
+        for (int p = 0; p < 3; ++p) {
+            const bool hit = (sp.target == 0)
+                ? ((sp.active_mask & static_cast<uint8_t>(1u << p)) != 0)
+                : (sp.target == p + 1);
+            if (!hit) continue;
+            const float cur = eval_tw(tw[p], sp.t_ns);
+            tw[p].start = cur;
+            tw[p].target = target;
+            tw[p].t0_ns = sp.t_ns;
+            tw[p].dur_ns = sp.duration_ns;
+            tw[p].ease = sp.ease;
+            tw[p].active = true;
+        }
     }
+    for (int p = 0; p < 3; ++p) out.planet_scale[p] = eval_tw(tw[p], c.t_ns);
 }
 
 void os_scale_planets(const VfxState::OneShot& o, float prog, VfxState& out) {

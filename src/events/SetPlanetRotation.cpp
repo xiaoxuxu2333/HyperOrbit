@@ -21,10 +21,10 @@ void store_set_planet_rotation(ParseTemps& T) {
     auto& cam_ease = T.cam_ease;
     auto& pr_parts = T.pr_parts;
     auto& pr_behavior = T.pr_behavior;
-                        // HORB0077：ease / easeParts / easePartBehavior 三元组，逐砖状态（原版 scnGame.cs:385-387）
+                        // HORB0077：ease / easeParts / easePartBehavior 三元组，逐砖状态（原版 scnGame.cs:385-387；无 128 硬上限）
                         raw_planet_eases.push_back({floor,
                                                     cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease,
-                                                    std::clamp(static_cast<int32_t>(std::llround(pr_parts)), 1, 128),
+                                                    static_cast<int32_t>(std::llround(pr_parts)),
                                                     pr_behavior});
 
 }

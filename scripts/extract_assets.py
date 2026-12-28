@@ -72,6 +72,17 @@ HITSOUND_NAMES = {
     "VehiclePositive", "VehicleNegative",
 }
 
+EXTRA_SFX_NAMES = {
+    "sndHeldbeatStartFuse",
+    "sndHeldbeatLoopFuse",
+    "sndHeldbeatEndFuse",
+    "sndHeldbeatMidFuse",
+    "sndHeldbeatMidSingSing",
+    "sndCymbalCrash",
+    "sndPlanetPreExplosion",
+    "sndPlanetExplosion",
+}
+
 
 def find_adofai_dir() -> Path | None:
     candidates: list[Path] = []
@@ -204,6 +215,7 @@ def main() -> int:
     extracted_sprites: set[str] = set()
     extracted_textures: set[str] = set()
     extracted_hitsounds: set[str] = set()
+    extracted_extra_sfx: set[str] = set()
     sprite_out_names = set(SPRITE_TARGETS.values())
 
     print(f"Scanning {len(asset_files)} Unity asset files in: {data_dir}")
@@ -212,6 +224,7 @@ def main() -> int:
             len(extracted_sprites) == len(sprite_out_names)
             and len(extracted_textures) == len(TEXTURE_TARGETS)
             and len(extracted_hitsounds) == len(HITSOUND_NAMES)
+            and len(extracted_extra_sfx) == len(EXTRA_SFX_NAMES)
         ):
             break
 
@@ -253,23 +266,35 @@ def main() -> int:
                             extracted_hitsounds.add(hs_key)
                     except Exception as exc:
                         print(f"  [Warn] Failed to decode hitsound {name}: {exc}", file=sys.stderr)
+                elif name in EXTRA_SFX_NAMES and name not in extracted_extra_sfx:
+                    try:
+                        wav_bytes = decode_audioclip_wav(data, data_dir)
+                        if wav_bytes:
+                            (hitsounds_dir / f"{name}.wav").write_bytes(wav_bytes)
+                            extracted_extra_sfx.add(name)
+                    except Exception as exc:
+                        print(f"  [Warn] Failed to decode extra sfx {name}: {exc}", file=sys.stderr)
 
     generate_helper_pngs(sprites_dir, textures_dir)
 
     print(
         f"Extracted: {len(extracted_sprites)}/{len(sprite_out_names)} sprites, "
         f"{len(extracted_textures)}/{len(TEXTURE_TARGETS)} textures, "
-        f"{len(extracted_hitsounds)}/{len(HITSOUND_NAMES)} hitsounds (+4 generated helper PNGs)."
+        f"{len(extracted_hitsounds)}/{len(HITSOUND_NAMES)} hitsounds, "
+        f"{len(extracted_extra_sfx)}/{len(EXTRA_SFX_NAMES)} extra sfx (+4 generated helper PNGs)."
     )
     missing_sp = sorted(sprite_out_names - extracted_sprites)
     missing_tx = sorted(set(TEXTURE_TARGETS) - extracted_textures)
     missing_hs = sorted(HITSOUND_NAMES - extracted_hitsounds)
+    missing_ex = sorted(EXTRA_SFX_NAMES - extracted_extra_sfx)
     if missing_sp:
         print("Missing sprites:", ", ".join(missing_sp))
     if missing_tx:
         print("Missing textures:", ", ".join(missing_tx))
     if missing_hs:
         print("Missing hitsounds:", ", ".join(missing_hs))
+    if missing_ex:
+        print("Missing extra sfx:", ", ".join(missing_ex))
     return 0
 
 
