@@ -13,7 +13,11 @@ void store_repeat_events(ParseTemps& T) {
     auto& rep_cnt = T.rep_cnt;
     auto& rep_fcount = T.rep_fcount;
     auto& rep_interval = T.rep_interval;
-                        raw_repeats.push_back({floor, rep_is_floor, rep_cnt, rep_fcount, rep_interval, rep_exec, deco_tag, mgap_len});
+                        // 6.745：mgap_len 是 MoveTrack/RecolorTrack 等共用的解析暂存（-1=键缺席，它们按 0=无缝），
+                //   RepeatEvents 的 gapLength schema 默认是 1（LevelEditorProperties.json）—— 在这里归一；
+                //   显式 0 原样保留（原版 num*num34=0 会叠在同一砖上），别动共用默认值。
+                raw_repeats.push_back({floor, rep_is_floor, rep_cnt, rep_fcount, rep_interval, rep_exec, deco_tag,
+                                       mgap_len < 0 ? 1 : mgap_len});
 
 }
 

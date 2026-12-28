@@ -406,12 +406,14 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
     // flow_state：0 None / 1 Start / 2 Countdown / 3 Checkpoint / 4 PlayerControl / 5 Fail / 6 Fail2 / 7 Won
     if (hud.flow_state >= 5 && prev_flow_state_ < 5 && prev_flow_state_ != 0) {
         if (const std::string* tagp = cond_loss_tag(chart, vfx_)) {
-            trigger_tags(chart, *tagp, static_cast<int64_t>(hud.time_sec * 1e9), vfx_);
+            // 6.745：loss 在原版是 lossEffect.StartEffect() 直呼（scrController.cs:645-648），不走角度延迟
+            trigger_tags_now(chart, *tagp, static_cast<int64_t>(hud.time_sec * 1e9), vfx_);
         }
     }
     if (hud.flow_state == 3 && prev_flow_state_ != 3) {
         if (const std::string* tagp = cond_checkpoint_tag(chart, vfx_)) {
-            trigger_tags(chart, *tagp, static_cast<int64_t>(hud.time_sec * 1e9), vfx_);
+            // 6.745：oncp 在原版是回时间轴（台账 6.745 债务栏），这里保持即时近似（不走角度延迟）
+            trigger_tags_now(chart, *tagp, static_cast<int64_t>(hud.time_sec * 1e9), vfx_);
         }
     }
     prev_flow_state_ = hud.flow_state;
@@ -428,7 +430,6 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
         pending_input_any_[st] = false;
         if (!any || mask == 0 || chart.input_events.empty()) continue;
         const int64_t now_ns = static_cast<int64_t>(hud.time_sec * 1e9);
-        std::string fired;
         for (int ti = 0; ti < ho::input::kTargetCount; ++ti) {
             if ((mask & ho::input::bit(ti)) == 0) continue;
             const InputEv* latest = nullptr;
@@ -450,24 +451,10 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
             }
             if (!latest) continue;
             if (!latest->tag.empty()) {
-                size_t p = 0;
-                while (p <= latest->tag.size()) {
-                    size_t sp = latest->tag.find(' ', p);
-                    if (sp == std::string::npos) sp = latest->tag.size();
-                    if (sp > p) {
-                        const std::string one = latest->tag.substr(p, sp - p);
-                        // 同帧多 target 命中同一 tag 只触发一次：用 '\x1f' 包住做**整词**比对
-                        //   （旧代码直接 find 子串，触发 "ab" 会把 "a" / "b" 一起挡掉）
-                        const std::string key = std::string(1, '\x1f') + one;
-                        if (fired.find(key) == std::string::npos) {
-                            trigger_tag(chart, one, now_ns, vfx_);
-                            fired += key;
-                            fired += '\x1f';
-                        }
-                    }
-                    if (sp == latest->tag.size()) break;
-                    p = sp + 1;
-                }
+                // 6.745：原版按键触发的是该闸门捕获的**同砖**效果列表（scrPlayer.cs:685-688 → trigger_input_event），
+                //   不是全局同 tag 查表；targetEventTag 整串比对、不按空格拆（`Split(" ").Contains(tag)`）。
+                const int32_t gate_idx = static_cast<int32_t>(latest - chart.input_events.data());
+                trigger_input_event(chart, gate_idx, now_ns, vfx_);
             }
             // SRC: scrPlayer.cs:746 `HitInputEvent(..., handleAll: false)` —— 按下只认**顺序上第一个**
             //   有对应事件的 target（Any → Action1 → … → Right），其余即使也按下也不派发；

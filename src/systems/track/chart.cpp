@@ -818,7 +818,7 @@ std::vector<HoldEv> holds;
                     uint8_t dis_pos = 0, dis_rot = 0, dis_scale = 0, dis_opac = 0, dis_stick = 0;
                     uint8_t dis_col = 0, dis_col2 = 0, dis_ctype = 0, dis_cpulse = 0;
                     uint8_t dis_plen = 0, dis_adur = 0, dis_style = 0, dis_outline = 0, dis_glow = 0;
-                    int32_t mgap_len = 0;
+                    int32_t mgap_len = -1;  // gapLength 解析暂存：-1=键缺席（MoveTrack/RecolorTrack 按 0=无缝；RepeatEvents 按 schema 默认 1，6.745）；>=0=显式值
                     uint8_t c_has_col = 0, c_has_style = 0, c_has_outline = 0, c_outline = 0;
                     uint32_t c_col = out.settings.track_color;
                     TrackStyle c_style = out.settings.track_style;
@@ -963,7 +963,7 @@ std::vector<HoldEv> holds;
                     uint8_t md_smoothing = 1;
                     // 6.723：executeOnCurrentFloor schema 缺键默认 false（LevelEditorProperties.json:2346）
                     uint8_t rep_is_floor = 0, rep_exec = 0;
-                    int32_t rep_cnt = 0, rep_fcount = 0;
+                    int32_t rep_cnt = 1, rep_fcount = 1;   // 6.745：schema 默认 repetitions/floorCount=1
                     double rep_interval = 1.0;
                     // AnimateTrack（原版 ffxChangeTrack + ffxFloorAppear/DisappearPlus）
                     uint8_t an_has_ap = 0, an_ap = 0, an_has_dp = 0, an_dp = 0;
@@ -3709,12 +3709,43 @@ std::vector<HoldEv> holds;
     }
 
     // Expand RepeatEvents (both Beat and Floor modes)
+    // 6.745：按原版字典语义展开（scnGame.cs:970-1085）——
+    //   ① 字典 key = (RepeatEvents.floor, RepeatEvents.tag 按单个空格切出的每个 token)，同砖同 token 后写覆盖先写；
+    //      `tag` 缺键 schema 默认 ""，C# `"".Split(" ")` 是一个空 token `""` ⇒ 空 tag 的 RepeatEvents
+    //      会重复**同砖所有 eventTag 也为空**的事件（23 类带 eventTag schema 里未打 tag 的那些）；
+    //   ② 取参数时按事件 eventTag 的 token 顺序（同样 Split(" ")，空串 → 一个空 token）找**第一个**存在于字典的
+    //      token，命中即 break ⇒ 一条事件最多被一组参数展开一次。旧实现逐条 rep 各展开一遍，多条 rep 同时命中
+    //      同一事件时会多生成副本；同砖同 token 两条 rep 旧实现也会都展开（原版只有后者生效）；
+    //   ③ 没有 eventTag schema 的事件（Checkpoint / ScaleRadius / SetHitsound …，TryGet 失败）不参与 ——
+    //      由"只对带 event_tag 的表调用 expand_vec"保证；ScaleRadius 仍因 soloTypes 不展开（6.743）。
     if (!raw_repeats.empty()) {
+        struct RepParams {
+            int32_t repetitions; double interval; bool exec_cur; int32_t gap_length; bool is_floor; int32_t floor;
+        };
+        std::unordered_map<int32_t, std::unordered_map<std::string, RepParams>> rep_dict;
+        auto split_sp = [](const std::string& s) {
+            std::vector<std::string> toks;
+            size_t p = 0;
+            while (true) {
+                const size_t sp = s.find(' ', p);
+                if (sp == std::string::npos) { toks.push_back(s.substr(p)); break; }
+                toks.push_back(s.substr(p, sp - p));
+                p = sp + 1;
+            }
+            return toks;
+        };
+        for (const auto& rep : raw_repeats) {
+            for (const auto& tok : split_sp(rep.tag)) {
+                rep_dict[rep.floor][tok] = RepParams{rep.is_floor ? rep.floor_count : rep.repetitions,
+                                                     rep.interval, rep.exec_cur != 0,
+                                                     rep.gap_length, rep.is_floor != 0, rep.floor};
+            }
+        }
         // 6.723：仅当存在 Floor 模式且 executeOnCurrentFloor==false 时惰性计算 entryBeat
         std::vector<double> entry_beats;
         bool need_eb = false;
         for (const auto& rep : raw_repeats) {
-            if (!rep.tag.empty() && rep.is_floor && !rep.exec_cur) { need_eb = true; break; }
+            if (rep.is_floor && !rep.exec_cur) { need_eb = true; break; }
         }
         if (need_eb) {
             entry_beats.resize(N + 1, 0.0);
@@ -3730,39 +3761,47 @@ std::vector<HoldEv> holds;
         }
         auto expand_vec = [&](auto& vec) {
             const size_t orig_sz = vec.size();
-            for (const auto& rep : raw_repeats) {
-                if (rep.tag.empty()) continue;
-                for (size_t i = 0; i < orig_sz; ++i) {
-                    const auto& ev = vec[i];
-                    if (ev.floor != rep.floor || !has_tag_token(ev.event_tag, rep.tag)) continue;
-                    // 6.744：被条件槽收编（起始砖 + 整串 tag）⇒ 原版在 num=0 那次 ApplyEvent 后直接 break
-                    //   （scnGame.cs:1079-1083），后续副本根本不创建。只留原来那条（后续 runtime 打 manual_only）。
-                    if (out.cond_owns(ev.origin_floor, ev.event_tag)) continue;
-                    if (rep.is_floor) {
-                        const int32_t cnt = std::clamp(rep.floor_count, 0, static_cast<int32_t>(N));
-                        const int32_t step = std::max(1, rep.gap_length);
-                        const int32_t src_fl = std::clamp<int32_t>(rep.floor, 0, static_cast<int32_t>(N));
-                        for (int32_t r = 1; r <= cnt; ++r) {
-                            const int32_t dst_fl = rep.floor + r * step;
-                            if (dst_fl > static_cast<int32_t>(N)) break;
-                            auto copy = vec[i];
-                            if (rep.exec_cur) {
-                                copy.floor = dst_fl;
-                            } else {
-                                copy.angle_offset += (entry_beats[static_cast<size_t>(dst_fl)] -
-                                                      entry_beats[static_cast<size_t>(src_fl)]) * 180.0;
-                            }
-                            vec.push_back(std::move(copy));
+            for (size_t i = 0; i < orig_sz; ++i) {
+                // 6.745：先拷出标量 —— push_back 会让 vec[i] 的引用失效（Floor 分支循环里还要用源砖号）
+                const int32_t ev_floor = vec[i].floor;
+                const int32_t ev_origin = vec[i].origin_floor;
+                const std::string ev_tag = vec[i].event_tag;
+                const auto fit = rep_dict.find(ev_floor);
+                if (fit == rep_dict.end()) continue;
+                const RepParams* ent = nullptr;
+                for (const auto& tok : split_sp(ev_tag)) {
+                    const auto hit = fit->second.find(tok);
+                    if (hit != fit->second.end()) { ent = &hit->second; break; }
+                }
+                if (!ent) continue;
+                // 6.744：被条件槽收编（起始砖 + 整串 tag）⇒ 原版在 num=0 那次 ApplyEvent 后直接 break
+                //   （scnGame.cs:1079-1083），后续副本根本不创建。只留原来那条（后续 runtime 打 manual_only）。
+                if (out.cond_owns(ev_origin, ev_tag)) continue;
+                if (ent->is_floor) {
+                    const int32_t cnt = std::clamp(ent->repetitions, 0, static_cast<int32_t>(N));   // RepParams.repetitions 对 Floor 模式存的是 floorCount
+                    const int32_t step = ent->gap_length;
+                    const int32_t src_fl = std::clamp<int32_t>(ev_floor, 0, static_cast<int32_t>(N));
+                    for (int32_t r = 1; r <= cnt; ++r) {
+                        const int32_t dst_fl = ev_floor + r * step;
+                        if (dst_fl > static_cast<int32_t>(N)) break;
+                        if (dst_fl < 0) break;
+                        auto copy = vec[i];
+                        if (ent->exec_cur) {
+                            copy.floor = dst_fl;
+                        } else {
+                            copy.angle_offset += (entry_beats[static_cast<size_t>(dst_fl)] -
+                                                  entry_beats[static_cast<size_t>(src_fl)]) * 180.0;
                         }
-                    } else {
-                        // SRC: scnGame.cs:1758 `for (int num6=0; num6<=num4; num6++)`
-                        // 6.723：取消 4096 硬上限，禁止人为截断
-                        const int32_t cnt = std::max<int32_t>(0, rep.repetitions);
-                        for (int32_t r = 1; r <= cnt; ++r) {
-                            auto copy = vec[i];
-                            copy.angle_offset += static_cast<double>(r) * rep.interval * 180.0;
-                            vec.push_back(std::move(copy));
-                        }
+                        vec.push_back(std::move(copy));
+                    }
+                } else {
+                    // SRC: scnGame.cs:1048-1054 Beat 模式：`num33 * (float)num * 180f`（num = 1..repetitions）
+                    // 6.723：取消 4096 硬上限，禁止人为截断
+                    const int32_t cnt = std::max<int32_t>(0, ent->repetitions);
+                    for (int32_t r = 1; r <= cnt; ++r) {
+                        auto copy = vec[i];
+                        copy.angle_offset += static_cast<double>(r) * ent->interval * 180.0;
+                        vec.push_back(std::move(copy));
                     }
                 }
             }

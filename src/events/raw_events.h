@@ -442,14 +442,16 @@ struct RawMoveDecoEv {
     int32_t origin_floor = -1; };
 
 struct RawRepeatEv {
+    // 6.745：缺键按原版 Decode 填 schema 默认（LevelEditorProperties.json RepeatEvents：
+    //   repetitions=1 / floorCount=1 / interval=1 / gapLength=1 / executeOnCurrentFloor=False / repeatType=Beat / tag=""）
     int32_t floor = 0;
     uint8_t is_floor = 0; // 0=Beat, 1=Floor
-    int32_t repetitions = 0;
-    int32_t floor_count = 0;
+    int32_t repetitions = 1;
+    int32_t floor_count = 1;
     double interval = 1.0;
-    uint8_t exec_cur = 1;
+    uint8_t exec_cur = 0;
     std::string tag;
-    int32_t gap_length = 0;
+    int32_t gap_length = 1;
 };
 
 // 原版 AnimateTrack 事件（scnGame L466-483）：只记"这段区间用什么动画"，其余交给渲染

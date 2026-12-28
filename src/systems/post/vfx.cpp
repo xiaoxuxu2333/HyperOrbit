@@ -74,6 +74,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
               double cam_rot_deg, double wall_time_sec,
               double green_x, double green_y) {
     out.wall_time_sec = wall_time_sec;
+    drain_delayed(chart, t_ns, out);   // 6.745：到点的 StartEffectWithOffset 延迟触发
     unpack_col(chart.settings.bg_color, out.bg_color);
     bool has_bg_img = chart.settings.bg_has_image;
     // 6.315：settings.bgImage 的图像（scnGame.cs:1905-1912 开局 SetCustomBG）
@@ -2249,37 +2250,37 @@ void apply_tile_vfx(const VfxState& vfx, int32_t floor, double& x, double& y,
     }
 }
 
-void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxState& st) {
-    if (tag.empty() || chart.tagged_actions.empty()) return;
-    auto lo = std::lower_bound(chart.tagged_actions.begin(), chart.tagged_actions.end(), tag,
-                               [](const TaggedAction& a, const std::string& v) { return a.tag < v; });
-    for (auto it = lo; it != chart.tagged_actions.end() && it->tag == tag; ++it) {
-        if (it->kind == TFX_CAMERA) {
+// 6.745：trigger_tag 的「单条动作即时执行」拆出。StartEffectWithOffset（ffxPlusBase.cs:105-114）：tag / 判定槽 /
+//   hitbox 触发的效果不是立刻 StartEffect，而是按事件的 degreeOffset 延迟起跑；delay_ns==0 时与旧行为逐字节一致。
+//   `continue` 包在 do{…}while(false) 里保持原分支语义。
+static void fire_tagged_action(const Chart& chart, const TaggedAction& ta, int64_t t_ns, VfxState& st) {
+    do {
+        if (ta.kind == TFX_CAMERA) {
             CameraEvent ce{};
-            ce.floor = it->a;
+            ce.floor = ta.a;
             ce.t_ns = t_ns;
-            ce.duration_ns = it->dur_ns;
-            ce.relative_to = static_cast<CamRelativeTo>(it->i[3]);
-            ce.ease = it->ease;
-            ce.has_pos = it->i[0];
-            ce.has_rot = it->i[1];
-            ce.has_zoom = it->i[2];
-            ce.pos_x = static_cast<double>(it->f[0]);
-            ce.pos_y = static_cast<double>(it->f[1]);
-            ce.rot = static_cast<double>(it->f[2]);
-            ce.zoom = static_cast<double>(it->f[3]);
+            ce.duration_ns = ta.dur_ns;
+            ce.relative_to = static_cast<CamRelativeTo>(ta.i[3]);
+            ce.ease = ta.ease;
+            ce.has_pos = ta.i[0];
+            ce.has_rot = ta.i[1];
+            ce.has_zoom = ta.i[2];
+            ce.pos_x = static_cast<double>(ta.f[0]);
+            ce.pos_y = static_cast<double>(ta.f[1]);
+            ce.rot = static_cast<double>(ta.f[2]);
+            ce.zoom = static_cast<double>(ta.f[3]);
             st.pending_cam_triggers.push_back(ce);
             continue;
         }
         // 6.737：KillPlayer —— 只置一个待杀标志，真正的失败交给 Flow（autoplay / noFail / 已 Fail 都不杀，
         //   ffxKillPlayer.cs:11）。
-        if (it->kind == TFX_KILL) {
+        if (ta.kind == TFX_KILL) {
             st.kill_player = true;
             continue;
         }
         // 6.738：三种状态型事件的手动重放 —— 不压 one_shots，改压每帧重铺的 manual_* 通道。
-        if (it->kind == TFX_TEXT) {
-            const size_t si = static_cast<size_t>(it->src);
+        if (ta.kind == TFX_TEXT) {
+            const size_t si = static_cast<size_t>(ta.src);
             if (si < st.set_text_targets.size() && si < chart.set_text_events.size()) {
                 const std::string* txt = &chart.set_text_events[si].text;
                 for (uint32_t di : st.set_text_targets[si]) {
@@ -2291,23 +2292,23 @@ void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxSt
             }
             continue;
         }
-        if (it->kind == TFX_HUD) {
+        if (ta.kind == TFX_HUD) {
             st.manual_hud.clear();   // 后到覆盖（scrController.txtLevelName 只有一份）
-            st.manual_hud.push_back({it->src, t_ns});
+            st.manual_hud.push_back({ta.src, t_ns});
             continue;
         }
-        if (it->kind == TFX_OBJ) {
-            st.manual_objs.push_back({it->src, t_ns});
+        if (ta.kind == TFX_OBJ) {
+            st.manual_objs.push_back({ta.src, t_ns});
             continue;
         }
-        if (it->kind == TFX_INPUT) {
-            st.manual_inputs.push_back({it->src, t_ns});
+        if (ta.kind == TFX_INPUT) {
+            st.manual_inputs.push_back({ta.src, t_ns});
             continue;
         }
         // 6.739：SetParticle / EmitParticle 的 tag 重放。原版按 tag 找到 decoration 再重放这一条
         //   （scnGame.cs 的 tag 分派），所以这里按 tag 匹配粒子装饰；补间整体平移到触发时刻。
-        if (it->kind == TFX_PTW) {
-            const int32_t si = it->src;
+        if (ta.kind == TFX_PTW) {
+            const int32_t si = ta.src;
             if (si < 0 || static_cast<size_t>(si) >= chart.particle_set_events.size()) continue;
             const auto& ev = chart.particle_set_events[static_cast<size_t>(si)];
             const double t_trig = static_cast<double>(t_ns) / 1e9;
@@ -2341,8 +2342,8 @@ void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxSt
             }
             continue;
         }
-        if (it->kind == TFX_PEMIT) {
-            const int32_t si = it->src;
+        if (ta.kind == TFX_PEMIT) {
+            const int32_t si = ta.src;
             if (si < 0 || static_cast<size_t>(si) >= chart.particle_emit_events.size()) continue;
             const auto& ev = chart.particle_emit_events[static_cast<size_t>(si)];
             const double t_trig = static_cast<double>(t_ns) / 1e9;
@@ -2355,8 +2356,8 @@ void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxSt
         }
         // 6.740：Checkpoint —— 原版 StartEffect 有实质效果（复活 + checkpointNum 前进 + 白闪），
         //   所以 tag 重放要推进检查点序号；"只有更大才生效"的比较留给 main 与 ev_checkpoint。
-        if (it->kind == TFX_CHECKPOINT) {
-            const int32_t si = it->src;
+        if (ta.kind == TFX_CHECKPOINT) {
+            const int32_t si = ta.src;
             if (si < 0 || static_cast<size_t>(si) >= chart.checkpoints.size()) continue;
             const auto& cp = chart.checkpoints[static_cast<size_t>(si)];
             int32_t seq = cp.floor + cp.tile_offset;
@@ -2367,26 +2368,36 @@ void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxSt
             continue;
         }
         // 6.739：PlaySound —— 音频层在 main 里，这里只记录"要播哪条"，不压 one_shots
-        if (it->kind == TFX_SOUND) {
-            if (it->src >= 0) st.manual_sounds.push_back({it->src, t_ns});
+        if (ta.kind == TFX_SOUND) {
+            if (ta.src >= 0) st.manual_sounds.push_back({ta.src, t_ns});
             continue;
         }
-        if (it->kind == TFX_FPS) {            st.has_dyn_fps = true;
-            st.dyn_fps_en = (it->i[0] != 0);
-            st.dyn_fps_val = std::max(0.0, static_cast<double>(it->f[0]));
+        if (ta.kind == TFX_FPS) {            st.has_dyn_fps = true;
+            st.dyn_fps_en = (ta.i[0] != 0);
+            st.dyn_fps_val = std::max(0.0, static_cast<double>(ta.f[0]));
             ++st.dyn_fps_gen;
             continue;
         }
         VfxState::OneShot o{};
-        o.kind = it->kind;
+        o.kind = ta.kind;
         o.t0 = t_ns;
-        o.t1 = (it->dur_ns > 0) ? (t_ns + it->dur_ns) : t_ns;
-        for (int i = 0; i < 6; ++i) { o.f[i] = it->f[i]; o.i[i] = it->i[i]; }
-        o.color = it->color;
-        o.a = it->a; o.b = it->b;
-        o.gap_length = it->gap_length;
-        o.ease = it->ease;
+        o.t1 = (ta.dur_ns > 0) ? (t_ns + ta.dur_ns) : t_ns;
+        for (int i = 0; i < 6; ++i) { o.f[i] = ta.f[i]; o.i[i] = ta.i[i]; }
+        o.color = ta.color;
+        o.a = ta.a; o.b = ta.b;
+        o.gap_length = ta.gap_length;
+        o.ease = ta.ease;
         st.one_shots.push_back(o);
+    } while (false);
+}
+
+void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxState& st) {
+    if (tag.empty() || chart.tagged_actions.empty()) return;
+    auto lo = std::lower_bound(chart.tagged_actions.begin(), chart.tagged_actions.end(), tag,
+                               [](const TaggedAction& a, const std::string& v) { return a.tag < v; });
+    for (auto it = lo; it != chart.tagged_actions.end() && it->tag == tag; ++it) {
+        if (it->delay_ns > 0) st.delayed.push_back({t_ns + it->delay_ns, *it});
+        else fire_tagged_action(chart, *it, t_ns, st);
     }
 }
 
@@ -2400,6 +2411,66 @@ void trigger_tags(const Chart& chart, const std::string& multi, int64_t t_ns, Vf
         if (sp == multi.size()) break;
         p = sp + 1;
     }
+}
+
+// 6.745：不走 StartEffectWithOffset 延迟的 tag 派发（lossTag 用；理由见 vfx.h 声明）。
+void trigger_tags_now(const Chart& chart, const std::string& multi, int64_t t_ns, VfxState& st) {
+    size_t p = 0;
+    while (p <= multi.size()) {
+        size_t sp = multi.find(' ', p);
+        if (sp == std::string::npos) sp = multi.size();
+        if (sp > p) {
+            const std::string one = multi.substr(p, sp - p);
+            auto lo = std::lower_bound(chart.tagged_actions.begin(), chart.tagged_actions.end(), one,
+                                       [](const TaggedAction& a, const std::string& v) { return a.tag < v; });
+            for (auto it = lo; it != chart.tagged_actions.end() && it->tag == one; ++it)
+                fire_tagged_action(chart, *it, t_ns, st);
+        }
+        if (sp == multi.size()) break;
+        p = sp + 1;
+    }
+}
+
+// 6.745：SetInputEvent 按键派发 —— 原版 HitInputEvent（scrPlayer.cs:685-688）触发的是该闸门 PrepVfx 时捕获的
+//   inputEvents 列表（ffxSetInputEventPlus.cs:26-39：**同砖** + eventTag 的 token 含 targetEventTag 整串），
+//   不是全局同 tag 查表；targetEventTag 本身也不按空格拆（`Split(" ").Contains(tag)` 比整串）。
+//   捕获的每条效果同样经 StartEffectWithOffset 延迟（scrPlayer.cs:687）。
+void trigger_input_event(const Chart& chart, int32_t input_idx, int64_t t_ns, VfxState& st) {
+    if (input_idx < 0 || static_cast<size_t>(input_idx) >= chart.input_events.size()) return;
+    const InputEv& ie = chart.input_events[static_cast<size_t>(input_idx)];
+    if (ie.tag.empty()) return;
+    for (const auto& ta : chart.tagged_actions) {
+        if (ta.floor != ie.floor) continue;
+        bool hit = false;
+        size_t p = 0;
+        while (true) {
+            const size_t sp = ta.tag.find(' ', p);
+            const std::string tok = (sp == std::string::npos) ? ta.tag.substr(p) : ta.tag.substr(p, sp - p);
+            if (tok == ie.tag) { hit = true; break; }
+            if (sp == std::string::npos) break;
+            p = sp + 1;
+        }
+        if (!hit) continue;
+        if (ta.delay_ns > 0) st.delayed.push_back({t_ns + ta.delay_ns, ta});
+        else fire_tagged_action(chart, ta, t_ns, st);
+    }
+}
+
+// 6.745：到点的延迟触发。
+void drain_delayed(const Chart& chart, int64_t t_ns, VfxState& st) {
+    if (st.delayed.empty()) return;
+    bool any = false;
+    for (const auto& d : st.delayed) if (d.t0_ns <= t_ns) { any = true; break; }
+    if (!any) return;
+    std::vector<VfxState::DelayedTrig> ready;
+    ready.reserve(st.delayed.size());
+    for (const auto& d : st.delayed) if (d.t0_ns <= t_ns) ready.push_back(d);
+    st.delayed.erase(std::remove_if(st.delayed.begin(), st.delayed.end(),
+                                    [t_ns](const VfxState::DelayedTrig& d) { return d.t0_ns <= t_ns; }),
+                     st.delayed.end());
+    std::stable_sort(ready.begin(), ready.end(),
+                     [](const VfxState::DelayedTrig& a, const VfxState::DelayedTrig& b) { return a.t0_ns < b.t0_ns; });
+    for (const auto& d : ready) fire_tagged_action(chart, d.action, d.t0_ns, st);
 }
 
 // 自动播放通道：RDC.auto 时 hitMargin 恒 Auto（scrPlanet.cs:889-905 的 IsPerfect 分支），
@@ -2488,6 +2559,7 @@ const std::string* cond_checkpoint_tag(const Chart& chart, VfxState& st) {
 void reset_runtime_fx(VfxState& st) {
     st.one_shots.clear();
     st.pending_cam_triggers.clear();
+    st.delayed.clear();   // 6.745
     st.has_dyn_fps = false;
     st.dyn_fps_en = false;
     st.dyn_fps_val = 0.0;

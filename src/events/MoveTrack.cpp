@@ -175,7 +175,7 @@ void store_move_track(ParseTemps& T) {
                             if (d_has_sx) { mv_scale = d_sx; mv_has_scale = 1; }
                             if (d_has_sy) { mv_scale_y = d_sy; mv_has_scale_y = 1; }
                         }
-                        raw_moves.push_back({floor, dur_val, ao_val, st_off, en_off, st_rel, en_rel, px, py, prot, mv_scale, popac, phas_x, phas_y, phas_rot, mv_has_scale, phas_opac, mgap_len, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag, mv_scale_y, mv_has_scale_y});
+                        raw_moves.push_back({floor, dur_val, ao_val, st_off, en_off, st_rel, en_rel, px, py, prot, mv_scale, popac, phas_x, phas_y, phas_rot, mv_has_scale, phas_opac, mgap_len < 0 ? 0 : mgap_len, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag, mv_scale_y, mv_has_scale_y});
 
 }
 

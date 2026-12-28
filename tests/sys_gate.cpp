@@ -1639,6 +1639,173 @@ static void test_track_fixes(const fs::path& tmp_dir) {
                    "earlyPerfectTag=NONE falls back to hitTag after none normalization");
     }
 
+    // 0i. 6.745：事件层四处原版口径补齐（RepeatEvents 字典 / hitbox 注册 / SetInputEvent 捕获 / StartEffectWithOffset）
+    {
+        // (a) RepeatEvents 字典（scnGame.cs:970-1085）：tag 缺键 schema 默认 ""，C# `"".Split(" ")` 得一个空 token，
+        //     会命中同砖 eventTag 也为空的事件；repetitions 缺键默认 1（旧实现两项都不成立：不展开）。
+        const std::string a_js = R"({
+            "angleData": [0, 0, 0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120},
+            "actions": [
+              {"floor": 1, "eventType": "Flash", "duration": 1, "plane": "Background",
+               "startColor": "ffffff", "startOpacity": 100, "endColor": "000000", "endOpacity": 0},
+              {"floor": 1, "eventType": "RepeatEvents"}
+            ],
+            "decorations": []})";
+        const fs::path ap = tmp_dir / "rep_empty_tag.adofai";
+        GATE_CHECK(write_text_file(ap, a_js), "write rep_empty_tag chart");
+        Chart ca;
+        GATE_CHECK(load_or_build_chart(ap.string(), ca), "load rep_empty_tag");
+        const int64_t beat120 = static_cast<int64_t>(ho::time::beat_ns(120.0, 1.0));
+        GATE_CHECK(ca.flash_events.size() == 2,
+                   "empty-tag RepeatEvents repeats same-floor tagless event (schema defaults: repetitions=1)");
+        if (ca.flash_events.size() == 2) {
+            GATE_CHECK(ca.flash_events[1].t_ns == ca.flash_events[0].t_ns + beat120,
+                       "empty-tag Beat repeat puts the copy 1 interval (180 deg) later");
+        }
+
+        // (b) 字典取参：事件 eventTag 的 token 顺序找**第一个**命中的 key 即 break（一条事件最多展开一次）；
+        //     同砖同 token 两条 RepeatEvents 后写覆盖先写（"a" 被 reps=2 那条覆盖；"b" 那条不生效）。
+        const std::string b_js = R"({
+            "angleData": [0, 0, 0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120},
+            "actions": [
+              {"floor": 1, "eventType": "Flash", "duration": 1, "plane": "Background",
+               "startColor": "ffffff", "startOpacity": 100, "endColor": "000000", "endOpacity": 0,
+               "eventTag": "a b"},
+              {"floor": 1, "eventType": "RepeatEvents", "repeatType": "Beat", "repetitions": 1, "interval": 1, "tag": "a"},
+              {"floor": 1, "eventType": "RepeatEvents", "repeatType": "Beat", "repetitions": 2, "interval": 1, "tag": "a"},
+              {"floor": 1, "eventType": "RepeatEvents", "repeatType": "Beat", "repetitions": 1, "interval": 3, "tag": "b"}
+            ],
+            "decorations": []})";
+        const fs::path bp = tmp_dir / "rep_dict_semantics.adofai";
+        GATE_CHECK(write_text_file(bp, b_js), "write rep_dict_semantics chart");
+        Chart cb;
+        GATE_CHECK(load_or_build_chart(bp.string(), cb), "load rep_dict_semantics");
+        GATE_CHECK(cb.flash_events.size() == 3,
+                   "first-token-wins + later-same-token-overrides: exactly 2 copies (old code made 4)");
+        if (cb.flash_events.size() == 3) {
+            GATE_CHECK(cb.flash_events[1].t_ns == cb.flash_events[0].t_ns + beat120 &&
+                       cb.flash_events[2].t_ns == cb.flash_events[0].t_ns + 2 * beat120,
+                       "overridden 'a' repetition params (repetitions=2, interval=1) drive the copies");
+        }
+
+        // (c) hitboxEventTag 注册：原版 useHitbox = (hitbox != None)，Kill 与 Event 都注册（scrDecoration.cs:812-830）；
+        //     hitboxEventTag 空串回落 "NO TAG"（:817-821）。
+        const std::string c_js = R"({
+            "angleData": [0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120},
+            "actions": [
+              {"floor": 1, "eventType": "ShakeScreen", "duration": 1, "eventTag": "hk1"},
+              {"floor": 1, "eventType": "ShakeScreen", "duration": 1, "eventTag": "NO TAG"},
+              {"floor": 1, "eventType": "ShakeScreen", "duration": 1, "eventTag": "NO"},
+              {"floor": 2, "eventType": "ShakeScreen", "duration": 1, "eventTag": "hk2"}
+            ],
+            "decorations": [
+              {"floor": 1, "tag": "d1", "decorationImage": "x.png", "hitbox": "Kill", "hitboxEventTag": "hk1"},
+              {"floor": 1, "tag": "d2", "decorationImage": "x.png", "hitbox": "Event", "hitboxEventTag": ""}
+            ]})";
+        const fs::path cp = tmp_dir / "hitbox_register.adofai";
+        GATE_CHECK(write_text_file(cp, c_js), "write hitbox_register chart");
+        Chart cc;
+        GATE_CHECK(load_or_build_chart(cp.string(), cc), "load hitbox_register");
+        // runManually 的效果不进时间轴（chart_events.cpp 的 is_hitbox_manual 整条跳过）：
+        //   砖 1 的 hk1（Kill 装饰，hitbox_type!=0 才注册 —— 旧实现只注册 Event 型）被摘掉。
+        //   空 hitboxEventTag 回落注册的是整串 key "NO TAG"，而匹配侧是 eventTag 按单空格切出的 token 精确相等
+        //   ⇒ "NO TAG" 这个 key 永远不可达：eventTag "NO TAG"（token 是 "NO"/"TAG"）和 "NO" 都留在时间轴上。
+        GATE_CHECK(cc.shake_events.size() == 3 &&
+                       cc.shake_events[0].t_ns == cc.tiles[1].t_ns &&
+                       cc.shake_events[1].t_ns == cc.tiles[1].t_ns &&
+                       cc.shake_events[2].t_ns == cc.tiles[2].t_ns &&
+                       !cc.shake_events[0].manual_only && !cc.shake_events[1].manual_only && !cc.shake_events[2].manual_only,
+                   "Kill hitbox tag strips hk1; \"NO TAG\" key is an unreachable whole-string (tokens NO / TAG / NO TAG stay)");
+
+        // (d) SetInputEvent 捕获（ffxSetInputEventPlus.cs:26-39）：同砖 + eventTag token 含 targetEventTag 整串的事件
+        //     不进时间轴（manual_only），按键只触发捕获集（不同砖的同 tag 事件不触发、也不摘除）。
+        const std::string d_js = R"({
+            "angleData": [0, 0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120},
+            "actions": [
+              {"floor": 1, "eventType": "SetInputEvent", "target": "Confirm", "state": "Down", "targetEventTag": "cap1"},
+              {"floor": 1, "eventType": "ShakeScreen", "duration": 1, "eventTag": "cap1"},
+              {"floor": 2, "eventType": "ShakeScreen", "duration": 1, "eventTag": "cap1"},
+              {"floor": 2, "eventType": "ShakeScreen", "duration": 1, "eventTag": "cap1 other"}
+            ],
+            "decorations": []})";
+        const fs::path dp = tmp_dir / "input_capture.adofai";
+        GATE_CHECK(write_text_file(dp, d_js), "write input_capture chart");
+        Chart cd;
+        GATE_CHECK(load_or_build_chart(dp.string(), cd), "load input_capture");
+        GATE_CHECK(cd.input_events.size() == 1 && cd.input_events[0].tag == "cap1" && cd.input_events[0].floor == 1,
+                   "input_capture: SetInputEvent gate loaded (floor 1, targetEventTag cap1)");
+        GATE_CHECK(cd.shake_events.size() == 3, "input_capture: 3 shakes loaded");
+        if (cd.shake_events.size() == 3) {
+            GATE_CHECK(cd.shake_events[0].manual_only,
+                       "same-floor effect captured by SetInputEvent is off-timeline (manual_only)");
+            GATE_CHECK(!cd.shake_events[1].manual_only, "tag on another floor is NOT captured");
+            GATE_CHECK(!cd.shake_events[2].manual_only, "token match needs floor equality (cap1 other on floor 2 free)");
+        }
+        {
+            VfxState st;
+            trigger_input_event(cd, 0, 1000, st);
+            GATE_CHECK(st.one_shots.size() == 1 && st.delayed.empty(),
+                       "input dispatch fires only the same-floor captured shake (floor-2 same-tag not fired)");
+        }
+
+        // (d2) targetEventTag 整串比对（`text.Split(" ").Contains(tag)`）："x y" 不命中 eventTag "x"
+        const std::string d2_js = R"({
+            "angleData": [0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120},
+            "actions": [
+              {"floor": 1, "eventType": "SetInputEvent", "target": "Confirm", "state": "Down", "targetEventTag": "x y"},
+              {"floor": 1, "eventType": "ShakeScreen", "duration": 1, "eventTag": "x"}
+            ],
+            "decorations": []})";
+        const fs::path d2p = tmp_dir / "input_whole_tag.adofai";
+        GATE_CHECK(write_text_file(d2p, d2_js), "write input_whole_tag chart");
+        Chart cd2;
+        GATE_CHECK(load_or_build_chart(d2p.string(), cd2), "load input_whole_tag");
+        GATE_CHECK(cd2.shake_events.size() == 1 && !cd2.shake_events[0].manual_only,
+                   "targetEventTag is compared whole (\"x y\" does not capture eventTag \"x\")");
+        {
+            VfxState st;
+            trigger_input_event(cd2, 0, 1000, st);
+            GATE_CHECK(st.one_shots.empty() && st.delayed.empty(), "whole-tag mismatch fires nothing");
+        }
+
+        // (e) StartEffectWithOffset（ffxPlusBase.cs:105-114）：tag 触发带角度偏移的效果延迟起跑。
+        //     120 BPM、速度 1x：delay = (90/180) * beat = 250 ms；到点前 one_shots 为空，drain 后落 one_shots。
+        const std::string e_js = R"({
+            "angleData": [0, 0, 0, 0],
+            "settings": {"version": 15, "bpm": 120},
+            "actions": [
+              {"floor": 1, "eventType": "ShakeScreen", "duration": 1, "angleOffset": 90, "eventTag": "dl1"},
+              {"floor": 1, "eventType": "SetConditionalEvents", "perfectTag": "dl1"}
+            ],
+            "decorations": []})";
+        const fs::path ep = tmp_dir / "trigger_delay.adofai";
+        GATE_CHECK(write_text_file(ep, e_js), "write trigger_delay chart");
+        Chart ce2;
+        GATE_CHECK(load_or_build_chart(ep.string(), ce2), "load trigger_delay");
+        {
+            VfxState st;
+            trigger_tag(ce2, "dl1", 1000, st);
+            GATE_CHECK(st.one_shots.empty() && st.delayed.size() == 1 &&
+                       st.delayed[0].t0_ns == 1000 + beat120 / 2,
+                       "tag-triggered effect with 90deg offset is delayed by half a beat (StartEffectWithOffset)");
+            drain_delayed(ce2, 1000 + beat120 / 2 - 1, st);
+            GATE_CHECK(st.one_shots.empty() && st.delayed.size() == 1, "delayed trigger not fired before t0");
+            drain_delayed(ce2, 1000 + beat120 / 2, st);
+            GATE_CHECK(st.one_shots.size() == 1 && st.delayed.empty(), "delayed trigger fires at t0");
+        }
+        {
+            // lossTag 走 lossEffect.StartEffect() 直呼（scrController.cs:645-648）→ 不延迟
+            VfxState st;
+            trigger_tags_now(ce2, "dl1", 2000, st);
+            GATE_CHECK(st.one_shots.size() == 1 && st.delayed.empty(), "trigger_tags_now bypasses the delay");
+        }
+    }
+
     // 1. PositionTrack.relativeTo（6.720）：后向 ThisTile / Start / 前向 Start / justThisTile
     {
         const std::string js = R"({

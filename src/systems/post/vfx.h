@@ -868,6 +868,10 @@ struct VfxState : VfxPostScalars {
     // lossTag / onCheckpointTag 每段只触发一次（原版是 HashSet<ffxPlusBase> 集合，同一事件不会重复入列）
     uint8_t cond_loss_done = 0;
     uint8_t cond_cp_done = 0;
+    // 6.745：StartEffectWithOffset 延迟队列 —— tag/判定槽/hitbox 触发的效果若带角度偏移（delay_ns>0），
+    //   先压这里，到 t0_ns 由 drain_delayed 走同一条即时派发路径（ffxPlusBase.cs:105-114）。
+    struct DelayedTrig { int64_t t0_ns = 0; TaggedAction action; };
+    std::vector<DelayedTrig> delayed;
 };
 
 // half_w / half_h = 相机可视半宽/半高（世界格）。relativeTo:Camera / CameraAspect 的装饰
@@ -886,6 +890,14 @@ void eval_deco_filters(const Chart& chart, int64_t t_ns, VfxState& vfx,
 void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxState& st);
 // 一条事件里的 tag 串（空格分隔的多个 tag）→ 逐个 trigger_tag
 void trigger_tags(const Chart& chart, const std::string& multi, int64_t t_ns, VfxState& st);
+// 6.745：同上但**不走** StartEffectWithOffset 延迟 —— lossTag 在原版是 lossEffect.StartEffect() 直呼
+//   （scrController.cs:645-648）；onCheckpointTag 复活在原版是回时间轴（见台账 6.745 债务栏，这里仍按即时近似）。
+void trigger_tags_now(const Chart& chart, const std::string& multi, int64_t t_ns, VfxState& st);
+// 6.745：SetInputEvent 按键派发 —— 只触发该闸门 PrepVfx 时捕获的**同砖**效果，targetEventTag 整串比对
+//   （ffxSetInputEventPlus.cs:26-39 + scrPlayer.cs:685-688；见 trigger_input_event 注释）。
+void trigger_input_event(const Chart& chart, int32_t input_idx, int64_t t_ns, VfxState& st);
+// 6.745：到点的延迟触发（eval_vfx 每帧开头调用；reset_runtime_fx 清空队列）
+void drain_delayed(const Chart& chart, int64_t t_ns, VfxState& st);
 // 每帧推进 SetConditionalEvents 的**自动播放**通道（自动播放恒 Perfect；玩家模式走 cond_slot_tag）
 void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st, bool autoplay = true);
 // 6.737：一次玩家判定 → 返回当前生效 SetConditionalEvents 的对应判定槽 tag 串（空 ⇒ 不动）。

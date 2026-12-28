@@ -1001,6 +1001,15 @@ struct TaggedAction {
     //   （SetText / SetObject / SetDefaultText / SetParticle / EmitParticle / PlaySound …）
     //   用得上 —— TaggedAction 塞不进整条事件，手动触发时按这个下标回查源事件。
     int32_t src = -1;
+    // 6.745：事件组件所在砖（floor_time_info 的 clamp 口径）。SetInputEvent 的 targetEventTag 捕获只作用于
+    //   同砖效果（ffxSetInputEventPlus.cs:26-39 `foreach (plusEffect in floor.plusEffects)`）。
+    int32_t floor = -1;
+    // 6.745：StartEffectWithOffset 延迟（ffxPlusBase.cs:105-114）。tag / 判定槽 / hitbox 触发的效果不是立刻
+    //   起跑，而是 DOVirtual.DelayedCall(60/bpm/pitch * floor.speed * (degreeOffset/180)) 秒后才 StartEffect。
+    //   degreeOffset = 事件角度偏移（ApplyEvent 传 angleOffset+RepeatEvents offset，即我们 t_ns 相对本砖
+    //   entry 的偏移）；换到本引擎 t_ns 口径：delay_ns = (t_ns - tiles[floor].t_ns) * speed²，
+    //   speed = |tiles[floor].bpm| / |settings.bpm|（推导见 docs\原版对齐台账.md 6.745）。0 = 立即。
+    int64_t delay_ns = 0;
 };
 
 // KillPlayer（6.737）—— SRC: ffxKillPlayer.cs / LevelEditorProperties.json（KillPlayer 三项属性：
@@ -1586,6 +1595,39 @@ struct Chart {
                                        return a.first < b.first || (a.first == b.first && a.second < b.second);
                                    });
         return it != cond_owned.end() && it->first == floor && it->second == tag;
+    }
+    // 6.745：SetInputEvent 捕获表 —— (组件砖 floor, targetEventTag 整串)。原版 ffxSetInputEventPlus.PrepVfx
+    //   （:26-39）扫 `floor.plusEffects`：eventTag 非空且 `eventTag.Split(" ").Contains(targetEventTag)` 的
+    //   同砖效果被塞进 inputEvents 并置 triggered=true / runManually=true ⇒ **不进时间轴**（scnGame.cs:1812），
+    //   只在按键时由 HitInputEvent 触发（scrPlayer.cs:685-688）。判定只按整串比对 eventTag 的 token，
+    //   不切 targetEventTag 本身（`"a b".Split(" ").Contains("a b")` 为假）。已排序、去重。
+    std::vector<std::pair<int32_t, std::string>> input_captures;
+    bool input_captured_by(int32_t comp_floor, const std::string& ev_tag) const {
+        if (input_captures.empty() || ev_tag.empty()) return false;
+        if (!tiles.empty()) {
+            if (comp_floor < 0) comp_floor = 0;
+            else if (static_cast<size_t>(comp_floor) >= tiles.size()) comp_floor = static_cast<int32_t>(tiles.size()) - 1;
+        }
+        const auto cmp = [](const std::pair<int32_t, std::string>& a, const std::pair<int32_t, std::string>& b) {
+            return a.first < b.first || (a.first == b.first && a.second < b.second);
+        };
+        size_t p = 0;
+        while (true) {
+            const size_t sp = ev_tag.find(' ', p);
+            const std::string tok = (sp == std::string::npos) ? ev_tag.substr(p) : ev_tag.substr(p, sp - p);
+            if (!tok.empty()) {
+                auto it = std::lower_bound(input_captures.begin(), input_captures.end(),
+                                           std::make_pair(comp_floor, tok), cmp);
+                if (it != input_captures.end() && it->first == comp_floor && it->second == tok) return true;
+            }
+            if (sp == std::string::npos) break;
+            p = sp + 1;
+        }
+        return false;
+    }
+    // 时间轴摘除谓词（6.745）：条件槽收编（整串相等，看起始砖）∨ SetInputEvent 捕获（token 命中，看组件砖）
+    bool event_manual(int32_t comp_floor, int32_t origin_floor, const std::string& tag) const {
+        return cond_owns(origin_floor, tag) || input_captured_by(comp_floor, tag);
     }
     std::vector<std::pair<int32_t, int32_t>> cond_floor_index;
     // 落到某块砖时生效的条件事件下标；-1 = 该砖没有条件事件（调用方沿用上一次的 sticky 值，

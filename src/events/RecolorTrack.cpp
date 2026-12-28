@@ -86,7 +86,7 @@ void store_recolor_track(ParseTemps& T) {
                         raw_recolors.push_back({floor, dur_val, ao_val, st_off, en_off, st_rel, en_rel, c_col, static_cast<uint8_t>(c_style), c_has_col, c_has_style, cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease, ev_tag,
                                                 cs_c2, cs_has_c2, cs_type, cs_has_type, cs_pulse, cs_has_pulse,
                                                 static_cast<float>(cs_dur), static_cast<float>(cs_plen), cs_has_dur, cs_has_plen,
-                                                static_cast<float>(cs_glow), cs_has_glow, mgap_len,
+                                                static_cast<float>(cs_glow), cs_has_glow, mgap_len < 0 ? 0 : mgap_len,
                                                 cs_tex, static_cast<float>(cs_txs),
                                                 dis_tex ? static_cast<uint8_t>(0) : cs_has_tex,
                                                 dis_txs ? static_cast<uint8_t>(0) : cs_has_txs});
