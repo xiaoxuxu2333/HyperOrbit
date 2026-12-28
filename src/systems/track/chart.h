@@ -950,6 +950,11 @@ enum TfxKind : uint8_t {
     //   （ffxKillPlayer.cs:16-28 先看 conditionalInfo 有没有置位，没置位就什么都不做）；
     //   所以它没有"到点必杀"的时间轴通道，只能被 tag 触发。
     TFX_KILL,
+    // 6.738：状态型事件的手动重放（TaggedAction::src 回查 chart.*_events 整条源事件；
+    //   TFX_TEXT 就是上面那个 SetText 的 kind，这里只新增 HUD / OBJ 两种）
+    TFX_HUD,       // SetDefaultText（src → hud_text_events）
+    TFX_OBJ,       // SetObject（src → set_object_events，目标表 set_obj_targets）
+    TFX_INPUT,     // SetInputEvent（src → input_events；重放 = 立刻装上这条闸门）
 };
 
 struct TaggedAction {
@@ -1003,6 +1008,9 @@ struct InputEv {
     uint8_t ignore_input = 0;
     uint8_t pad1{};
     std::string tag;
+    // 6.738：eventTag —— 让 SetInputEvent 能被 tag 手动重放（重放 = 立刻把这条闸门装上，
+    //   之后按下对应 state/target 就派发它的 tag；ffxSetInputEventPlus 继承 ffxPlusBase）。
+    std::string event_tag;
 };
 
 // SetDefaultText / SetText：HUD 文字（标题、congrats 等）
@@ -1026,6 +1034,7 @@ struct HudTextEv {
     uint8_t pad2[3]{};
     std::string congrats_text;
     std::string perfect_text;
+    std::string event_tag;   // 6.738：tag 手动重放用
 };
 
 // ---- 粒子参数时间线（HORB0078：SetParticle / EmitParticle）----
@@ -1367,6 +1376,9 @@ struct SetTextEvent {
     int64_t t_ns;
     std::string tag;
     std::string text;
+    // 6.738：eventTag —— 让 SetText 能被 tag 手动重放（原版 ffxSetTextPlus 继承 ffxPlusBase，
+    //   同样吃 eventTag / RepeatEvents / 条件事件槽）。
+    std::string event_tag;
 };
 
 // SRC: ffxSetObjectPlus.cs:238-283（Decode）+ :104-236（StartEffect）
@@ -1401,6 +1413,8 @@ struct SetObjectEv {
     uint32_t track_glow_color = 0x00000000u;  uint8_t has_track_glow_color = 0;
     uint8_t track_icon_outlines = 0; uint8_t has_track_icon_outlines = 0;
     uint8_t sync_floor_depth = 0;    uint8_t has_sync_floor_depth = 0;
+    // 6.738：eventTag —— tag 手动重放用（原版 ffxSetObjectPlus 继承 ffxPlusBase）
+    std::string event_tag;
 };
 
 struct Chart {

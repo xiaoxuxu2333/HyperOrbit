@@ -578,6 +578,13 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         }
         ++out.settled_text_idx;
     }
+    // 6.738：SetText 的 tag 手动重放 —— 铺在时间轴 settled 结果之上（每帧重铺；指针指向
+    //   chart.set_text_events[i].text，chart 存活期内稳定，不存在悬空）。
+    for (const auto& mt : out.manual_text) {
+        if (mt.text && mt.di < out.work_decos.size() && out.work_decos[mt.di].kind == 1) {
+            out.work_decos[mt.di].text_ptr = mt.text;
+        }
+    }
     bool frame_depth_dirty = out.settled_depth_dirty;
     if (out.settled_move_idx < chart.move_deco_events.size() &&
         chart.move_deco_events[out.settled_move_idx].t_ns <= t_ns) {
@@ -668,41 +675,52 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             const float u = eval_progress(t_ns, e.t_ns, e.dur_ns, e.ease);
             apply_set_obj(oi, u, out.obj_states);
         }
+        // 6.738：SetObject 的 tag 手动重放 —— obj_states 每帧都从 settled 基线重算，
+        //   所以在时间轴前向扫描之后再叠一遍（u 从手动触发时刻算起）就是 DOTween 的"从当前值补到目标"。
+        for (const auto& mo : out.manual_objs) {
+            if (mo.src < 0) continue;
+            const size_t oi = static_cast<size_t>(mo.src);
+            if (oi >= chart.set_object_events.size()) continue;
+            const SetObjectEv& e = chart.set_object_events[oi];
+            apply_set_obj(oi, eval_progress(t_ns, mo.t0_ns, e.dur_ns, e.ease), out.obj_states);
+        }
     }
 
     // SetDefaultText（SRC: ffxSetDefaultText.cs:105-154）：改的是常驻关卡名。
     //   duration == 0 → 瞬设；否则 DOTween 从"当前值"补到目标（各字段独立，后到者覆盖前一条）。
     //   文本 levelTitleText 永远是瞬设（:137 直接赋值，没有补间）。
-    for (size_t hi = 0; hi < chart.hud_text_events.size(); ++hi) {
-        const HudTextEv& e = chart.hud_text_events[hi];
-        if (e.t_ns > t_ns) break;
-        const float u = eval_progress(t_ns, e.t_ns, e.dur_ns, e.ease);
+    auto apply_hud_text = [&](const HudTextEv& e, float u) {
         auto lp = [u](float a, float b) { return a + (b - a) * u; };
+        auto lp_col = [u](uint32_t a, uint32_t b) {
+            uint32_t o = 0;
+            for (int s = 0; s < 4; ++s) {
+                const int sh = s * 8;
+                const float ca = static_cast<float>((a >> sh) & 0xFFu);
+                const float cb2 = static_cast<float>((b >> sh) & 0xFFu);
+                o |= static_cast<uint32_t>(std::lround(std::clamp(ca + (cb2 - ca) * u, 0.0f, 255.0f))) << sh;
+            }
+            return o;
+        };
         if (e.has_title) out.hud_title.text = e.title;
-        if (e.has_color) {
-            uint32_t o = 0;
-            for (int s = 0; s < 4; ++s) {
-                const int sh = s * 8;
-                const float ca = static_cast<float>((out.hud_title.color >> sh) & 0xFFu);
-                const float cb2 = static_cast<float>((e.title_color >> sh) & 0xFFu);
-                o |= static_cast<uint32_t>(std::lround(std::clamp(ca + (cb2 - ca) * u, 0.0f, 255.0f))) << sh;
-            }
-            out.hud_title.color = o;
-        }
-        if (e.has_shadow) {
-            uint32_t o = 0;
-            for (int s = 0; s < 4; ++s) {
-                const int sh = s * 8;
-                const float ca = static_cast<float>((out.hud_title.shadow >> sh) & 0xFFu);
-                const float cb2 = static_cast<float>((e.shadow_color >> sh) & 0xFFu);
-                o |= static_cast<uint32_t>(std::lround(std::clamp(ca + (cb2 - ca) * u, 0.0f, 255.0f))) << sh;
-            }
-            out.hud_title.shadow = o;
-        }
+        if (e.has_color) out.hud_title.color = lp_col(out.hud_title.color, e.title_color);
+        if (e.has_shadow) out.hud_title.shadow = lp_col(out.hud_title.shadow, e.shadow_color);
         if (e.has_pos) {
             out.hud_title.off_x = lp(out.hud_title.off_x, e.pos_x);
             out.hud_title.off_y = lp(out.hud_title.off_y, e.pos_y);
         }
+    };
+    for (size_t hi = 0; hi < chart.hud_text_events.size(); ++hi) {
+        const HudTextEv& e = chart.hud_text_events[hi];
+        if (e.t_ns > t_ns) break;
+        apply_hud_text(e, eval_progress(t_ns, e.t_ns, e.dur_ns, e.ease));
+    }
+    // 6.738：SetDefaultText 的 tag 手动重放（u 从手动触发时刻算起，叠在时间轴结果之后）
+    for (const auto& mh : out.manual_hud) {
+        if (mh.src < 0) continue;
+        const size_t hi = static_cast<size_t>(mh.src);
+        if (hi >= chart.hud_text_events.size()) continue;
+        const HudTextEv& e = chart.hud_text_events[hi];
+        apply_hud_text(e, eval_progress(t_ns, mh.t0_ns, e.dur_ns, e.ease));
     }
     static const char* kHudDbg = EngineConfig::get().raw("HYPERORBIT_HUDDBG");
     if (kHudDbg) {
@@ -2220,6 +2238,33 @@ void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxSt
             st.kill_player = true;
             continue;
         }
+        // 6.738：三种状态型事件的手动重放 —— 不压 one_shots，改压每帧重铺的 manual_* 通道。
+        if (it->kind == TFX_TEXT) {
+            const size_t si = static_cast<size_t>(it->src);
+            if (si < st.set_text_targets.size() && si < chart.set_text_events.size()) {
+                const std::string* txt = &chart.set_text_events[si].text;
+                for (uint32_t di : st.set_text_targets[si]) {
+                    auto ex = std::find_if(st.manual_text.begin(), st.manual_text.end(),
+                                           [di](const VfxState::ManualTextRef& r) { return r.di == di; });
+                    if (ex == st.manual_text.end()) st.manual_text.push_back({di, txt});
+                    else ex->text = txt;
+                }
+            }
+            continue;
+        }
+        if (it->kind == TFX_HUD) {
+            st.manual_hud.clear();   // 后到覆盖（scrController.txtLevelName 只有一份）
+            st.manual_hud.push_back({it->src, t_ns});
+            continue;
+        }
+        if (it->kind == TFX_OBJ) {
+            st.manual_objs.push_back({it->src, t_ns});
+            continue;
+        }
+        if (it->kind == TFX_INPUT) {
+            st.manual_inputs.push_back({it->src, t_ns});
+            continue;
+        }
         if (it->kind == TFX_FPS) {            st.has_dyn_fps = true;
             st.dyn_fps_en = (it->i[0] != 0);
             st.dyn_fps_val = std::max(0.0, static_cast<double>(it->f[0]));
@@ -2332,6 +2377,10 @@ void reset_runtime_fx(VfxState& st) {
     st.cond_floor_active = -1;
     st.cond_loss_done = 0;
     st.cond_cp_done = 0;
+    st.manual_text.clear();
+    st.manual_hud.clear();
+    st.manual_objs.clear();
+    st.manual_inputs.clear();
     st.hitbox_states.clear();
     st.hitbox_frame = 0;
     st.hitbox_killed = false;

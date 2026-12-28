@@ -760,6 +760,19 @@ struct VfxState : VfxPostScalars {
     std::vector<std::vector<uint32_t>> deco_move_events;
     std::vector<std::vector<uint32_t>> set_text_targets;
     std::vector<std::vector<uint32_t>> set_obj_targets;   // SetObject：事件 → 命中对象装饰
+    // ---- 6.738：状态型事件的 tag 手动重放（SetText / SetDefaultText / SetObject）----
+    //   原版这三种事件都继承 ffxPlusBase，可以被 SetConditionalEvents 判定槽 / SetInputEvent 的
+    //   eventTag 直接重放（`runManually` 路径）。它们改写的是**持久状态**而不是一次性特效，
+    //   所以不能走 one_shots；这里存"源事件下标 + 触发时刻"，每帧在时间轴求值之后重铺一遍。
+    struct ManualTextRef { uint32_t di = 0; const std::string* text = nullptr; };
+    struct ManualHudRef { int32_t src = -1; int64_t t0_ns = 0; };
+    struct ManualObjRef { int32_t src = -1; int64_t t0_ns = 0; };
+    std::vector<ManualTextRef> manual_text;   // 每个装饰只留最后一次覆盖
+    std::vector<ManualHudRef> manual_hud;     // 常驻关卡名，最多一条（后到覆盖）
+    std::vector<ManualObjRef> manual_objs;    // 可叠加多条（不同 tag）
+    // SetInputEvent 的 tag 重放：装上一条闸门（state/target + tag），t0 决定它压过时间轴上的旧闸门
+    struct ManualInputRef { int32_t src = -1; int64_t t0_ns = 0; };
+    std::vector<ManualInputRef> manual_inputs;
     // SetObject 改写后的对象装饰运行态（每帧从谱面初值重算再套事件；台账 6.494）
     struct ObjState {
         uint32_t color = 0xFFFFFFFFu;   // planet: planetColor / floor: specialColor1

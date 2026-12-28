@@ -432,9 +432,20 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
         for (int ti = 0; ti < ho::input::kTargetCount; ++ti) {
             if ((mask & ho::input::bit(ti)) == 0) continue;
             const InputEv* latest = nullptr;
+            int64_t latest_t = INT64_MIN;
             for (const auto& ie : chart.input_events) {
                 if (ie.t_ns > now_ns) break;
-                if (ie.state == st && ie.target == ti) latest = &ie;
+                if (ie.state == st && ie.target == ti) { latest = &ie; latest_t = ie.t_ns; }
+            }
+            // 6.738：被 tag 重放装上的闸门，触发时刻晚于时间轴上的旧闸门时生效（后装覆盖先装）
+            for (const auto& mi : vfx_.manual_inputs) {
+                if (mi.src < 0) continue;
+                const size_t ii = static_cast<size_t>(mi.src);
+                if (ii >= chart.input_events.size()) continue;
+                const InputEv& me = chart.input_events[ii];
+                if (me.state != st || me.target != ti || mi.t0_ns <= latest_t) continue;
+                latest = &me;
+                latest_t = mi.t0_ns;
             }
             if (!latest) continue;
             if (!latest->tag.empty()) {

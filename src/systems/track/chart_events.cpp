@@ -961,7 +961,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(ri.floor, ri.angle_offset, 0.0, t_ns, dur_ns, fl);
         out.input_events.push_back({t_ns, fl, ri.target, ri.state,
-                                static_cast<uint8_t>(ri.ignore_input ? 1 : 0), 0, ri.tag});
+                                static_cast<uint8_t>(ri.ignore_input ? 1 : 0), 0, ri.tag, ri.event_tag});
     }
     if (!std::is_sorted(out.input_events.begin(), out.input_events.end(), cmp_t)) std::stable_sort(out.input_events.begin(), out.input_events.end(), cmp_t);
 
@@ -1089,6 +1089,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         he.pos_x = static_cast<float>(rh.px); he.pos_y = static_cast<float>(rh.py);
         he.shadow_color = rh.shadow; he.has_shadow = rh.has_shadow;
         he.congrats_text = rh.congrats_text; he.perfect_text = rh.perfect_text;
+        he.event_tag = rh.event_tag;   // 6.738
         out.hud_text_events.push_back(std::move(he));
     }
     if (!std::is_sorted(out.hud_text_events.begin(), out.hud_text_events.end(), cmp_t)) std::stable_sort(out.hud_text_events.begin(), out.hud_text_events.end(), cmp_t);
@@ -1097,7 +1098,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rs : raw_set_texts) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rs.floor, rs.angle_offset, 0.0, t_ns, dur_ns, fl);
-        out.set_text_events.push_back({t_ns, rs.tag, rs.text});
+        out.set_text_events.push_back({t_ns, rs.tag, rs.text, rs.event_tag});   // 6.738：带 eventTag
     }
     if (!std::is_sorted(out.set_text_events.begin(), out.set_text_events.end(), cmp_t)) std::stable_sort(out.set_text_events.begin(), out.set_text_events.end(), cmp_t);
 
@@ -1108,12 +1109,43 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         floor_time_info(rs.floor, rs.angle_offset, rs.duration_beats, t_ns, dur_ns, fl);
         SetObjectEv e = rs.ev;
         e.t_ns = t_ns; e.dur_ns = dur_ns;
+        e.event_tag = rs.event_tag;   // 6.738
         out.set_object_events.push_back(std::move(e));
     }
     if (!std::is_sorted(out.set_object_events.begin(), out.set_object_events.end(), cmp_t)) std::stable_sort(out.set_object_events.begin(), out.set_object_events.end(), cmp_t);
 
     // 带 eventTag 的视觉事件 → 可被 SetConditionalEvents / SetInputEvent 手动重放的动作
     auto add_tag = [&](const std::string& tag) -> bool { return !tag.empty(); };
+    // 6.738：SetText / SetDefaultText / SetObject 这三种"状态型"事件也支持 tag 重放。
+    //   TaggedAction 塞不进整条事件（有字符串），所以 src 记"已排序事件表的下标"，
+    //   手动触发时按 src 回查源事件、走各自的每帧覆盖通道（见 vfx.h VfxState::manual_*）。
+    for (int32_t i = 0; i < static_cast<int32_t>(out.set_text_events.size()); ++i) {
+        const auto& e = out.set_text_events[static_cast<size_t>(i)];
+        if (e.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = e.event_tag; ta.kind = TFX_TEXT; ta.src = i;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (int32_t i = 0; i < static_cast<int32_t>(out.hud_text_events.size()); ++i) {
+        const auto& e = out.hud_text_events[static_cast<size_t>(i)];
+        if (e.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = e.event_tag; ta.kind = TFX_HUD; ta.src = i;
+        ta.dur_ns = e.dur_ns; ta.ease = e.ease;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (int32_t i = 0; i < static_cast<int32_t>(out.set_object_events.size()); ++i) {
+        const auto& e = out.set_object_events[static_cast<size_t>(i)];
+        if (e.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = e.event_tag; ta.kind = TFX_OBJ; ta.src = i;
+        ta.dur_ns = e.dur_ns; ta.ease = e.ease;
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    // 6.738：SetInputEvent 的 tag 重放 = 立刻把这条闸门装上（消费端见 render_frame.inl 的 latest 解析）
+    for (int32_t i = 0; i < static_cast<int32_t>(out.input_events.size()); ++i) {
+        const auto& e = out.input_events[static_cast<size_t>(i)];
+        if (e.event_tag.empty()) continue;
+        TaggedAction ta{}; ta.tag = e.event_tag; ta.kind = TFX_INPUT; ta.src = i;
+        out.tagged_actions.push_back(std::move(ta));
+    }
     for (const auto& rf : raw_flashes) {
         if (!add_tag(rf.event_tag)) continue;
         TaggedAction ta{}; ta.tag = rf.event_tag; ta.kind = TFX_FLASH; ta.ease = rf.ease;
