@@ -11,6 +11,7 @@
 #include "ev_common.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 
 namespace ho::events {
@@ -60,37 +61,48 @@ void ev_shake_screen(EvCtx& c) {
     VfxState& out = c.out;
     out.shake_dx = 0.0;
     out.shake_dy = 0.0;
-    // 已结束的事件用游标跳过（每帧不必从头扫）
-    if (c.t_ns < out.prev_eval_t_ns || out.cached_chart != &chart) out.settled_shake_idx = 0;
-    while (out.settled_shake_idx < chart.shake_events.size()) {
-        const auto& sh = chart.shake_events[out.settled_shake_idx];
-        if (sh.t_ns > c.t_ns || sh.t_ns + std::max<int64_t>(0, sh.duration_ns) >= c.t_ns) break;
-        ++out.settled_shake_idx;
-    }
-    double sec = static_cast<double>(c.t_ns) / 1e9;
-    for (size_t si = out.settled_shake_idx; si < chart.shake_events.size(); ++si) {
+    out.shake_last_t0_ns = LLONG_MIN;
+    // SRC: ffxShakeScreenPlus.cs:20-24 —— duration==0 直接跳过（不杀旧抖动）；新抖动 Kill(complete:true) 取代旧抖动
+    int last_idx = -1;
+    for (size_t si = 0; si < chart.shake_events.size(); ++si) {
         const auto& sh = chart.shake_events[si];
         if (sh.t_ns > c.t_ns) break;
-        if (sh.duration_ns <= 0 || c.t_ns > sh.t_ns + sh.duration_ns) continue;
-        double u = std::clamp(static_cast<double>(c.t_ns - sh.t_ns) / static_cast<double>(sh.duration_ns), 0.0, 1.0);
-        double env = shake_env(sh.ease, u, sh.fade_out != 0);
-        double amp = (sh.strength / 100.0) * 0.45 * env;
-        double freq = 45.0 + std::clamp(static_cast<double>(sh.intensity), 0.0, 200.0) * 0.6;
-        out.shake_dx += std::sin(sec * freq * 6.2831853 + 0.7) * amp;
-        out.shake_dy += std::cos(sec * freq * 5.7182818 + 1.9) * amp;
+        if (sh.duration_ns > 0) last_idx = static_cast<int>(si);
     }
+    if (last_idx < 0) return;
+    const auto& sh = chart.shake_events[static_cast<size_t>(last_idx)];
+    out.shake_last_t0_ns = sh.t_ns;
+    if (c.t_ns > sh.t_ns + sh.duration_ns) return;
+    const int vib = std::max(0, static_cast<int>(std::llround(20.0 * (static_cast<double>(sh.intensity) / 100.0))));
+    if (vib == 0) return;
+    const double el = static_cast<double>(c.t_ns - sh.t_ns) / 1e9;
+    const double u = std::clamp(static_cast<double>(c.t_ns - sh.t_ns) / static_cast<double>(sh.duration_ns), 0.0, 1.0);
+    const double env = shake_env(sh.ease, u, sh.fade_out != 0);
+    const double ts_inv = 1.5 / std::max(0.01, static_cast<double>(chart.settings.tile_size));
+    const double amp = (static_cast<double>(sh.strength) / 100.0) * 0.45 * ts_inv * env;
+    const double freq = static_cast<double>(vib);
+    out.shake_dx = std::sin(el * freq * 6.2831853 + 0.7) * amp;
+    out.shake_dy = std::cos(el * freq * 5.7182818 + 1.9) * amp;
 }
 
-void os_shake(const VfxState::OneShot& o, float prog, int64_t t_ns, VfxState& out) {
+void os_shake(const VfxState::OneShot& o, float prog, int64_t t_ns, const Chart& chart, VfxState& out) {
     (void)prog;
-    if (o.t1 > o.t0 && t_ns <= o.t1) {
-        double sec = static_cast<double>(t_ns) / 1e9;
-        double raw_u = std::clamp(static_cast<double>(t_ns - o.t0) / static_cast<double>(o.t1 - o.t0), 0.0, 1.0);
-        double env = shake_env(o.ease, raw_u, o.i[0] != 0);
-        double amp = (o.f[0] / 100.0) * 0.45 * env;
-        double freq = 45.0 + std::clamp(static_cast<double>(o.f[1]), 0.0, 200.0) * 0.6;
-        out.shake_dx += std::sin(sec * freq * 6.2831853 + 0.7) * amp;
-        out.shake_dy += std::cos(sec * freq * 5.7182818 + 1.9) * amp;
+    if (o.t1 > o.t0 && t_ns <= o.t1 && o.t0 >= out.shake_last_t0_ns) {
+        out.shake_last_t0_ns = o.t0;
+        const int vib = std::max(0, static_cast<int>(std::llround(20.0 * (static_cast<double>(o.f[1]) / 100.0))));
+        if (vib == 0) {
+            out.shake_dx = 0.0;
+            out.shake_dy = 0.0;
+            return;
+        }
+        const double el = static_cast<double>(t_ns - o.t0) / 1e9;
+        const double raw_u = std::clamp(static_cast<double>(t_ns - o.t0) / static_cast<double>(o.t1 - o.t0), 0.0, 1.0);
+        const double env = shake_env(o.ease, raw_u, o.i[0] != 0);
+        const double ts_inv = 1.5 / std::max(0.01, static_cast<double>(chart.settings.tile_size));
+        const double amp = (static_cast<double>(o.f[0]) / 100.0) * 0.45 * ts_inv * env;
+        const double freq = static_cast<double>(vib);
+        out.shake_dx = std::sin(el * freq * 6.2831853 + 0.7) * amp;
+        out.shake_dy = std::cos(el * freq * 5.7182818 + 1.9) * amp;
     }
 }
 

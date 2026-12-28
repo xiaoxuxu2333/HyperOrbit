@@ -38,6 +38,67 @@ inline double ortho_c_base() {
     return v;
 }
 
+inline double ortho_c_for_chart(const Chart& chart) {
+    const double ts = (chart.settings.tile_size > 1e-4f)
+                          ? static_cast<double>(chart.settings.tile_size)
+                          : 1.5;
+    return ortho_c_base() * (1.5 / ts);
+}
+
+// 跨实时主循环与离线导出共享的 SetFrameRate 节流门控：
+//   - enabled=true && fps==0.0 表示永久定格（scrCamera.cs:610 1/0=+Inf）；
+//   - 每次切换事件序号 / 动态触发代数 / seek_epoch / 首帧时立即刷新 1 帧再冻结。
+struct FpsGate {
+    int32_t last_event_idx = -2;
+    uint32_t last_dyn_gen = 0;
+    uint64_t last_seek_ep = static_cast<uint64_t>(-1);
+    double last_render_sec = -1e18;
+    uint32_t active_gen = 0;
+
+    void reset() {
+        last_event_idx = -2;
+        last_dyn_gen = 0;
+        last_seek_ep = static_cast<uint64_t>(-1);
+        last_render_sec = -1e18;
+        ++active_gen;
+    }
+
+    struct Out {
+        bool active = false;
+        double fps = 0.0;
+        uint32_t gen = 0;
+        bool skip_scene = false;
+    };
+
+    Out step(bool enabled, double fps, int32_t event_idx, uint32_t dyn_gen,
+             uint64_t seek_ep, double clock_sec, bool first_frame) {
+        if (!enabled) {
+            last_event_idx = event_idx;
+            last_dyn_gen = dyn_gen;
+            last_seek_ep = seek_ep;
+            return {false, 0.0, active_gen, false};
+        }
+        const bool switched = (event_idx != last_event_idx) || (dyn_gen != last_dyn_gen) ||
+                              (seek_ep != last_seek_ep) || first_frame || (clock_sec < last_render_sec);
+        if (switched) {
+            last_event_idx = event_idx;
+            last_dyn_gen = dyn_gen;
+            last_seek_ep = seek_ep;
+            last_render_sec = clock_sec;
+            ++active_gen;
+            return {true, fps, active_gen, false};
+        }
+        if (fps <= 0.0) {
+            return {true, 0.0, active_gen, true};
+        }
+        if ((clock_sec - last_render_sec) < (1.0 / fps) - 1e-9) {
+            return {true, fps, active_gen, true};
+        }
+        last_render_sec = clock_sec;
+        return {true, fps, active_gen, false};
+    }
+};
+
 // 相机缩放 × 用户缩放的唯一口径。
 // 以前 renderer.cpp 两处（主投影 / Overview）+ main.cpp 自由视角拖动换算各写了一遍
 // max(1.0, cam.zoom) / max(0.02, user_zoom)，等于把用户缩放封在 50× 拉远、1× 拉近。
@@ -65,6 +126,8 @@ struct CameraState {
     double world_y = 0.0;
     double rot_deg = 0.0;
     double zoom = 100.0;
+    bool cam_disabled = false;
+    bool cam_inverted = false;
 };
 
 class CameraController {
@@ -73,12 +136,21 @@ public:
     void reset(const Chart& chart);
     void set_hold_offset(double hx, double hy) { hold_off_x_ = hx; hold_off_y_ = hy; }
     void update(const Chart& chart, int64_t t_ns, double dt_sec, double player_x, double player_y, double cur_bpm, int cur_tile = -1);
+    void trigger_event(const Chart& chart, const CameraEvent& ev, int64_t t_ns, double player_x, double player_y);
 
     CameraState state() const {
         CameraState s = current_;
         // SRC: scrCamera.cs:405-421 orthographicSize = pulseSize * userSizeMultiplier * zoomSize。
         // 我方 current_.zoom 对应 zoomSize*100，pulse 是独立乘子（不写回 current_.zoom，避免累积）。
-        s.zoom *= pulse_mul_;
+        if (std::abs(s.zoom) <= 1e-6) {
+            s.cam_disabled = true;
+            s.cam_inverted = false;
+            s.zoom = 0.0;
+        } else {
+            s.cam_disabled = false;
+            s.cam_inverted = (s.zoom < 0.0);
+            s.zoom = std::abs(s.zoom) * pulse_mul_;
+        }
         return s;
     }
     // CameraMotionBlur 的 prevViewProjMat 取的是**上一渲染帧**的相机。
@@ -120,6 +192,8 @@ private:
     int32_t last_tile_cam_floor_ = -1;
     double base_anchor_x_ = 0.0;
     double base_anchor_y_ = 0.0;
+    double last_ev_rel_x_ = 0.0;
+    double last_ev_rel_y_ = 0.0;
 
     double follow_x_ = 0.0;
     double follow_y_ = 0.0;
@@ -159,4 +233,8 @@ private:
 
     size_t next_ev_idx_ = 0;
     int64_t last_t_ns_ = LLONG_MIN;
+
+    void apply_camera_event(const Chart& chart, const CameraEvent& ev, int64_t t0_ns,
+                            int64_t eval_t_ns, bool replaying, double player_x, double player_y);
+    void eval_all_tweens(int64_t at_ns);
 };

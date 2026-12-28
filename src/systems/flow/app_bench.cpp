@@ -33,7 +33,7 @@ int run_bench(const std::string& path) {
         int64_t t_ns = (chart.total_duration_ns * i) / ITERS;
         AutoPlayState ap = eval_autoplay(chart, t_ns);
         cam.set_hold_offset(ap.hold_off_x, ap.hold_off_y);
-        cam.update(chart, t_ns, 0.001, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
+        cam.update(chart, t_ns, 0.001, ap.orbit_cx, ap.orbit_cy, ap.bpm, static_cast<int>(ap.cur_tile));
         sink += ap.orbit_deg + cam.state().world_x;
     }
     const int64_t t1_ns = ho::time::now_ns();

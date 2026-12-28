@@ -161,6 +161,7 @@ struct RawFpsEv {   // SetFrameRate（ffxSetFrameRatePlus.cs）
     double angle_offset = 0.0;
     uint8_t enabled = 0;
     float fps = 0.0f;
+    std::string event_tag;
 };
 
 struct RawBloomEv {

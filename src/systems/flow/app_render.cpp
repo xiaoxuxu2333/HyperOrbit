@@ -148,20 +148,33 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
     int64_t cur_ns = 0;
     const int64_t step_ns = 16666667LL; // 60 Hz
     std::vector<uint8_t> rgba;
+    FpsGate fps_gate;
+    bool first_snap_frame = true;
+    std::vector<CameraEvent> cam_trigs;
 
     for (size_t si = 0; si < times.size(); ++si) {
         int64_t target_ns = static_cast<int64_t>(times[si] * 1e9);
         // 6.179：HallOfMirrors = 背景相机不擦色 ⇒ 累积画面必须从 HOM 开启时刻一直渲染下来，
         //   否则跟原版不是同一个状态（原版 86.5 的亮场是 85.97 开启后累积 0.5 s 的结果）。
+        // 6.732：SetFrameRate 同理，需要从最近一条 SetFrameRate 起点累积至少 1 帧快照。
         int lead_frames = 15;
         {
+            int64_t anchor_ns = -1;
             int64_t hom_on_ns = -1;
             for (const auto& he : chart.hall_of_mirrors_events) {
                 if (he.t_ns > target_ns) break;
                 hom_on_ns = he.enabled ? he.t_ns : -1;
             }
-            if (hom_on_ns >= 0 && hom_on_ns < target_ns) {
-                const int64_t n = (target_ns - hom_on_ns) / step_ns + 1;
+            if (hom_on_ns >= 0 && hom_on_ns < target_ns) anchor_ns = hom_on_ns;
+            const Chart::FpsState fps_tgt = chart.frame_rate_state_ns(target_ns);
+            if (fps_tgt.enabled && fps_tgt.event_idx >= 0 &&
+                fps_tgt.event_idx < static_cast<int32_t>(chart.fps_events.size())) {
+                const int64_t fps_on_ns = chart.fps_events[static_cast<size_t>(fps_tgt.event_idx)].t_ns;
+                if (fps_on_ns >= 0 && fps_on_ns < target_ns)
+                    anchor_ns = (anchor_ns < 0) ? fps_on_ns : std::min(anchor_ns, fps_on_ns);
+            }
+            if (anchor_ns >= 0 && anchor_ns < target_ns) {
+                const int64_t n = (target_ns - anchor_ns) / step_ns + 1;
                 lead_frames = static_cast<int>(std::min<int64_t>(400, std::max<int64_t>(15, n)));
             }
         }
@@ -170,7 +183,7 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
             cur_ns = std::min(lead_start_ns, cur_ns + step_ns);
             AutoPlayState ap = eval_autoplay(chart, cur_ns);
             cam.set_hold_offset(ap.hold_off_x, ap.hold_off_y);
-            cam.update(chart, cur_ns, step_ns / 1e9, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
+            cam.update(chart, cur_ns, step_ns / 1e9, ap.orbit_cx, ap.orbit_cy, ap.bpm, static_cast<int>(ap.cur_tile));
             if (EngineConfig::get().raw("HYPERORBIT_ROTTRACE")) {
                 const double rt = cur_ns / 1e9;
                 if (rt >= 78.0 && rt <= 88.0)
@@ -183,7 +196,7 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
             cur_ns = std::min(target_ns, cur_ns + step_ns);
             AutoPlayState ap = eval_autoplay(chart, cur_ns);
             cam.set_hold_offset(ap.hold_off_x, ap.hold_off_y);
-            cam.update(chart, cur_ns, step_ns / 1e9, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
+            cam.update(chart, cur_ns, step_ns / 1e9, ap.orbit_cx, ap.orbit_cy, ap.bpm, static_cast<int>(ap.cur_tile));
             // 调试钩子：逐帧导出相机旋转/缩放，用于和原版 rottrace.csv 对曲线
             if (EngineConfig::get().raw("HYPERORBIT_ROTTRACE")) {
                 const double rt = cur_ns / 1e9;
@@ -191,13 +204,31 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
                     std::fprintf(stderr, "[RT] t=%.3f rot=%.2f zoom=%.1f\n", rt,
                                  cam.state().rot_deg, 500.0 * cam.state().zoom);
             }
+            Chart::FpsState fps_st = chart.frame_rate_state_ns(cur_ns);
+            bool dyn_en = false;
+            double dyn_val = 0.0;
+            uint32_t dyn_gen = 0;
+            if (renderer.dyn_fps_state(dyn_en, dyn_val, dyn_gen)) {
+                fps_st.enabled = dyn_en;
+                fps_st.fps = dyn_val;
+            }
+            const FpsGate::Out fg = fps_gate.step(fps_st.enabled, fps_st.fps, fps_st.event_idx, dyn_gen,
+                                                  0, cur_ns / 1e9, first_snap_frame);
+            first_snap_frame = false;
             HudStats hud{};
             hud.time_sec = cur_ns / 1e9;
             hud.total_sec = chart.total_duration_ns / 1e9;
             hud.cur_tile = ap.cur_tile;
             hud.total_tiles = chart.playable();
             hud.show_hud = false;
+            hud.skip_scene_render = fg.skip_scene;
+            hud.fps_event_cap = fg.active ? fg.fps : 0.0;
+            hud.fps_event_active = fg.active;
+            hud.fps_event_gen = fg.gen;
             renderer.render(chart, cam.state(), cam.user_zoom(), ap, false, hud, &cam.prev_state());
+            renderer.consume_cam_triggers(cam_trigs);
+            for (const auto& cev : cam_trigs)
+                cam.trigger_event(chart, cev, cur_ns, ap.orbit_cx, ap.orbit_cy);
         }
         AutoPlayState ap = eval_autoplay(chart, target_ns);
         // HORB0077 调试钩子：出图时刻的行星角（SetPlanetRotation 的缓动就要在这里体现，
@@ -225,14 +256,33 @@ int run_snap(const std::string& chart_path, const std::string& times_csv, const 
         hud.total_tiles = chart.playable();
         hud.show_hud = EngineConfig::get().raw("HYPERORBIT_HUD") != nullptr;  // 调试：出图时强制显示 HUD
         hud.cam_fit = cam.fit_all();
-        // 出图也反映 SetFrameRate 在这个时刻的生效值（只为 HUD 显示，不影响单帧渲染耗时）
-        hud.fps_limit = chart.frame_rate_limit_ns(target_ns);
+        // 出图也反映 SetFrameRate 在这个时刻的生效值（只为 HUD 显示与冻结帧，不影响单帧渲染耗时）
+        Chart::FpsState fps_st = chart.frame_rate_state_ns(target_ns);
+        bool dyn_en = false;
+        double dyn_val = 0.0;
+        uint32_t dyn_gen = 0;
+        if (renderer.dyn_fps_state(dyn_en, dyn_val, dyn_gen)) {
+            fps_st.enabled = dyn_en;
+            fps_st.fps = dyn_val;
+        }
+        const FpsGate::Out fg = fps_gate.step(fps_st.enabled, fps_st.fps, fps_st.event_idx, dyn_gen,
+                                              0, target_ns / 1e9, first_snap_frame);
+        first_snap_frame = false;
+        hud.fps_limit = (fg.active && fg.fps > 0.0) ? fg.fps : 0.0;
+        hud.skip_scene_render = fg.skip_scene;
+        hud.fps_event_cap = fg.active ? fg.fps : 0.0;
+        hud.fps_event_active = fg.active;
+        hud.fps_event_gen = fg.gen;
         if (hud.show_hud) {
             // 调试：出图也把 KeyViewer 挂上，用来复现 Total/KPS 数字的绘制问题
             kv.update(chart, ap.cur_tile, target_ns, 1.0 / 60.0, ap.bpm);
             hud.kv = &kv;
         }
-        if (renderer.render_and_capture(chart, cam.state(), cam.user_zoom(), ap, hud, rgba, &cam.prev_state())) {
+        const bool snap_ok = renderer.render_and_capture(chart, cam.state(), cam.user_zoom(), ap, hud, rgba, &cam.prev_state());
+        renderer.consume_cam_triggers(cam_trigs);
+        for (const auto& cev : cam_trigs)
+            cam.trigger_event(chart, cev, target_ns, ap.orbit_cx, ap.orbit_cy);
+        if (snap_ok) {
             std::printf("  snap %zu: t=%.2fs cam=(%.2f,%.2f,zoom=%.1f,rot=%.1f) cur_tile=%zu emit_tiles=%zu decos=%zu mdecos=%zu imgs=%zu\n",
                         si, times[si], cam.state().world_x, cam.state().world_y, cam.state().zoom, cam.state().rot_deg, ap.cur_tile,
                         renderer.last_emit_tiles(),
@@ -409,27 +459,59 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
     int total_frames = static_cast<int>((end_sec - start_sec) * FPS);
     std::fprintf(stderr, "[Render] %.2fs..%.2fs warm=%.1fs hud=%d frames=%d\n", start_sec, end_sec, warm_sec, render_hud ? 1 : 0, total_frames);
     std::vector<uint8_t> rgba;
+    FpsGate fps_gate;
+    bool first_render_frame = true;
+    std::vector<CameraEvent> cam_trigs;
     for (int w = 0; w < warm_frames; ++w) {
         int64_t tw = start_ns - static_cast<int64_t>((warm_frames - w) * 1000000000LL) / FPS;
         if (tw < std::min<int64_t>(0LL, start_ns)) continue;
         AutoPlayState apw = eval_autoplay(chart, tw);
         cam.set_hold_offset(apw.hold_off_x, apw.hold_off_y);
-        cam.update(chart, tw, 1.0 / FPS, apw.pivot_x, apw.pivot_y, apw.bpm, static_cast<int>(apw.cur_tile));
+        cam.update(chart, tw, 1.0 / FPS, apw.orbit_cx, apw.orbit_cy, apw.bpm, static_cast<int>(apw.cur_tile));
+        Chart::FpsState fps_st = chart.frame_rate_state_ns(tw);
+        bool dyn_en = false;
+        double dyn_val = 0.0;
+        uint32_t dyn_gen = 0;
+        if (renderer.dyn_fps_state(dyn_en, dyn_val, dyn_gen)) {
+            fps_st.enabled = dyn_en;
+            fps_st.fps = dyn_val;
+        }
+        const FpsGate::Out fg = fps_gate.step(fps_st.enabled, fps_st.fps, fps_st.event_idx, dyn_gen,
+                                              0, tw / 1e9, first_render_frame);
+        first_render_frame = false;
         HudStats hudw{};
         hudw.time_sec = tw / 1e9;
         hudw.total_sec = full;
         hudw.cur_tile = apw.cur_tile;
         hudw.total_tiles = chart.playable();
         hudw.show_hud = false;
+        hudw.skip_scene_render = fg.skip_scene;
+        hudw.fps_event_cap = fg.active ? fg.fps : 0.0;
+        hudw.fps_event_active = fg.active;
+        hudw.fps_event_gen = fg.gen;
         hudw.volume_tracker = offline_audio.sample_volume_tracker(hudw.time_sec);
         renderer.render(chart, cam.state(), cam.user_zoom(), apw, false, hudw, &cam.prev_state());
+        renderer.consume_cam_triggers(cam_trigs);
+        for (const auto& cev : cam_trigs)
+            cam.trigger_event(chart, cev, tw, apw.orbit_cx, apw.orbit_cy);
     }
     for (int f = 0; f < total_frames; ++f) {
         int64_t t_ns = start_ns + (static_cast<int64_t>(f) * 1000000000LL) / FPS;
         AutoPlayState ap = eval_autoplay(chart, t_ns);
         cam.set_hold_offset(ap.hold_off_x, ap.hold_off_y);
-        cam.update(chart, t_ns, 1.0 / FPS, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
+        cam.update(chart, t_ns, 1.0 / FPS, ap.orbit_cx, ap.orbit_cy, ap.bpm, static_cast<int>(ap.cur_tile));
         kv.update(chart, ap.cur_tile, t_ns, 1.0 / FPS, ap.bpm);
+        Chart::FpsState fps_st = chart.frame_rate_state_ns(t_ns);
+        bool dyn_en = false;
+        double dyn_val = 0.0;
+        uint32_t dyn_gen = 0;
+        if (renderer.dyn_fps_state(dyn_en, dyn_val, dyn_gen)) {
+            fps_st.enabled = dyn_en;
+            fps_st.fps = dyn_val;
+        }
+        const FpsGate::Out fg = fps_gate.step(fps_st.enabled, fps_st.fps, fps_st.event_idx, dyn_gen,
+                                              0, t_ns / 1e9, first_render_frame);
+        first_render_frame = false;
         HudStats hud{};
         hud.fps = FPS;
         hud.frame_ms = 1000.0 / FPS;
@@ -439,8 +521,16 @@ int run_render(const std::string& chart_path, const std::string& out_mp4, double
         hud.total_tiles = chart.playable();
         hud.show_hud = render_hud;
         hud.kv = &kv;
+        hud.skip_scene_render = fg.skip_scene;
+        hud.fps_event_cap = fg.active ? fg.fps : 0.0;
+        hud.fps_event_active = fg.active;
+        hud.fps_event_gen = fg.gen;
         hud.volume_tracker = offline_audio.sample_volume_tracker(hud.time_sec);
-        if (renderer.render_and_capture(chart, cam.state(), cam.user_zoom(), ap, hud, rgba, &cam.prev_state())) {
+        const bool ok = renderer.render_and_capture(chart, cam.state(), cam.user_zoom(), ap, hud, rgba, &cam.prev_state());
+        renderer.consume_cam_triggers(cam_trigs);
+        for (const auto& cev : cam_trigs)
+            cam.trigger_event(chart, cev, t_ns, ap.orbit_cx, ap.orbit_cy);
+        if (ok) {
             DWORD written = 0;
             WriteFile(pipe_w, rgba.data(), static_cast<DWORD>(rgba.size()), &written, nullptr);
         }

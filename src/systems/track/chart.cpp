@@ -586,6 +586,7 @@ std::vector<HoldEv> holds;
                 }
             }
         } else if (key == "settings") {
+            bool has_legacy_cam_rel = false;
             if (sc.next() == '{') {
                 while (true) {
                     sc.skip_ws();
@@ -614,8 +615,9 @@ std::vector<HoldEv> holds;
                     else if (key == "bpm") out.settings.bpm = sc.read_number();
                     else if (key == "offset") out.settings.offset_ms = sc.read_number();
                     else if (key == "countdownTicks") out.settings.countdown_ticks = static_cast<int>(sc.read_int());
+                    else if (key == "version") out.settings.version = static_cast<int>(sc.read_int());
                     else if (key == "relativeTo") { sc.read_string(val_str); out.settings.cam_relative_to = parse_rel_to(val_str); }
-                    else if (key == "legacyCamRelativeTo") out.settings.legacy_cam_relative_to = sc.read_bool();
+                    else if (key == "legacyCamRelativeTo") { out.settings.legacy_cam_relative_to = sc.read_bool(); has_legacy_cam_rel = true; }
                     // HORB0077：MiscSettings 的行星位移缓动初值（LevelData.cs:331-335 → scnGame.cs:304-306）
                     else if (key == "planetEase") { sc.read_string(val_str); out.settings.planet_ease = parse_ease(val_str); }
                     else if (key == "planetEaseParts") out.settings.planet_ease_parts = static_cast<int32_t>(std::llround(sc.read_number()));
@@ -769,6 +771,10 @@ std::vector<HoldEv> holds;
                     else sc.skip_value();
                 }
             }
+            // SRC: ADOFAI/LevelData.cs:547-550, 826-829 —— version < 11 默认 legacyCamRelativeTo = true
+            if (!has_legacy_cam_rel && out.settings.version < 11) {
+                out.settings.legacy_cam_relative_to = true;
+            }
             // 6.728：速通倍率同步乘进 song_pitch（对齐 scrConductor.cs:412-421）
             if (!speed_trial_applied && std::abs(speed_trial_eff - 1.0) > 1e-9) {
                 out.settings.song_pitch = static_cast<float>(ho::time::pitch_mul(out.settings.song_pitch) * speed_trial_eff);
@@ -840,6 +846,7 @@ std::vector<HoldEv> holds;
                     // SetFrameRate（ffxSetFrameRatePlus.cs）：enabled + frameRate
                     uint8_t fps_en = 0;
                     double fps_val = 0.0;
+                    bool has_dur = false, has_fps_en = false, has_fps_val = false;
                     double sh_str = 100.0, ev_int = 100.0, bl_thresh = 50.0;
                     // 谱面 JSON 里根本没有 "intensity" 字段时，原版 event.intensity = 0（C# 字段默认值），
                     // ffxSetFilterPlus.StartEffect 在 duration==0 时直接 `SetFilter(filter, en, intensity)`，
@@ -1360,7 +1367,7 @@ std::vector<HoldEv> holds;
                             else { mult_val = sc.read_number(); has_mult = 1; }
                         }
                         else if (key == "planets") { sc.read_string(val_str); pl_val = (val_str == "ThreePlanets") ? 3 : 2; }
-                        else if (key == "duration") dur_val = sc.read_number();
+                        else if (key == "duration") { dur_val = sc.read_number(); has_dur = true; }
                         // 6.648：Pause 的另两个字段（scnGame.cs:1149-1159）。angleCorrectionDir 原版是
                         //   TryGet<float>，但谱面里"Backward/Forward/None"与 -1/0/1 两种写法都有，都收。
                         else if (key == "countdownTicks") pcd_ticks = static_cast<int32_t>(sc.read_number());
@@ -1390,7 +1397,7 @@ std::vector<HoldEv> holds;
                         else if (key == "positionOffset" || key == "position") {
                             sc.read_nullable_vec2(px, py, phas_x, phas_y);
                             cam_x = px; cam_y = py;
-                            has_pos = (phas_x ? 1 : 0) | (phas_y ? 2 : 0);
+                            has_pos = (phas_x ? 1 : 0) | (phas_y ? 2 : 0) | ((key == "position") ? 4 : 0);
                             if (phas_x) md_mask |= (1u << 1);
                             if (phas_y) md_mask |= (1u << 2);
                         }
@@ -1468,6 +1475,7 @@ std::vector<HoldEv> holds;
                         else if (key == "enabled") {
                             bl_en = sc.read_bool() ? 1 : 0;
                             fps_en = bl_en;   // 同一字段，SetFrameRate 也用它
+                            has_fps_en = true;
                         }
                         else if (key == "disableOthers") f_dis_others = sc.read_bool() ? 1 : 0;
                         else if (key == "filter") {
@@ -2194,7 +2202,7 @@ std::vector<HoldEv> holds;
                         else if (key == "trackIconOutlines") { so_outline = sc.read_bool() ? 1 : 0; so_has_outline = 1; }
                         else if (key == "syncFloorDepth") { so_sync_depth = sc.read_bool() ? 1 : 0; so_has_sync_depth = 1; }
                         else if (key == "method" || key == "component" || key == "properties") sc.read_string(val_str);
-                        else if (key == "frameRate") fps_val = sc.read_number();
+                        else if (key == "frameRate") { fps_val = sc.read_number(); has_fps_val = true; }
                         else sc.skip_value();
                     }
 
@@ -2234,7 +2242,8 @@ std::vector<HoldEv> holds;
                     } else if (et == "Hide") {
                         ho::events::store_hide(T);
                     } else if (et == "MoveCamera") {
-                        // disabled 表（6.655）：禁用即"没写"，原版按 false 处理
+                        // disabled 表（6.655）：禁用即"没写"，原版按 false 处理；LevelEditorProperties 默认 duration=1.0
+                        if (!has_dur) dur_val = 1.0;
                         if (cam_dis_rel) cam_rel = CamRelativeTo::Unset;
                         if (cam_dis_pos) has_pos = 0;
                         if (cam_dis_rot) has_rot = 0;
@@ -2243,12 +2252,15 @@ std::vector<HoldEv> holds;
                     } else if (et == "Flash") {
                         ho::events::store_flash(T);
                     } else if (et == "ShakeScreen") {
+                        if (!has_dur) dur_val = 1.0;
                         ho::events::store_shake_screen(T);
                     } else if (et == "CustomBackground") {
                         ho::events::store_custom_background(T);
                     } else if (et == "Bloom") {
                         ho::events::store_bloom(T);
                     } else if (et == "SetFrameRate") {
+                        if (!has_fps_en) fps_en = 1;
+                        if (!has_fps_val) fps_val = 5.0;
                         ho::events::store_set_frame_rate(T);
                     } else if (et == "ScalePlanets") {
                         ho::events::store_scale_planets(T);
@@ -3711,6 +3723,8 @@ std::vector<HoldEv> holds;
         expand_vec(raw_screen_tiles);
         expand_vec(raw_halls);
         expand_vec(raw_sounds);
+        expand_vec(raw_scrolls);
+        expand_vec(raw_fps);
         if (!std::is_sorted(raw_cams.begin(), raw_cams.end(), cmp_floor)) std::stable_sort(raw_cams.begin(), raw_cams.end(), cmp_floor);
     }
 
@@ -3746,6 +3760,7 @@ std::vector<HoldEv> holds;
         gate_vec(raw_bgs); gate_vec(raw_blooms); gate_vec(raw_moves);
         gate_vec(raw_recolors); gate_vec(raw_filters); gate_vec(raw_move_decos);
         gate_vec(raw_screen_tiles); gate_vec(raw_halls); gate_vec(raw_sounds);
+        gate_vec(raw_scrolls); gate_vec(raw_fps);
     }
 
 

@@ -1567,7 +1567,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             const double pxf = d.parallax_x / 100.0;
             const double pyf = d.parallax_y / 100.0;
             if (d.lock_scale != 0) {
-                const double ortho_orig = half_h * 1.5;
+                const double ts = (chart.settings.tile_size > 1e-4f) ? static_cast<double>(chart.settings.tile_size) : 1.5;
+                const double ortho_orig = half_h * ts;
                 const double cz = (chart.settings.cam_zoom > 1.0) ? (chart.settings.cam_zoom / 100.0) : 1.0;
                 p_lm = ortho_orig * 0.2 / cz;
             }
@@ -2196,6 +2197,30 @@ void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxSt
     auto lo = std::lower_bound(chart.tagged_actions.begin(), chart.tagged_actions.end(), tag,
                                [](const TaggedAction& a, const std::string& v) { return a.tag < v; });
     for (auto it = lo; it != chart.tagged_actions.end() && it->tag == tag; ++it) {
+        if (it->kind == TFX_CAMERA) {
+            CameraEvent ce{};
+            ce.floor = it->a;
+            ce.t_ns = t_ns;
+            ce.duration_ns = it->dur_ns;
+            ce.relative_to = static_cast<CamRelativeTo>(it->i[3]);
+            ce.ease = it->ease;
+            ce.has_pos = it->i[0];
+            ce.has_rot = it->i[1];
+            ce.has_zoom = it->i[2];
+            ce.pos_x = static_cast<double>(it->f[0]);
+            ce.pos_y = static_cast<double>(it->f[1]);
+            ce.rot = static_cast<double>(it->f[2]);
+            ce.zoom = static_cast<double>(it->f[3]);
+            st.pending_cam_triggers.push_back(ce);
+            continue;
+        }
+        if (it->kind == TFX_FPS) {
+            st.has_dyn_fps = true;
+            st.dyn_fps_en = (it->i[0] != 0);
+            st.dyn_fps_val = std::max(0.0, static_cast<double>(it->f[0]));
+            ++st.dyn_fps_gen;
+            continue;
+        }
         VfxState::OneShot o{};
         o.kind = it->kind;
         o.t0 = t_ns;
@@ -2205,7 +2230,7 @@ void trigger_tag(const Chart& chart, const std::string& tag, int64_t t_ns, VfxSt
         o.a = it->a; o.b = it->b;
         o.gap_length = it->gap_length;
         o.ease = it->ease;
-        if (st.one_shots.size() < 256) st.one_shots.push_back(o);
+        st.one_shots.push_back(o);
     }
 }
 
@@ -2235,6 +2260,12 @@ void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st) {
 
 void reset_runtime_fx(VfxState& st) {
     st.one_shots.clear();
+    st.pending_cam_triggers.clear();
+    st.has_dyn_fps = false;
+    st.dyn_fps_en = false;
+    st.dyn_fps_val = 0.0;
+    st.dyn_fps_gen = 0;
+    st.shake_last_t0_ns = LLONG_MIN;
     st.cond_cursor = 0;
     st.cond_base_ns = 0;
     st.hitbox_states.clear();

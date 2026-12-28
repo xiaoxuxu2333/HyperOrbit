@@ -10,6 +10,7 @@
 #include "ev_common.h"
 
 #include <algorithm>
+#include <vector>
 
 namespace ho::events {
 
@@ -18,17 +19,42 @@ void ev_screen_scroll(EvCtx& c) {
     VfxState& out = c.out;
     out.scroll_x = 0.0f;
     out.scroll_y = 0.0f;
-    for (size_t i = 0; i < chart.scroll_events.size(); ++i) {
-        const auto& se = chart.scroll_events[i];
+
+    // SRC: ffxScreenScrollPlus.cs:27-30 + ScreenScroll.cs:48-63 —— 主相机单个 ScreenScroll 组件，
+    // 时间轴与 TFX_SCROLL 一次性事件按时间合并排序，后触发直接覆写 scrollSpeed（0,0 清零）。
+    struct ScrollSeg {
+        int64_t t_ns;
+        int order;
+        float x;
+        float y;
+    };
+    std::vector<ScrollSeg> merged;
+    merged.reserve(chart.scroll_events.size() + out.one_shots.size());
+    for (const auto& se : chart.scroll_events) {
         if (se.t_ns > c.t_ns) break;
+        merged.push_back({se.t_ns, 0, se.x, se.y});
+    }
+    for (const auto& o : out.one_shots) {
+        if (o.kind == TFX_SCROLL && o.t0 <= c.t_ns) {
+            merged.push_back({o.t0, 1, o.f[0], o.f[1]});
+        }
+    }
+    if (merged.empty()) return;
+    std::stable_sort(merged.begin(), merged.end(), [](const ScrollSeg& a, const ScrollSeg& b) {
+        if (a.t_ns != b.t_ns) return a.t_ns < b.t_ns;
+        return a.order < b.order;
+    });
+
+    for (size_t i = 0; i < merged.size(); ++i) {
+        const auto& se = merged[i];
         if (se.x == 0.0f && se.y == 0.0f) {
             out.scroll_x = 0.0f;
             out.scroll_y = 0.0f;
             continue;
         }
-        int64_t seg_end = (i + 1 < chart.scroll_events.size()) ? chart.scroll_events[i + 1].t_ns : c.t_ns;
+        int64_t seg_end = (i + 1 < merged.size()) ? merged[i + 1].t_ns : c.t_ns;
         seg_end = std::min(seg_end, c.t_ns);
-        double dt = static_cast<double>(seg_end - se.t_ns) / 1e9;
+        const double dt = static_cast<double>(seg_end - se.t_ns) / 1e9;
         if (dt > 0.0) {
             out.scroll_x += se.x * static_cast<float>(dt);
             out.scroll_y += se.y * static_cast<float>(dt);
@@ -37,15 +63,11 @@ void ev_screen_scroll(EvCtx& c) {
 }
 
 void os_screen_scroll(const VfxState::OneShot& o, float prog, int64_t t_ns, VfxState& out) {
+    // 6.733: 已在 ev_screen_scroll 中与时间轴合并为单组件状态机；保留本函数仅作 T08 接口兼容兜底。
+    (void)o;
     (void)prog;
-    if (o.f[0] == 0.0f && o.f[1] == 0.0f) {
-        out.scroll_x = 0.0f;
-        out.scroll_y = 0.0f;
-    } else {
-        const double dt_s = std::max(0.0, static_cast<double>(t_ns - o.t0) / 1e9);
-        out.scroll_x += o.f[0] * static_cast<float>(dt_s);
-        out.scroll_y += o.f[1] * static_cast<float>(dt_s);
-    }
+    (void)t_ns;
+    (void)out;
 }
 
 void store_screen_scroll(ParseTemps& T) {

@@ -339,7 +339,6 @@ int main() {
     const int smoke_frames = smoke_env_int("HYPERORBIT_SMOKE_FRAMES", 120);
     const int smoke_skip = smoke_env_int("HYPERORBIT_SMOKE_SKIP", 10);
     int64_t smoke_timer_ns = last_frame_ns;
-    int64_t last_scene_ns = last_frame_ns;
     double wall_time_sec = 0.0;
 
     MSG msg{};
@@ -592,7 +591,7 @@ int main() {
             // 自由视角：左键按住拖动平移，Q/E 旋转，Shift 加速旋转，滚轮缩放
             auto held = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
             const double eff_zoom = compute_eff_zoom(cam.state().zoom, cam.user_zoom());
-            const double uhh = ortho_c_base() * (eff_zoom / 100.0);
+            const double uhh = ortho_c_for_chart(chart) * (eff_zoom / 100.0);
             const int ch = std::max(1, static_cast<int>(renderer.height()));
             const double ppu = static_cast<double>(ch) / (2.0 * std::max(1e-9, uhh));
             if (app.drag_dx != 0.0 || app.drag_dy != 0.0) {
@@ -608,8 +607,10 @@ int main() {
             if (rot != 0.0) cam.free_rotate(rot * (fast ? 180.0 : 80.0) * dt_sec);
         } else {
             const double sim_dt = (!smoke_mode && audio.is_paused()) ? 0.0 : dt_sec;
-            cam.set_hold_offset(ap.hold_off_x, ap.hold_off_y);
-            cam.update(chart, t_ns, sim_dt, ap.pivot_x, ap.pivot_y, ap.bpm, static_cast<int>(ap.cur_tile));
+            const bool fail_frozen = app.play && app.flow &&
+                (app.flow->state() == ho::flow::State::kFail || app.flow->state() == ho::flow::State::kFail2);
+            if (!fail_frozen) cam.set_hold_offset(ap.hold_off_x, ap.hold_off_y);
+            cam.update(chart, t_ns, sim_dt, ap.orbit_cx, ap.orbit_cy, ap.bpm, static_cast<int>(ap.cur_tile));
         }
         const double sim_dt = (!smoke_mode && audio.is_paused()) ? 0.0 : dt_sec;
         kv.update(chart, ap.cur_tile, t_ns, sim_dt, ap.bpm);
@@ -630,30 +631,27 @@ int main() {
             const double v = s ? std::atof(s) : 0.0;
             return (v > 0.0) ? v : 0.0;
         }();
-        const double fps_ev = chart.frame_rate_limit_ns(t_ns);
+        Chart::FpsState fps_st = chart.frame_rate_state_ns(t_ns);
+        bool dyn_en = false;
+        double dyn_val = 0.0;
+        uint32_t dyn_gen = 0;
+        if (renderer.dyn_fps_state(dyn_en, dyn_val, dyn_gen)) {
+            fps_st.enabled = dyn_en;
+            fps_st.fps = dyn_val;
+        }
+        static FpsGate fps_gate;
+        const FpsGate::Out fg = fps_gate.step(
+            fps_st.enabled, fps_st.fps, fps_st.event_idx, dyn_gen,
+            audio.seek_epoch(), smoke_mode ? (static_cast<double>(t_ns) / 1e9) : wall_time_sec,
+            total_smoke_frames == 0);
+        const double fps_ev = (fg.active && fg.fps > 0.0) ? fg.fps : 0.0;
         double fps_cap_loop = 0.0;
         for (const double c : {app.fps_cap_user, maxfps_env}) {
             if (c > 0.0 && (fps_cap_loop <= 0.0 || c < fps_cap_loop)) fps_cap_loop = c;
         }
         double fps_limit = fps_cap_loop;
         if (fps_ev > 0.0 && (fps_limit <= 0.0 || fps_ev < fps_limit)) fps_limit = fps_ev;
-
-        // T18: 谱面 SetFrameRate 仅限制场景 RT 刷新频率，HUD 与主循环保持全速（scrCamera.cs:587-625）
-        static double last_fps_ev = -1.0;
-        static uint64_t last_seek_ep = static_cast<uint64_t>(-1);
-        const uint64_t cur_seek_ep = audio.seek_epoch();
-        bool skip_scene_rt = false;
-        if (fps_ev > 0.0 && last_fps_ev == fps_ev && last_seek_ep == cur_seek_ep && total_smoke_frames > 0) {
-            const double scene_el = static_cast<double>(now_ns - last_scene_ns) * 1e-9;
-            if (scene_el < (1.0 / fps_ev)) {
-                skip_scene_rt = true;
-            }
-        }
-        if (!skip_scene_rt) {
-            last_scene_ns = now_ns;
-            last_fps_ev = fps_ev;
-            last_seek_ep = cur_seek_ep;
-        }
+        const bool skip_scene_rt = fg.skip_scene;
         if (EngineConfig::get().raw("HYPERORBIT_FPSDBG")) {
             static double dbg_last_t = -1.0;
             const double tt = static_cast<double>(t_ns) / 1e9;
@@ -692,7 +690,9 @@ int main() {
         hud.seek_epoch = audio.seek_epoch();   // 方向键/R 重播会让它变，渲染端据此不把跳转算判定
         hud.kv = &kv;
         hud.skip_scene_render = skip_scene_rt;
-        hud.fps_event_cap = fps_ev;   // 渲染端据此为「没走后处理」的帧存冻结快照
+        hud.fps_event_cap = fg.active ? fg.fps : 0.0;   // 渲染端据此存冻结快照
+        hud.fps_event_active = fg.active;
+        hud.fps_event_gen = fg.gen;
         hud.volume_tracker = audio.sample_volume_tracker(hud.time_sec);
 
         // 6.660：玩家模式把 HUD 的进度/连击/判定直方图换成流程系统那一份（planet 仍跟时间轴走）
@@ -718,6 +718,12 @@ int main() {
         }
 
         renderer.render(chart, cam.state(), cam.user_zoom(), ap, app.vsync, hud, &cam.prev_state());
+        {
+            std::vector<CameraEvent> cam_trigs;
+            renderer.consume_cam_triggers(cam_trigs);
+            for (const auto& cev : cam_trigs)
+                cam.trigger_event(chart, cev, t_ns, ap.orbit_cx, ap.orbit_cy);
+        }
         if (app.play && app.flow && !app.flow->autoplay() && renderer.consume_hitbox_kill()) {
             app.flow->fail_by_hitbox();
         }

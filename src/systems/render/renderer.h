@@ -89,6 +89,8 @@ struct HudStats {
     // 谱面 SetFrameRate 事件当前生效值（0 = 无事件）。>0 时渲染端要在「没走后处理」的帧上
     // 把场景原样存一份快照（frozen_rt_），冻结帧才能把上一帧画面拷回后备缓冲（T18）。
     double fps_event_cap = 0.0;
+    bool fps_event_active = false;
+    uint32_t fps_event_gen = 0;
     // ---- 6.660 流程系统快照（--play 才填；默认 false/0 ⇒ 自动播放路径逐字节不变）----
     bool flow_play = false;        // true = 玩家模式：弹字由按键命中驱动，不再越砖自动弹
     int flow_state = 0;            // ho::flow::State（0 None … 7 Won）
@@ -149,6 +151,18 @@ public:
     // 的实时开关。关掉后每块砖直接按"动画跑完的终态"绘制，只影响运行时，不改谱面数据。
     bool track_anim() const { return track_anim_on_; }
     bool toggle_track_anim() { track_anim_on_ = !track_anim_on_; return track_anim_on_; }
+    void consume_cam_triggers(std::vector<CameraEvent>& out) {
+        out.clear();
+        if (!vfx_.pending_cam_triggers.empty())
+            out.swap(vfx_.pending_cam_triggers);
+    }
+    bool dyn_fps_state(bool& enabled, double& fps, uint32_t& gen) const {
+        if (!vfx_.has_dyn_fps) return false;
+        enabled = vfx_.dyn_fps_en;
+        fps = vfx_.dyn_fps_val;
+        gen = vfx_.dyn_fps_gen;
+        return true;
+    }
     void render(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud,
                 const CameraState* prev_cam = nullptr);
     bool render_and_capture(const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, const HudStats& hud,
@@ -446,6 +460,10 @@ private:
     // 不能只用谱面相机状态；上一帧值在 render 末尾落盘。
     double mb_prev_x_ = 0.0, mb_prev_y_ = 0.0, mb_prev_rot_ = 0.0, mb_prev_size_ = 0.0;
     bool mb_prev_valid_ = false;
+    uint32_t mb_prev_fps_gen_ = 0;
+    double mb_prev_t_sec_ = -1e18;
+    double mb_prev_shake_dx_ = 0.0, mb_prev_shake_dy_ = 0.0;
+    double mb_prev_cam_dx_ = 0.0, mb_prev_cam_dy_ = 0.0;
 
     ID3D12CommandAllocator* allocators_[FRAME_COUNT]{};
     ID3D12GraphicsCommandList* cmd_ = nullptr;
@@ -624,6 +642,8 @@ private:
     bool frozen_valid_ = false;
     bool frozen_in_src_ = false;   // frozen_rt_ 当前是否在 COPY_SOURCE 态
     double last_event_cap_ = 0.0;  // 上一帧的 SetFrameRate 事件值：变了就作废两种快照
+    bool last_event_active_ = false;
+    uint32_t last_event_gen_ = 0;
     VfxPostScalars cached_scene_vfx_{};
     UINT cur_frame_idx_ = 0;
     void retire_upload(ID3D12Resource*& res);

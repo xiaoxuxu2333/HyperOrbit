@@ -2,7 +2,8 @@
 static PostConstants build_pc_impl(
     const D3D12Renderer::FrameCtx& c, const VfxPostScalars& v, float copy_mode_in, bool use_half,
     const HudStats& hud, const CameraState& cam, const CameraState& pmb, double mb_psize,
-    int width, int height, UINT bloom_tw, UINT bloom_th, ID3D12Resource* bloom_rt, bool mb_prev_valid)
+    int width, int height, UINT bloom_tw, UINT bloom_th, ID3D12Resource* bloom_rt, bool mb_prev_valid,
+    double prev_shx, double prev_shy)
 {
     static const bool kForceGray = EngineConfig::get().raw("HYPERORBIT_FORCEGRAY") != nullptr;
     static const bool kNoTar = EngineConfig::get().raw("HYPERORBIT_NOTAR") != nullptr;
@@ -646,9 +647,9 @@ static PostConstants build_pc_impl(
     const double mb_cx = c.cam_x;
     const double mb_cy = c.cam_y;
     const double mb_crot = c.rot_rad * (180.0 / 3.14159265358979323846);
-    const double mb_px = pmb.world_x + v.shake_dx;
-    const double mb_py = pmb.world_y + v.shake_dy;
-    const double mb_prot = pmb.rot_deg;
+    const double mb_px = pmb.world_x + prev_shx;
+    const double mb_py = pmb.world_y + prev_shy;
+    const double mb_prot = pmb.rot_deg + (pmb.cam_inverted ? 180.0 : 0.0);
     pc.mb_cx = static_cast<float>(mb_cx);
     pc.mb_cy = static_cast<float>(mb_cy);
     pc.mb_crot = static_cast<float>(mb_crot);

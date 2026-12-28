@@ -9,8 +9,9 @@ void store_set_frame_rate(ParseTemps& T) {
     auto& ao_val = T.ao_val;
     auto& fps_en = T.fps_en;
     auto& fps_val = T.fps_val;
+    auto& ev_tag = T.ev_tag;
                         // SRC: ffxSetFrameRatePlus.cs:15-19 + scrCamera.cs:587-616
-                        raw_fps.push_back({floor, ao_val, fps_en, static_cast<float>(fps_val)});
+                        raw_fps.push_back({floor, ao_val, fps_en, static_cast<float>(fps_val), ev_tag});
 
 }
 

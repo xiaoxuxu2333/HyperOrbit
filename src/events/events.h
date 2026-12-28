@@ -44,7 +44,7 @@ void ev_recolor_track(EvCtx& c);        // RecolorTrack    SRC: ffxRecolorFloorP
 void ev_one_shots(EvCtx& c);
 
 void os_flash(const VfxState::OneShot& o, float prog, VfxState& out);                 // TFX_FLASH
-void os_shake(const VfxState::OneShot& o, float prog, int64_t t_ns, VfxState& out);   // TFX_SHAKE
+void os_shake(const VfxState::OneShot& o, float prog, int64_t t_ns, const Chart& chart, VfxState& out);   // TFX_SHAKE
 void os_bloom(const VfxState::OneShot& o, float prog, VfxState& out);                 // TFX_BLOOM
 void os_filter(const VfxState::OneShot& o, float prog, VfxState& out);                // TFX_FILTER
 void os_bg_color(const VfxState::OneShot& o, float prog, const Chart& chart, VfxState& out);

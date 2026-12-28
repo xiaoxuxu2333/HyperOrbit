@@ -1103,7 +1103,7 @@ c.t_upload = prof ? prof_now_ms() : 0.0;
         const char* s = EngineConfig::get().raw("HYPERORBIT_ROTSIGN");
         return (s && std::atof(s) < 0.0) ? -1.0 : 1.0;
     }();
-c.rot_rad = k_rot_sign * cam.rot_deg * (PI / 180.0);
+c.rot_rad = k_rot_sign * (cam.rot_deg + (cam.cam_inverted ? 180.0 : 0.0)) * (PI / 180.0);
 c.fc = FrameConstants{};
     fc.cam_x = static_cast<float>(cam_x);
     fc.cam_y = static_cast<float>(cam_y);

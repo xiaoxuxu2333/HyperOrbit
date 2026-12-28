@@ -121,7 +121,7 @@ c.t_fence = prof ? prof_now_ms() : 0.0;
     if (overview_chart_ != nullptr && overview_chart_ != &chart) release_overview();
     {
         const double ov_eff_zoom = compute_eff_zoom(cam.zoom, user_zoom);
-        const double ov_uhh = ortho_c_base() * (ov_eff_zoom / 100.0);
+        const double ov_uhh = ortho_c_for_chart(chart) * (ov_eff_zoom / 100.0);
         const double ov_ppu = height_ / (2.0 * std::max(1e-9, ov_uhh));
         const double ov_extent = std::max(static_cast<double>(chart.bbox_maxx - chart.bbox_minx),
                                           static_cast<double>(chart.bbox_maxy - chart.bbox_miny));
@@ -141,7 +141,7 @@ c.t_fence = prof ? prof_now_ms() : 0.0;
         // 砖还看得见（≥1.2 px/格）时一律不铺 —— 概览图是按 bbox 烘焙的低分辨率位图，
         // 放大到 4 px/texel 以上就是一团带 bloom 的模糊色块（实测 Singularity 0.1× 整屏糊成橙色发光团）。
         // 远景逐砖/块级 LOD 现在都照画，不需要它来"顶缸"。
-        const double ov_base_hh = ortho_c_base() * (compute_eff_zoom(cam.zoom, 1.0) / 100.0);
+        const double ov_base_hh = ortho_c_for_chart(chart) * (compute_eff_zoom(cam.zoom, 1.0) / 100.0);
         const bool ov_clamped = ov_uhh > ov_base_hh * 1.001;
         const bool ov_over_budget = ov_need > static_cast<double>(inst_cap_ - 6144);
         const bool ov_subpixel = ov_ppu <= 1.2;   // 砖已经小于约 1.2 px
@@ -288,7 +288,7 @@ c.eff_zoom = compute_eff_zoom(cam.zoom, user_zoom);
     // 2026-12-12 6.232：原版 ortho 基值 5（6.156 直读实证），但原版 1 砖 = 1.5 世界单位，
     //   我方 1 砖 = 1 单位，故除 1.5。口径搬进 camera.h 的 ortho_c_base()，相机取景（整谱俯视）
     //   必须用同一个值，否则 fit 算出来的 user_zoom 与投影对不上。
-    const double kOrthoC = ortho_c_base();
+    const double kOrthoC = ortho_c_for_chart(chart);
 c.units_half_h = kOrthoC * (eff_zoom / 100.0);
 c.aspect = static_cast<double>(width_) / static_cast<double>(std::max(1, height_));
 c.units_half_w = units_half_h * aspect;
@@ -617,6 +617,13 @@ c.t_vfx = prof ? prof_now_ms() : 0.0;
                      has_active_filters(vfx_);
     // 调试隔离开关：强制走「场景直画后备缓冲」的快路径（不跑任何全屏后处理）。
     //   用来对拍/排查 post 通道本身；也可验证 SetFrameRate 冻结帧的快照拷贝分支。
+    if (cam.cam_disabled) {
+        overview_wanted_ = false;
+        c.overview_on = false;
+        // SRC: scrCamera.cs:412-415 —— zoomSize == 0 只禁用主相机 camobj（前景与前景后处理），
+        // BGcam 及其背景滤镜照常运行；有背景滤镜时保留 need_post 将 scene_rt_ 拷回后备缓冲。
+        c.need_post = c.bg_filter_active;
+    }
     if (EngineConfig::get().raw("HYPERORBIT_NOPOST")) need_post = false;
     (void)need_post;
 
@@ -645,8 +652,8 @@ c.main_rtv = need_post ? scene_rtv : rtv;
     // 主相机 mask 652183 不含），所以黑罩是在背景层内按 (1-a) 擦除，不是擦整帧。
     // 见 docs\原版对齐台账.md 6.209。
     c.hom_accum = need_post && vfx_.hall_of_mirrors && (bg_rt_ != nullptr) &&   // 原声明跨行，初始化式原样续下
-                           !EngineConfig::get().raw("HYPERORBIT_HOMNOBG");
-c.bgsep = need_post && (kBgSepNoClouds || hom_accum) && (bg_rt_ != nullptr);
+                           !EngineConfig::get().raw("HYPERORBIT_HOMNOBG") && !cam.cam_disabled;
+c.bgsep = need_post && (kBgSepNoClouds || hom_accum) && (bg_rt_ != nullptr) && !cam.cam_disabled;
     if (EngineConfig::get().raw("HYPERORBIT_BGSEP_DBG")) {
         std::fprintf(stderr, "[BgSepIn] t=%.3f need_post=%d hom=%d hom_accum=%d bgsep=%d bg_rt=%d\n",
                      static_cast<double>(hud.time_sec), need_post ? 1 : 0,
@@ -666,7 +673,7 @@ c.bg_rtv = D3D12_CPU_DESCRIPTOR_HANDLE{};
     }
     // SetFrameRate 冻结帧（T18）：这一帧不跑 record_world，画面整帧沿用上一帧场景。
     //   ⇒ 绝不能清 main_rtv / bg_rt_：清了就只剩清屏色，冻结帧直接是黑屏（2026-12-20「限帧闪黑」根因）。
-    const bool freeze_hold = hud.skip_scene_render && (need_post ? scene_rt_valid_ : frozen_valid_);
+    const bool freeze_hold = hud.skip_scene_render && frozen_valid_;
     if (need_post && bg_rt_ != nullptr) {
         bg_rtv = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
         bg_rtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 3) * rtv_inc_;
@@ -716,7 +723,7 @@ c.scissor = D3D12_RECT{0, 0, width_, height_};
 
     // 全谱概览层：整谱烘焙贴图按世界坐标铺满，盖住全谱（画在背景闪白之前）
     if (overview_on) {
-        const double orot = cam.rot_deg * (PI / 180.0);
+        const double orot = (cam.rot_deg + (cam.cam_inverted ? 180.0 : 0.0)) * (PI / 180.0);
         SpriteConstants sc{};
         sc.cam_x = static_cast<float>(cam_x);
         sc.cam_y = static_cast<float>(cam_y);
@@ -831,7 +838,7 @@ c.bg_flash_end = instances_.size();
 
     // 手动拉远（视口超出默认视角）时干脆不逐砖画了：外面本来就是概览层的活，
     // 整屏都交给概览层，省掉几十万次实例构建与几十万个 quad。
-c.tiles_off = ov_clamped_ && overview_on;
+c.tiles_off = (ov_clamped_ && overview_on) || cam.cam_disabled;
     if (tiles_off) { dbg_tiles_ = 0; dbg_full_ = false; }
 }
 

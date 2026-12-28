@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <unordered_set>
 
 #include "config.h"
 #include "systems/time/time.h"
@@ -88,10 +89,33 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         rc_tex_scales[rc_idx] = txs_op ? rc.tex_scale : 0.0f;      // 0 = 本事件不改 scale
     }
 
+    // SRC: scnGame.cs:1357-1375 —— 绑定了装饰 hitboxEventTag 的事件设 runManually=true，不进时间轴自动触发
+    std::unordered_set<std::string> hitbox_tags;
+    for (const auto& d : out.decorations) {
+        if (d.hitbox_type == 2) {
+            for (const auto& ht : d.hitbox_event_tags) {
+                if (!ht.empty()) hitbox_tags.insert(ht);
+            }
+        }
+    }
+    auto is_hitbox_manual = [&](const std::string& ev_tag) -> bool {
+        if (hitbox_tags.empty() || ev_tag.empty()) return false;
+        size_t i = 0;
+        while (i < ev_tag.size()) {
+            while (i < ev_tag.size() && ev_tag[i] == ' ') ++i;
+            size_t j = i;
+            while (j < ev_tag.size() && ev_tag[j] != ' ') ++j;
+            if (j > i && hitbox_tags.count(ev_tag.substr(i, j - i))) return true;
+            i = j;
+        }
+        return false;
+    };
+
     out.camera_events.reserve(raw_cams.size());
     for (const auto& rc : raw_cams) {
         size_t fl = (rc.floor < 0) ? 0 : (static_cast<size_t>(rc.floor) >= n_tiles ? n_tiles - 1 : static_cast<size_t>(rc.floor));
         out.tiles[fl].icon_flags |= ICON_CAMERA;
+        if (is_hitbox_manual(rc.event_tag)) continue;
         double abs_bpm = std::abs(out.tiles[fl].bpm);
         if (abs_bpm < 1e-6) abs_bpm = 100.0;
         // 6.640：每拍纳秒归时间系统（原来是第 2 份自算式，与 floor_time_info 各写一遍）
@@ -178,6 +202,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
 
     out.shake_events.reserve(raw_shakes.size());
     for (const auto& rs : raw_shakes) {
+        if (is_hitbox_manual(rs.event_tag)) continue;
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rs.floor, rs.angle_offset, rs.duration_beats, t_ns, dur_ns, fl);
         out.shake_events.push_back({t_ns, dur_ns, static_cast<float>(rs.strength), static_cast<float>(rs.intensity), rs.fade_out, rs.ease, {0, 0}});
@@ -340,6 +365,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     // HORB0033：SetFrameRate → 按时间排序（原版事件没有 duration，取 angleOffset 作为生效点）
     out.fps_events.reserve(raw_fps.size());
     for (const auto& rf : raw_fps) {
+        if (is_hitbox_manual(rf.event_tag)) continue;
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rf.floor, rf.angle_offset, 0.0, t_ns, dur_ns, fl);
         out.fps_events.push_back({t_ns, rf.enabled, {0, 0, 0}, rf.fps});
@@ -768,6 +794,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
 
     out.screen_tile_events.reserve(raw_screen_tiles.size());
     for (const auto& rs : raw_screen_tiles) {
+        if (is_hitbox_manual(rs.event_tag)) continue;
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rs.floor, rs.angle_offset, rs.duration_beats, t_ns, dur_ns, fl);
         out.screen_tile_events.push_back({t_ns, dur_ns, static_cast<float>(rs.tile_x), static_cast<float>(rs.tile_y), rs.ease, {0, 0, 0}});
@@ -853,11 +880,12 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     // ---------- 2.9 新事件：原始记录 → 运行时结构（HORB0023） ----------
     out.scroll_events.reserve(raw_scrolls.size());
     for (const auto& rs : raw_scrolls) {
+        if (is_hitbox_manual(rs.event_tag)) continue;
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rs.floor, rs.angle_offset, 0.0, t_ns, dur_ns, fl);
         out.scroll_events.push_back({t_ns,
-                                     static_cast<float>(rs.sx / 100.0),
-                                     static_cast<float>(rs.sy / 100.0)});
+                                     static_cast<float>((rs.sx / 100.0) * pitch_mul),
+                                     static_cast<float>((rs.sy / 100.0) * pitch_mul)});
     }
     if (!std::is_sorted(out.scroll_events.begin(), out.scroll_events.end(), cmp_t)) std::stable_sort(out.scroll_events.begin(), out.scroll_events.end(), cmp_t);
 
@@ -1087,9 +1115,17 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         if (!add_tag(rc.event_tag)) continue;
         TaggedAction ta{}; ta.tag = rc.event_tag; ta.kind = TFX_CAMERA; ta.ease = rc.ease;
         ta.dur_ns = dur_from_beats(rc.floor, rc.duration_beats);
+        ta.a = rc.floor;
+        ta.b = static_cast<int32_t>(std::llround(rc.angle_offset * 1000.0));
         ta.f[0] = static_cast<float>(rc.pos_x); ta.f[1] = static_cast<float>(rc.pos_y);
         ta.f[2] = static_cast<float>(rc.rot); ta.f[3] = static_cast<float>(rc.zoom);
         ta.i[0] = rc.has_pos; ta.i[1] = rc.has_rot; ta.i[2] = rc.has_zoom; ta.i[3] = static_cast<uint8_t>(rc.rel);
+        out.tagged_actions.push_back(std::move(ta));
+    }
+    for (const auto& rf : raw_fps) {
+        if (!add_tag(rf.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rf.event_tag; ta.kind = TFX_FPS;
+        ta.i[0] = rf.enabled; ta.f[0] = rf.fps;
         out.tagged_actions.push_back(std::move(ta));
     }
     for (const auto& rb : raw_bgs) {
@@ -1105,7 +1141,8 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rs : raw_scrolls) {
         if (rs.event_tag.empty()) continue;
         TaggedAction ta{}; ta.tag = rs.event_tag; ta.kind = TFX_SCROLL;
-        ta.f[0] = static_cast<float>(rs.sx / 100.0); ta.f[1] = static_cast<float>(rs.sy / 100.0);
+        ta.f[0] = static_cast<float>((rs.sx / 100.0) * pitch_mul);
+        ta.f[1] = static_cast<float>((rs.sy / 100.0) * pitch_mul);
         out.tagged_actions.push_back(std::move(ta));
     }
     for (const auto& rst : raw_screen_tiles) {

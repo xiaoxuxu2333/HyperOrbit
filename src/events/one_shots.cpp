@@ -31,7 +31,7 @@ void ev_one_shots(EvCtx& c) {
         float prog = (o.t1 <= o.t0) ? 1.0f : u;
         switch (o.kind) {
         case TFX_FLASH: os_flash(o, prog, out); break;
-        case TFX_SHAKE: os_shake(o, prog, t_ns, out); break;
+        case TFX_SHAKE: os_shake(o, prog, t_ns, c.chart, out); break;
         case TFX_BLOOM: os_bloom(o, prog, out); break;
         case TFX_FILTER: os_filter(o, prog, out); break;
         case TFX_BGCOLOR: os_bg_color(o, prog, c.chart, out); break;

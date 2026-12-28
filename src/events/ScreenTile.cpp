@@ -7,6 +7,9 @@
 
 #include "ev_common.h"
 
+#include <algorithm>
+#include <vector>
+
 namespace ho::events {
 
 void ev_screen_tile(EvCtx& c) {
@@ -14,17 +17,81 @@ void ev_screen_tile(EvCtx& c) {
     VfxState& out = c.out;
     out.screen_tile_x = 1.0f;
     out.screen_tile_y = 1.0f;
+    // SRC: ffxScreenTilePlus.cs:29-55 —— 时间轴与 TFX_SCREENTILE 共用静态 tweenX/tweenY：
+    //   - duration > 0 时 Kill(complete: true) 补完前序 tween 再从终值起跳；
+    //   - duration == 0 时直接设值且不杀正在运行的 tween。
+    struct TileEv {
+        int64_t t_ns;
+        int64_t dur_ns;
+        int order;
+        float tx;
+        float ty;
+        EaseType ease;
+    };
+    std::vector<TileEv> merged;
+    merged.reserve(chart.screen_tile_events.size() + out.one_shots.size());
     for (const auto& st : chart.screen_tile_events) {
         if (st.t_ns > c.t_ns) break;
-        float u = eval_progress(c.t_ns, st.t_ns, st.duration_ns, st.ease);
-        out.screen_tile_x += (st.tile_x - out.screen_tile_x) * u;
-        out.screen_tile_y += (st.tile_y - out.screen_tile_y) * u;
+        merged.push_back({st.t_ns, st.duration_ns, 0, st.tile_x, st.tile_y, st.ease});
     }
+    for (const auto& o : out.one_shots) {
+        if (o.kind == TFX_SCREENTILE && o.t0 <= c.t_ns) {
+            merged.push_back({o.t0, std::max<int64_t>(0, o.t1 - o.t0), 1, o.f[0], o.f[1], o.ease});
+        }
+    }
+    if (merged.empty()) return;
+    std::stable_sort(merged.begin(), merged.end(), [](const TileEv& a, const TileEv& b) {
+        if (a.t_ns != b.t_ns) return a.t_ns < b.t_ns;
+        return a.order < b.order;
+    });
+
+    float cur_x = 1.0f, cur_y = 1.0f;
+    bool tw_active = false;
+    int64_t tw_t0 = 0, tw_t1 = 0;
+    float tw_from_x = 1.0f, tw_from_y = 1.0f;
+    float tw_to_x = 1.0f, tw_to_y = 1.0f;
+    EaseType tw_ease = EaseType::Linear;
+
+    for (const auto& e : merged) {
+        if (tw_active && e.t_ns >= tw_t1) {
+            cur_x = tw_to_x;
+            cur_y = tw_to_y;
+            tw_active = false;
+        }
+        if (e.dur_ns <= 0) {
+            if (!tw_active) {
+                cur_x = e.tx;
+                cur_y = e.ty;
+            }
+        } else {
+            if (tw_active) {
+                cur_x = tw_to_x;
+                cur_y = tw_to_y;
+            }
+            tw_active = true;
+            tw_t0 = e.t_ns;
+            tw_t1 = e.t_ns + e.dur_ns;
+            tw_from_x = cur_x;
+            tw_from_y = cur_y;
+            tw_to_x = e.tx;
+            tw_to_y = e.ty;
+            tw_ease = e.ease;
+        }
+    }
+    if (tw_active) {
+        const float u = eval_progress(c.t_ns, tw_t0, tw_t1 - tw_t0, tw_ease);
+        cur_x = tw_from_x + (tw_to_x - tw_from_x) * u;
+        cur_y = tw_from_y + (tw_to_y - tw_from_y) * u;
+    }
+    out.screen_tile_x = cur_x;
+    out.screen_tile_y = cur_y;
 }
 
 void os_screen_tile(const VfxState::OneShot& o, float prog, VfxState& out) {
-    out.screen_tile_x += (o.f[0] - out.screen_tile_x) * prog;
-    out.screen_tile_y += (o.f[1] - out.screen_tile_y) * prog;
+    // 6.733: 已在 ev_screen_tile 中与时间轴合并为单 tween 状态机；保留本函数仅作 T08 接口兼容兜底。
+    (void)o;
+    (void)prog;
+    (void)out;
 }
 
 void store_screen_tile(ParseTemps& T) {

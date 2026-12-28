@@ -938,6 +938,7 @@ enum TfxKind : uint8_t {
     TFX_TEXT,
     TFX_SOUND,
     TFX_MOVE_DECO,
+    TFX_FPS,
 };
 
 struct TaggedAction {
@@ -1207,6 +1208,7 @@ struct ChartSettings {
     double bpm = 100.0;
     double offset_ms = 0.0;
     int countdown_ticks = 4;
+    int version = 15;
     CamRelativeTo cam_relative_to = CamRelativeTo::Player;
     bool legacy_cam_relative_to = false;
     double cam_pos_x = 0.0;
@@ -1406,19 +1408,30 @@ struct Chart {
     std::vector<HallOfMirrorsEvent> hall_of_mirrors_events;
     std::vector<FpsEv> fps_events;   // HORB0031：SetFrameRate，按 t_ns 升序
 
-    // 当前时刻生效的画面帧率上限（0 = 不限）。二分最后一个 t_ns <= t 的事件。
-    double frame_rate_limit_ns(int64_t t_ns) const {
-        if (fps_events.empty()) return 0.0;
+    struct FpsState {
+        bool enabled = false;
+        double fps = 0.0;        // enabled==true && fps==0.0 表示永久定格（1/0=+Inf，scrCamera.cs:610）
+        int32_t event_idx = -1;  // 触发事件序号，换条事件时即使同 fps 也须刷一帧新画面
+    };
+
+    // 当前时刻生效的 SetFrameRate 状态。二分最后一个 t_ns <= t 的事件。
+    FpsState frame_rate_state_ns(int64_t t_ns) const {
+        if (fps_events.empty()) return {};
         size_t lo = 0, hi = fps_events.size();
         while (lo < hi) {
             const size_t mid = (lo + hi) / 2;
             if (fps_events[mid].t_ns <= t_ns) lo = mid + 1;
             else hi = mid;
         }
-        if (lo == 0) return 0.0;
+        if (lo == 0) return {};
         const FpsEv& e = fps_events[lo - 1];
-        if (!e.enabled || e.fps <= 0.0f) return 0.0;
-        return static_cast<double>(e.fps);
+        return {e.enabled != 0, (e.fps > 0.0f) ? static_cast<double>(e.fps) : 0.0, static_cast<int32_t>(lo - 1)};
+    }
+
+    // 当前时刻生效的画面帧率上限（0 = 不限）。
+    double frame_rate_limit_ns(int64_t t_ns) const {
+        const FpsState st = frame_rate_state_ns(t_ns);
+        return (st.enabled && st.fps > 0.0) ? st.fps : 0.0;
     }
     std::vector<std::string> image_names;
     std::vector<Decoration> decorations;

@@ -1391,7 +1391,8 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             if (slot < 0 || th == 0) continue;
             float lock_mul = 1.0f;
             if (ti.lock_scale != 0) {
-                const float ortho_orig = static_cast<float>(units_half_h) * 1.5f;
+                const float kTileSz = (chart.settings.tile_size > 1e-4f) ? chart.settings.tile_size : 1.5f;
+                const float ortho_orig = static_cast<float>(units_half_h) * kTileSz;
                 const float cam_zoom = static_cast<float>(chart.settings.cam_zoom);
                 lock_mul = ortho_orig * 0.2f / ((cam_zoom > 1.0f) ? cam_zoom / 100.0f : 1.0f);
             }

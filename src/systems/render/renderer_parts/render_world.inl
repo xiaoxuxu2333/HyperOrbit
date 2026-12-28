@@ -299,7 +299,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     if (vfx_.default_bg_visible && !hom_accum) {
         constexpr float kPi = 3.14159265358979323846f;
         constexpr float kDegToRad = kPi / 180.0f;
-        constexpr float kUnitScale = 1.5f;   // 1 HO 单位 = 1.5 Unity 世界单位
+        const float kUnitScale = (chart.settings.tile_size > 1e-4f) ? chart.settings.tile_size : 1.5f;   // 1 HO 单位 = tile_size Unity 世界单位
         // HYPERORBIT_PUNCH_DBG=1：把抽动曲线数值打到 stderr（取证用，默认关）
         static const bool punch_dbg = [] {
             const char* e = std::getenv("HYPERORBIT_PUNCH_DBG");
@@ -491,8 +491,20 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     auto record_bg_post_chain = [&]() {
         if (scene_rt_ == nullptr || w1_rt_ == nullptr || w2_rt_ == nullptr ||
             post_pso_ == nullptr || post_cb_upload_ == nullptr || post_cb_mapped_ == nullptr) return false;
-        const CameraState& bpmb = prev_cam_ ? *prev_cam_ : cam;
-        const double bmb_psize = ortho_c_base() * (compute_eff_zoom(bpmb.zoom, user_zoom) / 100.0);
+        const bool buse_fps_prev = hud.fps_event_active && mb_prev_valid_ && (mb_prev_fps_gen_ == hud.fps_event_gen);
+        CameraState bpmb_eff = buse_fps_prev ? cam : (prev_cam_ ? *prev_cam_ : cam);
+        double bmb_psize = 0.0, bprev_shx = 0.0, bprev_shy = 0.0;
+        if (buse_fps_prev) {
+            bpmb_eff.world_x = mb_prev_x_;
+            bpmb_eff.world_y = mb_prev_y_;
+            bpmb_eff.rot_deg = mb_prev_rot_;
+            bpmb_eff.cam_inverted = false;
+            bmb_psize = mb_prev_size_;
+        } else {
+            bmb_psize = ortho_c_for_chart(chart) * (compute_eff_zoom(bpmb_eff.zoom, user_zoom) / 100.0);
+            bprev_shx = vfx_.shake_dx + vfx_.cam_dx;
+            bprev_shy = vfx_.shake_dy + vfx_.cam_dy;
+        }
 
         // ---- 组链 ----
         std::vector<std::pair<size_t, float>> chain;
@@ -646,8 +658,9 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
 
             VfxPostScalars one = bg_pass_state(it.first);
             if (pass > 0) { one.er_on = false; one.er_deg = 0.0f; one.er_px = 0.0f; one.er_py = 0.0f; }
-            PostConstants p = build_pc_impl(c, one, 0.0f, false, hud, cam, bpmb, bmb_psize,
-                                            width_, height_, bloom_tw_, bloom_th_, bloom_rt_, mb_prev_valid_);
+            PostConstants p = build_pc_impl(c, one, 0.0f, false, hud, cam, bpmb_eff, bmb_psize,
+                                            width_, height_, bloom_tw_, bloom_th_, bloom_rt_, mb_prev_valid_,
+                                            bprev_shx, bprev_shy);
             p.bloom_int = 0.0f;
             p.bloom_on = 0.0f;
             p.vignette = 0.0f;
@@ -714,10 +727,23 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         cmd_->RSSetViewports(1, &c.vp);
         cmd_->RSSetScissorRects(1, &c.scissor);
 
-        const CameraState& pmb = prev_cam_ ? *prev_cam_ : cam;
-        const double mb_psize = ortho_c_base() * (compute_eff_zoom(pmb.zoom, user_zoom) / 100.0);
-        PostConstants bg_pc = build_pc_impl(c, bg_vfx_, 0.0f, false, hud, cam, pmb, mb_psize,
-                                            width_, height_, bloom_tw_, bloom_th_, bloom_rt_, mb_prev_valid_);
+        const bool use_fps_prev = hud.fps_event_active && mb_prev_valid_ && (mb_prev_fps_gen_ == hud.fps_event_gen);
+        CameraState pmb_eff = use_fps_prev ? cam : (prev_cam_ ? *prev_cam_ : cam);
+        double mb_psize = 0.0, prev_shx = 0.0, prev_shy = 0.0;
+        if (use_fps_prev) {
+            pmb_eff.world_x = mb_prev_x_;
+            pmb_eff.world_y = mb_prev_y_;
+            pmb_eff.rot_deg = mb_prev_rot_;
+            pmb_eff.cam_inverted = false;
+            mb_psize = mb_prev_size_;
+        } else {
+            mb_psize = ortho_c_for_chart(chart) * (compute_eff_zoom(pmb_eff.zoom, user_zoom) / 100.0);
+            prev_shx = vfx_.shake_dx + vfx_.cam_dx;
+            prev_shy = vfx_.shake_dy + vfx_.cam_dy;
+        }
+        PostConstants bg_pc = build_pc_impl(c, bg_vfx_, 0.0f, false, hud, cam, pmb_eff, mb_psize,
+                                            width_, height_, bloom_tw_, bloom_th_, bloom_rt_, mb_prev_valid_,
+                                            prev_shx, prev_shy);
         bg_pc.bloom_int = 0.0f;
         bg_pc.bloom_on = 0.0f;
         bg_pc.vignette = 0.0f;
@@ -764,6 +790,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         if (kBgSeqOff || record_bg_post_chain()) record_bg_post_merged();
         cmd_->OMSetRenderTargets(1, &main_rtv, FALSE, nullptr);
     }
+    if (cam.cam_disabled) return;
 
     // 2026-12-12（6.165）：贴图预算 12 太小 —— 90.0 s 原版同刻在同一像素上就能命中 54 个
     //   SpriteRenderer（bg1 / flare 31033 / huge-square Difference / rekam_* 雾层 …），
@@ -888,12 +915,13 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             msc.cam_sin = dfc.sin_r;
             msc.scale_x = dfc.scale_x;
             msc.scale_y = dfc.scale_y;
-            msc.sp_x = static_cast<float>(m.x);
-            msc.sp_y = static_cast<float>(m.y);
+            msc.sp_x = static_cast<float>((cam.cam_inverted && (m.rel_to == 1 || m.rel_to == 5)) ? -m.x : m.x);
+            msc.sp_y = static_cast<float>((cam.cam_inverted && (m.rel_to == 1 || m.rel_to == 5)) ? -m.y : m.y);
             msc.half_w = mhw;
             msc.half_h = mhh;
-            msc.sp_cos = static_cast<float>(std::cos(mdrad));
-            msc.sp_sin = static_cast<float>(std::sin(mdrad));
+            const double m_inv = (cam.cam_inverted && (m.rel_to == 1 || m.rel_to == 5)) ? -1.0 : 1.0;
+            msc.sp_cos = static_cast<float>(m_inv * std::cos(mdrad));
+            msc.sp_sin = static_cast<float>(m_inv * std::sin(mdrad));
             msc.tile_x = m.tile_x;
             msc.tile_y = m.tile_y;
             msc.rel_to = (m.rel_to == 1 || m.rel_to == 5) ? 1.0f : 0.0f;
@@ -1607,7 +1635,8 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             float lock_mul = 1.0f;
             float ortho_our = 1.0f / dfc.scale_y;   // 我方相机半高（我方单位，1 单位 = 1 砖）
             if (d.lock_scale != 0) {
-                const float ortho_orig = ortho_our * 1.5f;
+                const float kTileSz = (chart.settings.tile_size > 1e-4f) ? chart.settings.tile_size : 1.5f;
+                const float ortho_orig = ortho_our * kTileSz;
                 const float cam_zoom = static_cast<float>(chart.settings.cam_zoom);
                 lock_mul = ortho_orig * 0.2f / ((cam_zoom > 1.0f) ? cam_zoom / 100.0f : 1.0f);
                 hw *= lock_mul;
@@ -1644,6 +1673,10 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             double rot_deg = static_cast<double>(d.rot_deg);
             if (d.rel_to != 1 && d.rel_to != 5 && d.lock_rot != 0) {
                 rot_deg += cam.rot_deg;
+            } else if (cam.cam_inverted && (d.rel_to == 1 || d.rel_to == 5)) {
+                sp_x = -sp_x;
+                sp_y = -sp_y;
+                rot_deg += 180.0;
             }
             if (kDecoScreen) {
                 const char* nm2 = (static_cast<size_t>(d.image_id) < chart.image_names.size())
@@ -1776,11 +1809,24 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 w2_rtv.ptr += static_cast<SIZE_T>(FRAME_COUNT + 7) * rtv_inc_;
                 cmd_->OMSetRenderTargets(1, &w2_rtv, FALSE, nullptr);
 
-                const CameraState& pmb = prev_cam_ ? *prev_cam_ : cam;
-                const double mb_psize = ortho_c_base() * (compute_eff_zoom(pmb.zoom, user_zoom) / 100.0);
+                const bool use_fps_prev = hud.fps_event_active && mb_prev_valid_ && (mb_prev_fps_gen_ == hud.fps_event_gen);
+                CameraState pmb_eff = use_fps_prev ? cam : (prev_cam_ ? *prev_cam_ : cam);
+                double mb_psize = 0.0, prev_shx = 0.0, prev_shy = 0.0;
+                if (use_fps_prev) {
+                    pmb_eff.world_x = mb_prev_x_;
+                    pmb_eff.world_y = mb_prev_y_;
+                    pmb_eff.rot_deg = mb_prev_rot_;
+                    pmb_eff.cam_inverted = false;
+                    mb_psize = mb_prev_size_;
+                } else {
+                    mb_psize = ortho_c_for_chart(chart) * (compute_eff_zoom(pmb_eff.zoom, user_zoom) / 100.0);
+                    prev_shx = vfx_.shake_dx + vfx_.cam_dx;
+                    prev_shy = vfx_.shake_dy + vfx_.cam_dy;
+                }
                 PostConstants dpc = build_pc_impl(c, deco_filter_states_[static_cast<size_t>(d.deco_filter_idx)],
-                                                  0.25f, false, hud, cam, pmb, mb_psize,
-                                                  width_, height_, bloom_tw_, bloom_th_, bloom_rt_, mb_prev_valid_);
+                                                  0.25f, false, hud, cam, pmb_eff, mb_psize,
+                                                  width_, height_, bloom_tw_, bloom_th_, bloom_rt_, mb_prev_valid_,
+                                                  prev_shx, prev_shy);
                 dpc.src_mode = 1.0f;
                 dpc.bloom_int = 0.0f;
                 dpc.bloom_on = 0.0f;

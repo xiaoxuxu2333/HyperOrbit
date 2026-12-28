@@ -1,6 +1,7 @@
 // systems/post/vfx.h — VfxState（滤镜链/one-shot 状态）与后处理解算接口。
 #pragma once
 
+#include <climits>
 #include <cstdint>
 #include <vector>
 #include "systems/track/chart.h"
@@ -671,6 +672,12 @@ struct VfxState : VfxPostScalars {
         float t = 0.0f;
     };
     std::vector<OneShot> one_shots;
+    std::vector<CameraEvent> pending_cam_triggers;
+    bool has_dyn_fps = false;
+    bool dyn_fps_en = false;
+    double dyn_fps_val = 0.0;
+    uint32_t dyn_fps_gen = 0;
+    int64_t shake_last_t0_ns = LLONG_MIN;
     size_t cond_cursor = 0;
     int64_t cond_base_ns = 0;
     std::vector<TextItem> text_items;

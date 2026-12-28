@@ -21,6 +21,29 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     // Pass 2: Post-process scene_rt_ -> backbuffer (只在需要后处理时执行)
     gpu_mark(GS_POST_BEGIN);   // 6.677：后处理入口（need_post=false 时与 GS_POST_END 相邻，post≈0）
     if (need_post) {
+    if (cam.cam_disabled && scene_rt_) {
+        D3D12_RESOURCE_BARRIER b[2]{};
+        b[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b[0].Transition.pResource = scene_rt_;
+        b[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b[1].Transition.pResource = backbuffers_[frame_idx];
+        b[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+        cmd_->ResourceBarrier(2, b);
+        cmd_->CopyResource(backbuffers_[frame_idx], scene_rt_);
+        b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+        b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        cmd_->ResourceBarrier(2, b);
+        cmd_->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+        gpu_mark(GS_POST_END);
+        return;
+    }
     // 6.176 两段后处理：Arcade 开启时两段（VideoBloom 吃 Arcade 抬亮后的输出）；
     // 6.453 路径2 探针：存在回采型 B 段（Chroma2 / Dream2）时也两段——单 PS 内位移段
     //   不能自读刚写的靶，必须两段 pass，B 段末段从 gPost（上游链结果）取样，替代恒采 gScene。
@@ -58,10 +81,24 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     }
 
     auto build_pc = [&](float copy_mode_in, const VfxPostScalars& v) -> PostConstants {
-        const CameraState& pmb = prev_cam_ ? *prev_cam_ : cam;
-        const double mb_psize = ortho_c_base() * (compute_eff_zoom(pmb.zoom, user_zoom) / 100.0);
-        return build_pc_impl(c, v, copy_mode_in, use_half, hud, cam, pmb, mb_psize,
-                             width_, height_, bloom_tw_, bloom_th_, bloom_rt_, mb_prev_valid_);
+        const bool use_fps_prev = hud.fps_event_active && mb_prev_valid_ && (mb_prev_fps_gen_ == hud.fps_event_gen);
+        CameraState pmb_eff = use_fps_prev ? cam : (prev_cam_ ? *prev_cam_ : cam);
+        double mb_psize = 0.0, prev_shx = 0.0, prev_shy = 0.0;
+        if (use_fps_prev) {
+            pmb_eff.world_x = mb_prev_x_;
+            pmb_eff.world_y = mb_prev_y_;
+            pmb_eff.rot_deg = mb_prev_rot_;
+            pmb_eff.cam_inverted = false;
+            mb_psize = mb_prev_size_;
+        } else {
+            mb_psize = ortho_c_for_chart(chart) * (compute_eff_zoom(pmb_eff.zoom, user_zoom) / 100.0);
+            const bool same_seq = mb_prev_valid_ && std::abs(hud.time_sec - mb_prev_t_sec_) < 0.1;
+            prev_shx = same_seq ? (mb_prev_shake_dx_ + mb_prev_cam_dx_) : (v.shake_dx + v.cam_dx);
+            prev_shy = same_seq ? (mb_prev_shake_dy_ + mb_prev_cam_dy_) : (v.shake_dy + v.cam_dy);
+        }
+        return build_pc_impl(c, v, copy_mode_in, use_half, hud, cam, pmb_eff, mb_psize,
+                             width_, height_, bloom_tw_, bloom_th_, bloom_rt_, mb_prev_valid_,
+                             prev_shx, prev_shy);
     };
     uint32_t& post_cb_slot = c.post_cb_slot;
     auto bind_post_cb = [&](const PostConstants& p) {
@@ -989,15 +1026,28 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                         p.mb_max = 8.0f;
                         p.mb_soft = 0.005f;
                         p.mb_jitter = 0.05f;
-                        const CameraState& pmb = prev_cam_ ? *prev_cam_ : cam;
-                        const double mb_psize = ortho_c_base() * (compute_eff_zoom(pmb.zoom, user_zoom) / 100.0);
+                        const bool use_fps_prev = hud.fps_event_active && mb_prev_valid_ && (mb_prev_fps_gen_ == hud.fps_event_gen);
+                        CameraState pmb_eff = use_fps_prev ? cam : (prev_cam_ ? *prev_cam_ : cam);
+                        double mb_psize = 0.0, prev_shx = 0.0, prev_shy = 0.0;
+                        if (use_fps_prev) {
+                            pmb_eff.world_x = mb_prev_x_;
+                            pmb_eff.world_y = mb_prev_y_;
+                            pmb_eff.rot_deg = mb_prev_rot_;
+                            pmb_eff.cam_inverted = false;
+                            mb_psize = mb_prev_size_;
+                        } else {
+                            mb_psize = ortho_c_for_chart(chart) * (compute_eff_zoom(pmb_eff.zoom, user_zoom) / 100.0);
+                            const bool same_seq = mb_prev_valid_ && std::abs(hud.time_sec - mb_prev_t_sec_) < 0.1;
+                            prev_shx = same_seq ? (mb_prev_shake_dx_ + mb_prev_cam_dx_) : (vfx_.shake_dx + vfx_.cam_dx);
+                            prev_shy = same_seq ? (mb_prev_shake_dy_ + mb_prev_cam_dy_) : (vfx_.shake_dy + vfx_.cam_dy);
+                        }
                         p.mb_cx = static_cast<float>(c.cam_x);
                         p.mb_cy = static_cast<float>(c.cam_y);
                         p.mb_crot = static_cast<float>(c.rot_rad * (180.0 / 3.14159265358979323846));
                         p.mb_csize = static_cast<float>(c.units_half_h);
-                        p.mb_px = static_cast<float>(pmb.world_x + vfx_.shake_dx);
-                        p.mb_py = static_cast<float>(pmb.world_y + vfx_.shake_dy);
-                        p.mb_prot = static_cast<float>(pmb.rot_deg);
+                        p.mb_px = static_cast<float>(pmb_eff.world_x + prev_shx);
+                        p.mb_py = static_cast<float>(pmb_eff.world_y + prev_shy);
+                        p.mb_prot = static_cast<float>(pmb_eff.rot_deg + (pmb_eff.cam_inverted ? 180.0 : 0.0));
                         p.mb_psize = static_cast<float>(mb_psize);
                         p.mb_aspect = static_cast<float>(static_cast<double>(width_) / static_cast<double>(std::max(1, height_)));
                     } else if (chosen_pso == post_blur_blurry_pso_) {

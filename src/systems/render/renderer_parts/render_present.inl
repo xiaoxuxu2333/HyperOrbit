@@ -537,22 +537,25 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     prev_cam_ = prev_cam;
     // SetFrameRate 事件值变了（起/停/换档）⇒ 两种快照全部作废，下一帧强制整帧重画。
     //   必须放在 build_frame 之前：build_frame 的 freeze_hold（跳过清屏）要读同一套有效性。
-    if (hud.fps_event_cap != last_event_cap_) {
+    if (hud.fps_event_active != last_event_active_ ||
+        hud.fps_event_gen != last_event_gen_ ||
+        hud.fps_event_cap != last_event_cap_) {
+        last_event_active_ = hud.fps_event_active;
+        last_event_gen_ = hud.fps_event_gen;
         last_event_cap_ = hud.fps_event_cap;
         scene_rt_valid_ = false;
         frozen_valid_ = false;
     }
     FrameCtx c{};
     build_frame(c, chart, cam, user_zoom, ap, vsync, hud);
-    if (c.N > 0) {
+    if (c.N > 0 && !cam.cam_disabled) {
         build_tiles(c, chart, cam, user_zoom, ap, vsync, hud);
         build_decos(c, chart, cam, user_zoom, ap, vsync, hud);
     }
     build_hud_insts(c, chart, cam, user_zoom, ap, vsync, hud);
     build_upload(c, chart, cam, user_zoom, ap, vsync, hud);
     // SetFrameRate 事件值变了（起/停/换档）⇒ 两种快照全部作废，下一帧强制整帧重画。
-    const bool freeze_scene = hud.skip_scene_render &&
-                              (c.need_post ? scene_rt_valid_ : frozen_valid_);
+    const bool freeze_scene = hud.skip_scene_render && frozen_valid_;
     if (EngineConfig::get().raw("HYPERORBIT_FPSDBG")) {
         std::fprintf(stderr, "[Freeze] t=%.3f skip=%d need_post=%d scene_ok=%d frozen_ok=%d freeze=%d cap=%d\n",
                      static_cast<double>(hud.time_sec), hud.skip_scene_render ? 1 : 0, c.need_post ? 1 : 0,
@@ -562,14 +565,9 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
     if (freeze_scene) {
         c.heaps[0] = srv_heap_;
         cmd_->SetDescriptorHeaps(1, c.heaps);
-        if (c.need_post) {
-            const VfxPostScalars cur_vfx = static_cast<const VfxPostScalars&>(vfx_);
-            static_cast<VfxPostScalars&>(vfx_) = cached_scene_vfx_;
-            record_post(c, chart, cam, user_zoom, ap, vsync, hud);
-            static_cast<VfxPostScalars&>(vfx_) = cur_vfx;
-        } else {
-            // 无后处理：场景本来就直画后备缓冲，冻结帧把上一帧快照逐字节拷回去。
-            // build_frame 已在本帧跳过清屏，这里再覆盖一次，保证画面 == 上一次真渲染。
+        {
+            // 冻结帧把上一渲染帧（含后处理）的快照逐字节拷回后备缓冲。
+            // build_frame 已在本帧跳过清屏，这里覆盖一次，保证画面 == 上一次真渲染。
             D3D12_RESOURCE_BARRIER b[2]{};
             int bn = 0;
             b[bn].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -596,9 +594,10 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
         record_hud_present(c, chart, cam, user_zoom, ap, vsync, hud);
     } else {
         record_world(c, chart, cam, user_zoom, ap, vsync, hud);
-        // 有限帧事件的帧：场景若没走后处理，就在叠 HUD 前把整屏原样存进 frozen_rt_，
-        // 供后续冻结帧拷回（CopyResource：同格式同尺寸，逐字节一致，不经过采样）。
-        if (hud.fps_event_cap > 0.0 && !c.need_post && frozen_rt_) {
+        record_post(c, chart, cam, user_zoom, ap, vsync, hud);
+        // 有限帧事件的帧：在叠 HUD 前把整屏成片（含后处理）原样存进 frozen_rt_，
+        // 供后续冻结帧拷回（CopyResource：同格式同尺寸，逐字节一致）。
+        if (hud.fps_event_active && frozen_rt_) {
             D3D12_RESOURCE_BARRIER b[2]{};
             int bn = 0;
             b[bn].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -623,16 +622,18 @@ void D3D12Renderer::render(const Chart& chart, const CameraState& cam, double us
             cmd_->ResourceBarrier(1, &b[0]);
             frozen_valid_ = true;
         }
-        record_post(c, chart, cam, user_zoom, ap, vsync, hud);
         record_hud_present(c, chart, cam, user_zoom, ap, vsync, hud);
-        if (hud.fps_event_cap > 0.0 && c.need_post) {
-            cached_scene_vfx_ = static_cast<const VfxPostScalars&>(vfx_);
-        }
         scene_rt_valid_ = c.need_post;   // 直画后备缓冲的帧，scene_rt_ 里是旧内容，不可当冻结源
         mb_prev_x_ = c.cam_x;
         mb_prev_y_ = c.cam_y;
         mb_prev_rot_ = c.rot_rad * (180.0 / 3.14159265358979323846);
         mb_prev_size_ = c.units_half_h;
+        mb_prev_t_sec_ = static_cast<double>(hud.time_sec);
+        mb_prev_shake_dx_ = vfx_.shake_dx;
+        mb_prev_shake_dy_ = vfx_.shake_dy;
+        mb_prev_cam_dx_ = static_cast<double>(vfx_.cam_dx);
+        mb_prev_cam_dy_ = static_cast<double>(vfx_.cam_dy);
+        mb_prev_fps_gen_ = hud.fps_event_gen;
         mb_prev_valid_ = true;
     }
     tex_up_frame_end_[c.frame_idx] = tex_up_head_;

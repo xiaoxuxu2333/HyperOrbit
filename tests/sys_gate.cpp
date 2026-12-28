@@ -1974,6 +1974,186 @@ static void test_planet_full_parity(const fs::path& tmp_dir) {
     }
 }
 
+static void test_camera_full_parity(const fs::path& tmp_dir) {
+    std::printf("[sys_gate] test_camera_full_parity...\n");
+    std::error_code ec;
+    fs::create_directories(tmp_dir, ec);
+
+    // 1. version < 11 vs version >= 11 relativeTo fallback, [null, null] position flag,
+    //    schema defaults (duration=1.0, SetFrameRate enabled=true fps=5.0), Hexagon tile_size
+    {
+        const fs::path p_v10 = tmp_dir / "cam_v10.adofai";
+        const std::string j_v10 = R"({
+            "angleData": [0, 0, 0, 0],
+            "settings": {
+                "version": 10, "bpm": 120.0, "tileShape": "Short",
+                "relativeTo": "Global", "position": [0, 0], "zoom": 100
+            },
+            "actions": [
+                { "floor": 1, "eventType": "MoveCamera", "position": [null, null] },
+                { "floor": 2, "eventType": "SetFrameRate" },
+                { "floor": 3, "eventType": "MoveCamera", "zoom": 0, "duration": 0 }
+            ]
+        })";
+        GATE_CHECK(write_text_file(p_v10, j_v10), "write cam_v10.adofai");
+        Chart ch;
+        GATE_CHECK(load_or_build_chart(p_v10.string(), ch), "load cam_v10.adofai");
+        GATE_CHECK(ch.settings.version == 10 && ch.settings.legacy_cam_relative_to,
+                   "version 10 enables legacy_cam_relative_to");
+        GATE_CHECK(std::abs(ch.settings.tile_size - 1.0f) < 1e-3f,
+                   "Short tileShape yields tile_size=1.0");
+        GATE_CHECK(ortho_c_for_chart(ch) > ortho_c_base(),
+                   "ortho_c_for_chart scales up when tile_size < 1.5");
+        GATE_CHECK(ch.camera_events.size() >= 2, "v10 parsed 2 MoveCamera events");
+        if (ch.camera_events.size() >= 2) {
+            GATE_CHECK(ch.camera_events[0].has_pos == 4,
+                       "position:[null,null] sets bit2 (has_pos==4) without x/y");
+            GATE_CHECK(std::abs(ch.camera_events[0].duration_ns - 500000000LL) < 1000,
+                       "MoveCamera default duration = 1.0 beat (0.5s @120bpm)");
+            GATE_CHECK(ch.camera_events[1].has_zoom && ch.camera_events[1].zoom == 0.0,
+                       "MoveCamera zoom=0 preserved");
+        }
+        const Chart::FpsState fs0 = ch.frame_rate_state_ns(ch.tiles[2].t_ns + 1000);
+        GATE_CHECK(fs0.enabled && std::abs(fs0.fps - 5.0) < 1e-6,
+                   "SetFrameRate omitted fields default to enabled=true, fps=5.0");
+
+        CameraController cam;
+        cam.init(ch);
+        cam.update(ch, ch.tiles[3].t_ns + 50000000LL, 1.0 / 60.0, ch.tiles[3].x, ch.tiles[3].y, 120.0, 3);
+        GATE_CHECK(cam.state().cam_disabled, "zoom=0 sets CameraState::cam_disabled");
+    }
+
+    // 2. [null,null] same-relativeTo guard + Tile static anchor + Player tracking + trigger_event
+    {
+        const fs::path p_rel = tmp_dir / "cam_rel.adofai";
+        const std::string j_rel = R"({
+            "angleData": [0, 0, 0, 0, 0, 0],
+            "settings": { "version": 15, "bpm": 120.0, "relativeTo": "Player", "position": [0, 0], "zoom": 100 },
+            "actions": [
+                { "floor": 1, "eventType": "MoveCamera", "relativeTo": "Player", "position": [4, 2], "duration": 0 },
+                { "floor": 2, "eventType": "MoveCamera", "position": [null, null], "duration": 0 },
+                { "floor": 3, "eventType": "MoveCamera", "relativeTo": "Tile", "position": [1, 0], "duration": 0 },
+                { "floor": 4, "eventType": "MoveCamera", "relativeTo": "Global", "position": [5, -3], "duration": 0, "eventTag": "cam_tag" }
+            ],
+            "decorations": [
+                { "floor": 1, "eventType": "AddDecoration", "hitbox": "Event", "hitboxEventTag": "cam_tag" }
+            ]
+        })";
+        GATE_CHECK(write_text_file(p_rel, j_rel), "write cam_rel.adofai");
+        Chart ch;
+        GATE_CHECK(load_or_build_chart(p_rel.string(), ch), "load cam_rel.adofai");
+        GATE_CHECK(ch.camera_events.size() == 3, "tagged MoveCamera excluded from auto timeline");
+
+        CameraController cam;
+        cam.init(ch);
+        // At floor 2, [null,null] with same relativeTo (Player) must preserve [4,2] offset
+        cam.update(ch, ch.tiles[2].t_ns + 50000000LL, 1.0 / 60.0, ch.tiles[2].x, ch.tiles[2].y, 120.0, 2);
+        GATE_CHECK(std::abs(cam.state().world_x - (ch.tiles[2].x + 4.0)) < 1e-4 &&
+                   std::abs(cam.state().world_y - (ch.tiles[2].y + 2.0)) < 1e-4,
+                   "position:[null,null] preserves prior offset on same relativeTo");
+
+        // At floor 3, Tile anchor stays fixed at tiles[3] even if orbit_cx moves
+        cam.update(ch, ch.tiles[3].t_ns + 50000000LL, 1.0 / 60.0, 999.0, 888.0, 120.0, 3);
+        GATE_CHECK(std::abs(cam.state().world_x - (ch.tiles[3].x + 1.0)) < 1e-4 &&
+                   std::abs(cam.state().world_y - ch.tiles[3].y) < 1e-4,
+                   "Tile relativeTo anchors statically on event tile");
+
+        // Trigger tagged MoveCamera via trigger_tag -> pending_cam_triggers -> trigger_event -> Global [5, -3]
+        VfxState vfx_trig;
+        trigger_tag(ch, "cam_tag", ch.tiles[4].t_ns, vfx_trig);
+        GATE_CHECK(vfx_trig.pending_cam_triggers.size() == 1,
+                   "trigger_tag populates pending_cam_triggers for TFX_CAMERA");
+        if (!vfx_trig.pending_cam_triggers.empty()) {
+            cam.trigger_event(ch, vfx_trig.pending_cam_triggers[0], ch.tiles[4].t_ns, 999.0, 888.0);
+            GATE_CHECK(std::abs(cam.state().world_x - 5.0) < 1e-4 &&
+                       std::abs(cam.state().world_y + 3.0) < 1e-4,
+                       "trigger_event moves Global camera to [5, -3]");
+        }
+    }
+
+    // 3. FpsGate fps=0 permanent freeze + ScreenScroll pitch scaling + ShakeScreen/ScreenTile Kill(complete)
+    {
+        FpsGate gate;
+        const FpsGate::Out f0 = gate.step(true, 0.0, 0, 0, 0, 1.0, true);
+        const FpsGate::Out f1 = gate.step(true, 0.0, 0, 0, 0, 10.0, false);
+        const FpsGate::Out f2 = gate.step(false, 0.0, -1, 0, 0, 10.1, false);
+        GATE_CHECK(f0.active && !f0.skip_scene && f1.active && f1.skip_scene && !f2.active && !f2.skip_scene,
+                   "FpsGate fps=0 renders once then freezes until disabled");
+
+        const fs::path p_fx = tmp_dir / "cam_fx.adofai";
+        const std::string j_fx = R"({
+            "angleData": [0, 0, 0, 0],
+            "settings": { "version": 15, "bpm": 120.0, "pitch": 200 },
+            "actions": [
+                { "floor": 1, "eventType": "ScreenScroll", "scroll": [100.0, 0.0] },
+                { "floor": 1, "eventType": "ScreenTile", "tile": [2.0, 2.0], "duration": 2.0 },
+                { "floor": 2, "eventType": "ScreenTile", "tile": [4.0, 4.0], "duration": 1.0 }
+            ]
+        })";
+        GATE_CHECK(write_text_file(p_fx, j_fx), "write cam_fx.adofai");
+        Chart ch;
+        GATE_CHECK(load_or_build_chart(p_fx.string(), ch), "load cam_fx.adofai");
+        GATE_CHECK(!ch.scroll_events.empty() && std::abs(ch.scroll_events[0].x - 2.0) < 1e-4,
+                   "ScreenScroll speed scales with chart pitch");
+        VfxState vfx;
+        eval_vfx(ch, ch.tiles[2].t_ns + 125000000LL, 0, ch.tiles.size(), 0.0, 0.0, 16.0, 9.0, vfx);
+        GATE_CHECK(vfx.screen_tile_x > 2.0f && vfx.screen_tile_x < 4.0f,
+                   "ScreenTile Kill(complete) interpolates from previous target");
+    }
+
+    // 4. Negative zoom inversion + unified ScreenScroll override + unified ScreenTile cross-source & dur=0 quirk
+    {
+        const fs::path p_edge = tmp_dir / "cam_edge.adofai";
+        const std::string j_edge = R"({
+            "angleData": [0, 0, 0, 0, 0, 0],
+            "settings": { "version": 15, "bpm": 120.0, "zoom": 100 },
+            "actions": [
+                { "floor": 1, "eventType": "MoveCamera", "zoom": -100, "duration": 0 },
+                { "floor": 1, "eventType": "ScreenScroll", "scroll": [100.0, 0.0] },
+                { "floor": 2, "eventType": "ScreenScroll", "scroll": [0.0, 0.0], "eventTag": "scr_zero" },
+                { "floor": 3, "eventType": "ScreenScroll", "scroll": [200.0, 0.0], "eventTag": "scr_two" },
+                { "floor": 1, "eventType": "ScreenTile", "tile": [2.0, 2.0], "duration": 2.0 },
+                { "floor": 2, "eventType": "ScreenTile", "tile": [9.0, 9.0], "duration": 0.0 },
+                { "floor": 3, "eventType": "ScreenTile", "tile": [4.0, 4.0], "duration": 1.0, "eventTag": "tile_four" }
+            ],
+            "decorations": [
+                { "floor": 1, "eventType": "AddDecoration", "hitbox": "Event", "hitboxEventTag": "scr_zero" },
+                { "floor": 1, "eventType": "AddDecoration", "hitbox": "Event", "hitboxEventTag": "scr_two" },
+                { "floor": 1, "eventType": "AddDecoration", "hitbox": "Event", "hitboxEventTag": "tile_four" }
+            ]
+        })";
+        GATE_CHECK(write_text_file(p_edge, j_edge), "write cam_edge.adofai");
+        Chart ch;
+        GATE_CHECK(load_or_build_chart(p_edge.string(), ch), "load cam_edge.adofai");
+
+        CameraController cam;
+        cam.init(ch);
+        cam.update(ch, ch.tiles[1].t_ns + 50000000LL, 1.0 / 60.0, ch.tiles[1].x, ch.tiles[1].y, 120.0, 1);
+        const CameraState st_neg = cam.state();
+        GATE_CHECK(!st_neg.cam_disabled && st_neg.cam_inverted && std::abs(st_neg.zoom - 100.0) < 1e-4,
+                   "negative zoom sets cam_inverted without disabling camera");
+
+        VfxState vfx;
+        // At tiles[2] + 0.1s (while floor 1's 1.0s ScreenTile [1->2] is still active),
+        // floor 2's dur=0 ScreenTile [9,9] must NOT kill the active tween.
+        eval_vfx(ch, ch.tiles[2].t_ns + 100000000LL, 0, ch.tiles.size(), 0.0, 0.0, 16.0, 9.0, vfx);
+        GATE_CHECK(vfx.screen_tile_x > 1.0f && vfx.screen_tile_x < 2.1f,
+                   "ScreenTile dur=0 does not kill active tween");
+
+        // Trigger TFX_SCROLL zero at tiles[2], then TFX_SCROLL 200 at tiles[3];
+        // at tiles[3] + 0.5s, scroll_x must be 2.0 * 0.5 = 1.0 (not adding floor 1's 1.0/s).
+        trigger_tag(ch, "scr_zero", ch.tiles[2].t_ns, vfx);
+        trigger_tag(ch, "scr_two", ch.tiles[3].t_ns, vfx);
+        trigger_tag(ch, "tile_four", ch.tiles[3].t_ns, vfx);
+        eval_vfx(ch, ch.tiles[3].t_ns + 250000000LL, 0, ch.tiles.size(), 0.0, 0.0, 16.0, 9.0, vfx);
+        GATE_CHECK(std::abs(vfx.scroll_x - 0.5f) < 1e-3f,
+                   "TFX_SCROLL overrides timeline ScreenScroll as single component");
+        // Halfway through tile_four (dur=1 beat = 0.5s @120bpm -> 0.25s = halfway), Kill(complete) from 2 -> 4 => ~3.0
+        GATE_CHECK(vfx.screen_tile_x > 2.5f && vfx.screen_tile_x < 3.5f,
+                   "TFX_SCREENTILE Kill(complete) completes active timeline tween to 2.0 before interpolating to 4.0");
+    }
+}
+
 int main() {
     test_time_system();
     test_judge_system();
@@ -1985,6 +2165,7 @@ int main() {
     test_time_alignment_and_dsp(tmp_dir);
     test_time_full_parity(tmp_dir);
     test_planet_full_parity(tmp_dir);
+    test_camera_full_parity(tmp_dir);
     std::error_code ec;
     fs::remove_all(tmp_dir, ec);
     if (g_fails > 0) {

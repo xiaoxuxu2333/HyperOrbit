@@ -11,10 +11,11 @@
 namespace ho::events {
 
 void os_cam(EvCtx& c, const VfxState::OneShot& o, float prog) {
-    if (o.i[0]) {
-        c.out.cam_dx += (o.f[0] - c.out.cam_dx) * prog;
-        c.out.cam_dy += (o.f[1] - c.out.cam_dy) * prog;
-    }
+    // 6.732: TFX_CAMERA 已在 trigger_tag 中直接转入 VfxState::pending_cam_triggers
+    // 并回流 CameraController::trigger_event；保留本函数仅作 T08 接口兼容兜底。
+    (void)c;
+    (void)o;
+    (void)prog;
 }
 
 void store_move_camera(ParseTemps& T) {

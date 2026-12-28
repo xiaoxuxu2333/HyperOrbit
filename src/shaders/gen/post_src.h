@@ -1194,9 +1194,9 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         uv = frac(uv + eqOff);   // Unity 默认 sampler Repeat ⇒ wrap
     }
 
-    // ScreenScroll：整屏 UV 滚动（原版 shader 用 clamp 采样，滚出画面的部分拉边，不回卷）
+    // ScreenScroll (exact ADOFAI/ScreenScroll DXBC: frac(uv_unity + float2(_OffsetX, _OffsetY)))
     if (abs(scroll_x) > 1e-6 || abs(scroll_y) > 1e-6)
-        uv = saturate(uv + float2(scroll_x, scroll_y));
+        uv = float2(frac(uv.x + scroll_x), 1.0 - frac((1.0 - uv.y) + scroll_y));
 
     // ScreenTile (exact ADOFAI/ScreenTile screentile_ps.dxbc: frac(uv_unity * tile))
     if (abs(tile_x - 1.0) > 0.002 || abs(tile_y - 1.0) > 0.002) {
@@ -6210,7 +6210,7 @@ float4 PostSingleFilterPS(PostVSOut i) : SV_TARGET {
     float2 uv = i.uv;
     if (op == 9u) {
         if (abs(scroll_x) > 1e-6 || abs(scroll_y) > 1e-6)
-            uv = saturate(uv + float2(scroll_x, scroll_y));
+            uv = float2(frac(uv.x + scroll_x), 1.0 - frac((1.0 - uv.y) + scroll_y));
         if (abs(tile_x - 1.0) > 0.002 || abs(tile_y - 1.0) > 0.002) {
             float2 t = float2(abs(tile_x) < 0.05 ? (tile_x < 0.0 ? -0.05 : 0.05) : tile_x,
                               abs(tile_y) < 0.05 ? (tile_y < 0.0 ? -0.05 : 0.05) : tile_y);
