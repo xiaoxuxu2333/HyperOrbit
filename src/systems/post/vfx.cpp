@@ -668,13 +668,14 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         while (out.settled_obj_idx < chart.set_object_events.size()) {
             const SetObjectEv& e = chart.set_object_events[out.settled_obj_idx];
             if (e.t_ns > t_ns || e.t_ns + std::max<int64_t>(0, e.dur_ns) > t_ns) break;
-            apply_set_obj(out.settled_obj_idx, 1.0f, out.settled_obj_states);
+            if (!e.manual_only) apply_set_obj(out.settled_obj_idx, 1.0f, out.settled_obj_states);   // 6.742
             ++out.settled_obj_idx;
         }
         out.obj_states = out.settled_obj_states;
         for (size_t oi = out.settled_obj_idx; oi < chart.set_object_events.size(); ++oi) {
             const SetObjectEv& e = chart.set_object_events[oi];
             if (e.t_ns > t_ns) break;
+            if (e.manual_only) continue;   // 6.742：被条件槽收编，只由判定槽播
             const float u = eval_progress(t_ns, e.t_ns, e.dur_ns, e.ease);
             apply_set_obj(oi, u, out.obj_states);
         }

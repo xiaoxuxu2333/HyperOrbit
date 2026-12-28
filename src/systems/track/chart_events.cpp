@@ -236,6 +236,73 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         return d;
     };
 
+    // 6.742：条件事件解析前移到各表解析之前（粒子烘焙要用 cond_owned）；
+    //   原版 scnGame.cs:993-1012 也是在建效果之前就把 dictionary2 建好。
+    out.cond_events.reserve(raw_conds.size());
+    for (const auto& rc : raw_conds) {
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rc.floor, rc.angle_offset, 0.0, t_ns, dur_ns, fl);
+        ConditionalEv ce{};
+        ce.t_ns = t_ns; ce.floor = fl;
+        ce.perfect = rc.perfect;
+        // SRC: scnGame.cs:999-1007 —— 六个槽各有兜底（`NullIfEmptyConditionalTag() ?? 兜底`）：
+        //   early/late ← hitTag、veryEarly/veryLate ← barelyTag、tooEarly/tooLate ← missTag。
+        //   6.737 之前只做了 tooLate 一条，其余五条是空的 ⇒ 只写兜底 tag 的谱面整段不生效。
+        auto pick = [](const std::string& a, const std::string& b) { return a.empty() ? b : a; };
+        ce.early = pick(rc.early, rc.hit_tag);
+        ce.late = pick(rc.late, rc.hit_tag);
+        ce.very_early = pick(rc.very_early, rc.barely_tag);
+        ce.very_late = pick(rc.very_late, rc.barely_tag);
+        ce.too_early = pick(rc.too_early, rc.miss);
+        ce.too_late = pick(rc.too_late, rc.miss);
+        ce.loss = rc.loss;
+        ce.oncp = rc.oncp;
+        out.cond_events.push_back(std::move(ce));
+    }
+    if (!std::is_sorted(out.cond_events.begin(), out.cond_events.end(), cmp_t)) std::stable_sort(out.cond_events.begin(), out.cond_events.end(), cmp_t);
+    // 6.737：floor → 条件事件下标表（同一 floor 多条时后者生效，与原版"dictionary2[floor] 只留一条"同义）
+    out.cond_floor_index.clear();
+    out.cond_floor_index.reserve(out.cond_events.size());
+    for (int32_t i = 0; i < static_cast<int32_t>(out.cond_events.size()); ++i) {
+        out.cond_floor_index.emplace_back(out.cond_events[static_cast<size_t>(i)].floor, i);
+    }
+    std::stable_sort(out.cond_floor_index.begin(), out.cond_floor_index.end(),
+                     [](const std::pair<int32_t, int32_t>& a, const std::pair<int32_t, int32_t>& b) {
+                         return a.first < b.first;
+                     });
+    {
+        size_t w = 0;
+        for (size_t r = 0; r < out.cond_floor_index.size(); ++r) {
+            if (w > 0 && out.cond_floor_index[w - 1].first == out.cond_floor_index[r].first) out.cond_floor_index[w - 1] = out.cond_floor_index[r];
+            else out.cond_floor_index[w++] = out.cond_floor_index[r];
+        }
+        out.cond_floor_index.resize(w);
+
+    // 6.742：被 SetConditionalEvents 某个槽收编的 (floor, tag) —— 这些效果原版不进时间轴
+    //   （scnGame.cs:1790-1819：conditionalInfo 置位 → triggered=true 且不进 scrVfxPlus.effects），
+    //   只由判定槽播放。提前建好，下面的解析循环逐个打 manual_only。
+    {
+        auto is_none = [](const std::string& s) {
+            static const char* const kNone[] = {"NONE", "无", "無", "AUCUN", "ŽÁDNÝ", "NICHTS"};
+            for (const char* n : kNone) {
+                if (s == n) return true;
+            }
+            return false;
+        };
+        out.cond_owned.clear();
+        for (const auto& ce : out.cond_events) {
+            const std::string* slots[7] = {&ce.perfect, &ce.early, &ce.late, &ce.very_early,
+                                           &ce.very_late, &ce.too_early, &ce.too_late};
+            for (const std::string* s : slots) {
+                if (!s->empty() && !is_none(*s)) out.cond_owned.emplace_back(ce.floor, *s);
+            }
+            if (!ce.loss.empty() && !is_none(ce.loss)) out.cond_owned.emplace_back(ce.floor, ce.loss);
+            if (!ce.oncp.empty() && !is_none(ce.oncp)) out.cond_owned.emplace_back(ce.floor, ce.oncp);
+        }
+        std::sort(out.cond_owned.begin(), out.cond_owned.end());
+        out.cond_owned.erase(std::unique(out.cond_owned.begin(), out.cond_owned.end()), out.cond_owned.end());
+    }
+
     out.flash_events.reserve(raw_flashes.size());
     for (const auto& rf : raw_flashes) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
@@ -341,6 +408,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
                 if (!tag_hit(d.tag, sp.tag)) continue;
                 int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
                 floor_time_info(sp.floor, sp.angle_offset, sp.duration_beats, t_ns, dur_ns, fl);
+                if (out.cond_owns(fl, sp.event_tag)) continue;   // 6.742：被条件槽收编 → 不进烘焙（原版不进 effects）
                 const double t0 = static_cast<double>(t_ns) / 1e9;
                 const double sec = static_cast<double>(t_ns) / 1e9;
                 if (sp.has_mode) {
@@ -365,6 +433,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
                 if (!tag_hit(d.tag, ep.tag)) continue;
                 int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
                 floor_time_info(ep.floor, ep.angle_offset, 0.0, t_ns, dur_ns, fl);
+                if (out.cond_owns(fl, ep.event_tag)) continue;   // 6.742：同上（EmitParticle）
                 d.p_bursts.push_back({static_cast<double>(t_ns) / 1e9, ep.count});
                 if (EngineConfig::get().raw("HYPERORBIT_PARTDBG")) {
                     std::fprintf(stderr, "[Burst] tag='%.*s' t=%.3f count=%d\n", static_cast<int>(d.tag.size()), d.tag.data(),
@@ -949,45 +1018,6 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     // HORB0077：SetPlanetRotation / ScaleMargin 不走独立事件表 —— 它们在砖循环里已落成
     // Tile::planet_ease / Tile::margin_scale（与原版 scrFloor 字段一一对应）。
 
-    out.cond_events.reserve(raw_conds.size());
-    for (const auto& rc : raw_conds) {
-        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
-        floor_time_info(rc.floor, rc.angle_offset, 0.0, t_ns, dur_ns, fl);
-        ConditionalEv ce{};
-        ce.t_ns = t_ns; ce.floor = fl;
-        ce.perfect = rc.perfect;
-        // SRC: scnGame.cs:999-1007 —— 六个槽各有兜底（`NullIfEmptyConditionalTag() ?? 兜底`）：
-        //   early/late ← hitTag、veryEarly/veryLate ← barelyTag、tooEarly/tooLate ← missTag。
-        //   6.737 之前只做了 tooLate 一条，其余五条是空的 ⇒ 只写兜底 tag 的谱面整段不生效。
-        auto pick = [](const std::string& a, const std::string& b) { return a.empty() ? b : a; };
-        ce.early = pick(rc.early, rc.hit_tag);
-        ce.late = pick(rc.late, rc.hit_tag);
-        ce.very_early = pick(rc.very_early, rc.barely_tag);
-        ce.very_late = pick(rc.very_late, rc.barely_tag);
-        ce.too_early = pick(rc.too_early, rc.miss);
-        ce.too_late = pick(rc.too_late, rc.miss);
-        ce.loss = rc.loss;
-        ce.oncp = rc.oncp;
-        out.cond_events.push_back(std::move(ce));
-    }
-    if (!std::is_sorted(out.cond_events.begin(), out.cond_events.end(), cmp_t)) std::stable_sort(out.cond_events.begin(), out.cond_events.end(), cmp_t);
-    // 6.737：floor → 条件事件下标表（同一 floor 多条时后者生效，与原版"dictionary2[floor] 只留一条"同义）
-    out.cond_floor_index.clear();
-    out.cond_floor_index.reserve(out.cond_events.size());
-    for (int32_t i = 0; i < static_cast<int32_t>(out.cond_events.size()); ++i) {
-        out.cond_floor_index.emplace_back(out.cond_events[static_cast<size_t>(i)].floor, i);
-    }
-    std::stable_sort(out.cond_floor_index.begin(), out.cond_floor_index.end(),
-                     [](const std::pair<int32_t, int32_t>& a, const std::pair<int32_t, int32_t>& b) {
-                         return a.first < b.first;
-                     });
-    {
-        size_t w = 0;
-        for (size_t r = 0; r < out.cond_floor_index.size(); ++r) {
-            if (w > 0 && out.cond_floor_index[w - 1].first == out.cond_floor_index[r].first) out.cond_floor_index[w - 1] = out.cond_floor_index[r];
-            else out.cond_floor_index[w++] = out.cond_floor_index[r];
-        }
-        out.cond_floor_index.resize(w);
     }
 
     out.input_events.reserve(raw_inputs.size());
