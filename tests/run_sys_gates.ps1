@@ -57,8 +57,21 @@ try {
     & $clang @flags
     if ($LASTEXITCODE -ne 0) { throw 'sys_gate compile/link failed' }
 
+    # 失败时必须把断言行回显出来：外层常以 `| Select-Object -Last N` 收尾，而 sys_gate 会刷几十行
+    #   [Load ...]，GATE FAIL 会被挤出 tail —— 所以这里留日志并在末尾重打一遍。
+    $gateLog = Join-Path $root 'temp\sys_gate_out.txt'
+    & $sysGateExe *>&1 | Set-Content -LiteralPath $gateLog -Encoding utf8
+    $gateRc = $LASTEXITCODE
+    Get-Content -LiteralPath $gateLog | ForEach-Object { Write-Host $_ }
+    if ($gateRc -ne 0) {
+        $fails = @(Select-String -LiteralPath $gateLog -Pattern '\[GATE FAIL\]' | ForEach-Object { $_.Line })
+        Write-Host ''
+        Write-Host "==== sys_gate: $($fails.Count) assertion failure(s) ===="
+        foreach ($f in $fails) { Write-Host "  $f" }
+        Write-Host "==== full log: temp\sys_gate_out.txt ===="
+        throw "sys_gate unit tests failed ($($fails.Count) assertion(s))"
+    }
     & $sysGateExe
-    if ($LASTEXITCODE -ne 0) { throw 'sys_gate unit tests failed' }
 
     # 3. 综合渲染端到端：同一 build 连跑两次，同刻 --snap 必须逐字节一致（无非确定性）
     # 4. 6.677 冻结帧像素基线：把哈希钉进 tests\render_hash.txt。
