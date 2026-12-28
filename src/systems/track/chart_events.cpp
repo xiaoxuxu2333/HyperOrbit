@@ -165,6 +165,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         // 6.640：每拍纳秒归时间系统（原来是第 2 份自算式，与 floor_time_info 各写一遍）
         const double beat_ns = ho::time::beat_ns(abs_bpm, pitch_mul);
         int64_t ao_ns = static_cast<int64_t>((rc.angle_offset / 180.0) * beat_ns);
+        if (out.cond_owns(fl, rc.event_tag)) continue;   // 6.742
         CameraEvent ce{};
         ce.floor = static_cast<int32_t>(fl);
         ce.t_ns = out.tiles[fl].t_ns + ao_ns;
@@ -474,6 +475,8 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         if (is_hitbox_manual(rf.event_tag)) continue;
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rf.floor, rf.angle_offset, 0.0, t_ns, dur_ns, fl);
+        // 6.742：被条件槽收编 -> 不进时间轴
+        if (out.cond_owns(fl, rf.event_tag)) continue;
         out.fps_events.push_back({t_ns, rf.enabled, {0, 0, 0}, rf.fps});
     }
     std::stable_sort(out.fps_events.begin(), out.fps_events.end(),
@@ -508,6 +511,8 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rm : raw_moves) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rm.floor, rm.angle_offset, rm.duration_beats, t_ns, dur_ns, fl);
+        // 6.742：被条件槽收编 -> 不进时间轴
+        if (out.cond_owns(fl, rm.event_tag)) continue;
         int32_t s_fl = resolve_tile_ref(fl, rm.start_off, rm.start_rel);
         int32_t e_fl = resolve_tile_ref(fl, rm.end_off, rm.end_rel);
         if (s_fl > e_fl) std::swap(s_fl, e_fl);
@@ -595,6 +600,8 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         const auto& rc = raw_recolors[rc_idx];
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rc.floor, rc.angle_offset, rc.duration_beats, t_ns, dur_ns, fl);
+        // 6.742：被条件槽收编 -> 不补间、也不烘焙静态砖色
+        if (out.cond_owns(fl, rc.event_tag)) continue;
         int32_t s_fl = resolve_tile_ref(fl, rc.start_off, rc.start_rel);
         int32_t e_fl = resolve_tile_ref(fl, rc.end_off, rc.end_rel);
         if (s_fl > e_fl) std::swap(s_fl, e_fl);
@@ -789,6 +796,8 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rf : raw_filters) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rf.floor, rf.angle_offset, rf.duration_beats, t_ns, dur_ns, fl);
+        // 6.742：被条件槽收编 -> 不进时间轴
+        if (out.cond_owns(fl, rf.event_tag)) continue;
         if (EngineConfig::get().fdbg)
             std::fprintf(stderr, "[rf] floor=%d t=%.3f id=%u en=%d fade=%g int=%g\n",
                          rf.floor, static_cast<double>(t_ns) / 1e9,
@@ -919,6 +928,8 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& md : raw_move_decos) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(md.floor, md.angle_offset, md.duration_beats, t_ns, dur_ns, fl);
+        // 6.742：被条件槽收编 -> 不进时间轴（MoveDecoEvent::tag 是目标装饰 tag，匹配用 event_tag）
+        if (out.cond_owns(fl, md.event_tag)) continue;
         if (EngineConfig::get().decodbg && (md.mask & (1u << 13))) {
             const char* nm = (md.image_id >= 0 && static_cast<size_t>(md.image_id) < out.image_names.size())
                                  ? out.image_names[static_cast<size_t>(md.image_id)].c_str() : "(none)";
