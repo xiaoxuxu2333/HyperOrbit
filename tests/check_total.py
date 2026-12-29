@@ -403,7 +403,7 @@ DEAD_TERMS = [
     (r"(缓存\s*magic|magic\s*升|升\s*magic|升\s*HORB)", "谱面缓存 magic 纪律（缓存没了，magic 也就不存在）"),
 ]
 DEAD_MARK = "DEADTERM-OK"   # 行级豁免：写明「这句是历史」的行
-DEAD_SCAN_MD = ("AGENTS.md", "README.md", "README.zh-CN.md")
+DEAD_SCAN_MD = ("AGENTS.md", "README.md", "README.en.md")
 
 
 def t12_dead_terms(allow, verbose):
