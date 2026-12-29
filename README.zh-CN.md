@@ -11,16 +11,18 @@
 基于 **C++20 + Direct3D 12（三重缓冲 DXGI Flip-Discard + Root Constants + 持久上传 StructuredBuffer）+ Windows WASAPI** 编写的高性能 ADOFAI（《冰与火之舞》）谱面播放器与离线渲染引擎。
 
 ## 核心特性
-- **零等待流式解析**：支持多行与单行压缩 `.adofai` 谱面（包括数百万砖块超大型谱面），一趟流式解析到位，**不向磁盘写任何缓存文件**（10 MB / 约 100 万砖的谱解析约 260 ms）。
-- **Direct3D 12 实例化渲染器**：支持轨道砖块、双星与轨道光环、中旋（Midspin）砖块、长按（Hold）、装饰系统（Decorations）及后处理特效（`Bloom`、`Flash`、`Blur_Movie`、`Blur_Radial_Fast`、`Fisheye`、`Chromatical2`、`Noise_TV_3`、`WideScreen`、`HallOfMirrors`、`ScreenTile` 等）。
-- **ADOFAI 运镜与 VFX 系统**：完整支持 `MoveCamera` 缓动（`Player` / `Tile` / `Global` / `LastPosition`）、`MoveTrack`、`RecolorTrack`、`AnimateTrack`、`MoveDecorations` 以及标准 ADOFAI 缓动曲线。
+- **零等待流式解析**：支持多行与单行压缩 `.adofai` 谱面（包括数百万砖块超大型谱面）及旧版本谱面迁移，一趟流式解析到位，**不向磁盘写任何缓存文件**。
+- **Direct3D 12 实例化渲染器**：支持轨道砖块、双星与轨道光环、中旋（Midspin）、长按（Hold）、装饰系统（Decorations）、文字/对象、粒子系统，以及 **207 支 CameraFilterPack** 后处理滤镜（完整支持 `SetFilter` 与 `SetFilterAdvanced` 16 槽参数管线、多趟 `VideoBloom`、`BlurHole` / `Tilt_Shift`、`Drawing_Paper` mip 链、`Flash`、`HallOfMirrors`、`ScreenTile` 等）。
+- **完整 ADOFAI 运镜、事件与玩法系统**：支持 `MoveCamera`（`Player` / `Tile` / `Global` / `LastPosition`）、`MoveTrack`、`RecolorTrack`、`AnimateTrack`、`MoveDecorations`、`SetConditionalEvents`、`RepeatEvents`、`hitboxEventTag`、`FreeRoam` 2D 网格、`AutoPlayTiles`、`Multitap`、`AddParticle` / `EmitParticle`、`AddText` / `AddObject` 及标准 ADOFAI 缓动曲线。
+- **无硬上限动态扩容**：缓冲区、贴图槽、描述符堆、粒子、弹字与输出分辨率均按需动态扩容，无静默截断。
 - **原生 WASAPI 实时音频与离线渲染**：通过 `ffmpeg` 直接将 `.ogg`/`.mp3`/`.wav` 解码至内存，实时混音倒计时与 27 种原版击打音效，并支持 `--render`（MP4 音画合成）、`--snap`（指定时间点截图）与 `--bench`（性能基准）。
 
 ## 环境依赖
 - Windows 10 / 11（x64，支持 Direct3D 12）
 - [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw)（包含 UCRT 版 `clang++` 与 `llvm-windres`）
-- `ffmpeg` 已加入系统 `PATH`（用于音频解码与 `--render` 音视频封装）
-- Python 3.10+ 及 `UnityPy`、`Pillow`（仅在使用一键脚本从本地游戏提取素材时需要）
+- Python 3.10+ 及 `UnityPy`、`Pillow`（仅在使用脚本从本地游戏提取素材时需要）
+
+正式发版二进制**无需**额外安装 `ffmpeg`/`ffprobe`：最小化 LGPL 构建已内嵌进 `HyperOrbit.exe`，首次运行时自动释放到 `%LOCALAPPDATA%\HyperOrbit\runtime\<pak-hash>\tools\`。
 
 ## 游戏素材说明（重要）
 本仓库**不重新分发**《冰与火之舞》（*A Dance of Fire and Ice*）的受版权保护贴图与音频素材。  
@@ -28,20 +30,30 @@
 
 ```powershell
 pip install UnityPy pillow
-python .\scripts\extract_assets.py
+python .\tools\extract_assets.py
 ```
 
 如果游戏安装在自定义路径，可以通过 `--game-dir` 手动指定：
 
 ```powershell
-python .\scripts\extract_assets.py --game-dir "D:\SteamLibrary\steamapps\common\A Dance of Fire and Ice"
+python .\tools\extract_assets.py --game-dir "D:\SteamLibrary\steamapps\common\A Dance of Fire and Ice"
 ```
 
 （即使没有 `assets/`，HyperOrbit 也会自动回落到内置几何图形与合成点击音效正常运行。）
 
-## 编译
+## 编译与自检
 ```powershell
+# 首次执行：构建最小化 LGPL 版 ffmpeg_min.exe / ffprobe_min.exe（约 5 分钟）
+.\tools\build_ffmpeg.ps1
+
+# 完整发版构建（内嵌 assets.pak + shader + ffmpeg）
 .\build.ps1
+
+# 本地快速迭代构建（跳过 assets.pak 打包）
+.\build.ps1 -Fast -NoEmbed
+
+# 运行全量结构、着色器与系统回归门禁
+.\tests\dev_check.ps1
 ```
 
 ## 用法
@@ -53,7 +65,7 @@ python .\scripts\extract_assets.py --game-dir "D:\SteamLibrary\steamapps\common\
 $env:HYPERORBIT_W = "1920"; $env:HYPERORBIT_H = "1080"
 .\build\HyperOrbit.exe "path\to\chart.adofai" --snap "3.00,10.00" ".\out_dir"
 
-# 运行无头解析 + 缓存 + 模拟基准测试
+# 运行无头解析 + 模拟基准测试
 .\build\HyperOrbit.exe --bench "path\to\chart.adofai"
 ```
 
