@@ -143,6 +143,8 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
     int64_t f50_on_t = -1;
     int64_t arc_acc_ns = 0;    // 6.578：Arcade(TV_ARCADE) 同口径（原版 OnRenderImage 每帧 += deltaTime）
     int64_t arc_on_t = -1;
+    int64_t glitch_acc_ns = 0; // 6.749：Legacy FX_Glitch1 的 _TimeX 同口径（1 + Σ启用时长，>100 归零）
+    int64_t glitch_on_t = -1;
     uint8_t filter_from_adv[static_cast<size_t>(FilterType::Count)]{};
     // 6.535：advanced / legacy 缺省语义分路（本轮核心）
     //   真值 `temp\evidence\adofai_src\ffxSetFilterAdvancedPlus.cs`：
@@ -172,7 +174,8 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         const bool adv_reset_before = (fid_i < kFidCap) ? adv_reset[fid_i] : false;
         // 三态取值：given（本次给了）/ 0（advanced 首启没给）/ current 或 .ctor（已初始化过没给）
         FilterTemps F{fe, u, out, adv_sem, adv_started_before, adv_reset_before,
-                    bliz_acc_ns, bliz_on_t, bn_acc_ns, bn_on_t, comp_acc_ns, comp_on_t, ctv_on_t, dd2_acc_ns, dd2_on_t, dd_on_t, dfg_on_t, e80_acc_ns, e80_on_t, f50_acc_ns, f50_on_t, filter_from_adv, flush_acc_ns, flush_on_t, funk_acc_ns, funk_on_t, fxscan_on_t, gb_on_t, gl2_on_t, led_acc_ns, led_on_t, rain_acc_ns, rain_on_t, tar_acc_ns, tar_on_t, tflip_acc_ns, tflip_on_t, tv_seen, tv_t0_ns, tvd_on_t, tvh_acc_ns, tvh_on_t, tvo_on_t, tvq_on_t, zebra_acc_ns, zebra_on_t, arc_acc_ns, arc_on_t};
+                    bliz_acc_ns, bliz_on_t, bn_acc_ns, bn_on_t, comp_acc_ns, comp_on_t, ctv_on_t, dd2_acc_ns, dd2_on_t, dd_on_t, dfg_on_t, e80_acc_ns, e80_on_t, f50_acc_ns, f50_on_t, filter_from_adv, flush_acc_ns, flush_on_t, funk_acc_ns, funk_on_t, fxscan_on_t, gb_on_t, gl2_on_t, led_acc_ns, led_on_t, rain_acc_ns, rain_on_t, tar_acc_ns, tar_on_t, tflip_acc_ns, tflip_on_t, tv_seen, tv_t0_ns, tvd_on_t, tvh_acc_ns, tvh_on_t, tvo_on_t, tvq_on_t, zebra_acc_ns, zebra_on_t, arc_acc_ns, arc_on_t,
+                    glitch_acc_ns, glitch_on_t};
         // 三态取值的转发（原 [&] lambda 本体已搬进 FilterTemps::ap，这里只留名字）
         auto ap = [&F](bool provided, float given, float ctor_def, float current) -> float {
             return F.ap(provided, given, ctor_def, current);
@@ -293,7 +296,14 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 out.vhs_vintage = false;
             }
             if (filter_from_adv[static_cast<size_t>(FilterType::Glitch)] == fe.advanced &&
-                fe.filter_id != static_cast<uint8_t>(FilterType::Glitch)) out.glitch_on = false;
+                fe.filter_id != static_cast<uint8_t>(FilterType::Glitch)) {
+                // 6.749：disableOthers 把组件 enabled 置 false ⇒ OnRenderImage 停止累加，须在此关掉区间。
+                if (out.glitch_on && glitch_on_t >= 0) {
+                    glitch_acc_ns += std::max<int64_t>(0, fe.t_ns - glitch_on_t);
+                    glitch_on_t = -1;
+                }
+                out.glitch_on = false;
+            }
             // 6.383 + 补全：advanced 模块注册的所有滤镜，disableOthers=true 时一并清零
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::EdgeEdge)) out.edge_edge_on = false;
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::ColorSwitching)) out.cs_on = false;
@@ -572,11 +582,8 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             ho::filters::apply_Aberration(F);
             continue;
         }
-            // 2026-12-17 实测（单滤镜谱 charts\filters\one\camerafilterpack_noise_tv_3.adofai，
-        //   t=13.5）：原版帧与"无滤镜基线"逐字节同一（mean 111.1，刺激图完整），而我方按
-        //   Fade=1 走 lerp 时 mcol=SceneColAt(uv2) 的 uv2 带 _TimeX*10 位移，clamp 后整屏变灰。
-        //   ⇒ 原版在**没有 filterProperties**（Fade/Fade_Additive/Fade_Distortion 三项全缺）时
-        //   等价于恒等：既不出噪声，主画面也不位移。三项全缺就直接不执行该 pass。
+            // 6.752：按原版精确公式 m + Fade*(n-m) + Add*n，无 filterProperties 时首启 Fade=0、Add=0，
+        //   自然输出原画面恒等（与 2026-12-17 无 props 谱实测逐字节同一吻合），无需关 pass 补丁。
         if (fe.filter_id == static_cast<uint8_t>(FilterType::NoiseTV3) && fe.cp_tvnoise) {
             ho::filters::apply_NoiseTV3(F);
             continue;
@@ -638,16 +645,37 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                     if (!fe.advanced) {
                         const float fI = fe.intensity / 100.0f;
                         if (fe.filter_id == static_cast<uint8_t>(FilterType::DrawingPaper)) {
-                            // 6.625: scrCamera prefab serializes Pencil_Color=(0,0,0,1) & Pencil_Correction=1.1f
+                            // 6.755: 6.754 误信了 F3 格式化字段（0.0008 被四舍五入成 0.001）；源码初值与 [MAT] 六位小数材质 uniform _Value1=0.000800 真值为 0.0008f
+                            out.gen[g].p[0] = 0.0008f;
                             out.gen[g].col[0] = 0xFF000000u;
+                            out.gen[g].col[1] = 0xFFFFFFFFu;
                             out.gen[g].p[1] = 1.1f;
+                            out.gen[g].p[2] = 1.0f;
+                            out.gen[g].p[3] = 1.0f;
+                            out.gen[g].p[4] = 0.5f;
+                            out.gen[g].p[5] = 0.0f;
                             out.gen[g].p[6] = std::clamp(fI, 0.0f, 1.0f);
+                            out.gen[g].p[7] = 1.0f;
                         } else if (fe.filter_id == static_cast<uint8_t>(FilterType::AAAWaterDrop)) {
+                            // 6.754: CameraFilterPackLegacy_AAA_WaterDrop SizeX=1, SizeY=0.5, Speed=1（实测）
                             const float t = std::clamp(fI, 0.0f, 1.0f);
                             out.gen[g].p[0] = 64.0f + (8.0f - 64.0f) * t;
+                            out.gen[g].p[1] = 1.0f;
+                            out.gen[g].p[2] = 0.5f;
+                            out.gen[g].p[3] = 1.0f;
+                            out.gen[g].p[7] = 1.0f;
                         } else if (fe.filter_id == static_cast<uint8_t>(FilterType::AtmosphereSnow8bits)) {
+                            // 6.753: CameraFilterPackLegacy_Atmosphere_Snow_8bits Size=64, DirectionX=0, Fade=1
                             out.gen[g].p[0] = 0.9f + 0.1f * fI;
+                            out.gen[g].p[1] = 64.0f;
+                            out.gen[g].p[2] = 0.0f;
+                            out.gen[g].p[3] = 1.0f;
+                            out.gen[g].p[7] = 1.0f;
                         }
+                    } else if (fe.filter_id == static_cast<uint8_t>(FilterType::DrawingPaper) ||
+                               fe.filter_id == static_cast<uint8_t>(FilterType::AAAWaterDrop) ||
+                               fe.filter_id == static_cast<uint8_t>(FilterType::AtmosphereSnow8bits)) {
+                        out.gen[g].p[7] = 0.0f;   // 6.753：高级事件清 Legacy 模式标志 gp7
                     }
                     for (int k = 0; k < 2; ++k) {
                         const bool gch = (fe.gcol_mask & (1u << k)) != 0;
@@ -1134,9 +1162,9 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         if (wt > 100.0) wt = 0.0;
         out.tar_time = static_cast<float>(wt);
     }
-    if (out.tvnoise_on && tv_seen) {
-        double tv = static_cast<double>(t_ns - tv_t0_ns) / 1e9;        // 原版 OnRenderImage: TimeX += deltaTime; if (TimeX > 100) TimeX = 0
-        if (tv < 0.0) tv = 0.0;
+    if (out.tvnoise_on) {
+        // 6.752：原版 TimeX 初值 1，在 OnRenderImage 连续累加（不随参数事件重置），>100 归零；与 static_time 同口径
+        double tv = 1.0 + static_cast<double>(std::max<int64_t>(0, t_ns)) / 1e9;
         if (tv > 100.0) tv = std::fmod(tv, 100.0);
         out.tvnoise_time = static_cast<float>(tv);
     }
@@ -1180,7 +1208,23 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             case GenTimeMode::LifeFrom0: tt = acc; break;
             case GenTimeMode::ScaledP0Wrap100: tt = 1.0 + acc * static_cast<double>(out.gen[g].p[0]); if (tt > 100.0) tt = 0.0; break;
         }
-        out.gen[g].time_x = static_cast<float>(tt);
+        // 6.755：动态纹理类滤镜对拍相位注入调试口（未设环境变量时严格加 0.0，不改变任何默认行为）
+        static const double kGenTimeOff = []() -> double {
+            const char* e = std::getenv("HYPERORBIT_GEN_TIME_OFFSET");
+            return (e && *e) ? std::atof(e) : 0.0;
+        }();
+        out.gen[g].time_x = static_cast<float>(tt + kGenTimeOff);
+        static const bool kDbgGen = std::getenv("HYPERORBIT_DEBUG_GEN") != nullptr;
+        if (kDbgGen) {
+            std::fprintf(stderr, "[GEN_DBG] g=%zu t_s=%.6f on=%d gen_time=%.6f gp=%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f col0=%08X col1=%08X\n",
+                         g, static_cast<double>(t_ns) / 1e9, static_cast<int>(out.gen[g].on),
+                         static_cast<double>(tt + kGenTimeOff),
+                         static_cast<double>(out.gen[g].p[0]), static_cast<double>(out.gen[g].p[1]),
+                         static_cast<double>(out.gen[g].p[2]), static_cast<double>(out.gen[g].p[3]),
+                         static_cast<double>(out.gen[g].p[4]), static_cast<double>(out.gen[g].p[5]),
+                         static_cast<double>(out.gen[g].p[6]), static_cast<double>(out.gen[g].p[7]),
+                         out.gen[g].col[0], out.gen[g].col[1]);
+        }
     }
     // 6.443：TV_Videoflip 的 _TimeX（同口径）
     {
@@ -1253,6 +1297,15 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 ? static_cast<float>(ft + std::atof(fto))
                 : static_cast<float>(std::atof(fto));
         }
+    }
+    // 6.749：Legacy FX_Glitch1 的 _TimeX —— 原版组件 OnRenderImage 每帧 += deltaTime、>100 归零，
+    //   .ctor 给 1.0 ⇒ 1 + Σ启用时长（关闭冻结、重开续涨；disableOthers 关断在事件循环里结清）。
+    {
+        double acc = static_cast<double>(glitch_acc_ns) / 1e9;
+        if (glitch_on_t >= 0) acc += static_cast<double>(std::max<int64_t>(0, t_ns - glitch_on_t)) / 1e9;
+        double gt = 1.0 + acc;
+        if (gt > 100.0) gt = 0.0;
+        out.glitch_time = static_cast<float>(gt);
     }
     // 6.578：Arcade(TV_ARCADE) 的 _TimeX —— 与 Funk/TV_80/TV_50 同一口径（1 + Σ启用时长，>100 归零）。
     //   真值：legacy 组件 OnRenderImage 每帧 `TimeX += deltaTime`、`>100` 归零（il_arcade.txt L41-57），

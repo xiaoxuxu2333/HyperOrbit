@@ -372,11 +372,15 @@ float oil_value;          // _Value = intensity/100（0..1），shader 里当像
 float sdot_on;
 // 6.583：Weird3D（TV_Video3D）—— PS 通篇没有 cb0[*]，同样只有一个开关。
 float w3d_on;
+// 6.749：Legacy FX_Glitch1 的 _TimeX（动态，1 + Σ启用时长，>100 归零）；6.752 tvn_tex_sel: Noise_TV_2=1 / Noise_TV_3=0
+float glitch_time;
+float tvn_tex_sel;
 };
 
 Texture2D gScene : register(t0);
 Texture2D gBlur  : register(t1);
 Texture2D gNoise : register(t2);
+Texture2D gNoise2 : register(t33);   // 6.752：t33 = CameraFilterPack_TV_Noise2
 Texture2D gBloom : register(t3);
 // 6.89：背景装饰层。scene_rt_ 只含前景（清晰透明底），bg_rt_ 是背景色 + bg 装饰，
 // 最终画面 = fg 盖在 bg 上（straight-alpha over，关联性成立，与旧的"先铺背景色再画"等价）。
@@ -407,6 +411,7 @@ Texture2D gHalf2 : register(t31);
 SamplerState gSamp : register(s0);
 SamplerState gNoiseSamp : register(s1);
 SamplerState gFlySamp : register(s2);   // 6.447
+SamplerState gPaperSamp : register(s3);   // 6.756 纸贴图专用 MIN_MAG_LINEAR_MIP_POINT + WRAP
 
 // 6.372：Real_VHS 的哈希（live DXBC L2-9 的 sgn*frac 手法）：
 //   mul 0.318471(≈1/3.14) → ge/frc/abs/movc(=sign×frac) → ×3.14 → sin → ×43758.547 → frac
@@ -864,11 +869,11 @@ float2 ArcadeWarp(float2 uv, float d) {
     return saturate(uv + d * (q - uv));
 }
 
-float4 SamplePaperTex(int gk, float2 u) {
-    if (gk == 57) return gGenTex[1].Sample(gNoiseSamp, u);
-    if (gk == 58) return gGenTex[2].Sample(gNoiseSamp, u);
-    if (gk == 59) return gGenTex[3].Sample(gNoiseSamp, u);
-    return gGenTex[4].Sample(gNoiseSamp, u);
+float4 SamplePaperTex(int gk, float2 u) {   // 6.756 改 gPaperSamp(s3)，与噪点 gNoiseSamp(s1) 解耦
+    if (gk == 57) return gGenTex[1].Sample(gPaperSamp, u);
+    if (gk == 58) return gGenTex[2].Sample(gPaperSamp, u);
+    if (gk == 59) return gGenTex[3].Sample(gPaperSamp, u);
+    return gGenTex[4].Sample(gPaperSamp, u);
 }
 
 // 6.532：VideoBloom 模糊链的源选择（0 = A 亮部靶 t3 / 1 = 乒乓 A t28 / 2 = 乒乓 B t29）
@@ -2332,28 +2337,32 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     }
     // B) CameraFilterPackLegacy/Color_Chromatic_Aberration（SetFilter("Aberration")）
     //    aberration_legacy_p1.dxbc：常量平移（已在 Blur 之前通过 SceneColAber 采样，避免 Blur 后覆写未模糊的 R/B）
-    // ---- 6.373 Glitch（FX_Glitch1 pass1，真值 temp\evidence\shaders\glitch1_p1_d.asm 全 91 条）
-    //   1) 16 行块的**静止**随机水平位移（±0.1·FI）：块种子 = round(uv.y*16)/16 + round(V*4)*37.5；
-    //      两路哈希各 0.5 权 ⇒ x∈[-1,1]，再取 sign(x)·max(0,(|x|−0.6)·2.5) ⇒ 只有 |x|>0.6 的块会错位（约 40%）。
-    //      asm 里**没有** _Time 项 ⇒ 图案逐帧静止（旧实现的 24 fps 抖动是凭观感的假值）。
-    //   2) YUV 域色差：U 除以 (1 − 3|sh|·sat(0.5−sh))、V 加 0.125·sh·sat(sh−0.5)，再 YUV→RGB 逆变换。
-    //   cb0[2].x = _Value（实测恒 6.000，写成字面量）；cb0[2].y = FI = filter_val。
+    // ---- 6.749 Legacy FX_Glitch1（真值 temp\evidence\shaders\glitch1_p1_d.asm 全 91 条 + 组件 IL）
+    //   cb0[2].x = _TimeX（动态）：round(T*4)*37.5 进块种子；round(h*16*T)/h 进逐块哈希的帧相位。
+    //   cb0[2].y = _Value（组件默认恒 6.0，ffxSetFilterPlus `case Filter.Glitch: break` 不改它）。
+    //   cb0[4] = _MainTex_ST=(1,1,0,0)（TRANSFORM_TEX），不是 _ScreenResolution ⇒ uv 不乘分辨率，
+    //   块种子 = round(uv.y*16)/16 + round(T*4)*37.5 ⇒ 16 条横带（不是逐像素行）。
+    //   两路哈希各 0.5 权 ⇒ gx∈[-1,1]，再取 sgn(gx)·max(0,(|gx|−0.6)·2.5)（|gx|≤0.6 不错位）。
+    //   位移 sh = shift*_Value：uv.x += 0.1*sh；YUV 域 U 除以 (1−3|sh|·sat(0.5−sh))、
+    //   V 加 0.125*sh·sat(sh−0.5)，再 YUV→RGB 逆变换。哈希内积 = a*(12.9898+78.233)（dp2 两条目）。
     if (glitch > 0.01) {
-        float V = 6.0;
-        float FI = glitch;
-        float by = floor(uv.y * 16.0 + 0.5) * 0.0625 + floor(V * 4.0 + 0.5) * 37.5;
-        float fy = floor(V * 8.0 + 0.5) * 0.125;
-        bool flipY = frac(sin(fy * 12.9898) * 43758.546875) > 0.99;
-        float h0 = frac(sin(by * 12.9898) * 43758.546875) * 16.0;
-        float q = (h0 > 1e-4) ? floor(h0 * V + 0.5) / h0 : 0.0;
+        float T = glitch_time;
+        float Val = glitch;
+        float by = round(uv.y * 16.0) * 0.0625 + round(T * 4.0) * 37.5;
+        float fy = round(T * 8.0) * 0.125;
+        bool flipY = frac(sin(dot(fy.xx, float2(12.9898, 78.233))) * 43758.546875) > 0.99;
+        float h0 = frac(sin(dot(by.xx, float2(12.9898, 78.233))) * 43758.546875) * 16.0;
+        float q = (h0 > 1e-4) ? round(h0 * T) / h0 : 0.0;
         float tt = q * 5.0 + uv.y;
-        float g1 = frac(sin(floor(tt * 11.0 + 0.5) * 0.090909091 * 12.9898) * 43758.546875);
-        float g2 = frac(sin(floor(tt * 7.0 + 0.5) * 0.142857143 * 12.9898) * 43758.546875);
-        float gx = (0.5 * g1 + 0.5 * g2) * 2.0 - 1.0;
-        float sgn = (gx > 0.0) ? -1.0 : 1.0;
+        float a11 = round(tt * 11.0) * 0.090909;
+        float a7  = round(tt * 7.0) * 0.142857;
+        float h11 = frac(sin(dot(a11.xx, float2(12.9898, 78.233))) * 43758.546875);
+        float h7  = frac(sin(dot(a7.xx, float2(12.9898, 78.233))) * 43758.546875);
+        float gx = (0.5 * h7 + 0.5 * h11) * 2.0 - 1.0;
+        float sgn = (gx > 0.0) ? -1.0 : ((gx < 0.0) ? 1.0 : 0.0);
         float shift = sgn * max((abs(gx) - 0.6) * 2.5, 0.0);
-        float sh = shift * FI;
-        float sat1 = saturate(0.5 - FI * shift);
+        float sh = shift * Val;
+        float sat1 = saturate(0.5 - sh);
         float uScale = 1.0 - abs(sh) * 3.0 * sat1;
         float2 suv = float2(saturate(uv.x + 0.1 * sh), flipY ? (1.0 - uv.y) : uv.y);
         float3 cc = SrcCol4(suv).rgb;

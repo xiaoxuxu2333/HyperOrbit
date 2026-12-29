@@ -14,6 +14,7 @@ void store_add_particle(DecoTemps& T) {
     auto& par_alpha = T.par_alpha;
                         // 粒子发射器：按 rate / burst 确定性发射，randomSeed / lifetime 区间 / shape / 曲线走 d.p_*
                         d.kind = 2;
+                        if (d.tag.empty()) d.tag = "NO TAG";   // scrDecoration.cs:729-737
                         d.image_id = intern_image(out.image_names, img_map, img_fn);
                         // sizeOverLifetime 是百分比曲线（ToLinearCurve(0.01f)）：直接乘 startSize
                         d.p_sol0 = static_cast<float>(sol0 / 100.0);

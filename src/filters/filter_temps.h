@@ -70,6 +70,8 @@ struct FilterTemps {
     int64_t& zebra_on_t;
     int64_t& arc_acc_ns;   // 6.578：Arcade(TV_ARCADE) 的 _TimeX 区间累加（同口径）
     int64_t& arc_on_t;
+    int64_t& glitch_acc_ns;   // 6.749：Legacy FX_Glitch1 的 _TimeX 区间累加（同口径）
+    int64_t& glitch_on_t;
 
     // ffxSetFilterAdvancedPlus 的三态取值：given / 0（首启未给）/ current 或 .ctor。
     //   原样搬自 eval_filters_from_list 里的 [&] lambda（6.535 真值见 eval.cpp 注释）。

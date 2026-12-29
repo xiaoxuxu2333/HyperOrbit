@@ -1,4 +1,5 @@
 // render_hud_upload.inl — HUD 文字贴图上传与排版句柄。
+#include "localization.h"
 
 // HUD 谱名清洗（UTF-8 保留）：剥掉 TextMeshPro 富文本标签（`<color=#RRGGBB>` / `</color>` /
 // `<size=…>` 这类在谱面 settings.song 里是常态化写法），再去首尾空白。CJK 原样保留——
@@ -226,6 +227,9 @@ c.hud_inst_begin = instances_.size();
             c.hud_title_begin = 0;
             c.hud_title_count = 0;
             c.hud_title_srv_slot = 0;
+            c.hud_win_begin = 0;
+            c.hud_win_count = 0;
+            c.hud_win_srv_slot = 0;
             const std::string raw_title =
                 !chart.settings.song_title.empty() ? chart.settings.song_title : chart.file_stem;
             const std::string title_utf8 = hud_plain_title(raw_title);
@@ -957,10 +961,59 @@ c.hud_inst_begin = instances_.size();
             const float t2_cw = hud_font_ready_ ? hud_font_tiers_[2].cell_w : (t2_ch * (hud_w / std::max(1.0f, hud_h)));
             float y = H * 0.28f;
             if (won) {
-                const char* title = hud.flow_all_pure ? "ALL PURE PERFECT" : "CLEARED";
-                draw_text(W * 0.5f, y, title, t4_cw * 1.25f, t4_ch * 1.25f, t4_cw * 1.25f,
-                          0.62f, 1.00f, 0.72f, 1.0f, true);
-                y += t4_ch * 1.25f + 22.0f;
+                // S4-8：原版 scrController.cs:1984-1986 —— 自定义文案为空时回退 RDString 的
+                //   status.allPurePerfect / status.congratulations；非空时整串替换（支持 CJK，走 GDI 贴图）。
+                const std::string& custom_txt = hud.flow_all_pure ? vfx_.custom_perfect_text : vfx_.custom_congrats_text;
+                std::string title;
+                if (!custom_txt.empty()) {
+                    title = custom_txt;
+                } else {
+                    const char* key = hud.flow_all_pure ? "status.allPurePerfect" : "status.congratulations";
+                    const std::string* loc = ho::rd_table().find(key);
+                    title = (loc && !loc->empty()) ? *loc : (hud.flow_all_pure ? "Pure Perfect!" : "Congratulations!");
+                }
+                const int title_px = std::max(16, static_cast<int>(std::lround(t4_ch * 1.25f)));
+                UINT ttw = 0, tth = 0;
+                int tslot = title.empty() ? -1 : ensure_text_texture(title, title_px, c.frame_idx, &ttw, &tth);
+                float tscale = 1.0f;
+                const float t_avail = std::max(80.0f, W * 0.88f);
+                if (tslot >= 0 && ttw > 0 && static_cast<float>(ttw) > t_avail) {
+                    tscale = t_avail / static_cast<float>(ttw);
+                }
+                bool drew_win_tex = false;
+                if (tslot >= 0 && ttw > 0 && tth > 0 && instances_.size() + tile_span + 2 < inst_cap_) {
+                    const float hw = static_cast<float>(ttw) * tscale * 0.5f;
+                    const float hh = static_cast<float>(tth) * tscale * 0.5f;
+                    const float tcy = y + hh;
+                    InstanceData wsh{};
+                    wsh.x = W * 0.5f + 2.0f;
+                    wsh.y = tcy + 2.0f;
+                    wsh.half_w = hw;
+                    wsh.half_h = hh;
+                    wsh.shape_type = 7.0f;
+                    wsh.r = 0.0f; wsh.g = 0.0f; wsh.b = 0.0f; wsh.a = 0.60f;
+                    wsh.br = 0.0f; wsh.bg = 0.0f; wsh.bb = 1.0f; wsh.ba = 1.0f;
+                    c.hud_win_begin = instances_.size();
+                    instances_.push_back(wsh);
+                    InstanceData wi{};
+                    wi.x = W * 0.5f;
+                    wi.y = tcy;
+                    wi.half_w = hw;
+                    wi.half_h = hh;
+                    wi.shape_type = 7.0f;
+                    wi.r = 0.62f; wi.g = 1.00f; wi.b = 0.72f; wi.a = 1.0f;
+                    wi.br = 0.0f; wi.bg = 0.0f; wi.bb = 1.0f; wi.ba = 1.0f;
+                    instances_.push_back(wi);
+                    c.hud_win_count = 2;
+                    c.hud_win_srv_slot = static_cast<UINT>(tslot);
+                    y += hh * 2.0f + 22.0f;
+                    drew_win_tex = true;
+                }
+                if (!drew_win_tex) {
+                    draw_text(W * 0.5f, y, title.c_str(), t4_cw * 1.25f, t4_ch * 1.25f, t4_cw * 1.25f,
+                              0.62f, 1.00f, 0.72f, 1.0f, true);
+                    y += t4_ch * 1.25f + 22.0f;
+                }
                 char line[192];
                 std::snprintf(line, sizeof(line), "Accuracy %.2f%%   XAcc %.2f%%",
                               100.0 * std::min(1.0, hud.flow_acc), 100.0 * std::min(1.0, hud.flow_xacc));

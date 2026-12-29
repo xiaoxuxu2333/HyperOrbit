@@ -599,6 +599,7 @@ struct RawHudTextEv {
     uint8_t has_shadow = 0;
     std::string congrats_text;
     std::string perfect_text;
+    uint8_t has_congrats = 0, has_perfect = 0;   // S4-8：键是否出现（原版 disabled 语义）
     std::string event_tag;   // 6.736
     int32_t origin_floor = -1; };
 

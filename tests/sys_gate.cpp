@@ -19,6 +19,9 @@
 #include "systems/time/time.h"
 #include "systems/track/chart.h"
 #include "systems/track/chart_internal.h"
+#include "localization.h"
+#include "easing.h"
+#include "filters/filter_temps.h"
 
 namespace fs = std::filesystem;
 
@@ -76,6 +79,33 @@ static void test_time_system() {
     GATE_NEAR(ho::time::eval_progress(1100, 100, 1000, EaseType::Linear), 1.0f, 1e-6, "eval_progress end linear");
     GATE_CHECK(ho::time::eval_progress(600, 100, 1000, EaseType::OutBack) > 1.0f, "OutBack overshoot > 1");
     GATE_CHECK(ho::time::eval_progress(400, 100, 1000, EaseType::InBack) < 0.0f, "InBack undershoot < 0");
+}
+
+// 6.749：Legacy FX_Glitch1 的 _TimeX 必须动态：1 + Σ启用时长（关闭冻结、重开续涨）且 _Value 恒 6.0。
+static void test_glitch_dynamic_time() {
+    constexpr uint8_t gid = static_cast<uint8_t>(FilterType::Glitch);
+    FilterEvent on{};
+    on.t_ns = 0; on.filter_id = gid; on.enabled = 1; on.intensity = 100.0f;
+    FilterEvent off{};
+    off.t_ns = 3000000000LL; off.filter_id = gid; off.enabled = 0;
+    FilterEvent on2{};
+    on2.t_ns = 5000000000LL; on2.filter_id = gid; on2.enabled = 1;
+
+    VfxState s1;
+    ho::filters::eval_all({on}, 2500000000LL, 0, s1);
+    GATE_CHECK(s1.glitch_on, "Glitch on after enable");
+    GATE_NEAR(s1.glitch_time, 3.5, 1e-4, "Glitch _TimeX = 1 + active 2.5s");
+    GATE_NEAR(s1.filter_val[gid], 6.0, 1e-6, "Glitch _Value constant 6.0");
+
+    VfxState s2;
+    ho::filters::eval_all({on, off}, 4000000000LL, 0, s2);
+    GATE_CHECK(!s2.glitch_on, "Glitch off after disable");
+    GATE_NEAR(s2.glitch_time, 4.0, 1e-4, "Glitch _TimeX frozen while disabled");
+
+    VfxState s3;
+    ho::filters::eval_all({on, off, on2}, 6000000000LL, 0, s3);
+    GATE_CHECK(s3.glitch_on, "Glitch resumes on second enable");
+    GATE_NEAR(s3.glitch_time, 5.0, 1e-4, "Glitch _TimeX resumes accumulating across toggle");
 }
 
 static void test_mid_tile_setspeed_and_pitch(const fs::path& tmp_dir) {
@@ -343,7 +373,7 @@ static void test_all_systems(const fs::path& tmp_dir) {
             { "floor": 1, "eventType": "AddDecoration", "decorationImage": "m.png", "tag": "mk", "maskingType": "Mask", "maskingTarget": "grp1", "depth": 0 },
             { "floor": 1, "eventType": "AddDecoration", "decorationImage": "c.png", "tag": "inmk", "maskingType": "VisibleInsideMask", "maskingTarget": "grp1", "depth": -2 },
             { "floor": 1, "eventType": "AddParticle", "tag": "ptc", "autoPlay": true, "maxParticles": 5000, "lifeTime": [5, 5], "emissionRate": 1000, "size": [10, 10], "color": ["ffffffff", "ffffffff"], "depth": -3 },
-            { "floor": 1, "eventType": "AddObject", "objectType": "Floor", "trackColorType": "Volume", "trackColor": "000000", "secondaryTrackColor": "ffffff", "depth": -1 },
+            { "floor": 1, "eventType": "AddObject", "objectType": "Floor", "trackColorType": "Volume", "trackColor": "00000000", "secondaryTrackColor": "ffffff", "depth": -1 },
             { "floor": 2, "eventType": "AddObject", "objectType": "Planet", "planetColorType": "DefaultRed", "depth": 5 },
             { "floor": 3, "eventType": "AddObject", "objectType": "PlayerBubble", "appearStartOffset": 1, "disappearOffset": 2, "depth": -6 }
         ]
@@ -438,6 +468,7 @@ static void test_all_systems(const fs::path& tmp_dir) {
         GATE_NEAR(vfx.obj_floors[0].r, 0.25f, 1e-3, "AddObject Floor Volume r=0.25");
         GATE_NEAR(vfx.obj_floors[0].g, 0.25f, 1e-3, "AddObject Floor Volume g=0.25");
         GATE_NEAR(vfx.obj_floors[0].b, 0.25f, 1e-3, "AddObject Floor Volume b=0.25");
+        GATE_NEAR(vfx.obj_floors[0].a, 0.0f, 1e-3, "AddObject Floor alpha multiplies trackColor.a (RGBA 00 = transparent)");
     }
     // Planet seq 门禁
     GATE_CHECK(vfx.obj_planets.size() == 1 && vfx.obj_planets[0].depth == 5, "AddObject Planet depth=5 emitted");
@@ -2951,11 +2982,234 @@ static void test_planet_trail_system(const fs::path& tmp_dir) {
     }
 }
 
+static void test_deco_alignment(const fs::path& tmp_dir) {
+    // 1. 6.746：多行文本行距倍率（scrTextDecoration.cs:64-77 / RDString.GetFontDataForLanguage）
+    //    Default(0)：简繁中文 1.0、日文 1.1、韩文/英文 0.75；非 Default 字体恒 0.75。
+    const char* old_lang = std::getenv("HYPERORBIT_LANG");
+    const std::string saved_lang = old_lang ? old_lang : "";
+    auto set_lang = [](const char* v) {
+#ifdef _WIN32
+        _putenv_s("HYPERORBIT_LANG", v);
+#else
+        setenv("HYPERORBIT_LANG", v, 1);
+#endif
+    };
+    set_lang("2");
+    GATE_NEAR(ho::text_line_spacing_mul(0), 1.0f, 1e-6, "Default font zh-Hans lineSpacing=1.0");
+    GATE_NEAR(ho::text_line_spacing_mul(1), 0.75f, 1e-6, "Arial font lineSpacing=0.75");
+    set_lang("3");
+    GATE_NEAR(ho::text_line_spacing_mul(0), 1.0f, 1e-6, "Default font zh-Hant lineSpacing=1.0");
+    set_lang("6");
+    GATE_NEAR(ho::text_line_spacing_mul(0), 1.1f, 1e-6, "Default font ja lineSpacing=1.1");
+    set_lang("0");
+    GATE_NEAR(ho::text_line_spacing_mul(0), 0.75f, 1e-6, "Default font en lineSpacing=0.75");
+    set_lang("1");
+    GATE_NEAR(ho::text_line_spacing_mul(0), 0.75f, 1e-6, "Default font ko lineSpacing=0.75");
+    set_lang(saved_lang.empty() ? "" : saved_lang.c_str());
+
+    // 2. 6.746：ChartSettings.congrats_text/perfect_text、HudTextEv has_* 标志、
+    //    AddParticle 缺键 schema 默认（LevelEditorProperties.json）。
+    const std::string j_deco = R"({
+        "angleData": [0, 0, 0],
+        "settings": { "version": 13, "bpm": 120, "countdownTicks": 0, "separateCountdownTime": true,
+                      "congratsText": "Meta Congrats", "perfectText": "Meta Perfect" },
+        "actions": [
+            { "floor": 1, "eventType": "SetDefaultText", "duration": 0,
+              "congratsText": "Ev Congrats", "perfectText": "Ev Perfect" },
+            { "floor": 2, "eventType": "SetDefaultText", "duration": 0,
+              "perfectText": "Only Perfect" }
+        ],
+        "decorations": [
+            { "floor": 1, "eventType": "AddParticle", "tag": "pt" },
+            { "floor": 1, "eventType": "AddText", "decText": "A\nB", "font": "Arial", "position": [0, 0] }
+        ]
+    })";
+    const fs::path p = tmp_dir / "deco_alignment.adofai";
+    GATE_CHECK(write_text_file(p, j_deco), "write deco_alignment");
+    Chart ch;
+    GATE_CHECK(load_or_build_chart(p.string(), ch), "load deco_alignment");
+    GATE_CHECK(ch.settings.congrats_text == "Meta Congrats", "settings.congrats_text parsed");
+    GATE_CHECK(ch.settings.disable_v15_features == 1, "version 13 default disableV15Features=true");
+    GATE_CHECK(ch.settings.perfect_text == "Meta Perfect", "settings.perfect_text parsed");
+    GATE_CHECK(ch.hud_text_events.size() == 2, "two SetDefaultText events");
+    if (ch.hud_text_events.size() == 2) {
+        const HudTextEv& h0 = ch.hud_text_events[0];
+        const HudTextEv& h1 = ch.hud_text_events[1];
+        GATE_CHECK(h0.has_congrats == 1 && h0.has_perfect == 1, "HudTextEv[0] both keys present");
+        GATE_CHECK(h0.congrats_text == "Ev Congrats" && h0.perfect_text == "Ev Perfect", "HudTextEv[0] texts");
+        GATE_CHECK(h1.has_congrats == 0 && h1.has_perfect == 1, "HudTextEv[1] only perfect key present");
+    }
+    bool found_particle = false, found_text = false;
+    for (const auto& d : ch.decorations) {
+        if (d.kind == 2) {
+            found_particle = true;
+            GATE_NEAR(d.p_life, 10.0f, 1e-6, "AddParticle missing particleLifetime -> 10s");
+            GATE_NEAR(d.p_life_lo, 10.0f, 1e-6, "AddParticle lifetime lo 10s");
+            GATE_NEAR(d.p_life_hi, 10.0f, 1e-6, "AddParticle lifetime hi 10s");
+            GATE_NEAR(d.p_size, 1.0f, 1e-6, "AddParticle missing particleSize -> 100% = 1.0 world");
+            GATE_NEAR(d.p_size_lo, 1.0f, 1e-6, "AddParticle size lo 100% = 1.0 world");
+            GATE_NEAR(d.p_size_hi, 1.0f, 1e-6, "AddParticle size hi 100% = 1.0 world");
+            GATE_CHECK(d.p_auto == 1, "AddParticle missing autoPlay -> true");
+            GATE_NEAR(d.p_play_dur, 5.0f, 1e-6, "AddParticle missing playDuration -> 5");
+            GATE_CHECK(d.p_loop == 1, "AddParticle missing loop -> true");
+            GATE_NEAR(d.p_max, 1000.0f, 1e-6, "AddParticle missing maxParticles -> 1000");
+        }
+        if (d.kind == 1) {
+            found_text = true;
+            GATE_CHECK(d.font_id == 1, "AddText font Arial -> font_id 1");
+            GATE_CHECK(d.text == "A\nB", "AddText keeps multiline text");
+        }
+    }
+    GATE_CHECK(found_particle && found_text, "AddParticle + AddText decorations parsed");
+
+    // 3. 6.746：VfxState 结算文案初值来自 settings；SetDefaultText 按原版 if/else 更新
+    //    （ffxSetDefaultText.cs:139-148：两键都在只改 congrats，perfect 留原值/沿用）。 
+    const int64_t t1 = ch.tiles[1].t_ns + 1000000LL;
+    const int64_t t2 = ch.tiles[2].t_ns + 1000000LL;
+    VfxState st{};
+    eval_vfx(ch, t1, 0, ch.tiles.size(), 0, 0, 10, 10, st);
+    GATE_CHECK(st.custom_congrats_text == "Ev Congrats", "VfxState congrats from both-key event");
+    GATE_CHECK(st.custom_perfect_text == "Meta Perfect",
+               "both-key event only changes congrats (perfect stays settings)");
+    eval_vfx(ch, t2, 0, ch.tiles.size(), 0, 0, 10, 10, st);
+    GATE_CHECK(st.custom_congrats_text == "Ev Congrats", "later perfect-only event keeps congrats");
+    GATE_CHECK(st.custom_perfect_text == "Only Perfect", "perfect-only event updates perfect");
+
+    // 4. 图片装饰补齐：Flash 缓动族、空 decorationImage 清图、零视差 parallaxOffset 门控、
+    //    scaleMultiplier、syncFloorDepth、tag NO TAG、遮罩深度默认 -1、
+    //    cropPivotOffset/Camera pivotOffset 归一化、遮罩双路径（现代 tagged alpha mask）。
+    GATE_CHECK(parse_ease("Flash") == EaseType::Flash, "parse_ease Flash");
+    GATE_CHECK(parse_ease("InFlash") == EaseType::InFlash, "parse_ease InFlash");
+    GATE_CHECK(parse_ease("OutFlash") == EaseType::OutFlash, "parse_ease OutFlash");
+    GATE_CHECK(parse_ease("InOutFlash") == EaseType::InOutFlash, "parse_ease InOutFlash");
+    // DOTween SetEase(Ease) 把 defaultEaseOvershootOrAmplitude=1.70158 截断成 1（period=0），
+    // Flash 族等价于 Linear / InQuad / OutQuad / InOutQuad。
+    GATE_NEAR(eval_ease(EaseType::Flash, 0.25), 0.25, 1e-9, "Flash(0.25)=0.25");
+    GATE_NEAR(eval_ease(EaseType::InFlash, 0.25), 0.0625, 1e-9, "InFlash=InQuad");
+    GATE_NEAR(eval_ease(EaseType::OutFlash, 0.25), 0.4375, 1e-9, "OutFlash=OutQuad");
+    GATE_NEAR(eval_ease(EaseType::InOutFlash, 0.25), 0.125, 1e-9, "InOutFlash=InOutQuad");
+
+    const std::string j_img = R"({
+        "angleData": [0, 0, 0],
+        "settings": { "version": 19, "bpm": 120, "countdownTicks": 0, "separateCountdownTime": true,
+                      "disableV15Features": false },
+        "actions": [
+            { "floor": 1, "eventType": "MoveDecorations", "tag": "", "duration": 0.01,
+              "visible": false, "decorationImage": "", "relativeTo": "Camera",
+              "positionOffset": [0, 0], "pivotOffset": [2, 3] },
+            { "floor": 1, "eventType": "MoveDecorations", "tag": "keep", "duration": 0.01,
+              "positionOffset": [0, 0], "parallaxOffset": [5, 6] },
+            { "floor": 1, "eventType": "MoveDecorations", "tag": "cam", "duration": 0.01,
+              "relativeTo": "Camera", "positionOffset": [0, 0], "pivotOffset": [2, 3] }
+        ],
+        "decorations": [
+            { "floor": 1, "eventType": "AddDecoration", "decorationImage": "a.png", "tag": "",
+              "position": [0, 0], "relativeTo": "Tile", "rotation": 0, "scale": [100, 100],
+              "scaleMultiplier": 2, "cropPivotOffset": [50, 25], "tile": [1, 1],
+              "parallax": [0, 0], "parallaxOffset": [20, 2], "depth": 10, "syncFloorDepth": true,
+              "opacity": 100, "maskingType": "None" },
+            { "floor": 1, "eventType": "AddDecoration", "decorationImage": "a.png", "tag": "keep",
+              "position": [0, 0], "relativeTo": "Tile", "rotation": 0, "scale": [100, 100],
+              "scaleMultiplier": 2, "tile": [1, 1], "parallax": [50, 50], "parallaxOffset": [4, 6],
+              "depth": -2, "opacity": 100, "maskingType": "None" },
+            { "floor": 1, "eventType": "AddDecoration", "decorationImage": "a.png", "tag": "cam",
+              "position": [0, 0], "relativeTo": "Camera", "pivotOffset": [2, 3], "rotation": 0,
+              "scale": [100, 100], "tile": [1, 1], "depth": -3, "opacity": 100, "maskingType": "None" },
+            { "floor": 1, "eventType": "AddDecoration", "decorationImage": "b.png", "tag": "floor",
+              "position": [0, 0], "relativeTo": "Tile", "rotation": 0, "scale": [100, 100],
+              "tile": [1, 1], "depth": 12, "syncFloorDepth": true, "opacity": 100, "maskingType": "None" },
+            { "floor": 1, "eventType": "AddDecoration", "decorationImage": "b.png", "tag": "m1",
+              "position": [0, 0], "relativeTo": "Tile", "rotation": 0, "scale": [100, 100],
+              "tile": [1, 1], "depth": 2, "opacity": 100, "maskingType": "Mask",
+              "maskingTarget": "grp", "useMaskingDepth": true,
+              "maskingFrontDepth": 5, "maskingBackDepth": 7 },
+            { "floor": 1, "eventType": "AddDecoration", "decorationImage": "a.png", "tag": "grp",
+              "position": [0, 0], "relativeTo": "Tile", "rotation": 0, "scale": [100, 100],
+              "tile": [3, 4], "depth": 0, "opacity": 100, "maskingType": "VisibleInsideMask" }
+        ]
+    })";
+    const fs::path pi = tmp_dir / "deco_image_gate.adofai";
+    GATE_CHECK(write_text_file(pi, j_img), "write deco_image_gate");
+    Chart ci;
+    GATE_CHECK(load_or_build_chart(pi.string(), ci), "load deco_image_gate");
+    GATE_CHECK(ci.settings.disable_v15_features == 0, "version 19 disableV15Features=false parsed");
+    GATE_NEAR(ci.settings.tile_size, 1.5f, 1e-6, "Long tile_size=1.5");
+    GATE_CHECK(ci.decorations.size() == 6, "six image decorations parsed");
+    if (ci.decorations.size() == 6) {
+        const Decoration& d0 = ci.decorations[0];
+        GATE_CHECK(d0.tag == "NO TAG", "empty tag normalized to NO TAG");
+        GATE_NEAR(d0.parallax_ox, 0.0f, 1e-6, "zero parallax ignores parallaxOffset.x");
+        GATE_NEAR(d0.parallax_oy, 0.0f, 1e-6, "zero parallax ignores parallaxOffset.y");
+        GATE_NEAR(d0.scale_mul, 2.0f, 1e-6, "scaleMultiplier parsed");
+        GATE_NEAR(d0.crop_pivot_x, 50.0f / 150.0f, 1e-5, "AddDecoration cropPivotOffset.x / (100*tileSize)");
+        GATE_NEAR(d0.crop_pivot_y, 25.0f / 150.0f, 1e-5, "AddDecoration cropPivotOffset.y / (100*tileSize)");
+        GATE_CHECK(d0.sync_floor_depth == 1, "syncFloorDepth parsed on image deco");
+        GATE_CHECK(d0.mask_front_depth == -1 && d0.mask_back_depth == -1,
+                   "AddDecoration missing maskingFront/BackDepth default -1");
+        const Decoration& d1 = ci.decorations[1];
+        GATE_NEAR(d1.parallax_ox, 4.0f, 1e-6, "nonzero parallax keeps parallaxOffset.x");
+        GATE_NEAR(d1.parallax_oy, 6.0f, 1e-6, "nonzero parallax keeps parallaxOffset.y");
+        const Decoration& d2 = ci.decorations[2];
+        GATE_NEAR(d2.pivot_x, 2.0f, 1e-6, "AddDecoration Camera pivotOffset.x is raw grid units");
+        GATE_NEAR(d2.pivot_y, 3.0f, 1e-6, "AddDecoration Camera pivotOffset.y is raw grid units");
+        const Decoration& d4 = ci.decorations[4];
+        GATE_CHECK(d4.mask_target_tag == "grp", "maskingTarget parsed");
+    }
+    const int64_t ti_eval = ci.tiles[1].t_ns + 100000000LL;
+    VfxState sti{};
+    eval_vfx(ci, ti_eval, 0, ci.tiles.size(), 0, 0, 10, 10, sti);
+    GATE_CHECK(sti.mask_modern == 1, "v19 tagged mask enters modern alpha-mask path");
+    auto find_work = [&](uint32_t orig_idx) -> const VfxState::DecoWork* {
+        for (const auto& w : sti.work_decos) if (w.orig_idx == orig_idx) return &w;
+        return nullptr;
+    };
+    if (ci.decorations.size() == 6) {
+        const auto* w0 = find_work(0);
+        GATE_CHECK(w0 != nullptr, "NO TAG deco present in work");
+        if (w0) {
+            GATE_CHECK(w0->image_id == -1, "MoveDecorations empty decorationImage clears sprite");
+            GATE_CHECK(w0->visible == 0, "empty-tag MoveDecorations targets NO TAG deco");
+            GATE_NEAR(w0->pivot_x, 2.0f * 1.5f, 1e-5, "MoveDecorations Camera pivotOffset.x * tile_size");
+            GATE_NEAR(w0->pivot_y, 3.0f * 1.5f, 1e-5, "MoveDecorations Camera pivotOffset.y * tile_size");
+        }
+        const auto* w1 = find_work(1);
+        if (w1) {
+            GATE_NEAR(w1->parallax_ox, 5.0f, 1e-5, "MoveDecorations parallaxOffset applies even if parallax was nonzero");
+            GATE_NEAR(w1->parallax_oy, 6.0f, 1e-5, "MoveDecorations parallaxOffset.y applies");
+        }
+        const auto* w2 = find_work(2);
+        if (w2) {
+            GATE_NEAR(w2->pivot_x, 2.0f * 1.5f, 1e-5, "MoveDecorations Camera pivot x scaled at runtime");
+            GATE_NEAR(w2->pivot_y, 3.0f * 1.5f, 1e-5, "MoveDecorations Camera pivot y scaled at runtime");
+        }
+        auto find_item = [&](std::string_view tag) -> const DecoRenderItem* {
+            for (const auto& it : sti.fg_decos) if (it.tag == tag) return &it;
+            for (const auto& it : sti.bg_decos) if (it.tag == tag) return &it;
+            return nullptr;
+        };
+        const DecoRenderItem* keep = find_item("keep");
+        GATE_CHECK(keep != nullptr, "keep deco rendered");
+        if (keep) GATE_NEAR(keep->scale_x, 2.0f, 1e-5, "scaleMultiplier applied to render scale.x");
+        const DecoRenderItem* floor_item = find_item("floor");
+        GATE_CHECK(floor_item != nullptr, "syncFloorDepth deco routed to fg bucket");
+        bool floor_in_fg = false;
+        for (const auto& it : sti.fg_decos) if (it.tag == "floor") floor_in_fg = true;
+        GATE_CHECK(floor_in_fg, "syncFloorDepth deco not in bg bucket");
+        const DecoRenderItem* grp = find_item("grp");
+        GATE_CHECK(grp != nullptr, "masked consumer rendered");
+        if (grp) GATE_CHECK(grp->tile_x == 1.0f && grp->tile_y == 1.0f,
+                             "modern masked consumer tile forced to (1,1)");
+        GATE_CHECK(sti.mask_decos.size() == 1, "mask deco collected");
+    }
+}
+
 int main() {
     test_time_system();
+    test_glitch_dynamic_time();
     test_judge_system();
     const fs::path tmp_dir = fs::path("temp") / "sys_gate";
     test_mid_tile_setspeed_and_pitch(tmp_dir);
+    test_deco_alignment(tmp_dir);
     test_all_systems(tmp_dir);
     test_flow_system(tmp_dir);
     test_track_fixes(tmp_dir);

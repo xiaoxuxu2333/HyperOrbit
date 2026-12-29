@@ -4,7 +4,7 @@
 清单来源（自动，避免与代码脱节）：
   1) src/systems/render/renderer_parts/textures.inl 里 files[BS_COUNT] 数组的 L"..." 条目
      （"x.png" → sprites/x.png；"..\\textures\\y.png" → textures/y.png；"..\\sprites\\y.png" → sprites/y.png）
-  2) src/systems/render/renderer_parts/textures.inl 里 assets\\textures\\<name> 的过滤贴图（cfp_*.png / CameraFilterPack_*.png）
+  2) src/systems/render/renderer_parts/textures.inl 里 assets\\textures\\<name> 的过滤贴图（cfp_*.png / CameraFilterPack_*.png / *_mips.dds）
   3) assets/hitsounds/*.wav 全量
   4) assets/lang/Translations.json
   5) build/ffmpeg_min.exe（若存在）→ tools/ffmpeg.exe
@@ -58,7 +58,7 @@ def builtin_entries():
 
 def filter_textures():
     text = read(os.path.join(SRC, "systems", "render", "renderer_parts", "textures.inl"))
-    names = sorted(set(re.findall(r'L"textures\\\\([A-Za-z0-9_\-\. ]+\.png)"', text)))
+    names = sorted(set(re.findall(r'L"textures\\\\([A-Za-z0-9_\-\. ]+\.(?:png|dds))"', text)))
     return [("textures/" + n, "textures\\" + n) for n in names]
 
 

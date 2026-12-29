@@ -235,6 +235,7 @@ void D3D12Renderer::shutdown() {
     }
     text_textures_.clear();
     text_tex_idx_.clear();
+    text_tex_free_.clear();
     for (UINT i = 0; i < FRAME_COUNT; ++i) {
         for (ID3D12Resource* r : upload_trash_[i]) {
             if (r) r->Release();
@@ -245,10 +246,12 @@ void D3D12Renderer::shutdown() {
         static_cast<IWICImagingFactory*>(wic_factory_)->Release();
         wic_factory_ = nullptr;
     }
+    if (text_gdi_dc_) SelectObject(text_gdi_dc_, GetStockObject(DEFAULT_GUI_FONT));
     for (auto& kv : text_gdi_fonts_) {
         if (kv.second) DeleteObject(kv.second);
     }
     text_gdi_fonts_.clear();
+    text_gdi_font_last_.clear();
     if (text_dib_) {
         DeleteObject(text_dib_);
         text_dib_ = nullptr;

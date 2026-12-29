@@ -853,7 +853,7 @@ bool D3D12Renderer::create_pipeline() {
 bool D3D12Renderer::create_post_pipeline() {
     // 四个 SRV：t0 = scene，t1 = Blur_Movie 低分辨率靶，t2 = Noise_TV_3 的噪点贴图，
     // t3 = VideoBloom 亮部靶（352×198）
-    D3D12_DESCRIPTOR_RANGE ranges[21]{};
+    D3D12_DESCRIPTOR_RANGE ranges[22]{};   // 6.752：追加 t33 = NOISE2_SRV_SLOT
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[0].NumDescriptors = 1;
     ranges[0].BaseShaderRegister = 0;      // t0 = scene
@@ -978,6 +978,12 @@ bool D3D12Renderer::create_post_pipeline() {
     ranges[20].BaseShaderRegister = 32;    // t32 = mb_vel (242x137 R32G32_FLOAT)
     ranges[20].RegisterSpace = 0;
     ranges[20].OffsetInDescriptorsFromTableStart = MB_VEL_SRV_SLOT;
+    // 6.752：t33 = Noise_TV_2 的噪点贴图（CameraFilterPack_TV_Noise2）
+    ranges[21].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[21].NumDescriptors = 1;
+    ranges[21].BaseShaderRegister = 33;    // t33 = Noise_TV_2 噪点贴图
+    ranges[21].RegisterSpace = 0;
+    ranges[21].OffsetInDescriptorsFromTableStart = NOISE2_SRV_SLOT;
 
     D3D12_ROOT_PARAMETER params[2]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
@@ -986,11 +992,11 @@ bool D3D12Renderer::create_post_pipeline() {
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[1].DescriptorTable.NumDescriptorRanges = 21;
+    params[1].DescriptorTable.NumDescriptorRanges = 22;
     params[1].DescriptorTable.pDescriptorRanges = ranges;
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
-    D3D12_STATIC_SAMPLER_DESC samp[3]{};
+    D3D12_STATIC_SAMPLER_DESC samp[4]{};
     samp[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     samp[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samp[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -1008,11 +1014,15 @@ bool D3D12Renderer::create_post_pipeline() {
     // 6.447：Fly_Vision 的偏移图是 Repeat 采样（Unity 贴图 wrapMode 默认 Repeat）
     samp[2] = samp[1];
     samp[2].ShaderRegister = 2;
+    // 6.756：原版纸贴图 m_FilterMode=1 (Bilinear) 在 D3D 对应 MIN_MAG_LINEAR_MIP_POINT（纹理内双线性、mip 级点选）+ Repeat
+    samp[3] = samp[1];
+    samp[3].Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+    samp[3].ShaderRegister = 3;
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
     rsd.NumParameters = 2;
     rsd.pParameters = params;
-    rsd.NumStaticSamplers = 3;
+    rsd.NumStaticSamplers = 4;
     rsd.pStaticSamplers = samp;
     rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
 

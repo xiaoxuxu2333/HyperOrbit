@@ -1078,6 +1078,7 @@ struct HudTextEv {
     uint8_t pad2[3]{};
     std::string congrats_text;
     std::string perfect_text;
+    uint8_t has_congrats = 0, has_perfect = 0;   // 键出现（原版 congratsTextUsed/perfectTextUsed）
     std::string event_tag;   // 6.738：tag 手动重放用
     int32_t floor = -1;      // 6.742：见 SetTextEvent 的同名字段
     bool manual_only = false;
@@ -1169,9 +1170,12 @@ struct Decoration {
     uint8_t stick_to_floor = 0;
     uint8_t masking_type = 0;   // 0=None, 1=Mask, 2=VisibleInsideMask, 3=VisibleOutsideMask
     uint8_t use_mask_depth = 0; // 0=全深度生效, 1=仅 [mask_front_depth, mask_back_depth]
-    int32_t mask_front_depth = 0;
-    int32_t mask_back_depth = 0;
+    // LevelEditorProperties.json schema default: maskingFrontDepth/BackDepth = -1（不是 0）。
+    int32_t mask_front_depth = -1;
+    int32_t mask_back_depth = -1;
     std::string mask_target_tag;
+    float scale_mul = 1.0f;       // ev["scaleMultiplier"]（缺键 1；原版 trueScale=scaleMultiplier*textureScaleMultiplier）
+    uint8_t sync_floor_depth = 0; // ev["syncFloorDepth"]（所有装饰读入；原版 SetDepth 跟随 parentFloor.floorRenderer）
     float pos_x = 0.0f, pos_y = 0.0f;
     float pivot_x = 0.0f, pivot_y = 0.0f;
     float crop_pivot_x = 0.0f, crop_pivot_y = 0.0f;
@@ -1201,23 +1205,24 @@ struct Decoration {
     // 单位口径全按原版：SRC scrParticleDecoration.cs:157-178
     //   startSize = particleSize*0.01（世界单位=直径）、shape.radius = shapeRadius*tileSize、
     //   velocity = v*tileSize、simulationSpeed = 发/100；本渲染器 1 世界单位 = 1 个砖间距。
-    float p_rate = 10.0f;      // 每秒发射数
-    float p_life = 1.0f;       // 寿命（秒）
-    float p_size = 10.0f;      // 初始直径（世界单位，已含 sol0 曲线值与 0.01）
-    float p_size_lo = 10.0f, p_size_hi = 10.0f; // particleSize 的随机区间（同单位；Unity MinMaxCurve 随机）
-    float p_life_lo = 1.0f, p_life_hi = 1.0f;   // particleLifetime 的随机区间（秒）
+    float p_rate = 10.0f;      // 每秒发射数（schema default emissionRate=[10,10]）
+    // S3-6：缺键默认值取 LevelEditorProperties.json（LevelEvent.Decode 会把缺失键补成 schema default）：
+    //   particleLifetime=[10,10]s、particleSize=[100,100]%（store 时 ×0.01 → 1.0 世界单位）、autoPlay=true。
+    float p_life = 10.0f;      // 寿命（秒）
+    float p_size = 100.0f;     // 初始直径（百分比；AddParticle.cpp store 时 ×0.01 转世界单位）
+    float p_size_lo = 100.0f, p_size_hi = 100.0f; // particleSize 的随机区间（同单位；Unity MinMaxCurve 随机）
+    float p_life_lo = 10.0f, p_life_hi = 10.0f;   // particleLifetime 的随机区间（秒）
     float p_size_end = 0.0f;   // 末态直径（仅诊断用；渲染改走 p_sol0/p_sol1）
     float p_vx = 0.0f, p_vy = 0.0f;         // 速度（世界单位/秒）
     float p_vx2 = 0.0f, p_vy2 = 0.0f;       // 速度随机半宽
     float p_gravity = 0.0f;
     float p_spread = 1.0f;     // 形状半径（世界单位）
     uint8_t p_shape = 0;       // 0 圆 1 矩形
-    uint8_t p_auto = 0;        // autoPlay：原版默认 false（本谱 62 个 AddParticle 全是 false）
+    uint8_t p_auto = 1;        // autoPlay：schema default true（AddParticle.autoPlay）
     uint8_t p_arc_mode = 0;    // 0 Random/Loop/PingPong, 1 BurstSpread (连续 rateOverTime 沿 ang=0 发射)
     uint8_t pad4[1]{};
     uint32_t p_seed = 0;       // randomSeed（0=按装饰 floor 生成确定性种子，>0=固定种子）
     float p_start = 0.0f;      // 实际开始发射的时刻（秒）：由 SetParticle targetMode=Start 解析出
-    float p_stop = 1.0e9f;     // 停止发射的时刻（秒）：由 SetParticle targetMode=Stop/Clear 解析出
     // ---- HORB0078：粒子系统的完整参数（AddParticle 初值 + SetParticle 补间）----
     // SRC: scrParticleDecoration.cs:141-211
     float p_max = 1000.0f;     // maxParticles（Unity 存活上限，到顶后停发、死亡即补）
@@ -1272,8 +1277,8 @@ struct MoveDecoEvent {
     uint8_t rel_to = 6;
     uint8_t masking_type = 0;
     uint8_t use_mask_depth = 0;
-    int32_t mask_front_depth = 0;
-    int32_t mask_back_depth = 0;
+    int32_t mask_front_depth = -1;
+    int32_t mask_back_depth = -1;
     std::string mask_target_tag;
     uint8_t image_smoothing = 1;
 };
@@ -1296,6 +1301,9 @@ struct ChartSettings {
     double offset_ms = 0.0;
     int countdown_ticks = 4;
     int version = 15;
+    // LevelData.cs:838-845: version < 15 => true; 否则读 settings["disableV15Features"]（缺键 false）。
+    // 注意：默认构造保持 1（legacy），真实解析结束时由 chart.cpp 覆盖为计算值。
+    uint8_t disable_v15_features = 1;
     CamRelativeTo cam_relative_to = CamRelativeTo::Player;
     bool legacy_cam_relative_to = false;
     double cam_pos_x = 0.0;
@@ -1374,6 +1382,10 @@ struct ChartSettings {
     //   截图真值：默认 ffffff / 00000050（阴影色带 alpha 0x50）
     uint32_t hud_text_color = 0xFFFFFFFF;
     uint32_t hud_text_shadow = 0x50000000;
+    // S4-8：miscSettings["congratsText"/"perfectText"] 原样透传（scnGame.cs:1564-1565 直接 as string，
+    //   不走 GetStringLocalized）；空串时结算页退到 RDString 的 status.congratulations / status.allPurePerfect。
+    std::string congrats_text;
+    std::string perfect_text;
     // SRC: LevelData.cs:222 trackSettings.GetNullableColor("trackShadowColor") → scrFloor.cs:1652
     //   `if (customShadowColor.HasValue) value4 = customShadowColor.Value` 覆盖 _ShadowColor。
     //   可空：缺键时按风格默认（Standard 黑 0.45 / Neon 白 0.35 / Basic·Minimal 透明）。

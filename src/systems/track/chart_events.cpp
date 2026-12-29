@@ -413,10 +413,12 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
             }
             return false;
         };
-        const float inv_ts = 1.0f / std::max(0.1f, out.settings.tile_size);
+        // SRC: scrDecoration.cs:924 —— croppedPivotOffset = raw / 100（标准 PPU=100 世界单位），
+        //   本引擎 1 单位 = 1 砖间距，再除以 tile_size 归一化。
+        const float inv_crop = 1.0f / (100.0f * std::max(0.1f, out.settings.tile_size));
         for (auto& d : out.decorations) {
-            d.crop_pivot_x *= inv_ts;
-            d.crop_pivot_y *= inv_ts;
+            d.crop_pivot_x *= inv_crop;
+            d.crop_pivot_y *= inv_crop;
         }
         // 6.739：SetParticle / EmitParticle 的逐事件副本（tag 手动重放的前提）。
         //   与下面的烘焙共用 ho_particle_twens，两处算法只有一份；这一轮不改任何渲染路径。
@@ -453,9 +455,9 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
             if (d.kind != 2) continue;
             // ---- 单位换算（vfx.cpp 粒子位置 rx,ry 为砖距单位，1 砖 = 1.0；p_spread/velocity 直接以砖距为单位）----
             // SRC: scrParticleDecoration.cs:168,177-178 乘 tileSize 仅因 Unity 世界坐标为 1 砖 = tileSize 单位。
-            // 谱面里 62 个 AddParticle 全部是 autoPlay:false（实测），原版默认也是 false。
-            // 无论 autoPlay 与否，Stop/Clear 都必须生效（之前 autoPlay 分支直接 continue，导致 p_stop 永远无效）。
-            float first_start = -1.0f, stop = 1.0e9f;
+            // 实测语料里 1520 条 AddParticle 都显式写了 autoPlay；缺键时按 schema default（autoPlay=true，
+            // 见 LevelEditorProperties.json）走 chart.h 的 p_auto=1。targetMode 三态时间线统一走 p_modes。
+            float first_start = -1.0f;
             d.p_modes.clear();
             d.p_twens.clear();
             d.p_bursts.clear();
@@ -471,8 +473,6 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
                 if (sp.has_mode) {
                     if (sp.mode == 0) {
                         if (first_start < 0.0f || sec < first_start) first_start = static_cast<float>(sec);
-                    } else if (sec < stop) {
-                        stop = static_cast<float>(sec);
                     }
                     // SRC: ffxSetParticlePlus.cs:113-127 —— 三态时间线（同一 tag 可以反复 Start/Stop）
                     d.p_modes.push_back({t0, sp.mode});
@@ -505,8 +505,6 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
             } else {
                 d.p_start = (first_start >= 0.0f) ? first_start : 1.0e9f;
             }
-            // Stop 必须晚于 Start 才有意义
-            d.p_stop = (stop > d.p_start) ? stop : 1.0e9f;
         }
     }
 
@@ -1234,6 +1232,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         he.pos_x = static_cast<float>(rh.px); he.pos_y = static_cast<float>(rh.py);
         he.shadow_color = rh.shadow; he.has_shadow = rh.has_shadow;
         he.congrats_text = rh.congrats_text; he.perfect_text = rh.perfect_text;
+        he.has_congrats = rh.has_congrats; he.has_perfect = rh.has_perfect;
         he.event_tag = rh.event_tag;   // 6.738
         he.floor = fl;                 // 6.742
         he.manual_only = out.event_manual(rh.floor, rh.origin_floor, rh.event_tag);   // 6.744：收编看起始砖

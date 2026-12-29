@@ -1,4 +1,5 @@
 // renderer_parts/textures.inl — 贴图解码(WIC)、上传、文字纹理、内置精灵（来源 renderer.cpp 原 1747-2277 行）
+#include "localization.h"
 static UINT get_deco_tex_cap() {
     static const UINT tex_cap = [] {
         const char* s = EngineConfig::get().raw("HYPERORBIT_TEXCAP");
@@ -222,6 +223,48 @@ bool D3D12Renderer::load_png_to_gpu(const std::wstring& wpath, UINT srv_slot, UI
     return true;
 }
 
+bool D3D12Renderer::load_dds_rgba_mips_to_gpu(const std::wstring& wpath, UINT srv_slot, UINT frame_idx, GpuTexture& gt) {
+    // 6.756：读取原版纸贴图离线完整 mip 链封装成的未压缩 RGBA32 DDS（保留 Unity bottom-up 行序，字节序 R,G,B,A）。
+    HANDLE hf = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return false;
+    const DWORD fsz = GetFileSize(hf, nullptr);
+    if (fsz == INVALID_FILE_SIZE || fsz < 128) { CloseHandle(hf); return false; }
+    std::vector<uint8_t> buf(static_cast<size_t>(fsz));
+    DWORD got = 0;
+    const BOOL rd_ok = ReadFile(hf, buf.data(), fsz, &got, nullptr);
+    CloseHandle(hf);
+    if (!rd_ok || got != fsz || std::memcmp(buf.data(), "DDS ", 4) != 0) return false;
+
+    auto u32at = [&](size_t off) -> uint32_t { uint32_t v = 0; std::memcpy(&v, buf.data() + off, 4); return v; };
+    const uint32_t hdr_sz = u32at(4);
+    const uint32_t h = u32at(12), w = u32at(16), mip_count = u32at(28);
+    const uint32_t pf_sz = u32at(76), pf_flags = u32at(80), rgb_bits = u32at(88);
+    const uint32_t rmask = u32at(92), gmask = u32at(96), bmask = u32at(100), amask = u32at(104);
+    if (hdr_sz != 124 || pf_sz != 32 || rgb_bits != 32 || (pf_flags & 0x40u) == 0 ||
+        rmask != 0x000000FFu || gmask != 0x0000FF00u || bmask != 0x00FF0000u || amask != 0xFF000000u ||
+        w == 0 || h == 0 || mip_count == 0) {
+        return false;
+    }
+    std::vector<std::vector<uint8_t>> mips;
+    mips.reserve(mip_count > 1 ? mip_count - 1 : 0);
+    std::vector<uint8_t> level0;
+    size_t off = 128;
+    uint32_t mw = w, mh = h;
+    for (uint32_t m = 0; m < mip_count; ++m) {
+        const size_t bytes = static_cast<size_t>(mw) * mh * 4u;
+        if (off + bytes > buf.size()) return false;
+        const uint8_t* src = buf.data() + off;
+        if (m == 0) level0.assign(src, src + bytes);
+        else mips.emplace_back(src, src + bytes);
+        off += bytes;
+        mw = mw > 1 ? mw / 2 : 1u;
+        mh = mh > 1 ? mh / 2 : 1u;
+    }
+    static constexpr float kFullTrim[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    return upload_rgba_texture(level0.data(), w, h, srv_slot, frame_idx, gt,
+                               &mips, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM, kFullTrim);
+}
+
 bool D3D12Renderer::alloc_tex_ring(UINT64 size_bytes, UINT64& out_offset) {
     if (!tex_up_ring_) {
         if (!device_) return false;
@@ -421,6 +464,38 @@ static std::wstring r_utf8_to_wide(const std::string& s) {
     return w;
 }
 
+// 6.750：动态相机/文字缩放会持续产生新的像素字号。旧实现只记录 last_used_frame，却从不回收，
+//   导致每个新字号都永久占用一张 GPU 贴图、一个 SRV 槽和一个 HFONT。
+//   本函数在 build_frame 等待当前 backbuffer 的旧 GPU 帧之后调用：至少 FRAME_COUNT 帧未使用的项
+//   不可能仍被在途命令引用，可以立即释放；缓存项和 SRV 槽留作后续字号复用，不设缓存条数硬顶。
+void D3D12Renderer::collect_unused_text_resources() {
+    const auto expired = [this](uint64_t used_frame) {
+        return used_frame + static_cast<uint64_t>(FRAME_COUNT) <= tex_frame_counter_;
+    };
+    for (size_t i = 0; i < text_textures_.size(); ++i) {
+        TextTex& tt = text_textures_[i];
+        if (!tt.tex.res || !expired(tt.last_used_frame)) continue;
+        auto key_it = text_tex_idx_.find(tt.cache_key);
+        if (key_it != text_tex_idx_.end() && key_it->second == static_cast<int>(i)) {
+            text_tex_idx_.erase(key_it);
+        }
+        tt.tex.res->Release();
+        tt.tex.res = nullptr;
+        text_tex_free_.push_back(static_cast<int>(i));
+    }
+    // GDI 字体同样按像素字号缓存。先切回 stock font，保证没有待删 HFONT 仍选在我们的 DC 里。
+    if (text_gdi_dc_) SelectObject(text_gdi_dc_, GetStockObject(DEFAULT_GUI_FONT));
+    for (auto it = text_gdi_fonts_.begin(); it != text_gdi_fonts_.end();) {
+        auto used = text_gdi_font_last_.find(it->first);
+        if (used != text_gdi_font_last_.end() && expired(used->second) && DeleteObject(it->second)) {
+            text_gdi_font_last_.erase(used);
+            it = text_gdi_fonts_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 // 用 GDI 把一行 UTF-16 文字光栅化成白色 + alpha 的 RGBA8 位图（真字体，带 CJK 字体链接）。
 // 按 (文字, 像素高) 缓存，SRV 槽位动态扩容、不设缓存条数上限。
 int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT frame_idx,
@@ -477,6 +552,10 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
         L"Georgia", L"Impact", L"Times New Roman"
     };
     const uint8_t fid = (font_id < 7) ? font_id : 0;
+    // S4-7：scrTextDecoration.SetFont 把 Unity Text.lineSpacing 乘上 fontData.lineSpacing
+    //   （RDString.GetFontDataForLanguage：中文 1.0 / 日文 1.1 / 其余 0.75）。只影响行与行之间的步进，
+    //   单行与字形本身不受影响；末行不缩放，避免裁掉最后一行的字形下沿。
+    const float line_spacing_mul = ho::text_line_spacing_mul(fid);
     auto get_font = [&](int spx, bool bold, bool italic, bool underline = false, bool strike = false) -> HFONT {
         const uint64_t fkey = (static_cast<uint64_t>(fid) << 32) |
                               (bold ? (1ULL << 30) : 0ULL) |
@@ -485,7 +564,10 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
                               (strike ? (1ULL << 27) : 0ULL) |
                               static_cast<uint32_t>(spx);
         auto fit = text_gdi_fonts_.find(fkey);
-        if (fit != text_gdi_fonts_.end()) return fit->second;
+        if (fit != text_gdi_fonts_.end()) {
+            text_gdi_font_last_[fkey] = tex_frame_counter_;
+            return fit->second;
+        }
         HFONT f = CreateFontW(-spx, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL,
                               italic ? TRUE : FALSE, underline ? TRUE : FALSE, strike ? TRUE : FALSE,
                               DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
@@ -494,7 +576,10 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
                                 italic ? TRUE : FALSE, underline ? TRUE : FALSE, strike ? TRUE : FALSE,
                                 DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
                                 DEFAULT_PITCH | FF_DONTCARE, L"Arial");
-        if (f) text_gdi_fonts_[fkey] = f;
+        if (f) {
+            text_gdi_fonts_[fkey] = f;
+            text_gdi_font_last_[fkey] = tex_frame_counter_;
+        }
         return f;
     };
 
@@ -518,6 +603,7 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
         int max_w = 1, tot_h = 0;
         std::vector<int> line_w(lines.size(), 0);
         std::vector<int> line_h(lines.size(), px);
+        std::vector<int> line_step(lines.size(), 0);
         for (size_t i = 0; i < lines.size(); ++i) {
             if (lines[i].empty()) {
                 line_h[i] = std::max(1, px);
@@ -528,7 +614,10 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
                 line_h[i] = std::max(1, static_cast<int>(sz.cy));
             }
             max_w = std::max(max_w, line_w[i]);
-            tot_h += line_h[i];
+            line_step[i] = (i + 1 == lines.size())
+                               ? line_h[i]
+                               : std::max(1, static_cast<int>(std::lround(line_h[i] * line_spacing_mul)));
+            tot_h += line_step[i];
         }
         const int tw = std::max(1, max_w + 4);
         const int th = std::max(1, tot_h + 4);
@@ -573,7 +662,7 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
                 else if (align == 2) ox = 2 + (max_w - line_w[i]);
                 TextOutW(dc, ox, cur_y, lines[i].c_str(), static_cast<int>(lines[i].size()));
             }
-            cur_y += line_h[i];
+            cur_y += line_step[i];
         }
         GdiFlush();
 
@@ -612,8 +701,6 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
         tt.has_color = false;
         tt.last_used_frame = tex_frame_counter_;
         tt.cache_key = key;
-        if (!ensure_srv_capacity(next_srv_slot_ + 1, frame_idx)) return -1;
-        const UINT slot = next_srv_slot_++;
         float trim[4] = {0.0f, 0.0f, 1.0f, 1.0f};
         if (tx0 < tx1 && ty0 < ty1) {
             const float inv_w = 1.0f / static_cast<float>(tw);
@@ -623,9 +710,28 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
             trim[2] = static_cast<float>(std::min(tw, tx1 + 1)) * inv_w;
             trim[3] = static_cast<float>(std::min(th, ty1 + 1)) * inv_h;
         }
-        if (!upload_rgba_texture(lum_buf, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, DXGI_FORMAT_R8_UNORM, trim)) return -1;
-        text_textures_.push_back(std::move(tt));
-        const size_t dst_idx = text_textures_.size() - 1;
+        size_t dst_idx = text_textures_.size();
+        const bool reuse = !text_tex_free_.empty();
+        int slot = -1;
+        if (reuse) {
+            dst_idx = text_tex_free_.back();
+            text_tex_free_.pop_back();
+            slot = static_cast<int>(text_textures_[dst_idx].tex.srv_slot);
+        } else {
+            if (!ensure_srv_capacity(next_srv_slot_ + 1, frame_idx)) return -1;
+            slot = static_cast<int>(next_srv_slot_++);
+        }
+        tt.tex.srv_slot = static_cast<UINT>(slot);
+        if (!upload_rgba_texture(lum_buf, tt.w, tt.h, static_cast<UINT>(slot), frame_idx,
+                                 tt.tex, nullptr, nullptr, DXGI_FORMAT_R8_UNORM, trim)) {
+            if (reuse) text_tex_free_.push_back(static_cast<int>(dst_idx));
+            return -1;
+        }
+        if (reuse) text_textures_[dst_idx] = std::move(tt);
+        else {
+            text_textures_.push_back(std::move(tt));
+            dst_idx = text_textures_.size() - 1;
+        }
         text_tex_idx_[key] = static_cast<int>(dst_idx);
         if (g_prof.on) {
             const double dt = prof_now_ms() - t_tt0;
@@ -820,6 +926,7 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
     int max_w = 1, tot_h = 0;
     std::vector<int> line_w(rich_lines.size(), 0);
     std::vector<int> line_h(rich_lines.size(), px);
+    std::vector<int> line_step(rich_lines.size(), 0);
     bool any_italic = false;
     for (size_t i = 0; i < rich_lines.size(); ++i) {
         int lw = 0;
@@ -838,7 +945,10 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
         line_w[i] = lw;
         line_h[i] = (lh > 0) ? lh : std::max(1, px);
         max_w = std::max(max_w, line_w[i]);
-        tot_h += line_h[i];
+        line_step[i] = (i + 1 == rich_lines.size())
+                           ? line_h[i]
+                           : std::max(1, static_cast<int>(std::lround(line_h[i] * line_spacing_mul)));
+        tot_h += line_step[i];
     }
     const int margin_x = any_italic ? 6 : 2;
     const int tw = std::max(1, max_w + margin_x * 2);
@@ -894,7 +1004,7 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
                 TextOutW(dc, cur_x, sy, sp.text.c_str(), static_cast<int>(sp.text.size()));
                 cur_x += sp.w;
             }
-            cur_y += line_h[i];
+            cur_y += line_step[i];
         }
         GdiFlush();
         text_rgba_scratch_.resize(static_cast<size_t>(tw) * th);
@@ -954,7 +1064,7 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
                 }
                 cur_x += sp.w;
             }
-            cur_y += line_h[i];
+            cur_y += line_step[i];
         }
         upload_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
         upload_ptr = rgba_buf.data();
@@ -973,11 +1083,28 @@ int D3D12Renderer::ensure_text_texture(const std::string& utf8, int px, UINT fra
     tt.has_color = any_color;
     tt.last_used_frame = tex_frame_counter_;
     tt.cache_key = key;
-    if (!ensure_srv_capacity(next_srv_slot_ + 1, frame_idx)) return -1;
-    const UINT slot = next_srv_slot_++;
-    if (!upload_rgba_texture(upload_ptr, tt.w, tt.h, slot, frame_idx, tt.tex, nullptr, nullptr, upload_fmt)) return -1;
-    text_textures_.push_back(std::move(tt));
-    const size_t dst_idx = text_textures_.size() - 1;
+    size_t dst_idx = text_textures_.size();
+    const bool reuse = !text_tex_free_.empty();
+    int slot = -1;
+    if (reuse) {
+        dst_idx = text_tex_free_.back();
+        text_tex_free_.pop_back();
+        slot = static_cast<int>(text_textures_[dst_idx].tex.srv_slot);
+    } else {
+        if (!ensure_srv_capacity(next_srv_slot_ + 1, frame_idx)) return -1;
+        slot = static_cast<int>(next_srv_slot_++);
+    }
+    tt.tex.srv_slot = static_cast<UINT>(slot);
+    if (!upload_rgba_texture(upload_ptr, tt.w, tt.h, static_cast<UINT>(slot), frame_idx,
+                             tt.tex, nullptr, nullptr, upload_fmt)) {
+        if (reuse) text_tex_free_.push_back(static_cast<int>(dst_idx));
+        return -1;
+    }
+    if (reuse) text_textures_[dst_idx] = std::move(tt);
+    else {
+        text_textures_.push_back(std::move(tt));
+        dst_idx = text_textures_.size() - 1;
+    }
     text_tex_idx_[key] = static_cast<int>(dst_idx);
     if (g_prof.on) {
         const double dt = prof_now_ms() - t_tt0;
@@ -1089,6 +1216,13 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
             std::printf("[Assets] Noise_TV_3 texture loaded (%ux%u)\n", noise_tex_.orig_w, noise_tex_.orig_h);
         }
     }
+    // 6.752：Noise_TV_2 的噪点贴图 CameraFilterPack_TV_Noise2（NOISE2_SRV_SLOT，post 的 t33）
+    {
+        std::wstring p = assets::find_rel(L"textures\\CameraFilterPack_TV_Noise2.png");
+        if (!p.empty() && load_png_to_gpu(p, NOISE2_SRV_SLOT, frame_idx, noise2_tex_)) {
+            std::printf("[Assets] Noise_TV_2 texture loaded (%ux%u)\n", noise2_tex_.orig_w, noise2_tex_.orig_h);
+        }
+    }
 
     // 6.362：CameraFilterPackLegacy_Blizzard 的雪花贴图。原版 Resources.Load("CameraFilterPack_Blizzard1")，
     //   1024×1024 DXT5，已从 resources.assets 导出（temp\evidence\tex\CameraFilterPack_Blizzard1_1024x1024.png）。
@@ -1166,11 +1300,27 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
             L"textures\\CameraFilterPack_TV_HorrorFX.png",
             L"textures\\CameraFilterPack_TV_Arcade1.png",
         };
+        // 6.756：纸贴图槽 i=1..4（Paper2/1/3/4）优先加载原版离线完整 mip 链 DDS（CameraFilterPack_Drawing_Paper 的 pap2
+        // 扭曲采样依赖高层 mip，仅 LOD0 会使刷痕退化为 LOD0 高频竖纹，见台账 6.756）；缺失时回退 PNG 并开盒式 mip 兜底。
+        static constexpr const wchar_t* kGenPaperDdsRel[] = {
+            L"textures\\CameraFilterPack_Paper2_mips.dds",
+            L"textures\\CameraFilterPack_Paper1_mips.dds",
+            L"textures\\CameraFilterPack_Paper3_mips.dds",
+            L"textures\\CameraFilterPack_Paper4_mips.dds",
+        };
         static constexpr uint8_t kBlack1x1[4] = {0, 0, 0, 255};
         for (UINT i = 0; i < GEN_TEX_COUNT; ++i) {
-            std::wstring p = assets::find_rel(kGenTexRel[i]);
-            if (p.empty() || !load_png_to_gpu(p, GEN_TEX_SRV_BASE + i, frame_idx, gen_tex_[i])) {
-                upload_rgba_texture(kBlack1x1, 1, 1, GEN_TEX_SRV_BASE + i, frame_idx, gen_tex_[i]);
+            bool loaded = false;
+            if (i >= 1 && i <= 4) {
+                std::wstring dp = assets::find_rel(kGenPaperDdsRel[i - 1]);
+                if (!dp.empty()) loaded = load_dds_rgba_mips_to_gpu(dp, GEN_TEX_SRV_BASE + i, frame_idx, gen_tex_[i]);
+            }
+            if (!loaded) {
+                std::wstring p = assets::find_rel(kGenTexRel[i]);
+                const bool paper_mips = (i >= 1 && i <= 4);
+                if (p.empty() || !load_png_to_gpu(p, GEN_TEX_SRV_BASE + i, frame_idx, gen_tex_[i], paper_mips)) {
+                    upload_rgba_texture(kBlack1x1, 1, 1, GEN_TEX_SRV_BASE + i, frame_idx, gen_tex_[i]);
+                }
             }
         }
     }

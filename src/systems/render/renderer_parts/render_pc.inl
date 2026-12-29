@@ -272,8 +272,10 @@ static PostConstants build_pc_impl(
     pc.lw_on = v.lw_on ? 1.0f : 0.0f;
     pc.lw_inten = v.lw_inten;
     pc.lwater_time = v.lwater_time;
-    // 6.373：FX_Glitch1 —— glitch 位即 FI（0.25 起，0 不是关；见 vfx.cpp 的 Glitch 分支）
+    // 6.749：FX_Glitch1 —— glitch 位即 _Value（恒 6.0），glitch_time 即 _TimeX（动态）
     pc.glitch       = v.glitch_on ? v.filter_val[static_cast<size_t>(FilterType::Glitch)] : 0.0f;
+    pc.glitch_time  = v.glitch_time;
+    pc.tvn_tex_sel  = v.tvnoise_tex_sel;
     pc.fisheye      = v.filter_val[static_cast<size_t>(FilterType::Fisheye)];
     pc.waves        = v.filter_val[static_cast<size_t>(FilterType::Waves)];
     pc.pixelate     = v.filter_val[static_cast<size_t>(FilterType::Pixelate)];

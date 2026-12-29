@@ -157,12 +157,17 @@ struct RdTable {
         std::fprintf(stderr, "[RDString] 载入 %zu 条本地化条目\n", n_ok);
     }
 
+    static int effective_lang_index() {
+        int lang = default_lang_index();
+        if (const char* e = std::getenv("HYPERORBIT_LANG")) lang = std::atoi(e);
+        return lang;
+    }
+
     const std::string* find(const std::string& key) {
         load();
         const auto it = rows.find(key);
         if (it == rows.end() || it->second.empty()) return nullptr;
-        int lang = default_lang_index();
-        if (const char* e = std::getenv("HYPERORBIT_LANG")) lang = std::atoi(e);
+        int lang = effective_lang_index();
         if (lang < 0 || static_cast<size_t>(lang) >= it->second.size()) lang = 0;
         return &it->second[static_cast<size_t>(lang)];
     }
@@ -200,6 +205,18 @@ struct RdTable {
 inline RdTable& rd_table() {
     static RdTable t;
     return t;
+}
+
+// scrTextDecoration.SetFont（scrTextDecoration.cs:64-77）+ RDString.GetFontDataForLanguage：
+//   Default 字体走当前语言字体（简繁中文 lineSpacing=1.0、日文 1.1、韩文 0.75、其余 0.75）；
+//   Arial/Comic/Courier/Georgia/Impact/Times 走 enFontData（0.75）。
+//   Unity Text.lineSpacing 的基准值是 1，所以这直接是 Multi-line 行高的乘数。
+inline float text_line_spacing_mul(uint8_t font_id) {
+    if (font_id != 0) return 0.75f;
+    const int lang = RdTable::effective_lang_index();
+    if (lang == 2 || lang == 3) return 1.0f;
+    if (lang == 6) return 1.1f;
+    return 0.75f;   // en(0)/ko(1)/es(4)/pt(5)/其他
 }
 
 // ADOFAI\LevelEvent.cs:140+ GetStringLocalized（localizable=false 时原样返回）

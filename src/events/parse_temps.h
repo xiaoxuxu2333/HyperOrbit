@@ -377,6 +377,8 @@ struct ParseTemps {
     uint8_t& hud_has_pos;
     std::string& hud_congrats;
     std::string& hud_perfect;
+    uint8_t& hud_has_congrats;
+    uint8_t& hud_has_perfect;
     uint32_t& so_pcol;
     uint32_t& so_pcol2;
     uint8_t& so_has_pcol;

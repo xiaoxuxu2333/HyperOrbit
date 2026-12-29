@@ -269,6 +269,108 @@
                 break;
             }
             case 14: { // Atmosphere_Snow_8bits
+        // 6.753：gp7>0.5 为 Legacy PixelSnow（CameraFilterPackLegacy_Atmosphere_Snow_8bits）精确 8 层 asm 分支。
+        // SRC: CameraFilterPackLegacy_Atmosphere_Snow_8bits PS asm（140 指令，区别于高级 Atmosphere_Snow_8bits）
+        if (gp7 > 0.5) {
+            float TimeX = gen_time;
+            float Thr = gp0;
+            float Sz = gp1;
+            float DirX = gp2;
+            float y_up14 = 1.0 - i.uv.y;   // 6.755：_MainTex_TexelSize.y=1/1080>0 恒 false，movc 选原版 v0.y（向上 y_u）
+            float Fade = gp3;
+            float3 snow_col;
+            {
+                float v0 = ((y_up14 + y_up14) * DirX) * 1.600000 + (i.uv.x + i.uv.x);
+                float v1 = v0 * 1.010000 + (TimeX * 0.020000);
+                float v2 = y_up14 * 2.020000 + (TimeX * 0.501000);
+                float v3 = v0 * 1.070000 + (TimeX * 0.020000);
+                float v4 = y_up14 * 2.140000 + (TimeX * 0.501000);
+                float v5 = (floor(((v3 + (-floor(v3))) * Sz))) * (12.989800) + (floor(((v4 + (-floor(v4))) * Sz))) * (78.233002);
+                float v6 = (floor(((v1 + (-floor(v1))) * Sz))) * (12.989800) + (floor(((v2 + (-floor(v2))) * Sz))) * (78.233002);
+                float v7 = sin(v6);
+                float v8 = sin(v5);
+                float v9 = frac((v7 * 13758.544922)) * Thr + -0.900000;
+                float v10 = frac((v8 * 13758.544922)) * Thr + -0.900000;
+                float v11 = saturate(v10 * 9.999998) * -2.000000 + 3.000000;
+                float v12 = saturate(v9 * 9.999998) * -2.000000 + 3.000000;
+                float4 v13 = float4(SceneColAt(i.uv), 1.0);
+                float v14 = ((saturate(v9 * 9.999998) * saturate(v9 * 9.999998)) * v12) * ((-v13.x) + 1.000000) + v13.x;
+                float v15 = ((saturate(v9 * 9.999998) * saturate(v9 * 9.999998)) * v12) * ((-v13.y) + 1.000000) + v13.y;
+                float v16 = ((saturate(v9 * 9.999998) * saturate(v9 * 9.999998)) * v12) * ((-v13.z) + 1.000000) + v13.z;
+                float v17 = ((saturate(v10 * 9.999998) * saturate(v10 * 9.999998)) * v11) * ((-v14) + 0.100000) + v14;
+                float v18 = ((saturate(v10 * 9.999998) * saturate(v10 * 9.999998)) * v11) * ((-v15) + 1.000000) + v15;
+                float v19 = ((saturate(v10 * 9.999998) * saturate(v10 * 9.999998)) * v11) * ((-v16) + 1.000000) + v16;
+                float v20 = TimeX * 0.050000 + v0;
+                float v21 = TimeX * 0.500000 + (y_up14 * 2.000000);
+                float v22 = (floor(((v20 + (-floor(v20))) * Sz))) * (12.989800) + (floor(((v21 + (-floor(v21))) * Sz))) * (78.233002);
+                float v23 = sin(v22);
+                float v24 = frac((v23 * 13758.544922)) * Thr + -0.900000;
+                float v25 = saturate(v24 * 9.999998) * -2.000000 + 3.000000;
+                float v26 = ((saturate(v24 * 9.999998) * saturate(v24 * 9.999998)) * v25) * ((-v17) + 1.000000) + v17;
+                float v27 = ((saturate(v24 * 9.999998) * saturate(v24 * 9.999998)) * v25) * ((-v18) + 1.000000) + v18;
+                float v28 = ((saturate(v24 * 9.999998) * saturate(v24 * 9.999998)) * v25) * ((-v19) + 1.000000) + v19;
+                float v29 = v0 * 0.900000 + (TimeX * 0.020000);
+                float v30 = y_up14 * 1.800000 + (TimeX * 0.510000);
+                float v31 = v0 * 0.750000 + (TimeX * 0.070000);
+                float v32 = y_up14 * 1.500000 + (TimeX * 0.493000);
+                float v33 = (floor(((v29 + (-floor(v29))) * Sz))) * (12.989800) + (floor(((v30 + (-floor(v30))) * Sz))) * (78.233002);
+                float v34 = (floor(((v31 + (-floor(v31))) * Sz))) * (12.989800) + (floor(((v32 + (-floor(v32))) * Sz))) * (78.233002);
+                float v35 = sin(v34);
+                float v36 = frac((v35 * 13758.544922)) * Thr + -0.900000;
+                float v37 = sin(v33);
+                float v38 = frac((v37 * 13758.544922)) * Thr + -0.900000;
+                float v39 = saturate(v38 * 9.999998) * -2.000000 + 3.000000;
+                float v40 = ((saturate(v38 * 9.999998) * saturate(v38 * 9.999998)) * v39) * ((-v26) + 1.000000) + v26;
+                float v41 = ((saturate(v38 * 9.999998) * saturate(v38 * 9.999998)) * v39) * ((-v27) + 1.000000) + v27;
+                float v42 = ((saturate(v38 * 9.999998) * saturate(v38 * 9.999998)) * v39) * ((-v28) + 1.000000) + v28;
+                float v43 = saturate(v36 * 9.999998) * -2.000000 + 3.000000;
+                float v44 = (v43 * (saturate(v36 * 9.999998) * saturate(v36 * 9.999998))) * ((-v40) + 1.000000) + v40;
+                float v45 = (v43 * (saturate(v36 * 9.999998) * saturate(v36 * 9.999998))) * ((-v41) + 1.000000) + v41;
+                float v46 = (v43 * (saturate(v36 * 9.999998) * saturate(v36 * 9.999998))) * ((-v42) + 1.000000) + v42;
+                float v47 = v0 * 0.500000 + (TimeX * 0.030000);
+                float v48 = y_up14 * 1.000000 + (TimeX * 0.504000);
+                float v49 = v0 * 0.300000 + (TimeX * 0.020000);
+                float v50 = y_up14 * 0.600000 + (TimeX * 0.497000);
+                float v51 = (floor(((v47 + (-floor(v47))) * Sz))) * (12.989800) + (floor(((v48 + (-floor(v48))) * Sz))) * (78.233002);
+                float v52 = (floor(((v49 + (-floor(v49))) * Sz))) * (12.989800) + (floor(((v50 + (-floor(v50))) * Sz))) * (78.233002);
+                float v53 = sin(v52);
+                float v54 = frac((v53 * 13758.544922)) * Thr + -0.950000;
+                float v55 = sin(v51);
+                float v56 = frac((v55 * 13758.544922)) * Thr + -0.940000;
+                float v57 = saturate(v56 * 16.666666) * -2.000000 + 3.000000;
+                float v58 = ((saturate(v56 * 16.666666) * saturate(v56 * 16.666666)) * v57) * ((-v44) + 1.000000) + v44;
+                float v59 = ((saturate(v56 * 16.666666) * saturate(v56 * 16.666666)) * v57) * ((-v45) + 1.000000) + v45;
+                float v60 = ((saturate(v56 * 16.666666) * saturate(v56 * 16.666666)) * v57) * ((-v46) + 1.000000) + v46;
+                float v61 = saturate(v54 * 19.999996) * -2.000000 + 3.000000;
+                float v62 = (v61 * (saturate(v54 * 19.999996) * saturate(v54 * 19.999996))) * ((-v58) + 1.000000) + v58;
+                float v63 = (v61 * (saturate(v54 * 19.999996) * saturate(v54 * 19.999996))) * ((-v59) + 1.000000) + v59;
+                float v64 = (v61 * (saturate(v54 * 19.999996) * saturate(v54 * 19.999996))) * ((-v60) + 1.000000) + v60;
+                float v65 = v0 * 0.100000 + (TimeX * 0.000000);
+                float v66 = y_up14 * 0.200000 + (TimeX * 0.510000);
+                float v67 = v0 * 0.030000 + (TimeX * 0.000000);
+                float v68 = y_up14 * 0.060000 + (TimeX * 0.523000);
+                float v69 = (floor(((v65 + (-floor(v65))) * Sz))) * (12.989800) + (floor(((v66 + (-floor(v66))) * Sz))) * (78.233002);
+                float v70 = (floor(((v67 + (-floor(v67))) * Sz))) * (12.989800) + (floor(((v68 + (-floor(v68))) * Sz))) * (78.233002);
+                float v71 = sin(v70);
+                float v72 = frac((v71 * 13758.544922)) * Thr + -0.990000;
+                float v73 = sin(v69);
+                float v74 = frac((v73 * 13758.544922)) * Thr + -0.960000;
+                float v75 = saturate(v74 * 24.999987) * -2.000000 + 3.000000;
+                float v76 = ((saturate(v74 * 24.999987) * saturate(v74 * 24.999987)) * v75) * ((-v62) + 1.000000) + v62;
+                float v77 = ((saturate(v74 * 24.999987) * saturate(v74 * 24.999987)) * v75) * ((-v63) + 1.000000) + v63;
+                float v78 = ((saturate(v74 * 24.999987) * saturate(v74 * 24.999987)) * v75) * ((-v64) + 1.000000) + v64;
+                float v79 = saturate(v72 * 100.000099) * -2.000000 + 3.000000;
+                float v80 = (v79 * (saturate(v72 * 100.000099) * saturate(v72 * 100.000099))) * ((-v76) + 1.000000) + v76;
+                float v81 = (v79 * (saturate(v72 * 100.000099) * saturate(v72 * 100.000099))) * ((-v77) + 1.000000) + v77;
+                float v82 = (v79 * (saturate(v72 * 100.000099) * saturate(v72 * 100.000099))) * ((-v78) + 1.000000) + v78;
+                float v83 = Fade * ((-v13.x) + v80) + v13.x;
+                float v84 = Fade * ((-v13.y) + v81) + v13.y;
+                float v85 = Fade * ((-v13.z) + v82) + v13.z;
+            snow_col = float3(v83, v84, v85);
+            }
+            col = snow_col;
+            break;
+        }
         // 6.568：按 asm 整段重写（Atmosphere_Snow_8bits_1.asm）。真值 = 8 层叠加，每层：
         //   q = u0*scale + t*time  →  s = q - round(q)（对称小数，不是 frac）  →  cell = round(s*Size(gp1))
         //   →  h = frac(cos|sin(dot(cell,(12.9898,78.233))) * 13758.544922)
@@ -999,15 +1101,27 @@
                 break;
             }
             case 56: { // AAA_WaterDrop (gGenTex[0])
-                float tx = gen_time * gp3;
-                float3 t3 = tx * float3(0.125, 0.225, 0.025);
-                float2 s = i.uv * float2(gp1, gp2);
-                float d = max(gp0, 1e-4);
-                float2 n1 = gGenTex[0].Sample(gNoiseSamp, float2(s.x * 1.15 - 0.10, s.y * 1.40 + t3.x)).xy / d;
-                float2 n2 = gGenTex[0].Sample(gNoiseSamp, float2(s.x * 1.30, s.y * 1.10 + t3.y)).xy / d;
-                float2 n3 = gGenTex[0].Sample(gNoiseSamp, float2(i.uv.x * gp1 - 0.20, i.uv.y * gp2 + t3.z)).xy / d;
-                float2 duv = (n2 - n1) - n3;
-                col = SceneColAt(i.uv - duv * 0.333333);
+                // 6.755：精确三点差分（CameraFilterPackLegacy_AAA_WaterDrop / CameraFilterPack_AAA_WaterDrop）+ Y 坐标通式修正。
+                // SRC: CameraFilterPackLegacy_AAA_WaterDrop / CameraFilterPack_AAA_WaterDrop PS asm（高级 _MainTex_ST 实测 (1,1,0,0)）
+                float y_u56 = 1.0 - i.uv.y;
+                float tx56 = gen_time * gp3;
+                float d56 = max(gp0, 1e-4);
+                if (gp7 > 0.5) {
+                    // Legacy：gp0=Distortion, gp1=SizeX, gp2=SizeY, gp3=Speed
+                    float sx = i.uv.x * gp1, sy = y_u56 * gp2;
+                    float2 nA = gGenTex[0].Sample(gNoiseSamp, float2(sx * 1.30, 1.0 - (sy * 1.40 + tx56 * 0.125))).xy / d56;
+                    float2 nB = gGenTex[0].Sample(gNoiseSamp, float2(sx * 1.15 - 0.10, 1.0 - (sy * 1.10 + tx56 * 0.225))).xy / d56;
+                    float2 nC = gGenTex[0].Sample(gNoiseSamp, float2(sx - 0.20, 1.0 - (sy + tx56 * 0.025))).xy / d56;
+                    float2 out_uv = float2(i.uv.x, y_u56) - ((nA - nB) - nC) * 0.333333;
+                    col = SceneColAt(float2(out_uv.x, 1.0 - out_uv.y));
+                    break;
+                }
+                float sx = i.uv.x * gp1, sy = y_u56 * gp2;
+                float2 n1 = gGenTex[0].Sample(gNoiseSamp, float2(sx * 1.15 - 0.10, 1.0 - (sy * 1.10 + tx56 * 0.225))).xy / d56;
+                float2 n2 = gGenTex[0].Sample(gNoiseSamp, float2(sx * 1.30, 1.0 - (sy * 1.40 + tx56 * 0.125))).xy / d56;
+                float2 n3 = gGenTex[0].Sample(gNoiseSamp, float2(sx - 0.20, 1.0 - (sy + tx56 * 0.025))).xy / d56;
+                float2 out_uv2 = float2(i.uv.x, y_u56) - ((n2 - n1) - n3) * 0.333333;
+                col = SceneColAt(float2(out_uv2.x, 1.0 - out_uv2.y));
                 break;
             }
             case 57: // Drawing_BluePrint (gGenTex[1])
@@ -1017,15 +1131,20 @@
                 float a = gp3 * gen_time * 10.0;
                 float sa, ca;
                 sincos(a, sa, ca);
-                float2 jitter = floor(float2(ca, sa) * 0.02);   // 6.567：真值 `round_ni T_r0.xy`，非 floor
-                float4 pap1 = SamplePaperTex(gk, i.uv);
-                float2 off = jitter * 0.083333 + pap1.z * 0.02;
-                float2 p_off = off * 0.007812;
+                // 6.756：原版 CameraFilterPack_Drawing_Paper asm `mul r0.y, cos, 0.02; mul r0.x, sin, 0.02; round_ni`（round_ni 对应 round，非 floor）：
+                // r0.x=round(sin*0.02)、r0.y=round(cos*0.02)，随后第 37-38 行 r2.x 乘 r0.y(cos 项)、r2.y 乘 r0.x(sin 项)。
+                float2 jit_rc = round(float2(sa, ca) * 0.02);
+                // 6.756：纸贴图用原版离线 11 级 mip 链（保留 Unity bottom-up 行序，采样 UV 的 v 向上），故纸贴图 UV 直接取向上坐标 uv_u；
+                // pap1 采 uv_u，pap2 采 uv_u + off 并由硬件屏幕导数自动选 mip（详见台账 6.756）。
+                float4 pap1 = SamplePaperTex(gk, uv_u);
+                float2 off = float2(jit_rc.y * 0.083333 + pap1.z * 0.02, jit_rc.x * 0.083333 + pap1.z * 0.02);
+                // 差分点 UV（向上坐标系下 uv_u ± (gp0,0) 或 uv_u ± (0,gp0)，均加 off*0.007812）映射到屏幕 i.uv（y 向下）：
+                float2 p_off = float2(off.x * 0.007812, -off.y * 0.007812);
                 float corr = gp1 * 25.0;
-                float3 s0 = SceneColAt(i.uv + p_off + float2(gp0, 0.0));
-                float3 s1 = SceneColAt(i.uv + p_off + float2(0.0, gp0));
-                float3 s2 = SceneColAt(i.uv + p_off + float2(-gp0, 0.0));
-                float3 s3 = SceneColAt(i.uv + p_off + float2(0.0, -gp0));
+                float3 s0 = SceneColAt(float2(i.uv.x + p_off.x + gp0, i.uv.y + p_off.y));
+                float3 s1 = SceneColAt(float2(i.uv.x + p_off.x, i.uv.y + p_off.y - gp0));
+                float3 s2 = SceneColAt(float2(i.uv.x + p_off.x - gp0, i.uv.y + p_off.y));
+                float3 s3 = SceneColAt(float2(i.uv.x + p_off.x, i.uv.y + p_off.y + gp0));
                 float3 d0 = max(1.0 - abs(col - s0), 0.0);
                 float3 d1 = max(1.0 - abs(col - s1), 0.0);
                 float3 d2 = max(1.0 - abs(col - s2), 0.0);
@@ -1035,9 +1154,10 @@
                 float w2 = 4.0 * exp(log(max(d2.x * d2.y * d2.z, 1e-12)) * corr);
                 float w3 = 4.0 * exp(log(max(d3.x * d3.y * d3.z, 1e-12)) * corr);
                 float edge = 1.0 - min(w0 * w1 * w2 * w3, 1.0);
-                float pap2z = SamplePaperTex(gk, i.uv + off).z;
-                float mask = edge * pap2z * gp2 * 1.5;
+                float pap2z = SamplePaperTex(gk, float2(uv_u.x + off.x, uv_u.y + off.y)).z;
+                // 6.755 更正：逐行核对原 asm `mad r0.x, r0.y, -r0.x, r0.x`（r0.y=corner, r0.x=K'）结果即 K'*(1-corner)，原混合式正确，予以恢复。
                 float corner = (1.0 - pap1.y) * gp4;
+                float mask = edge * pap2z * gp2 * 1.5;
                 mask = (mask - mask * corner) * gp2;
                 float3 bg;
                 float3 gc0_c = float3(gc0_r, gc0_g, gc0_b);
@@ -1050,6 +1170,7 @@
                     bg = lerp(pap1.xxx, gc1_c, gp5);
                 }
                 float3 res = lerp(bg, gc0_c, mask);
+
                 if (gk == 59) res -= (1.0 - pap1.y) * 0.5;
                 if (gk == 60) res -= corner * 0.1;
                 col = lerp(col, res, gp6);

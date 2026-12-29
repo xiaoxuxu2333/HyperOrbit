@@ -375,11 +375,15 @@ float oil_value;          // _Value = intensity/100（0..1），shader 里当像
 float sdot_on;
 // 6.583：Weird3D（TV_Video3D）—— PS 通篇没有 cb0[*]，同样只有一个开关。
 float w3d_on;
+// 6.749：Legacy FX_Glitch1 的 _TimeX（动态，1 + Σ启用时长，>100 归零）；6.752 tvn_tex_sel: Noise_TV_2=1 / Noise_TV_3=0
+float glitch_time;
+float tvn_tex_sel;
 };
 
 Texture2D gScene : register(t0);
 Texture2D gBlur  : register(t1);
 Texture2D gNoise : register(t2);
+Texture2D gNoise2 : register(t33);   // 6.752：t33 = CameraFilterPack_TV_Noise2
 Texture2D gBloom : register(t3);
 // 6.89：背景装饰层。scene_rt_ 只含前景（清晰透明底），bg_rt_ 是背景色 + bg 装饰，
 // 最终画面 = fg 盖在 bg 上（straight-alpha over，关联性成立，与旧的"先铺背景色再画"等价）。
@@ -410,6 +414,7 @@ Texture2D gHalf2 : register(t31);
 SamplerState gSamp : register(s0);
 SamplerState gNoiseSamp : register(s1);
 SamplerState gFlySamp : register(s2);   // 6.447
+SamplerState gPaperSamp : register(s3);   // 6.756 纸贴图专用 MIN_MAG_LINEAR_MIP_POINT + WRAP
 
 // 6.372：Real_VHS 的哈希（live DXBC L2-9 的 sgn*frac 手法）：
 //   mul 0.318471(≈1/3.14) → ge/frc/abs/movc(=sign×frac) → ×3.14 → sin → ×43758.547 → frac
@@ -867,11 +872,11 @@ float2 ArcadeWarp(float2 uv, float d) {
     return saturate(uv + d * (q - uv));
 }
 
-float4 SamplePaperTex(int gk, float2 u) {
-    if (gk == 57) return gGenTex[1].Sample(gNoiseSamp, u);
-    if (gk == 58) return gGenTex[2].Sample(gNoiseSamp, u);
-    if (gk == 59) return gGenTex[3].Sample(gNoiseSamp, u);
-    return gGenTex[4].Sample(gNoiseSamp, u);
+float4 SamplePaperTex(int gk, float2 u) {   // 6.756 改 gPaperSamp(s3)，与噪点 gNoiseSamp(s1) 解耦
+    if (gk == 57) return gGenTex[1].Sample(gPaperSamp, u);
+    if (gk == 58) return gGenTex[2].Sample(gPaperSamp, u);
+    if (gk == 59) return gGenTex[3].Sample(gPaperSamp, u);
+    return gGenTex[4].Sample(gPaperSamp, u);
 }
 
 // 6.532：VideoBloom 模糊链的源选择（0 = A 亮部靶 t3 / 1 = 乒乓 A t28 / 2 = 乒乓 B t29）
@@ -2724,28 +2729,32 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     }
     // B) CameraFilterPackLegacy/Color_Chromatic_Aberration（SetFilter("Aberration")）
     //    aberration_legacy_p1.dxbc：常量平移（已在 Blur 之前通过 SceneColAber 采样，避免 Blur 后覆写未模糊的 R/B）
-    // ---- 6.373 Glitch（FX_Glitch1 pass1，真值 temp\evidence\shaders\glitch1_p1_d.asm 全 91 条）
-    //   1) 16 行块的**静止**随机水平位移（±0.1·FI）：块种子 = round(uv.y*16)/16 + round(V*4)*37.5；
-    //      两路哈希各 0.5 权 ⇒ x∈[-1,1]，再取 sign(x)·max(0,(|x|−0.6)·2.5) ⇒ 只有 |x|>0.6 的块会错位（约 40%）。
-    //      asm 里**没有** _Time 项 ⇒ 图案逐帧静止（旧实现的 24 fps 抖动是凭观感的假值）。
-    //   2) YUV 域色差：U 除以 (1 − 3|sh|·sat(0.5−sh))、V 加 0.125·sh·sat(sh−0.5)，再 YUV→RGB 逆变换。
-    //   cb0[2].x = _Value（实测恒 6.000，写成字面量）；cb0[2].y = FI = filter_val。
+    // ---- 6.749 Legacy FX_Glitch1（真值 temp\evidence\shaders\glitch1_p1_d.asm 全 91 条 + 组件 IL）
+    //   cb0[2].x = _TimeX（动态）：round(T*4)*37.5 进块种子；round(h*16*T)/h 进逐块哈希的帧相位。
+    //   cb0[2].y = _Value（组件默认恒 6.0，ffxSetFilterPlus `case Filter.Glitch: break` 不改它）。
+    //   cb0[4] = _MainTex_ST=(1,1,0,0)（TRANSFORM_TEX），不是 _ScreenResolution ⇒ uv 不乘分辨率，
+    //   块种子 = round(uv.y*16)/16 + round(T*4)*37.5 ⇒ 16 条横带（不是逐像素行）。
+    //   两路哈希各 0.5 权 ⇒ gx∈[-1,1]，再取 sgn(gx)·max(0,(|gx|−0.6)·2.5)（|gx|≤0.6 不错位）。
+    //   位移 sh = shift*_Value：uv.x += 0.1*sh；YUV 域 U 除以 (1−3|sh|·sat(0.5−sh))、
+    //   V 加 0.125*sh·sat(sh−0.5)，再 YUV→RGB 逆变换。哈希内积 = a*(12.9898+78.233)（dp2 两条目）。
     if (glitch > 0.01) {
-        float V = 6.0;
-        float FI = glitch;
-        float by = floor(uv.y * 16.0 + 0.5) * 0.0625 + floor(V * 4.0 + 0.5) * 37.5;
-        float fy = floor(V * 8.0 + 0.5) * 0.125;
-        bool flipY = frac(sin(fy * 12.9898) * 43758.546875) > 0.99;
-        float h0 = frac(sin(by * 12.9898) * 43758.546875) * 16.0;
-        float q = (h0 > 1e-4) ? floor(h0 * V + 0.5) / h0 : 0.0;
+        float T = glitch_time;
+        float Val = glitch;
+        float by = round(uv.y * 16.0) * 0.0625 + round(T * 4.0) * 37.5;
+        float fy = round(T * 8.0) * 0.125;
+        bool flipY = frac(sin(dot(fy.xx, float2(12.9898, 78.233))) * 43758.546875) > 0.99;
+        float h0 = frac(sin(dot(by.xx, float2(12.9898, 78.233))) * 43758.546875) * 16.0;
+        float q = (h0 > 1e-4) ? round(h0 * T) / h0 : 0.0;
         float tt = q * 5.0 + uv.y;
-        float g1 = frac(sin(floor(tt * 11.0 + 0.5) * 0.090909091 * 12.9898) * 43758.546875);
-        float g2 = frac(sin(floor(tt * 7.0 + 0.5) * 0.142857143 * 12.9898) * 43758.546875);
-        float gx = (0.5 * g1 + 0.5 * g2) * 2.0 - 1.0;
-        float sgn = (gx > 0.0) ? -1.0 : 1.0;
+        float a11 = round(tt * 11.0) * 0.090909;
+        float a7  = round(tt * 7.0) * 0.142857;
+        float h11 = frac(sin(dot(a11.xx, float2(12.9898, 78.233))) * 43758.546875);
+        float h7  = frac(sin(dot(a7.xx, float2(12.9898, 78.233))) * 43758.546875);
+        float gx = (0.5 * h7 + 0.5 * h11) * 2.0 - 1.0;
+        float sgn = (gx > 0.0) ? -1.0 : ((gx < 0.0) ? 1.0 : 0.0);
         float shift = sgn * max((abs(gx) - 0.6) * 2.5, 0.0);
-        float sh = shift * FI;
-        float sat1 = saturate(0.5 - FI * shift);
+        float sh = shift * Val;
+        float sat1 = saturate(0.5 - sh);
         float uScale = 1.0 - abs(sh) * 3.0 * sat1;
         float2 suv = float2(saturate(uv.x + 0.1 * sh), flipY ? (1.0 - uv.y) : uv.y);
         float3 cc = SrcCol4(suv).rgb;
@@ -3322,30 +3331,21 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   Pass state 是 srcBlend=One / destBlend=Zero（直接覆盖），输出即最终画面。
     //   Unity 的 uv 原点在左下，我们的 uv 原点在左上，所以时间滚动和 x 偏移之外的 y 方向取负。
     if (tvn_on > 0.5 && IsFinalPass(copy_mode)) {
-        // uv 溢出要循环（电视卷动），不能用 CLAMP：原版画面在 _TimeX 推进时仍然完整、只被撕裂
-        float2 uv2 = float2(i.uv.x + tvn_time * 10.0, i.uv.y - tvn_time * 0.5);
-        // 6.210：**必须取合成后的画面**（前景 over 背景层），不能只采样 gScene。
-        // 原版 Noise_TV_3 是最后一段 Blit，输入是已经合成好的整屏；分层（HOM 背景累积）后
-        // 只取 gScene 会把背景层整块丢掉 —— 实测 86.563 连"背景清成纯蓝"都不影响输出，
-        // 说明这一句就是背景层消失的真正原因（不是黑罩、不是黑罩混合方式）。
-        // 6.255：noise 的 main 必须取**链上当前结果**。原版 Noise_TV_3 与 VideoBloom 同为相机组件，
-        //   `_MainTex` 就是上一步的输出（含 bloom 加回）；旧实现固定取 `SceneColAt(uv2)`，
-        //   等于把刚加回的 bloom 整块丢掉 —— 86.708 实测：AddBloom 内部算出的增量是 16/255，
-        //   最终画面只多出 4.8/255（0.29×，正好等于 noise 的 (w+additive) 混合权重）。
-        float4 mcol = float4(((copy_mode > 6.5 && copy_mode < 7.5) ? col.rgb : SceneColAt(uv2)), 1.0);
-        float2 uvn = float2(uv2.x + mcol.r * tvn_dist * 0.03125, uv2.y);
-        float4 nz = gNoise.Sample(gNoiseSamp, uvn);
-        // shader 原文就是 lerp(noise, main, _Value)：_Value(=Fade)=100 → 原画面，
-        // _Value2(=Fade_Additive) 再把主画面加回来。**不要改成 (1+Fade)**：
-        // 谱面 floor 2 有一条 `Fade=100, Additive=0` 的开启事件（我们 t=52.125），
-        // 原版 52.1 那一帧是亮的（均值 133.4），只有 w=Fade=1 → 恒等才能对上；
-        // 用 (1+Fade) 会变成 2*main-noise，实测整帧压到 2.1（纯黑），明显错误。
-        // Fade 可负：floor 6718 的 Noise_TV_2 用 -100 → w=-1 → lerp(noise,main,-1)=2*noise-main（高反差雪花）
-        float w = clamp(tvn_fade, -1.0, 1.0);
+        // 6.752：原版 CameraFilterPack_Noise_TV_2 与 CameraFilterPack_Noise_TV_3 同一 PS（9 条 asm 指令）：
+        //   n = tex(Texture2, uv + TimeX*(10, 0.5))
+        //   m = tex(_MainTex, uv + (n.r*Fade_Distortion*0.03125, 0))
+        //   out = m + Fade*(n - m) + Fade_Additive*n   （Fade 不 clamp）
+        //   Fade=1 → 满屏噪波；Fade=0, Add=0 → 原画面恒等。
+        float2 uvn = float2(i.uv.x + tvn_time * 10.0, i.uv.y - tvn_time * 0.5);
+        float4 nz = (tvn_tex_sel > 0.5) ? gNoise2.Sample(gNoiseSamp, uvn) : gNoise.Sample(gNoiseSamp, uvn);
+        float2 m_uv = float2(i.uv.x + nz.r * tvn_dist * 0.03125, i.uv.y);
+        // 主画面取链上当前结果（copy_mode 6.5..7.5 保留 bloom 链专用分支），不再乘 tvn_add 到 mcol
+        float4 mcol = float4(((copy_mode > 6.5 && copy_mode < 7.5) ? col.rgb : SceneColAt(m_uv)), 1.0);
         if (show_bloom > 0.15 && show_bloom < 0.17) return float4(nz.rgb, 1.0);      // 0.16 只看 noise
         if (show_bloom > 0.18 && show_bloom < 0.20) return float4(mcol.rgb, 1.0);    // 0.19 只看 main
-        col = float4(lerp(nz.rgb, mcol.rgb, w) + tvn_add * mcol.rgb, 1.0);
+        col = mcol + tvn_fade * (nz - mcol) + tvn_add * nz;
     }
+
 
     // 6.370：CameraFilterPackLegacy_Noise_TV（Static）。真值 temp\evidence\shaders\noise_tv_leg_1.asm：
     //   uv2 = v0 + _TimeX*(10, 0.5)
@@ -4340,6 +4340,108 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 break;
             }
             case 14: { // Atmosphere_Snow_8bits
+        // 6.753：gp7>0.5 为 Legacy PixelSnow（CameraFilterPackLegacy_Atmosphere_Snow_8bits）精确 8 层 asm 分支。
+        // SRC: CameraFilterPackLegacy_Atmosphere_Snow_8bits PS asm（140 指令，区别于高级 Atmosphere_Snow_8bits）
+        if (gp7 > 0.5) {
+            float TimeX = gen_time;
+            float Thr = gp0;
+            float Sz = gp1;
+            float DirX = gp2;
+            float y_up14 = 1.0 - i.uv.y;   // 6.755：_MainTex_TexelSize.y=1/1080>0 恒 false，movc 选原版 v0.y（向上 y_u）
+            float Fade = gp3;
+            float3 snow_col;
+            {
+                float v0 = ((y_up14 + y_up14) * DirX) * 1.600000 + (i.uv.x + i.uv.x);
+                float v1 = v0 * 1.010000 + (TimeX * 0.020000);
+                float v2 = y_up14 * 2.020000 + (TimeX * 0.501000);
+                float v3 = v0 * 1.070000 + (TimeX * 0.020000);
+                float v4 = y_up14 * 2.140000 + (TimeX * 0.501000);
+                float v5 = (floor(((v3 + (-floor(v3))) * Sz))) * (12.989800) + (floor(((v4 + (-floor(v4))) * Sz))) * (78.233002);
+                float v6 = (floor(((v1 + (-floor(v1))) * Sz))) * (12.989800) + (floor(((v2 + (-floor(v2))) * Sz))) * (78.233002);
+                float v7 = sin(v6);
+                float v8 = sin(v5);
+                float v9 = frac((v7 * 13758.544922)) * Thr + -0.900000;
+                float v10 = frac((v8 * 13758.544922)) * Thr + -0.900000;
+                float v11 = saturate(v10 * 9.999998) * -2.000000 + 3.000000;
+                float v12 = saturate(v9 * 9.999998) * -2.000000 + 3.000000;
+                float4 v13 = float4(SceneColAt(i.uv), 1.0);
+                float v14 = ((saturate(v9 * 9.999998) * saturate(v9 * 9.999998)) * v12) * ((-v13.x) + 1.000000) + v13.x;
+                float v15 = ((saturate(v9 * 9.999998) * saturate(v9 * 9.999998)) * v12) * ((-v13.y) + 1.000000) + v13.y;
+                float v16 = ((saturate(v9 * 9.999998) * saturate(v9 * 9.999998)) * v12) * ((-v13.z) + 1.000000) + v13.z;
+                float v17 = ((saturate(v10 * 9.999998) * saturate(v10 * 9.999998)) * v11) * ((-v14) + 0.100000) + v14;
+                float v18 = ((saturate(v10 * 9.999998) * saturate(v10 * 9.999998)) * v11) * ((-v15) + 1.000000) + v15;
+                float v19 = ((saturate(v10 * 9.999998) * saturate(v10 * 9.999998)) * v11) * ((-v16) + 1.000000) + v16;
+                float v20 = TimeX * 0.050000 + v0;
+                float v21 = TimeX * 0.500000 + (y_up14 * 2.000000);
+                float v22 = (floor(((v20 + (-floor(v20))) * Sz))) * (12.989800) + (floor(((v21 + (-floor(v21))) * Sz))) * (78.233002);
+                float v23 = sin(v22);
+                float v24 = frac((v23 * 13758.544922)) * Thr + -0.900000;
+                float v25 = saturate(v24 * 9.999998) * -2.000000 + 3.000000;
+                float v26 = ((saturate(v24 * 9.999998) * saturate(v24 * 9.999998)) * v25) * ((-v17) + 1.000000) + v17;
+                float v27 = ((saturate(v24 * 9.999998) * saturate(v24 * 9.999998)) * v25) * ((-v18) + 1.000000) + v18;
+                float v28 = ((saturate(v24 * 9.999998) * saturate(v24 * 9.999998)) * v25) * ((-v19) + 1.000000) + v19;
+                float v29 = v0 * 0.900000 + (TimeX * 0.020000);
+                float v30 = y_up14 * 1.800000 + (TimeX * 0.510000);
+                float v31 = v0 * 0.750000 + (TimeX * 0.070000);
+                float v32 = y_up14 * 1.500000 + (TimeX * 0.493000);
+                float v33 = (floor(((v29 + (-floor(v29))) * Sz))) * (12.989800) + (floor(((v30 + (-floor(v30))) * Sz))) * (78.233002);
+                float v34 = (floor(((v31 + (-floor(v31))) * Sz))) * (12.989800) + (floor(((v32 + (-floor(v32))) * Sz))) * (78.233002);
+                float v35 = sin(v34);
+                float v36 = frac((v35 * 13758.544922)) * Thr + -0.900000;
+                float v37 = sin(v33);
+                float v38 = frac((v37 * 13758.544922)) * Thr + -0.900000;
+                float v39 = saturate(v38 * 9.999998) * -2.000000 + 3.000000;
+                float v40 = ((saturate(v38 * 9.999998) * saturate(v38 * 9.999998)) * v39) * ((-v26) + 1.000000) + v26;
+                float v41 = ((saturate(v38 * 9.999998) * saturate(v38 * 9.999998)) * v39) * ((-v27) + 1.000000) + v27;
+                float v42 = ((saturate(v38 * 9.999998) * saturate(v38 * 9.999998)) * v39) * ((-v28) + 1.000000) + v28;
+                float v43 = saturate(v36 * 9.999998) * -2.000000 + 3.000000;
+                float v44 = (v43 * (saturate(v36 * 9.999998) * saturate(v36 * 9.999998))) * ((-v40) + 1.000000) + v40;
+                float v45 = (v43 * (saturate(v36 * 9.999998) * saturate(v36 * 9.999998))) * ((-v41) + 1.000000) + v41;
+                float v46 = (v43 * (saturate(v36 * 9.999998) * saturate(v36 * 9.999998))) * ((-v42) + 1.000000) + v42;
+                float v47 = v0 * 0.500000 + (TimeX * 0.030000);
+                float v48 = y_up14 * 1.000000 + (TimeX * 0.504000);
+                float v49 = v0 * 0.300000 + (TimeX * 0.020000);
+                float v50 = y_up14 * 0.600000 + (TimeX * 0.497000);
+                float v51 = (floor(((v47 + (-floor(v47))) * Sz))) * (12.989800) + (floor(((v48 + (-floor(v48))) * Sz))) * (78.233002);
+                float v52 = (floor(((v49 + (-floor(v49))) * Sz))) * (12.989800) + (floor(((v50 + (-floor(v50))) * Sz))) * (78.233002);
+                float v53 = sin(v52);
+                float v54 = frac((v53 * 13758.544922)) * Thr + -0.950000;
+                float v55 = sin(v51);
+                float v56 = frac((v55 * 13758.544922)) * Thr + -0.940000;
+                float v57 = saturate(v56 * 16.666666) * -2.000000 + 3.000000;
+                float v58 = ((saturate(v56 * 16.666666) * saturate(v56 * 16.666666)) * v57) * ((-v44) + 1.000000) + v44;
+                float v59 = ((saturate(v56 * 16.666666) * saturate(v56 * 16.666666)) * v57) * ((-v45) + 1.000000) + v45;
+                float v60 = ((saturate(v56 * 16.666666) * saturate(v56 * 16.666666)) * v57) * ((-v46) + 1.000000) + v46;
+                float v61 = saturate(v54 * 19.999996) * -2.000000 + 3.000000;
+                float v62 = (v61 * (saturate(v54 * 19.999996) * saturate(v54 * 19.999996))) * ((-v58) + 1.000000) + v58;
+                float v63 = (v61 * (saturate(v54 * 19.999996) * saturate(v54 * 19.999996))) * ((-v59) + 1.000000) + v59;
+                float v64 = (v61 * (saturate(v54 * 19.999996) * saturate(v54 * 19.999996))) * ((-v60) + 1.000000) + v60;
+                float v65 = v0 * 0.100000 + (TimeX * 0.000000);
+                float v66 = y_up14 * 0.200000 + (TimeX * 0.510000);
+                float v67 = v0 * 0.030000 + (TimeX * 0.000000);
+                float v68 = y_up14 * 0.060000 + (TimeX * 0.523000);
+                float v69 = (floor(((v65 + (-floor(v65))) * Sz))) * (12.989800) + (floor(((v66 + (-floor(v66))) * Sz))) * (78.233002);
+                float v70 = (floor(((v67 + (-floor(v67))) * Sz))) * (12.989800) + (floor(((v68 + (-floor(v68))) * Sz))) * (78.233002);
+                float v71 = sin(v70);
+                float v72 = frac((v71 * 13758.544922)) * Thr + -0.990000;
+                float v73 = sin(v69);
+                float v74 = frac((v73 * 13758.544922)) * Thr + -0.960000;
+                float v75 = saturate(v74 * 24.999987) * -2.000000 + 3.000000;
+                float v76 = ((saturate(v74 * 24.999987) * saturate(v74 * 24.999987)) * v75) * ((-v62) + 1.000000) + v62;
+                float v77 = ((saturate(v74 * 24.999987) * saturate(v74 * 24.999987)) * v75) * ((-v63) + 1.000000) + v63;
+                float v78 = ((saturate(v74 * 24.999987) * saturate(v74 * 24.999987)) * v75) * ((-v64) + 1.000000) + v64;
+                float v79 = saturate(v72 * 100.000099) * -2.000000 + 3.000000;
+                float v80 = (v79 * (saturate(v72 * 100.000099) * saturate(v72 * 100.000099))) * ((-v76) + 1.000000) + v76;
+                float v81 = (v79 * (saturate(v72 * 100.000099) * saturate(v72 * 100.000099))) * ((-v77) + 1.000000) + v77;
+                float v82 = (v79 * (saturate(v72 * 100.000099) * saturate(v72 * 100.000099))) * ((-v78) + 1.000000) + v78;
+                float v83 = Fade * ((-v13.x) + v80) + v13.x;
+                float v84 = Fade * ((-v13.y) + v81) + v13.y;
+                float v85 = Fade * ((-v13.z) + v82) + v13.z;
+            snow_col = float3(v83, v84, v85);
+            }
+            col = snow_col;
+            break;
+        }
         // 6.568：按 asm 整段重写（Atmosphere_Snow_8bits_1.asm）。真值 = 8 层叠加，每层：
         //   q = u0*scale + t*time  →  s = q - round(q)（对称小数，不是 frac）  →  cell = round(s*Size(gp1))
         //   →  h = frac(cos|sin(dot(cell,(12.9898,78.233))) * 13758.544922)
@@ -5070,15 +5172,27 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 break;
             }
             case 56: { // AAA_WaterDrop (gGenTex[0])
-                float tx = gen_time * gp3;
-                float3 t3 = tx * float3(0.125, 0.225, 0.025);
-                float2 s = i.uv * float2(gp1, gp2);
-                float d = max(gp0, 1e-4);
-                float2 n1 = gGenTex[0].Sample(gNoiseSamp, float2(s.x * 1.15 - 0.10, s.y * 1.40 + t3.x)).xy / d;
-                float2 n2 = gGenTex[0].Sample(gNoiseSamp, float2(s.x * 1.30, s.y * 1.10 + t3.y)).xy / d;
-                float2 n3 = gGenTex[0].Sample(gNoiseSamp, float2(i.uv.x * gp1 - 0.20, i.uv.y * gp2 + t3.z)).xy / d;
-                float2 duv = (n2 - n1) - n3;
-                col = SceneColAt(i.uv - duv * 0.333333);
+                // 6.755：精确三点差分（CameraFilterPackLegacy_AAA_WaterDrop / CameraFilterPack_AAA_WaterDrop）+ Y 坐标通式修正。
+                // SRC: CameraFilterPackLegacy_AAA_WaterDrop / CameraFilterPack_AAA_WaterDrop PS asm（高级 _MainTex_ST 实测 (1,1,0,0)）
+                float y_u56 = 1.0 - i.uv.y;
+                float tx56 = gen_time * gp3;
+                float d56 = max(gp0, 1e-4);
+                if (gp7 > 0.5) {
+                    // Legacy：gp0=Distortion, gp1=SizeX, gp2=SizeY, gp3=Speed
+                    float sx = i.uv.x * gp1, sy = y_u56 * gp2;
+                    float2 nA = gGenTex[0].Sample(gNoiseSamp, float2(sx * 1.30, 1.0 - (sy * 1.40 + tx56 * 0.125))).xy / d56;
+                    float2 nB = gGenTex[0].Sample(gNoiseSamp, float2(sx * 1.15 - 0.10, 1.0 - (sy * 1.10 + tx56 * 0.225))).xy / d56;
+                    float2 nC = gGenTex[0].Sample(gNoiseSamp, float2(sx - 0.20, 1.0 - (sy + tx56 * 0.025))).xy / d56;
+                    float2 out_uv = float2(i.uv.x, y_u56) - ((nA - nB) - nC) * 0.333333;
+                    col = SceneColAt(float2(out_uv.x, 1.0 - out_uv.y));
+                    break;
+                }
+                float sx = i.uv.x * gp1, sy = y_u56 * gp2;
+                float2 n1 = gGenTex[0].Sample(gNoiseSamp, float2(sx * 1.15 - 0.10, 1.0 - (sy * 1.10 + tx56 * 0.225))).xy / d56;
+                float2 n2 = gGenTex[0].Sample(gNoiseSamp, float2(sx * 1.30, 1.0 - (sy * 1.40 + tx56 * 0.125))).xy / d56;
+                float2 n3 = gGenTex[0].Sample(gNoiseSamp, float2(sx - 0.20, 1.0 - (sy + tx56 * 0.025))).xy / d56;
+                float2 out_uv2 = float2(i.uv.x, y_u56) - ((n2 - n1) - n3) * 0.333333;
+                col = SceneColAt(float2(out_uv2.x, 1.0 - out_uv2.y));
                 break;
             }
             case 57: // Drawing_BluePrint (gGenTex[1])
@@ -5088,15 +5202,20 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float a = gp3 * gen_time * 10.0;
                 float sa, ca;
                 sincos(a, sa, ca);
-                float2 jitter = floor(float2(ca, sa) * 0.02);   // 6.567：真值 `round_ni T_r0.xy`，非 floor
-                float4 pap1 = SamplePaperTex(gk, i.uv);
-                float2 off = jitter * 0.083333 + pap1.z * 0.02;
-                float2 p_off = off * 0.007812;
+                // 6.756：原版 CameraFilterPack_Drawing_Paper asm `mul r0.y, cos, 0.02; mul r0.x, sin, 0.02; round_ni`（round_ni 对应 round，非 floor）：
+                // r0.x=round(sin*0.02)、r0.y=round(cos*0.02)，随后第 37-38 行 r2.x 乘 r0.y(cos 项)、r2.y 乘 r0.x(sin 项)。
+                float2 jit_rc = round(float2(sa, ca) * 0.02);
+                // 6.756：纸贴图用原版离线 11 级 mip 链（保留 Unity bottom-up 行序，采样 UV 的 v 向上），故纸贴图 UV 直接取向上坐标 uv_u；
+                // pap1 采 uv_u，pap2 采 uv_u + off 并由硬件屏幕导数自动选 mip（详见台账 6.756）。
+                float4 pap1 = SamplePaperTex(gk, uv_u);
+                float2 off = float2(jit_rc.y * 0.083333 + pap1.z * 0.02, jit_rc.x * 0.083333 + pap1.z * 0.02);
+                // 差分点 UV（向上坐标系下 uv_u ± (gp0,0) 或 uv_u ± (0,gp0)，均加 off*0.007812）映射到屏幕 i.uv（y 向下）：
+                float2 p_off = float2(off.x * 0.007812, -off.y * 0.007812);
                 float corr = gp1 * 25.0;
-                float3 s0 = SceneColAt(i.uv + p_off + float2(gp0, 0.0));
-                float3 s1 = SceneColAt(i.uv + p_off + float2(0.0, gp0));
-                float3 s2 = SceneColAt(i.uv + p_off + float2(-gp0, 0.0));
-                float3 s3 = SceneColAt(i.uv + p_off + float2(0.0, -gp0));
+                float3 s0 = SceneColAt(float2(i.uv.x + p_off.x + gp0, i.uv.y + p_off.y));
+                float3 s1 = SceneColAt(float2(i.uv.x + p_off.x, i.uv.y + p_off.y - gp0));
+                float3 s2 = SceneColAt(float2(i.uv.x + p_off.x - gp0, i.uv.y + p_off.y));
+                float3 s3 = SceneColAt(float2(i.uv.x + p_off.x, i.uv.y + p_off.y + gp0));
                 float3 d0 = max(1.0 - abs(col - s0), 0.0);
                 float3 d1 = max(1.0 - abs(col - s1), 0.0);
                 float3 d2 = max(1.0 - abs(col - s2), 0.0);
@@ -5106,9 +5225,10 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float w2 = 4.0 * exp(log(max(d2.x * d2.y * d2.z, 1e-12)) * corr);
                 float w3 = 4.0 * exp(log(max(d3.x * d3.y * d3.z, 1e-12)) * corr);
                 float edge = 1.0 - min(w0 * w1 * w2 * w3, 1.0);
-                float pap2z = SamplePaperTex(gk, i.uv + off).z;
-                float mask = edge * pap2z * gp2 * 1.5;
+                float pap2z = SamplePaperTex(gk, float2(uv_u.x + off.x, uv_u.y + off.y)).z;
+                // 6.755 更正：逐行核对原 asm `mad r0.x, r0.y, -r0.x, r0.x`（r0.y=corner, r0.x=K'）结果即 K'*(1-corner)，原混合式正确，予以恢复。
                 float corner = (1.0 - pap1.y) * gp4;
+                float mask = edge * pap2z * gp2 * 1.5;
                 mask = (mask - mask * corner) * gp2;
                 float3 bg;
                 float3 gc0_c = float3(gc0_r, gc0_g, gc0_b);
@@ -5121,6 +5241,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                     bg = lerp(pap1.xxx, gc1_c, gp5);
                 }
                 float3 res = lerp(bg, gc0_c, mask);
+
                 if (gk == 59) res -= (1.0 - pap1.y) * 0.5;
                 if (gk == 60) res -= corner * 0.1;
                 col = lerp(col, res, gp6);
@@ -5812,6 +5933,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             default: break;
         }
     }
+
 
     // 6.179：HallOfMirrors 下整屏 Flash 平面**不能**画进 camRT——它会把累积画面按 (1-a) 擦掉，
     //   实测我方等效 keep≈0.43（正好等于 Flash alpha），原版 keep≈0.96。原版里 Flash 是在累积之后叠加的。

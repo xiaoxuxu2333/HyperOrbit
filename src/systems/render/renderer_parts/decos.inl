@@ -266,6 +266,7 @@ void D3D12Renderer::reset_chart_textures(const Chart& chart) {
     }
     text_textures_.clear();
     text_tex_idx_.clear();
+    text_tex_free_.clear();
     deco_textures_.assign(chart.image_names.size(), GpuTexture{});
     deco_img_dims_.assign(chart.image_names.size(), {0u, 0u});
     track_textures_.assign(chart.track_textures.size(), GpuTexture{});

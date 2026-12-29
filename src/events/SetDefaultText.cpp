@@ -20,10 +20,13 @@ void store_set_default_text(ParseTemps& T) {
     auto& hud_has_pos = T.hud_has_pos;
     auto& hud_congrats = T.hud_congrats;
     auto& hud_perfect = T.hud_perfect;
+    auto& hud_has_congrats = T.hud_has_congrats;
+    auto& hud_has_perfect = T.hud_has_perfect;
                         raw_hudtexts.push_back({floor, dur_val, ao_val, hud_title, hud_col,
                                                 hud_has_title, hud_has_col, hud_has_pos, hud_px, hud_py,
                                                 cam_ease == EaseType::Unset ? EaseType::Linear : cam_ease,
-                                                hud_shadow, hud_has_shadow, hud_congrats, hud_perfect, T.ev_tag});
+                                                hud_shadow, hud_has_shadow, hud_congrats, hud_perfect,
+                                                hud_has_congrats, hud_has_perfect, T.ev_tag});
 
 }
 

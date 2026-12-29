@@ -17,7 +17,8 @@ FilterType parse_filter_type(std::string_view s) {
     //   ⚠ Color_Noise 故意不在此列：SUPERMIX floor=3 起它一直 enabled，摘掉会让 t=268 掉出 quick 基线
     //   （实测 MAE 0.0402 / max 4 / 233356 字节）。待 Color_Noise 的 shader 真值到手后单独实现再摘。
     if (has("TV_Noise") && !has("Noise_TV")) return FilterType::TVNoise;
-    if (has("Noise_TV")) return FilterType::None;
+    // 6.752：高级 Noise_TV（CameraFilterPack_Noise_TV，无后缀）shader = m + Fade*(n-m)，贴图 CameraFilterPack_TV_Noise，等价 Static
+    if (has("Noise_TV")) return FilterType::Static;
     // 6.394：原版类名是 Color_GrayScale（大写 S），只认 "Grayscale" 会漏
     if (has("Grayscale") || has("GrayScale")) return FilterType::Grayscale;
     if (has("Sepia")) return FilterType::Sepia;
@@ -293,6 +294,10 @@ if (has("Blur")) return FilterType::Blur;
     if (has("Distortion_Dream") || has("DistortionDream")) return FilterType::DistortionDream;
     if (has("TV_Distorted")) return FilterType::TVDistorted;
     if (has("Wave") || has("Dream") || has("Flag") || has("Distorted")) return FilterType::Waves;
+    // 6.753：Legacy PixelSnow 走 CameraFilterPackLegacy_Atmosphere_Snow_8bits，不能落入下面的 Pixelate
+    if (has("PixelSnow")) return FilterType::AtmosphereSnow8bits;
+    // 6.753：Legacy PixelSnow 走 CameraFilterPackLegacy_Atmosphere_Snow_8bits，不能落入下面的 Pixelate
+    if (has("PixelSnow")) return FilterType::AtmosphereSnow8bits;
     if (has("Pixel")) return FilterType::Pixelate;
     if (has("Glow_Glow_Color")) return FilterType::GlowColor;
     if (has("Glow")) return FilterType::Glow;

@@ -420,7 +420,9 @@ inline void parse_gen_filter_props(FilterType ft, std::string_view props, RawFil
         if (!find_key(sp.name, vp) || vp >= props.size()) continue;
         if (sp.kind == 0 || sp.kind == 1) {
             double v = std::atof(props.data() + vp);
-            rf.gp[sp.slot] = static_cast<float>(sp.kind == 0 ? v / 100.0 : v);
+            // 6.751：ffxSetFilterAdvancedPlus int 字段向零截断 (int)value，float 字段 /100
+            double sv = (sp.kind == 0) ? (v / 100.0) : static_cast<double>(static_cast<int>(v));
+            rf.gp[sp.slot] = static_cast<float>(sv);
             rf.gp_mask |= static_cast<uint8_t>(1u << sp.slot);
         } else if (sp.kind == 4) {
             // 6.531：布尔属性（谱面写 "true"/"false"，也可能写 1/0）
@@ -432,7 +434,11 @@ inline void parse_gen_filter_props(FilterType ft, std::string_view props, RawFil
         } else if (sp.kind == 2) {
             size_t end = vp;
             while (end < props.size() && props[end] != '"' && props[end] != ',' && props[end] != ' ' && props[end] != '}') ++end;
-            rf.gcol[sp.slot] = parse_hex_color(props.data() + vp, end - vp, 0xFFFFFFFFu);
+            // 6.751：parse_hex_color 返回 0xAABBGGRR，而 gcol/gen_meta/render_pc 约定 0xAARRGGBB，仅此处转换
+            {
+                uint32_t c_abgr = parse_hex_color(props.data() + vp, end - vp, 0xFFFFFFFFu);
+                rf.gcol[sp.slot] = (c_abgr & 0xFF00FF00u) | ((c_abgr & 0x00FF0000u) >> 16) | ((c_abgr & 0x000000FFu) << 16);
+            }
             rf.gcol_mask |= static_cast<uint8_t>(1u << sp.slot);
         } else if (sp.kind == 3) {
             if (props[vp] == '[') ++vp;

@@ -1,5 +1,15 @@
 // render_world.inl — 行星/拖尾/世界的录制。
 void D3D12Renderer::record_world(FrameCtx& c, const Chart& chart, const CameraState& cam, double user_zoom, const AutoPlayState& ap, bool vsync, const HudStats& hud) {
+    // 原版贴图像素→世界单位固定 pixelsPerUnit=100；本渲染器 1 世界单位 = 1 个砖间距，
+    // tileSize=baseFloorDimensions.x*2（Long 1.5 / Short 1.0 / Custom 2*customFloorW）。
+    // ⇒ PPU（本渲染器单位） = 100 * tile_size。HYPERORBIT_DECO_PPU 仍可覆盖用于 A/B。
+    const float deco_ppu = [&]() -> float {
+        if (const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_PPU"); s && *s)
+            return static_cast<float>(std::atof(s));
+        float ts = chart.settings.tile_size;
+        if (!(ts > 1e-4f)) ts = 1.5f;
+        return 100.0f * ts;
+    }();
     auto& aspect = c.aspect;
     auto& bg_flash_end = c.bg_flash_end;
     auto& bg_rtv = c.bg_rtv;
@@ -99,9 +109,8 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             const float fh = static_cast<float>(c.units_half_h);
             // 贴图像素 → 世界单位：与装饰同一个 PPU（TextureManager.GetOrAddSprite 同一把尺子，
             //   见 5503 行 kDecoPpu=150 的取证）。原版 imgSize = rect.size / pixelsPerUnit。
-            static const float kBgPpu = 150.0f;
-            const float iw = static_cast<float>(bgt.orig_w) / kBgPpu;
-            const float ih = static_cast<float>(bgt.orig_h) / kBgPpu;
+            const float iw = static_cast<float>(bgt.orig_w) / deco_ppu;
+            const float ih = static_cast<float>(bgt.orig_h) / deco_ppu;
             const bool has_orig = (bgt.orig_w > 0 && bgt.orig_h > 0 && vfx_.bg_orig_w > 0.0f && vfx_.bg_orig_h > 0.0f);
             const float scl_x = vfx_.bg_img_scaling * (has_orig ? (vfx_.bg_orig_w / static_cast<float>(bgt.orig_w)) : 1.0f);
             const float scl_y = vfx_.bg_img_scaling * (has_orig ? (vfx_.bg_orig_h / static_cast<float>(bgt.orig_h)) : 1.0f);
@@ -835,34 +844,38 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     bool mask_built = false;
     int32_t mask_built_depth = 0;
     std::string_view mask_built_tag;
+    const bool mask_modern = vfx_.mask_modern != 0;
     bool any_depth_mask = false;
     bool any_tag_mask = false;
     for (const auto& m : vfx_.mask_decos) {
-        if (m.use_mask_depth) any_depth_mask = true;
-        if (!m.mask_target_tag.empty()) any_tag_mask = true;
+        if (!mask_modern && m.use_mask_depth) any_depth_mask = true;
     }
+    // 现代 AlphaMask 路径按消费者 tag 查表（SpriteAlphaMaskUtils.UpdateAlphaMaskCache）：
+    // 每个不同 tag 组合都要重建 mask 缓冲；旧版 SpriteMask 只用深度键。
+    if (mask_modern) any_tag_mask = true;
+    // 原版 ffxMoveDecorationsPlus/scrDecoration tags 按空格拆 token 后做 HashSet 精确命中；
+    // mask target 是单个字符串（含空格也永远匹配不到 token）。
     auto mask_tag_matches = [](std::string_view mask_tgt, std::string_view item_tag) -> bool {
-        if (mask_tgt.empty()) return true;
-        if (item_tag.empty()) return false;
-        size_t i = 0;
-        while (i < mask_tgt.size()) {
-            while (i < mask_tgt.size() && (mask_tgt[i] == ' ' || mask_tgt[i] == '\t')) ++i;
-            size_t j = i;
-            while (j < mask_tgt.size() && mask_tgt[j] != ' ' && mask_tgt[j] != '\t') ++j;
-            if (j > i) {
-                std::string_view tok = mask_tgt.substr(i, j - i);
-                size_t k = 0;
-                while (k < item_tag.size()) {
-                    while (k < item_tag.size() && (item_tag[k] == ' ' || item_tag[k] == '\t')) ++k;
-                    size_t l = k;
-                    while (l < item_tag.size() && item_tag[l] != ' ' && item_tag[l] != '\t') ++l;
-                    if (l > k && item_tag.substr(k, l - k) == tok) return true;
-                    k = l;
-                }
-            }
-            i = j;
+        if (mask_tgt.empty() || mask_tgt == "NO TAG" || item_tag.empty()) return false;
+        if (item_tag == mask_tgt) return true;
+        size_t k = 0;
+        while (k < item_tag.size()) {
+            while (k < item_tag.size() && (item_tag[k] == ' ' || item_tag[k] == '\t')) ++k;
+            size_t l = k;
+            while (l < item_tag.size() && item_tag[l] != ' ' && item_tag[l] != '\t') ++l;
+            if (l > k && item_tag.substr(k, l - k) == mask_tgt) return true;
+            k = l;
         }
         return false;
+    };
+    auto mask_applies = [&](const DecoRenderItem& m, int32_t target_depth, std::string_view target_tag) -> bool {
+        if (mask_modern) {
+            return mask_tag_matches(m.mask_target_tag, target_tag);
+        }
+        // 旧版 SpriteMask：maskingTarget 不参与裁剪（SpriteMask 按 sorting layer/order 范围裁剪），
+        // 只有 useMaskingDepth=true（isCustomRangeActive）才按 [front, back] 排序序范围过滤。
+        if (m.use_mask_depth && (target_depth < m.mask_front_depth || target_depth > m.mask_back_depth)) return false;
+        return true;
     };
     auto ensure_mask_for_depth = [&](int32_t target_depth, std::string_view target_tag, D3D12_CPU_DESCRIPTOR_HANDLE restore_rtv) {
         if (!mask_rt_ || !sprite_pso_mask_write_) return;
@@ -886,20 +899,15 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         const float kZeroMask[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         cmd_->ClearRenderTargetView(mrtv, kZeroMask, 0, nullptr);
 
-        static const float kMaskPpu = [] {
-            const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_PPU");
-            return (s && *s) ? static_cast<float>(std::atof(s)) : 150.0f;
-        }();
         for (const auto& m : vfx_.mask_decos) {
-            if (m.use_mask_depth && (target_depth < m.mask_front_depth || target_depth > m.mask_back_depth)) continue;
-            if (!mask_tag_matches(m.mask_target_tag, target_tag)) continue;
+            if (!mask_applies(m, target_depth, target_tag)) continue;
             int mtid = ensure_deco_texture(chart, m.image_id, frame_idx, tex_budget);
             if (mtid < 0) continue;
             const GpuTexture& mgt = deco_textures_[mtid];
             const float mtw = (m.orig_w > 0.0f && m.orig_h > 0.0f) ? m.orig_w : static_cast<float>(mgt.orig_w);
             const float mth = (m.orig_w > 0.0f && m.orig_h > 0.0f) ? m.orig_h : static_cast<float>(mgt.orig_h);
-            float mhw = (mtw / kMaskPpu) * 0.5f * m.scale_x;
-            float mhh = (mth / kMaskPpu) * 0.5f * m.scale_y;
+            float mhw = (mtw / deco_ppu) * 0.5f * m.scale_x;
+            float mhh = (mth / deco_ppu) * 0.5f * m.scale_y;
             if (m.lock_scale != 0) {
                 float lock_mul = static_cast<float>(eff_zoom / base_zoom);
                 mhw *= lock_mul;
@@ -1571,12 +1579,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             // 我方 1 砖 = 1 单位 ⇒ 原版单位 = 2/3 砖 ⇒ 装饰要按 100*(1.5) = 150 ppu 折算。
             // 实测（172 s flare 增量场）：ppu100 dMean+41.9 / ppu120 +36.5 / **ppu150 +23.9**（原版 +21.9），
             // 竖向 10 带 ppu150 = 56 55 48 36 20 14 6 3 1 1（原版 51 51 43 31 20 13 7 3 1 -1）。
-            static const float kDecoPpu = [] {
-                const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_PPU");
-                // 台账 6.113：配套 162 px/单位(原版 1.5 砖/单位)，ppu 用 100*1.5=150，
-                // 这样「贴图像素 → 世界尺寸」与「世界尺寸 → 屏幕像素」两步都按原版口径，尺寸不变、位置还原。
-                return (s && *s) ? static_cast<float>(std::atof(s)) : 150.0f;
-            }();
+            const float kDecoPpu = deco_ppu;
             // 6.262：装饰 scale 是**百分比**，且 **0 表示"原始尺寸"（×1）**，不是 0 倍。
             //   证据（同刻 DECOLIST，86.750）：
             //     `rekam_cloud` ow=2112 oh=1188 sc=6000.000,0.000 ⇒ 旧写法 hw=42240/hh=0（退化成零高，整条丢掉）；

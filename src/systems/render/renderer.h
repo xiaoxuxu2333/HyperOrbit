@@ -346,7 +346,8 @@ private:
     //   再让 movie 支读它做 100 tap（tap 在源图上相邻，采样带宽才真的降到 1/4）。
     static constexpr UINT HALF2_SRV_SLOT = HUD_FONT_SRV_SLOT + 1;                  // t31
     static constexpr UINT MB_VEL_SRV_SLOT = HALF2_SRV_SLOT + 1;                    // t32 = CameraMotionBlur 242x137 膨胀速度图 (R32G32_FLOAT)
-    static constexpr UINT DYNAMIC_SRV_BASE = MB_VEL_SRV_SLOT + 1;                  // 装饰贴图与文字纹理动态区起点
+    static constexpr UINT NOISE2_SRV_SLOT = MB_VEL_SRV_SLOT + 1;                    // 6.752：Noise_TV_2 噪点贴图（post 的 t33）
+    static constexpr UINT DYNAMIC_SRV_BASE = NOISE2_SRV_SLOT + 1;                  // 装饰贴图与文字纹理动态区起点
     static constexpr UINT SRV_HEAP_INIT_SIZE = DYNAMIC_SRV_BASE + 2048;            // 初始 SRV 堆大小，不足时翻倍扩容（无上限）
     // 判定弹字独立实例缓冲（不跟砖块抢）：起步 262144 个实例，弹字更多时按需扩容（无上限）
     static constexpr size_t POPUP_MAX = 262144;
@@ -376,6 +377,7 @@ private:
     // 砖面 2048² 贴在 163 px 的砖上缩到 1/125，没有 mip 就必然走样成噪点）。
     bool load_png_to_gpu(const std::wstring& wpath, UINT srv_slot, UINT frame_idx, GpuTexture& out,
                          bool gen_mips = false);
+    bool load_dds_rgba_mips_to_gpu(const std::wstring& wpath, UINT srv_slot, UINT frame_idx, GpuTexture& out);
     void ensure_builtin_sprites(UINT frame_idx);
     int ensure_deco_texture(const Chart& chart, int32_t image_id, UINT frame_idx, int& budget);
     // ChangeTrack 的 trackTexture：按 chart.track_textures 下标取 GPU 纹理（0-based）
@@ -685,6 +687,7 @@ private:
     };
     GpuTexture builtin_sprites_[BS_COUNT]{};
     GpuTexture noise_tex_;   // Noise_TV_3 的噪点贴图（NOISE_SRV_SLOT）
+    GpuTexture noise2_tex_;  // 6.752：Noise_TV_2 的噪点贴图（NOISE2_SRV_SLOT，post 的 t33）
     GpuTexture snow_tex_;    // 6.362：Blizzard 的雪花贴图（SNOW_SRV_SLOT，post 的 t6）
     GpuTexture rain_tex_;    // 6.364：Rain 的雨贴图（RAIN_SRV_SLOT，post 的 t7）
     GpuTexture static_noise_tex_;   // 6.370：Static(Noise_TV) 的雪花贴图（STATIC_NOISE_SRV_SLOT，post 的 t8）
@@ -804,8 +807,12 @@ private:
     };
     std::vector<TextTex> text_textures_;
     std::unordered_map<uint64_t, int> text_tex_idx_;
+    // 6.750：动态字号会让 key 持续变化；过期项保留空壳以复用 SRV 槽位，不能无限新增。
+    std::vector<int> text_tex_free_;
     HDC text_gdi_dc_ = nullptr;
     std::unordered_map<uint64_t, HFONT> text_gdi_fonts_;
+    std::unordered_map<uint64_t, uint64_t> text_gdi_font_last_;
+    void collect_unused_text_resources();
     std::vector<uint8_t> text_rgba_scratch_;
     HBITMAP text_dib_ = nullptr;
     void* text_dib_bits_ = nullptr;

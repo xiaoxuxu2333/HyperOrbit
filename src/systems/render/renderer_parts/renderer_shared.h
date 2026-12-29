@@ -640,6 +640,10 @@ float lap_fade;
     // 6.583：Weird3D（legacy SetFilter "Weird3D" → CameraFilterPackLegacy_TV_Video3D）
     //   PS 通篇无 cb0[*] 引用（全立即数）⇒ 只有开关，时间/强度/分辨率都不参与。
     float w3d_on;
+    // 6.749：Legacy FX_Glitch1 的 _TimeX（动态，1 + Σ启用时长，>100 归零）
+    float glitch_time;
+    // 6.752：Noise_TV_2（1）与 Noise_TV_3（0）噪点贴图选择
+    float tvn_tex_sel;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).
@@ -803,6 +807,11 @@ struct D3D12Renderer::FrameCtx {
     size_t hud_title_begin;
     size_t hud_title_count;   // 0 = 本帧没有谱名
     UINT hud_title_srv_slot;
+    // S4-8 结算文案（congratsText/perfectText）：同样是 GDI 真字体贴图（可画 CJK），
+    //   挂在 HUD 实例末尾，[hud_win_begin, hud_win_begin + hud_win_count) 换绑 hud_win_srv_slot。
+    size_t hud_win_begin;
+    size_t hud_win_count;     // 0 = 本帧没有结算标题贴图
+    UINT hud_win_srv_slot;
     ID3D12DescriptorHeap* heaps[1];   // 旧 render.inl:4279
     // ---- 原 render() 内的函数级 static（每帧 clear() 一次，放进 FrameCtx 等价）----
     // 6.721 / 6.726：当前谱面基础砖半长/半厚，与末砖动画旋转角（传送门跟随）

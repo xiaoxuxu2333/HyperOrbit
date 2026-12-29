@@ -17,6 +17,10 @@ enum class EaseType : uint8_t {
     InBack, OutBack, InOutBack,
     InElastic, OutElastic, InOutElastic,
     InBounce, OutBounce, InOutBounce,
+    // DOTween Flash 族。默认 SetEase(ease) 时 DOTween.defaultEaseOvershootOrAmplitude=1.70158
+    // 被 (int) 截断成 1、period=0，等价于 Linear / InQuad / OutQuad / InOutQuad；
+    // 完整 Flash 公式见 DG.Tweening.Core.Easing.Flash.cs（保留枚举名供解析）。
+    Flash, InFlash, OutFlash, InOutFlash,
     Unset = 255
 };
 
@@ -40,6 +44,7 @@ inline EaseType parse_ease(std::string_view s) noexcept {
                 if (tail == "Back") return EaseType::InOutBack;
                 if (tail == "Elastic") return EaseType::InOutElastic;
                 if (tail == "Bounce") return EaseType::InOutBounce;
+                if (tail == "Flash") return EaseType::InOutFlash;
             } else {
                 std::string_view tail = s.substr(2);
                 if (tail == "Sine") return EaseType::InSine;
@@ -52,6 +57,7 @@ inline EaseType parse_ease(std::string_view s) noexcept {
                 if (tail == "Back") return EaseType::InBack;
                 if (tail == "Elastic") return EaseType::InElastic;
                 if (tail == "Bounce") return EaseType::InBounce;
+                if (tail == "Flash") return EaseType::InFlash;
             }
         }
         break;
@@ -68,7 +74,11 @@ inline EaseType parse_ease(std::string_view s) noexcept {
             if (tail == "Back") return EaseType::OutBack;
             if (tail == "Elastic") return EaseType::OutElastic;
             if (tail == "Bounce") return EaseType::OutBounce;
+            if (tail == "Flash") return EaseType::OutFlash;
         }
+        break;
+    case 'F':
+        if (s == "Flash") return EaseType::Flash;
         break;
     default:
         break;
@@ -111,6 +121,7 @@ inline double eval_ease(EaseType e, double t) noexcept {
     switch (e) {
     case EaseType::Linear:
     case EaseType::Unset:
+    case EaseType::Flash:
         return t;
     case EaseType::InSine:
         return 1.0 - std::cos((t * PI) * 0.5);
@@ -119,12 +130,15 @@ inline double eval_ease(EaseType e, double t) noexcept {
     case EaseType::InOutSine:
         return -(std::cos(PI * t) - 1.0) * 0.5;
     case EaseType::InQuad:
+    case EaseType::InFlash:
         return t * t;
-    case EaseType::OutQuad: {
+    case EaseType::OutQuad:
+    case EaseType::OutFlash: {
         double u = 1.0 - t;
         return 1.0 - u * u;
     }
-    case EaseType::InOutQuad: {
+    case EaseType::InOutQuad:
+    case EaseType::InOutFlash: {
         if (t < 0.5) return 2.0 * t * t;
         double u = -2.0 * t + 2.0;
         return 1.0 - (u * u) * 0.5;

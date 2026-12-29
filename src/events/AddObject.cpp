@@ -11,6 +11,7 @@ void store_add_object(DecoTemps& T) {
                         // SRC: scrDecoration.cs:619-645 —— Planet / Floor / PlayerBubble 三类对象，
                         // 参数全部落进 d.obj；渲染端按 kind==3 + obj.type 应用（当前先入库，应用逐步接）
                         d.kind = 3;
+                        if (d.tag.empty()) d.tag = "NO TAG";   // scrDecoration.cs:729-737
                         d.image_id = -1;
                         // SRC: scrDecoration.cs:681-689 —— DecorationType.Object 的透明度取 `trackOpacity/100`
                         // （不是通用 `opacity` 键）；ApplyColor 再把它落到 floor.opacity（scrObjectDecoration.cs:172-179）

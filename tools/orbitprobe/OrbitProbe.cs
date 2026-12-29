@@ -615,8 +615,52 @@ public class Probe : MonoBehaviour
                     try { val = fi.GetValue(mb); } catch { continue; }
                     if (val is float) sb.Append(' ').Append(fi.Name).Append('=').Append(F((float)val));
                     else if (val is bool) sb.Append(' ').Append(fi.Name).Append('=').Append((bool)val ? "1" : "0");
+                    else if (val is Color)
+                    {
+                        Color c = (Color)val;
+                        sb.Append(' ').Append(fi.Name).Append("RGBA=")
+                          .Append(c.r.ToString("F5", CultureInfo.InvariantCulture)).Append(',')
+                          .Append(c.g.ToString("F5", CultureInfo.InvariantCulture)).Append(',')
+                          .Append(c.b.ToString("F5", CultureInfo.InvariantCulture)).Append(',')
+                          .Append(c.a.ToString("F5", CultureInfo.InvariantCulture));
+                    }
+                }
+                FieldInfo txf = ty.GetField("TimeX", BindingFlags.NonPublic | BindingFlags.Instance);
+                if (txf != null)
+                {
+                    try { object tv = txf.GetValue(mb); if (tv is float) sb.Append(" [privTimeX]=").Append(F((float)tv)); } catch { }
                 }
                 sb.Append('\n');
+                if (mb.enabled)
+                {
+                    try
+                    {
+                        PropertyInfo mp = ty.GetProperty("material", BindingFlags.NonPublic | BindingFlags.Instance);
+                        Material mat = (mp != null) ? (mp.GetValue(mb, null) as Material) : null;
+                        if (mat != null)
+                        {
+                            sb.Append("[MAT] ").Append(n).Append(" shader=").Append(mat.shader != null ? mat.shader.name : "null");
+                            string[] fprops = { "_TimeX", "_Value", "_Value1", "_Value2", "_Value3", "_Value4", "_Value5", "_Value6", "_Value7", "_SizeX", "_SizeY", "_Speed", "_Distortion", "_Fade" };
+                            foreach (string fp in fprops)
+                            {
+                                if (mat.HasProperty(fp)) sb.Append(' ').Append(fp).Append('=').Append(mat.GetFloat(fp).ToString("F6", CultureInfo.InvariantCulture));
+                            }
+                            string[] cprops = { "_PColor", "_PColor2" };
+                            foreach (string cp in cprops)
+                            {
+                                if (mat.HasProperty(cp)) { Color cc = mat.GetColor(cp); sb.Append(' ').Append(cp).Append("RGBA=").Append(cc.r.ToString("F5", CultureInfo.InvariantCulture)).Append(',').Append(cc.g.ToString("F5", CultureInfo.InvariantCulture)).Append(',').Append(cc.b.ToString("F5", CultureInfo.InvariantCulture)).Append(',').Append(cc.a.ToString("F5", CultureInfo.InvariantCulture)); }
+                            }
+                            if (mat.HasProperty("_MainTex"))
+                            {
+                                Vector2 ts = mat.GetTextureScale("_MainTex");
+                                Vector2 to = mat.GetTextureOffset("_MainTex");
+                                sb.Append(" _MainTex_ST=").Append(ts.x.ToString("F6", CultureInfo.InvariantCulture)).Append(',').Append(ts.y.ToString("F6", CultureInfo.InvariantCulture)).Append(',').Append(to.x.ToString("F6", CultureInfo.InvariantCulture)).Append(',').Append(to.y.ToString("F6", CultureInfo.InvariantCulture));
+                            }
+                            sb.Append('\n');
+                        }
+                    }
+                    catch { }
+                }
             }
         }
         // 6.173：VideoBloom 不在 Camera 组件里，也要在**目标帧**留下实参（旧的 nobloom 日志只打首帧，

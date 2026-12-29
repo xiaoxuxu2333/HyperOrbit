@@ -210,6 +210,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     // SRC: LevelData.cs:337-338 —— SetDefaultText 未触发前，标题色取 miscSettings 的默认文本色
     out.hud_title.color = chart.settings.hud_text_color;
     out.hud_title.shadow = chart.settings.hud_text_shadow;
+    out.custom_congrats_text = chart.settings.congrats_text;
+    out.custom_perfect_text = chart.settings.perfect_text;
     if (chart.decorations.empty() && chart.hud_text_events.empty()) {
         if (out.cached_chart != &chart) {
             out.cached_chart = &chart;
@@ -250,35 +252,70 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     }();
     if (out.cached_chart != &chart) {
         out.cached_chart = &chart;
+        // 遮罩双路径判定：
+        //   v15+ 现代 SpriteAlphaMask 路径需要 tagged mask target（非空/非 "NO TAG"）与消费者
+        //   tag token 精确匹配；旧谱面全部是空 maskingTarget 且 version 15/19 的 settings 写
+        //   disableV15Features=false，但原版 scrController.disableV15Features 字段始终为 true
+        //   （证据集里没有赋值），真实运行时走旧 SpriteMask 路径。这里只有在 settings 明确
+        //   启用 v15 且谱面确实存在 tagged mask 时才切入现代路径，避免把旧遮罩谱全部清空。
+        bool has_tagged_mask = false;
+        for (const auto& dd : chart.decorations) {
+            if (dd.masking_type == 1 && !dd.mask_target_tag.empty() && dd.mask_target_tag != "NO TAG") {
+                has_tagged_mask = true;
+                break;
+            }
+        }
+        out.mask_modern = (!chart.settings.disable_v15_features && has_tagged_mask) ? 1 : 0;
         out.move_targets.assign(chart.move_deco_events.size(), {});
         out.set_text_targets.assign(chart.set_text_events.size(), {});
         std::unordered_map<std::string_view, std::vector<uint32_t>> tag_index;
         for (uint32_t di = 0; di < chart.decorations.size(); ++di) {
             std::string_view ts = chart.decorations[di].tag;
-            if (ts == "NO TAG") continue;
+            // SRC: scrDecoration.cs:729-737 —— 空 tag 归一成 "NO TAG" 并照常注册；
+            //   ffxMoveDecorationsPlus.cs:477-482 空事件 tag 同样回退成 ["NO TAG"]。
+            //   "NO TAG" 是含空格的特殊单 token，不能被空格拆成 "NO" + "TAG"。
+            if (ts == "NO TAG") {
+                tag_index["NO TAG"].push_back(di);
+                continue;
+            }
+            bool any_tok = false;
             size_t i = 0;
             while (i < ts.size()) {
-                while (i < ts.size() && (ts[i] == ' ' || ts[i] == '\t')) ++i;
+                while (i < ts.size() && ts[i] == ' ') ++i;
                 size_t j = i;
-                while (j < ts.size() && ts[j] != ' ' && ts[j] != '\t') ++j;
-                if (j > i) tag_index[ts.substr(i, j - i)].push_back(di);
+                while (j < ts.size() && ts[j] != ' ') ++j;
+                if (j > i) { tag_index[ts.substr(i, j - i)].push_back(di); any_tok = true; }
                 i = j;
             }
+            if (!any_tok) tag_index["NO TAG"].push_back(di);
         }
         for (size_t mi = 0; mi < chart.move_deco_events.size(); ++mi) {
             std::string_view ms = chart.move_deco_events[mi].tag;
+            if (ms == "NO TAG") {
+                auto it = tag_index.find(std::string_view("NO TAG"));
+                if (it != tag_index.end())
+                    for (uint32_t di : it->second) out.move_targets[mi].push_back(di);
+                continue;
+            }
+            bool any_tok = false;
             size_t i = 0;
             while (i < ms.size()) {
-                while (i < ms.size() && (ms[i] == ' ' || ms[i] == '\t')) ++i;
+                while (i < ms.size() && ms[i] == ' ') ++i;
                 size_t j = i;
-                while (j < ms.size() && ms[j] != ' ' && ms[j] != '\t') ++j;
+                while (j < ms.size() && ms[j] != ' ') ++j;
                 if (j > i) {
+                    any_tok = true;
                     auto it = tag_index.find(ms.substr(i, j - i));
                     if (it != tag_index.end()) {
                         for (uint32_t di : it->second) out.move_targets[mi].push_back(di);
                     }
                 }
                 i = j;
+            }
+            if (!any_tok) {
+                auto it = tag_index.find(std::string_view("NO TAG"));
+                if (it != tag_index.end())
+                    for (uint32_t di : it->second) out.move_targets[mi].push_back(di);
             }
         }
         // Pre-sort decorations once by (depth desc, eqdepth_rev / eqdepth_bgrev) and store
@@ -347,18 +384,25 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         }
         for (size_t si = 0; si < chart.set_text_events.size(); ++si) {
             std::string_view ms = chart.set_text_events[si].tag;
+            bool any_tok = false;
             size_t i = 0;
             while (i < ms.size()) {
                 while (i < ms.size() && (ms[i] == ' ' || ms[i] == '\t')) ++i;
                 size_t j = i;
                 while (j < ms.size() && ms[j] != ' ' && ms[j] != '\t') ++j;
                 if (j > i) {
+                    any_tok = true;
                     auto it = tag_index.find(ms.substr(i, j - i));
                     if (it != tag_index.end()) {
                         for (uint32_t di : it->second) out.set_text_targets[si].push_back(orig_to_sorted[di]);
                     }
                 }
                 i = j;
+            }
+            if (!any_tok) {
+                auto it = tag_index.find(std::string_view("NO TAG"));
+                if (it != tag_index.end())
+                    for (uint32_t di : it->second) out.set_text_targets[si].push_back(orig_to_sorted[di]);
             }
             if (out.set_text_targets[si].size() > 1) {
                 std::sort(out.set_text_targets[si].begin(), out.set_text_targets[si].end());
@@ -371,18 +415,25 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         out.set_obj_targets.assign(chart.set_object_events.size(), {});
         for (size_t oi = 0; oi < chart.set_object_events.size(); ++oi) {
             std::string_view ms = chart.set_object_events[oi].tag;
+            bool any_tok = false;
             size_t i = 0;
             while (i < ms.size()) {
                 while (i < ms.size() && (ms[i] == ' ' || ms[i] == '\t')) ++i;
                 size_t j = i;
                 while (j < ms.size() && ms[j] != ' ' && ms[j] != '\t') ++j;
                 if (j > i) {
+                    any_tok = true;
                     auto it = tag_index.find(ms.substr(i, j - i));
                     if (it != tag_index.end()) {
                         for (uint32_t di : it->second) out.set_obj_targets[oi].push_back(di);
                     }
                 }
                 i = j;
+            }
+            if (!any_tok) {
+                auto it = tag_index.find(std::string_view("NO TAG"));
+                if (it != tag_index.end())
+                    for (uint32_t di : it->second) out.set_obj_targets[oi].push_back(di);
             }
             if (out.set_obj_targets[oi].size() > 1) {
                 std::sort(out.set_obj_targets[oi].begin(), out.set_obj_targets[oi].end());
@@ -433,6 +484,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             dst.mask_front_depth = src.mask_front_depth;
             dst.mask_back_depth = src.mask_back_depth;
             dst.mask_target_tag = src.mask_target_tag;
+            dst.scale_mul = src.scale_mul;
+            dst.sync_floor_depth = src.sync_floor_depth;
             dst.pos_x = src.pos_x; dst.pos_y = src.pos_y;
             dst.pivot_x = src.pivot_x; dst.pivot_y = src.pivot_y;
             dst.crop_pivot_x = src.crop_pivot_x; dst.crop_pivot_y = src.crop_pivot_y;
@@ -463,7 +516,6 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             dst.p_auto = src.p_auto;
             dst.p_arc_mode = src.p_arc_mode;
             dst.p_start = src.p_start;
-            dst.p_stop = src.p_stop;
         }
         out.settled_work_decos = out.base_work_decos;
         out.work_decos = out.settled_work_decos;
@@ -543,14 +595,21 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             if (md.mask & (1u << 10)) { const float uk = prop_u(8); const double p0 = d.parallax_y; d.parallax_y = static_cast<float>(p0 + (md.parallax_y - p0) * uk); }
             if (md.mask & (1u << 11)) { const float uk = prop_u(9); const double p0 = d.parallax_ox; d.parallax_ox = static_cast<float>(p0 + (md.parallax_ox - p0) * uk); }
             if (md.mask & (1u << 12)) { const float uk = prop_u(10); const double p0 = d.parallax_oy; d.parallax_oy = static_cast<float>(p0 + (md.parallax_oy - p0) * uk); }
-            if ((md.mask & (1u << 13)) && md.image_id >= 0) d.image_id = md.image_id;
+            // SRC ffxMoveDecorationsPlus.cs:384-396 —— 空字符串也走 SetSprite(null) 清图。
+            // md.image_id = -1 表示清空；渲染/碰撞碰到 image_id < 0 会跳过。
+            if (md.mask & (1u << 13)) d.image_id = md.image_id;
             if (md.mask & (1u << 14)) d.masking_type = md.masking_type;
             if (md.mask & (1u << 15)) d.use_mask_depth = md.use_mask_depth;
             if (md.mask & (1u << 16)) d.mask_front_depth = md.mask_front_depth;
             if (md.mask & (1u << 17)) d.mask_back_depth = md.mask_back_depth;
-            if (md.mask & (1u << 18)) { const float uk = prop_u(11); const float q0 = d.pivot_x; d.pivot_x = q0 + (md.pivot_x - q0) * uk; }
-            if (md.mask & (1u << 19)) { const float uk = prop_u(12); const float q0 = d.pivot_y; d.pivot_y = q0 + (md.pivot_y - q0) * uk; }
-            if (md.mask & (1u << 21)) d.mask_target_tag = md.mask_target_tag;
+            // SRC ffxMoveDecorationsPlus.cs:458 targetPivot = tileSize * vector3（Camera 也乘）；
+            //   本渲染器位置管线和 pos_mul 同口径（非 Camera 已是砖单位=1，Camera 需 ×tile_size）。
+            if (md.mask & (1u << 18)) { const float uk = prop_u(11); const float q0 = d.pivot_x; d.pivot_x = q0 + (md.pivot_x * pos_mul - q0) * uk; }
+            if (md.mask & (1u << 19)) { const float uk = prop_u(12); const float q0 = d.pivot_y; d.pivot_y = q0 + (md.pivot_y * pos_mul - q0) * uk; }
+            if (md.mask & (1u << 21)) {
+                d.mask_target_tag = (md.mask_target_tag.empty() || md.mask_target_tag == "null")
+                                 ? std::string_view("NO TAG") : md.mask_target_tag;
+            }
             if (md.mask & (1u << 22)) d.crop_pivot_x = md.crop_pivot_x;
             if (md.mask & (1u << 23)) d.crop_pivot_y = md.crop_pivot_y;
             if (md.mask & (1u << 24)) { d.orig_w = md.orig_w; d.orig_h = md.orig_h; }
@@ -713,6 +772,10 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             out.hud_title.off_x = lp(out.hud_title.off_x, e.pos_x);
             out.hud_title.off_y = lp(out.hud_title.off_y, e.pos_y);
         }
+        // S4-8：ffxSetDefaultText.cs:139-148 —— 原版 if/else 连写：congratsTextUsed 时改 customTxtCongrats；
+        //   否则（仅 perfectTextUsed）改 customTxtPurePerfect；两键同时存在时只改 congrats（照抄原版 else 分支）。
+        if (e.has_congrats) out.custom_congrats_text = e.congrats_text;
+        else if (e.has_perfect) out.custom_perfect_text = e.perfect_text;
     };
     for (size_t hi = 0; hi < chart.hud_text_events.size(); ++hi) {
         const HudTextEv& e = chart.hud_text_events[hi];
@@ -811,9 +874,12 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         const char* s = EngineConfig::get().raw("HYPERORBIT_DEPTHFG");
         return (s && *s) ? std::atof(s) : 1.0e9;
     }();
-    static const float kDecoPpu = [] {
+    const float kDecoPpu = [&] {
         const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_PPU");
-        return (s && *s) ? static_cast<float>(std::atof(s)) : 150.0f;
+        if (s && *s) return static_cast<float>(std::atof(s));
+        float ts = chart.settings.tile_size;
+        if (!(ts > 1e-4f)) ts = 1.5f;
+        return 100.0f * ts;   // 原版 pixelsPerUnit=100，1 世界单位=1 像素/100；本引擎再除以 tile_size
     }();
     static const bool kDecoList = EngineConfig::get().raw("HYPERORBIT_DECOLIST") != nullptr;
     static const bool kDecoDbg = EngineConfig::get().raw("HYPERORBIT_DECODBG") != nullptr;
@@ -1518,7 +1584,11 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             fd.r = cr;
             fd.g = cg;
             fd.b = cb;
-            fd.a = std::clamp(obj_st.opacity / 100.0f, 0.0f, 1.0f);
+            // SRC: scrFloor.cs:1335 + scrFloor.cs:1739-1745 + scrObjectDecoration.cs:270-273 ——
+            //   FloorMeshRenderer 最终 alpha = trackColor.a（_Color） × trackOpacity（_Alpha）；
+            //   6 位色 default alpha=255。初始 trackColor="ffffff00" 的 AddObject Floor 副本
+            //   （如 Ciforance p4_flower 假砖，停在 prefab 原点）必须透明，不能只乘 trackOpacity。
+            fd.a = std::clamp((obj_st.opacity / 100.0f) * c1[3], 0.0f, 1.0f);
             // 顶光（scrObjectDecoration.cs:285-289）：color = trackGlowColor.WithAlpha(a*0.8*opacity)
             float gc[4];
             unpack_col(obj_st.glow, gc);
@@ -1614,22 +1684,26 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         const float eff_piv_y = d.pivot_y + d.crop_pivot_y;
         double rx = 0.0, ry = 0.0;
         double p_lm = 1.0;
+        if (d.lock_scale != 0) {
+            const double ts = (chart.settings.tile_size > 1e-4f) ? static_cast<double>(chart.settings.tile_size) : 1.5;
+            const double ortho_orig = half_h * ts;
+            const double cz = (chart.settings.cam_zoom > 1.0) ? (chart.settings.cam_zoom / 100.0) : 1.0;
+            p_lm = ortho_orig * 0.2 / cz;
+        }
+        // SRC scrParallax.cs:102: parallaxOffset * camScaleMultiplier / textureScaleMultiplier
+        //   = parallaxOffset * (lockScale ? lockMul : 1) * scaleMultiplier（trueScale 里的
+        //   textureScaleMultiplier 与分母抵消）；Camera 分支同样受这个因子影响。
+        p_lm *= static_cast<double>(d.scale_mul);
         if (d.rel_to == 1 || d.rel_to == 5) {
             // relativeTo: Camera / CameraAspect（scrDecoration.cs:392-400、scrParallax.cs:84-89）
             const double aspect_inv = (d.rel_to == 5 && half_w > 1e-9) ? (half_h / half_w) : 1.0;
             const double sx = (d.pos_x + eff_piv_x) * aspect_inv / 20.0 + 0.5;
             const double sy = (d.pos_y + eff_piv_y) / 20.0 + 0.5;
-            rx = (sx - 0.5) * 2.0 * half_w + d.parallax_ox;
-            ry = (sy - 0.5) * 2.0 * half_h + d.parallax_oy;
+            rx = (sx - 0.5) * 2.0 * half_w + d.parallax_ox * p_lm;
+            ry = (sy - 0.5) * 2.0 * half_h + d.parallax_oy * p_lm;
         } else {
             const double pxf = d.parallax_x / 100.0;
             const double pyf = d.parallax_y / 100.0;
-            if (d.lock_scale != 0) {
-                const double ts = (chart.settings.tile_size > 1e-4f) ? static_cast<double>(chart.settings.tile_size) : 1.5;
-                const double ortho_orig = half_h * ts;
-                const double cz = (chart.settings.cam_zoom > 1.0) ? (chart.settings.cam_zoom / 100.0) : 1.0;
-                p_lm = ortho_orig * 0.2 / cz;
-            }
             rx = cam_x * pxf + (ax + d.pos_x) * (1.0 - pxf) + d.parallax_ox * p_lm;
             ry = cam_y * pyf + (ay + d.pos_y) * (1.0 - pyf) + d.parallax_oy * p_lm;
         }
@@ -1645,8 +1719,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             const double base_y = kCloudAbs ? d.pos_y : (ay + d.pos_y);
             const double npx = (kCloudPar >= 0.0) ? kCloudPar : d.parallax_x / 100.0;
             const double npy = (kCloudPar >= 0.0) ? kCloudPar : d.parallax_y / 100.0;
-            rx = cam_x * npx + base_x * (1.0 - npx) + d.parallax_ox;
-            ry = cam_y * npy + base_y * (1.0 - npy) + d.parallax_oy;
+            rx = cam_x * npx + base_x * (1.0 - npx) + d.parallax_ox * p_lm;
+            ry = cam_y * npy + base_y * (1.0 - npy) + d.parallax_oy * p_lm;
         }
         const float eff_rot_deg = d.rot_deg + static_cast<float>(fm.drot_deg);
         const float eff_scale_x = d.scale_x * fm.scale;
@@ -1655,8 +1729,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             static_cast<size_t>(d.image_id) < img_dims->size()) {
             const auto [ow, oh] = (*img_dims)[static_cast<size_t>(d.image_id)];
             if (ow > 0 && oh > 0) {
-                const double sx_abs = std::abs(static_cast<double>(eff_scale_x) * 0.01);
-                const double sy_abs = std::abs(static_cast<double>(eff_scale_y) * 0.01);
+                const double sx_abs = std::abs(static_cast<double>(eff_scale_x) * 0.01 * d.scale_mul);
+                const double sy_abs = std::abs(static_cast<double>(eff_scale_y) * 0.01 * d.scale_mul);
                 const double tw_px = (d.orig_w > 0.0f && d.orig_h > 0.0f) ? static_cast<double>(d.orig_w) : static_cast<double>(ow);
                 const double th_px = (d.orig_w > 0.0f && d.orig_h > 0.0f) ? static_cast<double>(d.orig_h) : static_cast<double>(oh);
                 const double hw = (tw_px / static_cast<double>(kDecoPpu)) * 0.5 * sx_abs;
@@ -1741,8 +1815,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         item.orig_w = d.orig_w;
         item.orig_h = d.orig_h;
         item.rot_deg = eff_rot_deg;
-        item.scale_x = eff_scale_x / 100.0f;
-        item.scale_y = eff_scale_y / 100.0f;
+        item.scale_x = eff_scale_x / 100.0f * d.scale_mul;
+        item.scale_y = eff_scale_y / 100.0f * d.scale_mul;
         // 2026-12-12（6.160）：谱面大量装饰把某一个轴的 scale 写成 0（如 rekam_cloud [1600,0]、
         //   rekam_sine [100000,0]、2rekam_eyes2 [0,400]）。原版帧里这些层**肉眼可见且铺满屏**
         //   （86.5 s Mod probe：rekam_cloud/light_flare2/rekam_1/rekam_2/rekam_sine 全在），
@@ -1774,6 +1848,12 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         }
         item.tile_x = d.tile_x;
         item.tile_y = d.tile_y;
+        // v15+ 现代 AlphaMask 路径：被遮罩的消费者走 meshRenderer，tile 强制 (1,1)
+        // （scrVisualDecoration.cs:161-176: x = y = 1；旧 SpriteMask 路径保留 RepeatX/Y）。
+        if (out.mask_modern && (d.masking_type == 2 || d.masking_type == 3)) {
+            item.tile_x = 1.0f;
+            item.tile_y = 1.0f;
+        }
         item.r = col[0];
         item.g = col[1];
         item.b = col[2];
@@ -1802,8 +1882,12 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         if (d.masking_type == 1) {
             out.mask_decos.push_back(item);
         } else {
+            // syncFloorDepth：原版 SetDepth 把 spriteRenderer 的 sortingLayer/Order 改成
+            // parentFloor.floorRenderer 的值（Floor 层在 Bg 之上、Default 之下）。本渲染器
+            // 没有独立 Floor 排序层，warp 到 fg 批次（砖块/行星之后、普通 fg 装饰同批按 depth 排）。
             bool to_bg = (is_bg_layer != kLayerFlip);
             if (static_cast<double>(d.depth) >= kDepthFg) to_bg = false;
+            if (d.sync_floor_depth != 0) to_bg = false;
             if (to_bg) out.bg_decos.push_back(item);
             else out.fg_decos.push_back(item);
         }
@@ -2657,9 +2741,11 @@ bool eval_planet_hitboxes(const Chart& chart, int64_t t_ns, double wall_s, bool 
             ry = cam_y * pyf + (ay + w.pos_y) * (1.0 - pyf) + w.parallax_oy * p_lm;
         }
 
-        static const double deco_ppu = [] {
+        const double deco_ppu = [&] {
             const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_PPU");
-            return (s && *s) ? std::atof(s) : 150.0;
+            if (s && *s) return std::atof(s);
+            const double ts = (chart.settings.tile_size > 1e-4f) ? static_cast<double>(chart.settings.tile_size) : 1.5;
+            return 100.0 * ts;
         }();
         double bw = 1.0, bh = 1.0;
         if (w.orig_w > 0.0f && w.orig_h > 0.0f) {
@@ -2672,8 +2758,11 @@ bool eval_planet_hitboxes(const Chart& chart, int64_t t_ns, double wall_s, bool 
                 bh = static_cast<double>(oh) / deco_ppu;
             }
         }
-        const double sx = static_cast<double>(w.scale_x) * static_cast<double>(fm.scale) * 0.01;
-        const double sy = static_cast<double>(w.scale_y) * static_cast<double>(fm.scale) * 0.01;
+        // 原版 collider 在 pivotTrans 下，世界尺寸 × pivotTrans.localScale（含 scaleMultiplier）。
+        const double sx = static_cast<double>(w.scale_x) * static_cast<double>(fm.scale) * 0.01 *
+                          static_cast<double>(w.scale_mul);
+        const double sy = static_cast<double>(w.scale_y) * static_cast<double>(fm.scale) * 0.01 *
+                          static_cast<double>(w.scale_mul);
         const double rot_rad = (static_cast<double>(w.rot_deg) + fm.drot_deg + static_cast<double>(d_src.hitbox_rot_deg)) *
                                (3.14159265358979323846 / 180.0);
         const double cs = std::cos(rot_rad);

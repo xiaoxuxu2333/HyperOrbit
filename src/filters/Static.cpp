@@ -13,7 +13,13 @@ void apply_Static(FilterTemps& F) {
 
             if (fe.enabled) {
                 out.static_on = true;
-                out.filter_val[fe.filter_id] = fe.intensity / 100.0f;   // _Value = fI
+                if (fe.advanced) {
+                    // 6.752：高级 CameraFilterPack_Noise_TV 的 _Value 取 filter_Fade/100（.ctor Fade=1，首启未给 0）
+                    const bool pf = fe.cp_tvfade > -9000.0f;
+                    out.filter_val[fe.filter_id] = F.ap(pf, fe.cp_tvfade / 100.0f, 1.0f, out.filter_val[fe.filter_id]);
+                } else {
+                    out.filter_val[fe.filter_id] = fe.intensity / 100.0f;   // _Value = fI
+                }
             } else {
                 out.static_on = false;
                 out.filter_val[fe.filter_id] = 0.0f;

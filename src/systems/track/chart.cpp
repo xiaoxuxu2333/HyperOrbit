@@ -213,7 +213,18 @@ struct FastScanner {
     //   谱面 1253 条 MoveDecorations 里大量是这种半 null 写法（[null,x] / [x,null]），必须按元素吃逗号。
     inline void read_nullable_vec2(double& x, double& y, uint8_t& has_x, uint8_t& has_y) {
         skip_ws_only();
-        if (peek() != '[') { skip_value(); return; }
+        if (peek() != '[') {
+            // Unity/Json.NET 的 Vector2 也接受标量写法（两轴同值）；数字标量按原值展开，
+            // 其它类型（null/字符串/对象）仍丢弃。
+            const int c0 = peek();
+            if (c0 == '-' || c0 == '+' || (c0 >= '0' && c0 <= '9')) {
+                const double v = read_number();
+                x = v; y = v; has_x = 1; has_y = 1;
+            } else {
+                skip_value();
+            }
+            return;
+        }
         next();
         skip_ws();
         if (peek() == 'n') { skip_value(); has_x = 0; }
@@ -545,6 +556,7 @@ std::vector<HoldEv> holds;
     std::unordered_map<std::string, int32_t> img_map;
 
     std::string key, val_str;
+    out.settings.disable_v15_features = 0;   // LevelData.disableV15Features 缺省 false（version<15 时末尾改 true）
     sc.skip_ws();
     if (sc.next() != '{') {
         std::fclose(fp);
@@ -625,10 +637,14 @@ std::vector<HoldEv> holds;
                     // SRC: LevelData.cs:337-338 miscSettings 的两项（SetDefaultText 未触发前的标题色基准）
                     else if (key == "defaultTextColor") { sc.read_string(val_str); out.settings.hud_text_color = parse_hex_color(val_str.data(), val_str.size(), out.settings.hud_text_color); }
                     else if (key == "defaultTextShadowColor") { sc.read_string(val_str); out.settings.hud_text_shadow = parse_hex_color(val_str.data(), val_str.size(), out.settings.hud_text_shadow); }
+                    // S4-8：miscSettings["congratsText"/"perfectText"]（scnGame.cs:1564-1565 原样透传）
+                    else if (key == "congratsText") { if (sc.peek() == '"') sc.read_string(out.settings.congrats_text); else sc.skip_value(); }
+                    else if (key == "perfectText") { if (sc.peek() == '"') sc.read_string(out.settings.perfect_text); else sc.skip_value(); }
                     // SRC: LevelData.cs:327 `floorIconOutlines => miscSettings.GetBool("floorIconOutlines")`
                     //   → scnGame.cs:319/645 `floor4.outline = tempOutline` → scrFloor.cs:1050
                     //   `outlineSprite.enabled = outline`（图标描边层）。实测谱面默认写 false。
                     else if (key == "floorIconOutlines") out.settings.floor_icon_outlines = sc.read_bool() ? 1 : 0;
+                    else if (key == "disableV15Features") out.settings.disable_v15_features = sc.read_bool() ? 1 : 0;
                     else if (key == "stickToFloors") out.settings.stick_to_floors = sc.read_bool() ? 1 : 0;
                     else if (key == "position") {
                         if (sc.next() == '[') {
@@ -775,6 +791,7 @@ std::vector<HoldEv> holds;
             if (!has_legacy_cam_rel && out.settings.version < 11) {
                 out.settings.legacy_cam_relative_to = true;
             }
+            if (out.settings.version < 15) out.settings.disable_v15_features = 1;
             // 6.728：速通倍率同步乘进 song_pitch（对齐 scrConductor.cs:412-421）
             if (!speed_trial_applied && std::abs(speed_trial_eff - 1.0) > 1e-9) {
                 out.settings.song_pitch = static_cast<float>(ho::time::pitch_mul(out.settings.song_pitch) * speed_trial_eff);
@@ -958,7 +975,7 @@ std::vector<HoldEv> holds;
     double morig_w = 0.0, morig_h = 0.0;
     uint8_t mrel = 3;
                     uint8_t md_mask_type = 0, md_use_mdepth = 0;
-                    int32_t md_mfront = 0, md_mback = 0;
+                    int32_t md_mfront = -1, md_mback = -1;
                     std::string md_mask_target;
                     uint8_t md_smoothing = 1;
                     // 6.723：executeOnCurrentFloor schema 缺键默认 false（LevelEditorProperties.json:2346）
@@ -1008,6 +1025,7 @@ std::vector<HoldEv> holds;
                     uint32_t hud_shadow = 0x00000000u; uint8_t hud_has_shadow = 0;
                     double hud_px = 0.0, hud_py = 0.0; uint8_t hud_has_pos = 0;
                     std::string hud_congrats, hud_perfect;
+                    uint8_t hud_has_congrats = 0, hud_has_perfect = 0;
                     // SRC: ffxSetObjectPlus.cs:238-283 —— SetObject 的 18 个字段（has_* = 键存在即生效）
                     uint32_t so_pcol = 0x00000000u, so_pcol2 = 0x00000000u;
                     uint8_t so_has_pcol = 0, so_has_pcol2 = 0;
@@ -1219,6 +1237,7 @@ std::vector<HoldEv> holds;
                         tap_cnt, chk_off, fi_icon, fi_flip, fi_gray, fi_angle,
                         hud_title, dec_text_val, hud_col, hud_has_title, hud_has_col, hud_shadow,
                         hud_has_shadow, hud_px, hud_py, hud_has_pos, hud_congrats, hud_perfect,
+                        hud_has_congrats, hud_has_perfect,
                         so_pcol, so_pcol2, so_has_pcol, so_has_pcol2, so_angle, so_has_angle,
                         so_col, so_col2, so_has_col, so_has_col2, so_coltype_str, so_style_str,
                         so_has_coltype_str, so_has_style_str, so_anim, so_has_anim, so_opac, so_has_opac,
@@ -1328,7 +1347,9 @@ std::vector<HoldEv> holds;
                                  : (val_str == "LastPosition") ? 6 : 5;
                             md_mask |= (1u << 20);
                         }
-                        else if (key == "decorationImage") { sc.read_string(deco_img); if (!deco_img.empty()) md_mask |= (1u << 13); }
+                        // 原版 scrDecoration.cs / ffxMoveDecorationsPlus.cs：显式写空串也是“设图”事件，
+                        // SetSprite(null) 清掉当前 sprite；是否发生由 bit13 表达，image_id=-1 表示清空。
+                        else if (key == "decorationImage") { sc.read_string(deco_img); md_mask |= (1u << 13); }
                         else if (key == "depth") { d_depth = static_cast<int32_t>(sc.read_int()); md_mask |= (1u << 8); }
                         else if (key == "maskingType") {
                             if (sc.peek() == '"') {
@@ -1343,7 +1364,11 @@ std::vector<HoldEv> holds;
                         else if (key == "useMaskingDepth") { md_use_mdepth = sc.read_bool() ? 1 : 0; md_mask |= (1u << 15); }
                         else if (key == "maskingFrontDepth") { md_mfront = static_cast<int32_t>(sc.read_int()); md_mask |= (1u << 16); }
                         else if (key == "maskingBackDepth") { md_mback = static_cast<int32_t>(sc.read_int()); md_mask |= (1u << 17); }
-                        else if (key == "maskingTarget") { sc.read_string(md_mask_target); md_mask |= (1u << 21); }
+                        else if (key == "maskingTarget") {
+                            sc.read_string(md_mask_target);
+                            if (md_mask_target.empty() || md_mask_target == "null") md_mask_target = "NO TAG";
+                            md_mask |= (1u << 21);
+                        }
                         else if (key == "imageSmoothing") {
                             const uint8_t sm = sc.read_bool() ? 1 : 0;
                             bg_smooth = sm;
@@ -1501,8 +1526,13 @@ std::vector<HoldEv> holds;
                                                  val_str.find("BlurTiltShift") != std::string::npos) ? 2 : 0;
                             f_vintage = (val_str.find("Vintage") != std::string::npos) ? 1 : 0;
                             f_movie = (val_str.find("Blur_Movie") != std::string::npos) ? 1 : 0;
-                            f_tvnoise = (val_str.find("Noise_TV") != std::string::npos ||
-                                         val_str.find("TV_Noise") != std::string::npos) ? 1 : 0;
+                            // 6.752：区分 Noise_TV_2（2，贴图 TV_Noise2）与 Noise_TV_3（3，贴图 TV_Noise3）
+                            f_tvnoise = (val_str.find("Noise_TV_2") != std::string::npos ||
+                                         val_str.find("Noise_TV2") != std::string::npos) ? 2
+                                      : ((val_str.find("Noise_TV_3") != std::string::npos ||
+                                          val_str.find("Noise_TV3") != std::string::npos) ? 3
+                                      : ((val_str.find("Noise_TV") != std::string::npos ||
+                                          val_str.find("TV_Noise") != std::string::npos) ? 1 : 0));
                         }
                         else if (key == "filterProperties") {
                             sc.read_string(val_str);
@@ -2197,8 +2227,9 @@ std::vector<HoldEv> holds;
                             if (ghx) { hud_px = hx_; hud_has_pos = 1; }
                             if (ghy) hud_py = hy_;
                         }
-                        else if (key == "congratsText") sc.read_string(hud_congrats);
-                        else if (key == "perfectText") sc.read_string(hud_perfect);
+                        // SRC ffxSetDefaultText.cs:168-171 —— 走 GetStringLocalized；used = 键存在
+                        else if (key == "congratsText") { sc.read_string(hud_congrats); hud_congrats = ho::get_string_localized(hud_congrats); hud_has_congrats = 1; }
+                        else if (key == "perfectText") { sc.read_string(hud_perfect); hud_perfect = ho::get_string_localized(hud_perfect); hud_has_perfect = 1; }
                         // ---- SetObject（SRC: ffxSetObjectPlus.cs:249-282）----
                         else if (key == "planetColor") { sc.read_string(val_str); so_pcol = parse_hex_color(val_str.data(), val_str.size(), so_pcol); so_has_pcol = 1; }
                         else if (key == "planetTailColor") { sc.read_string(val_str); so_pcol2 = parse_hex_color(val_str.data(), val_str.size(), so_pcol2); so_has_pcol2 = 1; }
@@ -2595,6 +2626,7 @@ std::vector<HoldEv> holds;
                         else if (key == "maskingFrontDepth") d.mask_front_depth = static_cast<int32_t>(sc.read_int());
                         else if (key == "maskingBackDepth") d.mask_back_depth = static_cast<int32_t>(sc.read_int());
                         else if (key == "maskingTarget") { if (sc.peek() == '"') sc.read_string(d.mask_target_tag); else sc.skip_value(); }
+                        else if (key == "scaleMultiplier") d.scale_mul = static_cast<float>(sc.read_number());
                         else if (key == "autoPlay") d.p_auto = sc.read_bool() ? 1 : 0;
                         else if (key == "relativeTo") {
                             if (sc.peek() == '"') {
@@ -2626,7 +2658,9 @@ std::vector<HoldEv> holds;
                         else if (key == "stickToFloor") d.stick_to_floor = sc.read_bool() ? 1 : 0;
                         else if (key == "position") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.pos_x=static_cast<float>(x); if(hy) d.pos_y=static_cast<float>(y); }
                         else if (key == "pivotOffset") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.pivot_x=static_cast<float>(x); if(hy) d.pivot_y=static_cast<float>(y); }
-                        else if (key == "cropPivotOffset") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.crop_pivot_x=static_cast<float>(x/100.0); if(hy) d.crop_pivot_y=static_cast<float>(y/100.0); }
+                        // 原版 croppedPivotOffset = Vector2/100（像素→世界单位，标准 PPU=100）；
+                        // 本渲染器世界单位=1 砖间距，所以除以 100*tile_size 在解析完成后统一归一化。
+                        else if (key == "cropPivotOffset") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.crop_pivot_x=static_cast<float>(x); if(hy) d.crop_pivot_y=static_cast<float>(y); }
                         else if (key == "originalSize") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.orig_w=static_cast<float>(x); if(hy) d.orig_h=static_cast<float>(y); }
                         else if (key == "scale") { double x=100,y=100; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.scale_x=static_cast<float>(x); if(hy) d.scale_y=static_cast<float>(y); }
                         else if (key == "tile") { double x=1,y=1; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.tile_x=static_cast<float>(x); if(hy) d.tile_y=static_cast<float>(y); }
@@ -2765,7 +2799,10 @@ std::vector<HoldEv> holds;
                         else if (key == "bubbleAppearEndOffset") d.obj.bubble_appear_end = static_cast<int16_t>(sc.read_number());
                         else if (key == "bubbleDisappearOffset") d.obj.bubble_disappear = static_cast<int16_t>(sc.read_number());
                         else if (key == "bubbleSpawnOffset") d.obj.bubble_spawn = static_cast<int16_t>(sc.read_number());
-                        else if (key == "syncFloorDepth") d.obj.sync_floor_depth = static_cast<uint8_t>(sc.read_bool());
+                        else if (key == "syncFloorDepth") {
+                            d.sync_floor_depth = static_cast<uint8_t>(sc.read_bool());
+                            d.obj.sync_floor_depth = d.sync_floor_depth;
+                        }
                         else if (key == "emissionRate") d.p_rate = static_cast<float>(scalar_avg());
                         else if (key == "particleLifetime") {
                             double lo = 1.0, hi = 1.0;

@@ -112,6 +112,8 @@ c.t_begin = prof ? prof_now_ms() : 0.0;
     }
     flush_retired_textures(frame_idx);
     ++tex_frame_counter_;
+    // 6.750：此处当前 backbuffer 对应的 GPU 帧已完成；只回收至少 FRAME_COUNT 帧未再使用的文字资源。
+    collect_unused_text_resources();
     // 6.677：这一圈（FRAME_COUNT 帧前）的 GPU 时间已经落盘，回读进 [Prof] 的 gpu 行
     ts_harvest(frame_idx);
 c.t_fence = prof ? prof_now_ms() : 0.0;

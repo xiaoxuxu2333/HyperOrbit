@@ -9,6 +9,7 @@ void store_add_text(DecoTemps& T) {
     auto& d = T.d;
                         // 原版 scrTextDecoration：Canvas 文字，位置/旋转/缩放/颜色都走通用装饰字段
                         d.kind = 1;
+                        if (d.tag.empty()) d.tag = "NO TAG";   // scrDecoration.cs:729-737
                         d.image_id = -1;
                         // 字号固定走 prefab startingSize(=40)×fontScale，事件里没有字号键（scrTextDecoration.cs:50-56）
                         d.font_size = 40.0f;

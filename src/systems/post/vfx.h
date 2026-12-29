@@ -307,9 +307,13 @@ struct VfxPostScalars {
     //   所以 filter_val 为 0 不能当"关"，需要独立开关位。
     bool vhs_on = false;
     bool vhs_vintage = false;
-    // 6.373：FX_Glitch1 启用标志。真值 glitch1_p1_d.asm 里 cb0[2].y(FI) 只缩放位移/色差强度，
-    //   `_Value`(cb0[2].x) 恒 6.000 只进块种子 ⇒ intensity=0 走组件默认强度，不能当"关"。
+    // 6.749：Legacy FX_Glitch1 启用标志与 _TimeX。
+    //   真值 glitch1_p1_d.asm：cb0[2].x = _TimeX（动态，round(T*4) 进块种子、round(h*16*T)/h 进逐块哈希），
+    //   cb0[2].y = _Value（组件默认恒 6.0，只缩放位移/色差强度；intensity 不参与）。
+    //   原版 OnRenderImage 每帧 `TimeX += deltaTime; if (TimeX > 100) TimeX = 0`（.ctor 1.0）
+    //   ⇒ 1 + Σ启用时长，关闭冻结、重开续涨。6.596 曾把 cb0[2].x/y 语义颠倒成静态 0.75，已废止。
     bool glitch_on = false;
+    float glitch_time = 1.0f;      // _TimeX = 1 + Σ(启用时长)，>100 归零
     // 6.374：CameraFilterPack/FX_EarthQuake（eq_p1.asm + eq_il.txt）。
     //   shader 只读 cb0[2] = (_TimeX, _Value=Speed, _Value2=X, _Value3=Y)：
     //     s1 = round_z(_TimeX*Speed)；hx/hy = 哈希(s1) / 哈希(s1+23)
@@ -583,6 +587,7 @@ float np_green = 1.0f;
     // 原版 _TimeX 是组件自己的累计时间（OnRenderImage 里 TimeX += deltaTime，>100 归零），
     // 不是全局 t。这里取"最近一次启用该滤镜的事件时刻"当起点。
     float tvnoise_time = 0.0f;
+    float tvnoise_tex_sel = 0.0f;   // 6.752：0 = Noise_TV_3 贴图，1 = Noise_TV_2 贴图（纯 CPU 状态）
     // CameraFilterPack_Glow_Glow_Color / Glow_Glow（HORB0038）
     // 原样保存 filterProperties 的值：amount 是像素，thr/prec/int 是百分比（用时 /100）
     bool glow_color_on = false;
@@ -704,6 +709,10 @@ struct VfxState : VfxPostScalars {
     std::vector<DecoRenderItem> bg_decos;
     std::vector<DecoRenderItem> fg_decos;
     std::vector<DecoRenderItem> mask_decos;
+    // true = v15+ SpriteAlphaMask 路径（tagged mask target + consumer tag 精确 token 匹配，
+    // 忽略 depth 范围，且被遮罩消费者 tile 固定为 1）；false = 旧版 SpriteMask 路径
+    // （mask target 不参与筛选，只按 useMaskingDepth 的 [front, back] 深度范围裁剪）。
+    uint8_t mask_modern = 0;
 
     struct DecoWork {
         int32_t floor = 0;
@@ -718,9 +727,11 @@ struct VfxState : VfxPostScalars {
         uint8_t stick_to_floor = 0;
         uint8_t masking_type = 0;
         uint8_t use_mask_depth = 0;
-        int32_t mask_front_depth = 0;
-        int32_t mask_back_depth = 0;
+        int32_t mask_front_depth = -1;
+        int32_t mask_back_depth = -1;
         std::string_view mask_target_tag;
+        float scale_mul = 1.0f;
+        uint8_t sync_floor_depth = 0;
         float pos_x = 0.0f, pos_y = 0.0f;
         float pivot_x = 0.0f, pivot_y = 0.0f;
         float crop_pivot_x = 0.0f, crop_pivot_y = 0.0f;
@@ -751,7 +762,6 @@ struct VfxState : VfxPostScalars {
         uint8_t p_auto = 0;
         uint8_t p_arc_mode = 0;
         float p_start = 0.0f;
-        float p_stop = 1.0e9f;
     };
 
     // Cached tag-to-decoration index table (built once per chart)
@@ -824,6 +834,10 @@ struct VfxState : VfxPostScalars {
         float off_y = 0.0f;              // 画布像素，上为正
     };
     HudTitle hud_title;
+    // S4-8：scrController.customTxtCongrats / customTxtPurePerfect。初值取 miscSettings 的
+    //   congratsText/perfectText；SetDefaultText 运行期改写（每帧从初始值重算，见 eval_vfx）。
+    std::string custom_congrats_text;
+    std::string custom_perfect_text;
     std::vector<DecoWork> base_work_decos;
     std::vector<DecoWork> settled_work_decos;
     size_t settled_move_idx = 0;
