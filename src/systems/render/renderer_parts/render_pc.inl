@@ -668,6 +668,8 @@ static PostConstants build_pc_impl(
         pc.gen_tex = static_cast<float>(v.gen[g].tex_id);
         pc.gp0 = v.gen[g].p[0]; pc.gp1 = v.gen[g].p[1]; pc.gp2 = v.gen[g].p[2]; pc.gp3 = v.gen[g].p[3];
         pc.gp4 = v.gen[g].p[4]; pc.gp5 = v.gen[g].p[5]; pc.gp6 = v.gen[g].p[6]; pc.gp7 = v.gen[g].p[7];
+        pc.gp8 = v.gen[g].p[8]; pc.gp9 = v.gen[g].p[9]; pc.gp10 = v.gen[g].p[10]; pc.gp11 = v.gen[g].p[11];
+        pc.gp12 = v.gen[g].p[12]; pc.gp13 = v.gen[g].p[13]; pc.gp14 = v.gen[g].p[14]; pc.gp15 = v.gen[g].p[15];
         const uint32_t c0 = v.gen[g].col[0];
         const uint32_t c1 = v.gen[g].col[1];
         pc.gc0_r = static_cast<float>((c0 >> 16) & 0xFFu) / 255.0f;

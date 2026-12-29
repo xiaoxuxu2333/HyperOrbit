@@ -682,13 +682,13 @@ c.main_rtv = need_post ? scene_rtv : rtv;
                      static_cast<double>(vfx_.scroll_x), static_cast<double>(vfx_.scroll_y));
     }
     // 6.89（实验开关）：把背景装饰拆到自己一层，scene 只留前景。
-    // 目的：VideoBloom 的亮部提取只吃前景（docs\原版对齐台账.md 6.88）。
+    // 目的：VideoBloom 的亮部提取只吃前景（docs\对齐台账.md 6.88）。
     static const bool kBgSepNoClouds = EngineConfig::get().raw("HYPERORBIT_BGSEP") != nullptr;
     // 6.210：HOM 必须是「背景层自己的累积」，所以 HOM 开着时强制分层（不再要 BGSEP 环境变量）。
     // 依据：scrController.EnableHallOfMirrors 全文 = `Bgcamstatic.clearFlags = homEnabled ? Depth : Color`，
     // 即背景相机不清颜色、背景层逐帧累积；Background Flash 住在 layer 10（背景相机 mask 含 bit10，
     // 主相机 mask 652183 不含），所以黑罩是在背景层内按 (1-a) 擦除，不是擦整帧。
-    // 见 docs\原版对齐台账.md 6.209。
+    // 见 docs\对齐台账.md 6.209。
     c.hom_accum = need_post && vfx_.hall_of_mirrors && (bg_rt_ != nullptr) &&   // 原声明跨行，初始化式原样续下
                            !EngineConfig::get().raw("HYPERORBIT_HOMNOBG") && !cam.cam_disabled;
 c.bgsep = need_post && (kBgSepNoClouds || hom_accum) && (bg_rt_ != nullptr) && !cam.cam_disabled;

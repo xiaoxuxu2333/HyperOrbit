@@ -70,7 +70,7 @@ $baselinePath = Join-Path $PSScriptRoot 'perf_baseline.json'
 $tmpDir = Join-Path $root 'temp\perf'
 $probe = Join-Path $tmpDir 'perf_probe.adofai'
 $stressProbe = Join-Path $tmpDir 'stress_probe.adofai'
-# S3 正好用 docs\CURRENT.md 里那份"任务谱"（1917 砖 / 1801 事件）：它就是 budget 目标的对标对象。
+# S3 正好用 docs\当前状态.md 里那份"任务谱"（1917 砖 / 1801 事件）：它就是 budget 目标的对标对象。
 #   路径含全角括号与空格，凡是给 Start-Process 之类用，放参数表里加引号。
 $taskChart = 'charts\N by 土豆(original ver.)\N by 土豆(original ver.)\level.adofai'
 $taskStart = 30.0
@@ -761,7 +761,7 @@ try {
                 task_chart    = $taskChart
                 target_p50_ms = 1.0
                 target_fps    = 1000
-                note          = '任务谱对标 ~1000 fps（docs\CURRENT.md）。默认只打印达成率，-Strict 才判红。'
+                note          = '任务谱对标 ~1000 fps（docs\当前状态.md）。默认只打印达成率，-Strict 才判红。'
             }
             updated   = (Get-Date).ToString('yyyy-MM-dd')
         }
@@ -1068,7 +1068,7 @@ try {
     }
 
     # ⑧ budget（目标判据）：现有断言全是"不比基线慢"，没有"必须达到多少"。
-    #   任务谱对标 ~1000 fps 是 docs\CURRENT.md 记着的未达标项；这里只算出差距，
+    #   任务谱对标 ~1000 fps 是 docs\当前状态.md 记着的未达标项；这里只算出差距，
     #   默认不进失败项（否则自检会一直红到达标为止），-Strict 时才判红。
     $budgetFail = @()
     if ($Stress -and $s3 -and $b.budget -and [double]$b.budget.target_p50_ms -gt 0) {

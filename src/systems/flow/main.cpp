@@ -315,6 +315,9 @@ int main() {
     SysMonitor sysmon;
     sysmon.start();
     SysSnapshot cur_sys = sysmon.snapshot();
+    double cur_vram_mb = -1.0;
+    double cur_vram_budget_mb = -1.0;
+    renderer.query_vram_mb(cur_vram_mb, cur_vram_budget_mb);
 
     // smoke 模式的起始时间：默认从谱面正中间那块砖开始
     int64_t smoke_start_ns = 0;
@@ -374,6 +377,7 @@ int main() {
         }
         if (cur_sys.seq == 0) {
             cur_sys = sysmon.snapshot();
+            renderer.query_vram_mb(cur_vram_mb, cur_vram_budget_mb);
         }
 
         int64_t t_judge_ns = 0;
@@ -697,6 +701,7 @@ int main() {
         hud.fps_limit = fps_limit;
         hud.cpu_pct = cur_sys.cpu_pct;
         hud.gpu_pct = cur_sys.gpu_pct;
+        hud.vram_mb = cur_vram_mb;
         hud.ram_mb = cur_sys.ram_mb;
         hud.ram_pct = cur_sys.ram_pct;
         hud.cur_tile = ap.cur_tile;
@@ -929,6 +934,7 @@ int main() {
                 cur_fps_1p_low = (slow_mean_ms > 1e-6) ? std::min(cur_fps_avg, 1000.0 / slow_mean_ms) : cur_fps_avg;
             }
             cur_sys = sysmon.snapshot();
+            renderer.query_vram_mb(cur_vram_mb, cur_vram_budget_mb);
             frames = 0;
             fps_timer_ns = now_ns;
         }

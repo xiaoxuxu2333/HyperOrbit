@@ -963,12 +963,34 @@ float4 PSMain(PSIn i) : SV_TARGET {
         uint bit = (row_bits >> col) & 1u;
         if (bit == 0u) discard;
         return i.col;
-    } else {
+    } else if (i.shape < 7.5) {
         // HUD font atlas glyph (Lucida Console 13pt)
         float2 uv = lerp(i.bcol.xy, i.bcol.zw, i.local * 0.5 + 0.5);
         float a = gHudFont.SampleLevel(gHudFontSamp, uv, 0.0).a;
         if (a <= 0.004) discard;
         return float4(i.col.rgb, i.col.a * a);
+    } else {
+        // Timing Scale SDF semicircle arc (pixel space; corner_r = radius, col.r = half_thick, col.g = zoom_mode)
+        float2 p = i.local * i.half_ext;
+        float d = max(abs(length(p) - i.corner_r) - i.col.r, p.y);
+        float alpha = 1.0 - smoothstep(-0.75, 0.75, d);
+        if (alpha <= 0.004) discard;
+        float u = clamp(atan2(max(-p.y, 0.0), -p.x) / 3.14159265, 0.0, 1.0);
+        float3 rgb;
+        if (i.col.g < 0.5) {
+            const float3 cols[7] = {
+                float3(0.92, 0.22, 0.22), float3(0.95, 0.55, 0.18), float3(0.96, 0.86, 0.22),
+                float3(0.28, 0.90, 0.36),
+                float3(0.96, 0.86, 0.22), float3(0.95, 0.55, 0.18), float3(0.92, 0.22, 0.22)
+            };
+            int seg = clamp(int(floor(u * 7.0)), 0, 6);
+            rgb = cols[seg];
+        } else if (i.col.g < 1.5) {
+            rgb = (u < 1.0 / 7.0 || u > 6.0 / 7.0) ? float3(0.50, 0.92, 0.42) : float3(0.28, 0.90, 0.36);
+        } else {
+            rgb = lerp(float3(0.18, 0.72, 0.30), float3(0.30, 0.96, 0.42), 1.0 - abs(u * 2.0 - 1.0));
+        }
+        return float4(rgb, i.col.a * alpha);
     }
 }
 

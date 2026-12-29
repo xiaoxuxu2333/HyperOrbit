@@ -16,7 +16,7 @@ enum class GenTimeMode : uint8_t {
 };
 
 struct GenFilterMeta {
-    float def_p[8] = {};
+    float def_p[16] = {};
     uint32_t def_col[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
     GenTimeMode time_mode = GenTimeMode::None;
     uint16_t tex_id = 0;
@@ -68,8 +68,8 @@ static constexpr GenFilterMeta kGenMeta[] = {
     {{0.5f, 3.0f, 0.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
     // SRC: CameraFilterPack_NightVision_4 (.ctor: FadeFX=1)
     {{1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
-    // SRC: CameraFilterPack_NightVisionFX (.ctor: OnOff=0, Greenness=1, Vignette=1, Vignette_Alpha=1, Distortion=1, Noise=1, Intensity=-1, Line=1)
-    {{0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_NightVisionFX (.ctor: OnOff=0, Greenness=1, Vignette=1, Vignette_Alpha=1, Distortion=1, Noise=1, Intensity=-1, Line=1, Light=1, Light2=1, Color_R=0, Color_G=0, Color_B=0, _Binocular_Size=0.499, _Binocular_Smooth=0.113, _Binocular_Dist=0.286)
+    {{0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.499f, 0.113f, 0.286f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
     // SRC: CameraFilterPack_Alien_Vision (.ctor: Therma_Variation=0.5, Speed=0.5, Burn=0, SceneCut=1)
     {{0.5f, 0.5f, 0.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
     // SRC: CameraFilterPack_TV_50 (.ctor: Fade=1)
@@ -238,6 +238,12 @@ static constexpr GenFilterMeta kGenMeta[] = {
     {{1.0f, 0.5f, 0.12f, 0.275f, 1.5f, 0.025f, 1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
     // SRC: CameraFilterPack_TV_ARCADE_Fast (.ctor: Interferance_Size=0.02, Interferance_Speed=0.5, Contrast=1, Fade=1, TimeX=1)
     {{0.02f, 0.5f, 1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Pixelisation_OilPaint (.ctor: Value=1)
+    {{1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
+    // SRC: CameraFilterPack_Distortion_ShockWave (.ctor: PosX=0.5, PosY=0.5, Speed=1, Size=1, TimeX=1)
+    {{0.5f, 0.5f, 1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack_Noise_TV (.ctor: Fade=1, Value2=1, Value3=1, Value4=1, TimeX=1)
+    {{1.0f, 1.0f, 1.0f, 1.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
 };
 
 }  // namespace ho::filters

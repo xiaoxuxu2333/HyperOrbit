@@ -137,6 +137,14 @@ inline constexpr GenPropSpec kGenPropSpecs[] = {
     {FilterType::NightVisionFX, 5, 0, "filter_Noise"},
     {FilterType::NightVisionFX, 6, 0, "filter_Intensity"},
     {FilterType::NightVisionFX, 7, 0, "filter_Line"},
+    {FilterType::NightVisionFX, 8, 0, "filter_Light"},
+    {FilterType::NightVisionFX, 9, 0, "filter_Light2"},
+    {FilterType::NightVisionFX, 10, 0, "filter_Color_R"},
+    {FilterType::NightVisionFX, 11, 0, "filter_Color_G"},
+    {FilterType::NightVisionFX, 12, 0, "filter_Color_B"},
+    {FilterType::NightVisionFX, 13, 0, "filter__Binocular_Size"},
+    {FilterType::NightVisionFX, 14, 0, "filter__Binocular_Smooth"},
+    {FilterType::NightVisionFX, 15, 0, "filter__Binocular_Dist"},
     {FilterType::AlienVision, 0, 0, "filter_Therma_Variation"},
     {FilterType::AlienVision, 1, 0, "filter_Speed"},
     {FilterType::AlienVision, 2, 0, "filter_Burn"},
@@ -396,6 +404,12 @@ inline constexpr GenPropSpec kGenPropSpecs[] = {
     {FilterType::TVArcadeFast, 1, 0, "filter_Interferance_Speed"},
     {FilterType::TVArcadeFast, 2, 0, "filter_Contrast"},
     {FilterType::TVArcadeFast, 3, 0, "filter_Fade"},
+    // 6.758：Batch 1 拆出高级独立滤镜（Pixelisation_OilPaint / Distortion_ShockWave / Noise_TV）
+    {FilterType::PixelisationOilPaint, 0, 0, "filter_Value"},
+    {FilterType::DistortionShockWave, 0, 0, "filter_PosX"},
+    {FilterType::DistortionShockWave, 1, 0, "filter_PosY"},
+    {FilterType::DistortionShockWave, 2, 0, "filter_Speed"},
+    {FilterType::NoiseTV, 0, 0, "filter_Fade"},
 };
 
 inline void parse_gen_filter_props(FilterType ft, std::string_view props, RawFilterEv& rf) {
@@ -423,14 +437,14 @@ inline void parse_gen_filter_props(FilterType ft, std::string_view props, RawFil
             // 6.751：ffxSetFilterAdvancedPlus int 字段向零截断 (int)value，float 字段 /100
             double sv = (sp.kind == 0) ? (v / 100.0) : static_cast<double>(static_cast<int>(v));
             rf.gp[sp.slot] = static_cast<float>(sv);
-            rf.gp_mask |= static_cast<uint8_t>(1u << sp.slot);
+            rf.gp_mask |= static_cast<uint16_t>(1u << sp.slot);
         } else if (sp.kind == 4) {
             // 6.531：布尔属性（谱面写 "true"/"false"，也可能写 1/0）
             //   atof("true") = 0 ⇒ 必须显式判定字符串
             const bool tv = (props.compare(vp, 4, "true") == 0);
             const double v = tv ? 1.0 : std::atof(props.data() + vp);
             rf.gp[sp.slot] = static_cast<float>(v != 0.0 ? 1.0 : 0.0);
-            rf.gp_mask |= static_cast<uint8_t>(1u << sp.slot);
+            rf.gp_mask |= static_cast<uint16_t>(1u << sp.slot);
         } else if (sp.kind == 2) {
             size_t end = vp;
             while (end < props.size() && props[end] != '"' && props[end] != ',' && props[end] != ' ' && props[end] != '}') ++end;
@@ -448,7 +462,7 @@ inline void parse_gen_filter_props(FilterType ft, std::string_view props, RawFil
             double y = (comma != std::string_view::npos) ? std::atof(props.data() + comma + 1) : 0.0;
             rf.gp[sp.slot] = static_cast<float>(x);
             rf.gp[sp.slot + 1] = static_cast<float>(y);
-            rf.gp_mask |= static_cast<uint8_t>((1u << sp.slot) | (1u << (sp.slot + 1)));
+            rf.gp_mask |= static_cast<uint16_t>((1u << sp.slot) | (1u << (sp.slot + 1)));
         }
     }
 }

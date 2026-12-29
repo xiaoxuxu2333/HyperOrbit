@@ -375,6 +375,9 @@ float w3d_on;
 // 6.749：Legacy FX_Glitch1 的 _TimeX（动态，1 + Σ启用时长，>100 归零）；6.752 tvn_tex_sel: Noise_TV_2=1 / Noise_TV_3=0
 float glitch_time;
 float tvn_tex_sel;
+// 6.760：批量通用滤镜参数槽扩容 8 → 16（尾部追加，与 C++ PostConstants 一致）
+float gp8, gp9, gp10, gp11;
+float gp12, gp13, gp14, gp15;
 };
 
 Texture2D gScene : register(t0);
@@ -2238,8 +2241,9 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   四趟 @2659/@2760（`BlurTiltShift_Hole`）：b36 `_Amount`←Amount、b40 `_Value1`←Smooth、
     //     b44 `_Value2`←Size、b48 `_Value3`←PositionX、b52 `_Value4`←PositionY、b96 cb1[6]=`_ScreenParams`
     //     （`FastFilter` 不进材质，只决定趟数/靶尺寸；`_MainTex2` = 乒乓 B）
-    //   TODO(6.535)：单趟 @2803 的 PS 尚未落地（dxbc 反汇编受阻，D3DDisassemble 0x80004005），
-    //     当前 else 支是 5×5 近似：Size→模糊步长、Spot→孔边平滑带宽、Alpha/Alpha2→内/外混合权重。
+    //   6.762：单趟 @2803（`CameraFilterPack/BlurHole`）已从 resources.assets 提取并反汇编落地
+    //     （`temp\evidence\shaders\blurhole_1.asm`，ps_4_0 83 行）：5×5 盒式（0.4×0.4×0.25=0.04）、
+    //     带符号 `_SpotSize*0.15` 孔边平滑、内 `_Alpha2` / 外 `_Alpha` 混合。
     if (bh_on > 0.5) {
         const bool bh_four_pass = (bh_alpha_in < -0.5);
         if (bh_four_pass) {
@@ -2277,17 +2281,19 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             float3 t1 = gBloomPong.SampleLevel(gSamp, uv, 0.0).rgb;   // _MainTex2：模糊后的整幅
             col = m * (t0 - t1) + t1;
         } else {
+            // 6.762：EXACT CameraFilterPack/BlurHole（temp\evidence\shaders\blurhole_1.asm）
             float2 bstep = float2(inv_w, inv_h) * bh_size;
             float3 bacc = 0.0;
             [unroll] for (int bi = -2; bi <= 2; ++bi) {
                 [unroll] for (int bj = -2; bj <= 2; ++bj) {
                     float2 buv = clamp(uv + float2(float(bi), float(bj)) * bstep, 0.0, 1.0);
-                    bacc += SceneColAber(buv) * 0.04;
+                    bacc += SceneColAt(buv) * 0.04;
                 }
             }
             float2 bdiff = float2(bh_cx, 1.0 - bh_cy) - uv;
             float bdist = length(bdiff);
-            float bt = saturate((bdist - bh_radius) / max(bh_spot * 0.15, 1e-6));
+            float bden = (abs(bh_spot * 0.15) > 1e-6) ? (bh_spot * 0.15) : 1e-6;
+            float bt = saturate((bdist - bh_radius) / bden);
             float bhole = 1.0 - bt * bt * (3.0 - 2.0 * bt);
             float3 binner = lerp(col, bacc, bh_alpha_in);
             col = lerp(binner, bacc, (1.0 - bhole) * bh_alpha);

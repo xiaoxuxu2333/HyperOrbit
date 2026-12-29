@@ -378,6 +378,9 @@ float w3d_on;
 // 6.749：Legacy FX_Glitch1 的 _TimeX（动态，1 + Σ启用时长，>100 归零）；6.752 tvn_tex_sel: Noise_TV_2=1 / Noise_TV_3=0
 float glitch_time;
 float tvn_tex_sel;
+// 6.760：批量通用滤镜参数槽扩容 8 → 16（尾部追加，与 C++ PostConstants 一致）
+float gp8, gp9, gp10, gp11;
+float gp12, gp13, gp14, gp15;
 };
 
 Texture2D gScene : register(t0);
@@ -2630,8 +2633,9 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   四趟 @2659/@2760（`BlurTiltShift_Hole`）：b36 `_Amount`←Amount、b40 `_Value1`←Smooth、
     //     b44 `_Value2`←Size、b48 `_Value3`←PositionX、b52 `_Value4`←PositionY、b96 cb1[6]=`_ScreenParams`
     //     （`FastFilter` 不进材质，只决定趟数/靶尺寸；`_MainTex2` = 乒乓 B）
-    //   TODO(6.535)：单趟 @2803 的 PS 尚未落地（dxbc 反汇编受阻，D3DDisassemble 0x80004005），
-    //     当前 else 支是 5×5 近似：Size→模糊步长、Spot→孔边平滑带宽、Alpha/Alpha2→内/外混合权重。
+    //   6.762：单趟 @2803（`CameraFilterPack/BlurHole`）已从 resources.assets 提取并反汇编落地
+    //     （`temp\evidence\shaders\blurhole_1.asm`，ps_4_0 83 行）：5×5 盒式（0.4×0.4×0.25=0.04）、
+    //     带符号 `_SpotSize*0.15` 孔边平滑、内 `_Alpha2` / 外 `_Alpha` 混合。
     if (bh_on > 0.5) {
         const bool bh_four_pass = (bh_alpha_in < -0.5);
         if (bh_four_pass) {
@@ -2669,17 +2673,19 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             float3 t1 = gBloomPong.SampleLevel(gSamp, uv, 0.0).rgb;   // _MainTex2：模糊后的整幅
             col = m * (t0 - t1) + t1;
         } else {
+            // 6.762：EXACT CameraFilterPack/BlurHole（temp\evidence\shaders\blurhole_1.asm）
             float2 bstep = float2(inv_w, inv_h) * bh_size;
             float3 bacc = 0.0;
             [unroll] for (int bi = -2; bi <= 2; ++bi) {
                 [unroll] for (int bj = -2; bj <= 2; ++bj) {
                     float2 buv = clamp(uv + float2(float(bi), float(bj)) * bstep, 0.0, 1.0);
-                    bacc += SceneColAber(buv) * 0.04;
+                    bacc += SceneColAt(buv) * 0.04;
                 }
             }
             float2 bdiff = float2(bh_cx, 1.0 - bh_cy) - uv;
             float bdist = length(bdiff);
-            float bt = saturate((bdist - bh_radius) / max(bh_spot * 0.15, 1e-6));
+            float bden = (abs(bh_spot * 0.15) > 1e-6) ? (bh_spot * 0.15) : 1e-6;
+            float bt = saturate((bdist - bh_radius) / bden);
             float bhole = 1.0 - bt * bt * (3.0 - 2.0 * bt);
             float3 binner = lerp(col, bacc, bh_alpha_in);
             col = lerp(binner, bacc, (1.0 - bhole) * bh_alpha);
@@ -4596,13 +4602,14 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float rv = length(0.5 - uv_u);
                 float v1 = smoothstep(0.0, 1.0, saturate((rv - (gp2 + 0.15)) * 2.857143));
                 float v2 = smoothstep(0.0, 1.0, saturate((rv - (gp2 + 0.25)) * (-4.0)));
-                s = s - v1 * gp3 + v2 * 1.0 + gp6;
-                float scan = (sin(uv_u.y * gp7 * 300.0 + gen_time * 10.0) * 0.1 - 0.2) * gp7 + 1.0;
-                float3 tinted = float3(s.r * 0.55, s.g * (gp1 * 0.25 + 1.55), s.b * 0.55) * scan;
+                s = s - v1 * gp3 + v2 * gp9 + gp6;
+                float scan = (sin(uv_u.y * gp7 * 300.0 + gen_time * 10.0) * 0.1 - 0.2) * gp8 + 1.0;
+                float3 tinted = float3(s.r * 0.55, s.g * (gp1 * 0.25 + 1.55), s.b * 0.55) * scan + float3(gp10, gp11, gp12);
                 float3 nv = lerp(tinted, s, gp0);
                 float bx = uv_u.x * 1.388889;
-                float m1 = 1.0 - smoothstep(0.0, 1.0, saturate((length(float2(-bx - 0.286 + 0.694, -uv_u.y + 0.5)) - 0.499) / (-0.113)));
-                float m2 = 1.0 - smoothstep(0.0, 1.0, saturate((length(float2(-bx + 0.286 + 0.694, -uv_u.y + 0.5)) - 0.499) / (-0.113)));
+                float sm_den = (abs(gp14) > 1e-6) ? (-gp14) : -1e-6;
+                float m1 = 1.0 - smoothstep(0.0, 1.0, saturate((length(float2(-bx - gp15 + 0.694, -uv_u.y + 0.5)) - gp13) / sm_den));
+                float m2 = 1.0 - smoothstep(0.0, 1.0, saturate((length(float2(-bx + gp15 + 0.694, -uv_u.y + 0.5)) - gp13) / sm_den));
                 col = nv * (1.0 - m1 * m2);
                 break;
             }
@@ -5928,6 +5935,89 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
                 float3 acc = (c3 + 0.05 + c2 * float3(0.18, 0.15, 0.18)) * (m.z * gp2) * float3(3.46, 3.94, 3.46);
                 float sc = sin(u2.y * (1.0 / inv_h) * 1.8 + gen_time * 2.0) * 0.175 + 0.4;
                 col = c3 + gp3 * (acc * sc - c3);
+                break;
+            }
+            case 103: { // CameraFilterPack_Pixelisation_OilPaint (EXACT: pixelisation_oilpaint_1.asm)
+                float2 oilP = uv_u;
+                float2 oilS = gp0 / res;
+                float4 r0 = float4(0, 0, 0, 0);
+                float4 r1 = float4(oilS, 0, 0);
+                float4 r2 = float4(0, 0, 0, 0);
+                float4 r3 = float4(0, 0, 0, 0);
+                float4 r4 = float4(0, 0, 0, 0);
+                float4 r5 = float4(0, 0, 0, 0);
+                float4 r6 = float4(0, 0, 0, 0);
+                float4 r7 = float4(0, 0, 0, 0);
+                float4 r8 = float4(0, 0, 0, 0);
+                r0 = float4(SceneColAt(clamp(float2(oilP.x, 1.0 - oilP.y), 0.0, 1.0)), 1.0);
+                r2 = float4(r1.xy, r1.xy) * float4(1.0, 0.0, -2.0, -2.0) + float4(oilP, oilP);
+                r3 = float4(SceneColAt(clamp(float2(r2.x, 1.0 - r2.y), 0.0, 1.0)), 1.0);
+                r2 = float4(SceneColAt(clamp(float2(r2.z, 1.0 - r2.w), 0.0, 1.0)), 1.0);
+                r4 = r3 * r3; r3 = r0 + r3; r0 = r0 * r0 + r4;
+                r4 = float4(r1.xy, r1.xy) * float4(2.0, 0.0, -4.0, -3.0) + float4(oilP, oilP);
+                r5 = float4(SceneColAt(clamp(float2(r4.x, 1.0 - r4.y), 0.0, 1.0)), 1.0);
+                r4 = float4(SceneColAt(clamp(float2(r4.z, 1.0 - r4.w), 0.0, 1.0)), 1.0);
+                r0 = r5 * r5 + r0; r3 = r3 + r5;
+                r5 = float4(r1.xy, r1.xy) * float4(0.0, 1.0, -2.0, -3.0) + float4(oilP, oilP);
+                r6 = float4(SceneColAt(clamp(float2(r5.x, 1.0 - r5.y), 0.0, 1.0)), 1.0);
+                r5 = float4(SceneColAt(clamp(float2(r5.z, 1.0 - r5.w), 0.0, 1.0)), 1.0);
+                r0 = r6 * r6 + r0; r3 = r3 + r6;
+                r1.zw = r1.xy + oilP;
+                r6 = float4(SceneColAt(clamp(float2(r1.z, 1.0 - r1.w), 0.0, 1.0)), 1.0);
+                r0 = r6 * r6 + r0; r3 = r3 + r6;
+                r6 = float4(r1.xy, r1.xy) * float4(2.0, 1.0, -4.0, -2.0) + float4(oilP, oilP);
+                r7 = float4(SceneColAt(clamp(float2(r6.x, 1.0 - r6.y), 0.0, 1.0)), 1.0);
+                r6 = float4(SceneColAt(clamp(float2(r6.z, 1.0 - r6.w), 0.0, 1.0)), 1.0);
+                r0 = r7 * r7 + r0; r3 = r3 + r7;
+                r7 = float4(r1.xy, r1.xy) * float4(0.0, 2.0, -3.0, -2.0) + float4(oilP, oilP);
+                r8 = float4(SceneColAt(clamp(float2(r7.x, 1.0 - r7.y), 0.0, 1.0)), 1.0);
+                r7 = float4(SceneColAt(clamp(float2(r7.z, 1.0 - r7.w), 0.0, 1.0)), 1.0);
+                r0 = r8 * r8 + r0; r3 = r3 + r8;
+                r1.zw = r1.xy * float2(1.0, 2.0) + oilP;
+                r8 = float4(SceneColAt(clamp(float2(r1.z, 1.0 - r1.w), 0.0, 1.0)), 1.0);
+                r0 = r8 * r8 + r0; r3 = r3 + r8;
+                r1.zw = r1.xy * float2(2.0, 2.0) + oilP;
+                r8 = float4(r1.xy, r1.xy) * float4(-4.0, -4.0, -3.0, -3.0) + float4(oilP, oilP);
+                r1 = float4(SceneColAt(clamp(float2(r1.z, 1.0 - r1.w), 0.0, 1.0)), 1.0);
+                r0 = r1 * r1 + r0; r1 = r1 + r3;
+                r1 = r1 * 0.11111111; r3 = r1 * r1; r0 = r0 * 0.11111111 - r3;
+                r0.x = abs(r0.y) + abs(r0.x); r0.x = abs(r0.z) + r0.x;
+                r3 = float4(SceneColAt(clamp(float2(r8.x, 1.0 - r8.y), 0.0, 1.0)), 1.0);
+                r8 = float4(SceneColAt(clamp(float2(r8.z, 1.0 - r8.w), 0.0, 1.0)), 1.0);
+                r0.yzw = r8.xyz * r8.xyz; r0.yzw = r3.xyz * r3.xyz + r0.yzw; r3.xyz = r3.xyz + r8.xyz;
+                r3.xyz = r2.xyz + r3.xyz; r0.yzw = r2.xyz * r2.xyz + r0.yzw;
+                r0.yzw = r4.xyz * r4.xyz + r0.yzw; r2.xyz = r4.xyz + r3.xyz; r2.xyz = r8.xyz + r2.xyz;
+                r0.yzw = r8.xyz * r8.xyz + r0.yzw; r0.yzw = r5.xyz * r5.xyz + r0.yzw;
+                r0.yzw = r6.xyz * r6.xyz + r0.yzw; r0.yzw = r7.xyz * r7.xyz + r0.yzw;
+                r0.yzw = r5.xyz * r5.xyz + r0.yzw;
+                r2.xyz = r5.xyz + r2.xyz; r2.xyz = r6.xyz + r2.xyz; r2.xyz = r7.xyz + r2.xyz; r2.xyz = r5.xyz + r2.xyz;
+                r2.xyz = r2.xyz * 0.11111111; r3.xyz = r2.xyz * r2.xyz;
+                r0.yzw = r0.yzw * 0.11111111 - r3.xyz;
+                r0.y = abs(r0.z) + abs(r0.y); r0.y = abs(r0.w) + r0.y;
+                r0.z = min(r0.y, 100.0); r0.y = (r0.y < 100.0) ? 1.0 : 0.0; r0.x = (r0.x < r0.z) ? 1.0 : 0.0;
+                r2.w = 1.0; r2 = (r0.y != 0.0) ? r2 : float4(0, 0, 0, 0);
+                col = (r0.x != 0.0) ? r1.xyz : r2.xyz;
+                break;
+            }
+            case 104: { // CameraFilterPack_Distortion_ShockWave (EXACT: distortion_shockwave_1.asm)
+                float2 d = uv_u - float2(gp0, gp1);
+                float dist = length(d);
+                float2 dir = d * rsqrt(max(dot(d, d), 1e-12));
+                float curTime = frac(gen_time * gp2);
+                float diff = dist - curTime;
+                float ringMask = 1.0 - exp2(log2(max(abs(diff * 10.0), 1e-9)) * 0.8);
+                float diffUV = diff * ringMask;
+                float denom = max(dist * curTime * 40.0, 1e-9);
+                bool inRing = (dist <= curTime + 0.1) && (dist >= curTime - 0.1);
+                float2 uv2 = inRing ? (uv_u + (dir * diffUV) / denom) : uv_u;
+                float3 c = SceneColAt(float2(uv2.x, 1.0 - uv2.y));
+                col = inRing ? (c + (c * ringMask) / denom) : c;
+                break;
+            }
+            case 105: { // CameraFilterPack_Noise_TV (EXACT: noise_tv_p1.asm)
+                float2 uvs = float2(i.uv.x + gen_time * 10.0, i.uv.y - gen_time * 0.5);
+                float3 nzs = gStaticNoise.SampleLevel(gNoiseSamp, uvs, 0.0).rgb;
+                col = lerp(col, nzs, gp0);
                 break;
             }
             default: break;

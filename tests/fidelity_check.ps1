@@ -22,12 +22,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$ledgerPath = Join-Path $root 'docs\原版对齐台账.md'
+$ledgerPath = Join-Path $root 'docs\对齐台账.md'
 $srcDir = Join-Path $root 'src'
 $allowPath = Join-Path $PSScriptRoot 'fidelity_allow.txt'
 
 if (-not (Test-Path $ledgerPath)) {
-    Write-Output "FAIL: 找不到台账 docs\原版对齐台账.md"
+    Write-Output "FAIL: 找不到台账 docs\对齐台账.md"
     exit 1
 }
 $ledger = Get-Content $ledgerPath -Raw
@@ -77,7 +77,7 @@ if ($stale.Count -gt 0) {
 
 if ($missing.Count -gt 0) {
     $head = if ($NoStrict) { 'WARN' } else { 'FAIL' }
-    Write-Output ("{0}: 以下滤镜没有在 docs\原版对齐台账.md 登记，也不在白名单: {1}" -f $head, ($missing -join ', '))
+    Write-Output ("{0}: 以下滤镜没有在 docs\对齐台账.md 登记，也不在白名单: {1}" -f $head, ($missing -join ', '))
     if ($NoStrict) {
         Write-Output '（-NoStrict 模式：仅报告，不判失败）'
         exit 0

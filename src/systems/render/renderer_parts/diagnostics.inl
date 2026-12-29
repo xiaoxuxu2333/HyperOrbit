@@ -1,6 +1,15 @@
 // renderer_parts/diagnostics.inl — 读回 buffer、Bloom 读回、render_and_capture、shutdown（来源 renderer.cpp 原 9738-9916 行）
 #include <psapi.h>
 
+bool D3D12Renderer::query_vram_mb(double& usage_mb, double& budget_mb) const {
+    if (!adapter3_) return false;
+    DXGI_QUERY_VIDEO_MEMORY_INFO vi{};
+    if (FAILED(adapter3_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vi))) return false;
+    usage_mb = static_cast<double>(vi.CurrentUsage) / 1048576.0;
+    budget_mb = static_cast<double>(vi.Budget) / 1048576.0;
+    return true;
+}
+
 void D3D12Renderer::sample_device_mem(FrameProf& prof) {
     if (adapter3_) {
         DXGI_QUERY_VIDEO_MEMORY_INFO vi{};
@@ -81,9 +90,19 @@ void D3D12Renderer::shutdown() {
     hud_fps_insts_.clear();
     hud_sys_insts_.clear();
     for (int& k : hud_fps_key_) k = -1;
-    for (int i = 0; i < 4; ++i) hud_sys_key_[i] = -2;
-    hud_sys_key_[4] = -1;
+    for (int i = 0; i < 5; ++i) hud_sys_key_[i] = -2;
+    hud_sys_key_[5] = -1;
     wait_for_gpu();
+    if (swapchain_) {
+        BOOL dxgi_fs = FALSE;
+        if (SUCCEEDED(swapchain_->GetFullscreenState(&dxgi_fs, nullptr)) && dxgi_fs) {
+            in_fs_transition_ = true;
+            swapchain_->SetFullscreenState(FALSE, nullptr);
+            in_fs_transition_ = false;
+        }
+    }
+    fullscreen_ = false;
+    fullscreen_dxgi_ = false;
     // 6.677：GPU 计时环随渲染器一起释放（wait_for_gpu 之后才动，避免还在飞的顶层命令）
     if (ts_readback_) { ts_readback_->Release(); ts_readback_ = nullptr; }
     if (ts_heap_) { ts_heap_->Release(); ts_heap_ = nullptr; }

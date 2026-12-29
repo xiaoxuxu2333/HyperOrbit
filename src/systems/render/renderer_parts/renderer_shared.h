@@ -644,6 +644,9 @@ float lap_fade;
     float glitch_time;
     // 6.752：Noise_TV_2（1）与 Noise_TV_3（0）噪点贴图选择
     float tvn_tex_sel;
+    // 6.760：批量通用滤镜参数槽扩容 8 → 16（NightVisionFX 等 >8 参滤镜），尾部追加
+    float gp8, gp9, gp10, gp11;
+    float gp12, gp13, gp14, gp15;
 };
 
 // 6.378: post CB per-slot bytes (was 512; widened to 1024 for RgbClamp's 9 floats).

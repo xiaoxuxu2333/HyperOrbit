@@ -428,9 +428,9 @@ struct RawFilterEv {
     double fp_tun_val = -1e9, fp_tun_val2 = -1e9, fp_tun_int = -1e9;
     uint8_t target_type = 0;   // 0 = Camera, 1 = Decoration
     std::string deco_tag;
-    float gp[8] = {};
+    float gp[16] = {};
     uint32_t gcol[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
-    uint8_t gp_mask = 0;
+    uint16_t gp_mask = 0;
     uint8_t gcol_mask = 0;
     // 6.533：「是否提供」与「参数值」拆开（见 chart.h FilterEvent 同名字段的注释）。
     //   pf_mask: bit0 = filter_Fade 给了、bit1 = filter_ZoomFade、bit2 = filter_ZoomSpeed。

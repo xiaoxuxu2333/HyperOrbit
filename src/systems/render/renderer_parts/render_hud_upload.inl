@@ -304,7 +304,7 @@ c.hud_inst_begin = instances_.size();
                 }
             }
 
-            char l1[64], l2[80], l3[64], l4[64], l5[96];
+            char l1[160], l3[64], l5[96];
             char t_cur[16], t_tot[16];
             fmt_time(hud.time_sec, t_cur, sizeof(t_cur));
             fmt_time(hud.total_sec, t_tot, sizeof(t_tot));
@@ -327,8 +327,8 @@ c.hud_inst_begin = instances_.size();
             fmt_u64(s_step, sizeof(s_step), static_cast<unsigned long long>(stepped));
             fmt_u64(s_tot, sizeof(s_tot), static_cast<unsigned long long>(hud.total_tiles));
 
-            std::snprintf(l1, sizeof(l1), "Progress | %.2f%%", hud.progress_pct);
-            std::snprintf(l2, sizeof(l2), "Tiles | %s / %s", s_step, s_tot);
+            std::snprintf(l1, sizeof(l1), "Progress | %.2f%%  %s / %s  %s~%s",
+                          hud.progress_pct, s_step, s_tot, t_cur, t_tot);
             // XAccuracy 权重直接取 systems/judge/judge.h（HitMarginHelper.PlayerHitMarginWeights）：
             // XPerfect/PerfectMinus/Plus = 1.0、Early/LatePerfect(GREAT) = 0.75、
             // VeryEarly/Late(GOOD) = 0.4、TooEarly/Late(MISS) = 0.2 —— 最后一档不是 0（6.659）。
@@ -378,9 +378,7 @@ c.hud_inst_begin = instances_.size();
             const uint64_t layout_tag = (static_cast<uint64_t>(width_) << 16) |
                                         (hud_font_ready_ ? 1ull : 0ull) |
                                         (static_cast<uint64_t>(std::lround(hud_row1_y)) << 2);
-            const uint64_t xacc_h = (static_cast<uint64_t>(std::llround(acc * 100.0)) * 1315423911ull) ^
-                                    (jc[0] * 2654435761ull) ^ (jc[1] * 2246822519ull) ^
-                                    (jc[2] * 3266489917ull) ^ (jc[3] * 668265263ull) ^ (jc[4] * 374761393ull);
+            const uint64_t xacc_h = static_cast<uint64_t>(std::llround(acc * 100.0));
 
             auto append_cached_text = [&](std::vector<InstanceData>& dst, float x, float y, const char* s,
                                           float cw, float ch, float sx, float r, float g, float b, float a) {
@@ -459,38 +457,26 @@ c.hud_inst_begin = instances_.size();
                 hud_xacc_key_[0] = xacc_h;
                 hud_xacc_key_[1] = layout_tag;
                 std::snprintf(l3, sizeof(l3), "XAccuracy | %.2f%%", acc);
-                char l3b[112];
-                std::snprintf(l3b, sizeof(l3b), "Judge | XP %llu / P %llu / Gr %llu / Gd %llu / M %llu",
-                              static_cast<unsigned long long>(jc[0]),
-                              static_cast<unsigned long long>(jc[1]),
-                              static_cast<unsigned long long>(jc[2]),
-                              static_cast<unsigned long long>(jc[3]),
-                              static_cast<unsigned long long>(jc[4]));
-                pack_cached_text(hud_xacc_insts_, 18.0f, hud_row1_y + 2.0f * line_step, l3, hud_w, hud_h, hud_w, 1.00f, 0.84f, 0.30f, 1.0f);
-                append_cached_text(hud_xacc_insts_, 18.0f, hud_row1_y + 3.0f * line_step, l3b, hud_w, hud_h, hud_w, 0.80f, 0.86f, 0.95f, 0.90f);
-            }
-            const int cur_s = static_cast<int>(std::max(0.0, hud.time_sec));
-            const int tot_s = static_cast<int>(std::max(0.0, hud.total_sec));
-            const int lay_i = static_cast<int>(layout_tag & 0x7FFFFFFFull);
-            if (hud_time_insts_.empty() || hud_time_key_[0] != cur_s || hud_time_key_[1] != tot_s || hud_time_key_[2] != lay_i) {
-                hud_time_key_[0] = cur_s;
-                hud_time_key_[1] = tot_s;
-                hud_time_key_[2] = lay_i;
-                std::snprintf(l4, sizeof(l4), "Time | %s~%s", t_cur, t_tot);
-                pack_cached_text(hud_time_insts_, 18.0f, hud_row1_y + 4.0f * line_step, l4, hud_w, hud_h, hud_w, 0.94f, 0.96f, 1.00f, 1.0f);
+                pack_cached_text(hud_xacc_insts_, 18.0f, hud_row1_y + 1.0f * line_step, l3, hud_w, hud_h, hud_w, 1.00f, 0.84f, 0.30f, 1.0f);
             }
 
             const double fps_val = (std::isfinite(hud.fps) && hud.fps >= 0.0) ? hud.fps : 0.0;
-            const double avg_val = (std::isfinite(hud.fps_avg) && hud.fps_avg >= 0.0) ? hud.fps_avg : 0.0;
-            const double low_val = (std::isfinite(hud.fps_1p_low) && hud.fps_1p_low >= 0.0) ? hud.fps_1p_low : 0.0;
             const double ms_val = (std::isfinite(hud.frame_ms) && hud.frame_ms >= 0.0) ? hud.frame_ms : 0.0;
             const double cap_val = (std::isfinite(hud.fps_limit) && hud.fps_limit > 0.0) ? hud.fps_limit : 0.0;
 
+            int dt_key = 0;
+            if (ms_val > 0.0 && ms_val < 0.001) {
+                dt_key = -static_cast<int>(std::clamp(std::lround(ms_val * 1e6), 1L, 999L));
+            } else if (ms_val >= 0.001 && ms_val < 0.1) {
+                dt_key = -10000 - static_cast<int>(std::lround(ms_val * 10000.0));
+            } else {
+                dt_key = static_cast<int>(std::lround(ms_val * 100.0));
+            }
             const int fps_key[6] = {
                 static_cast<int>(std::lround(fps_val)),
-                static_cast<int>(std::lround(avg_val)),
-                static_cast<int>(std::lround(low_val)),
-                static_cast<int>(std::lround(ms_val * 100.0)),
+                0,
+                0,
+                dt_key,
                 static_cast<int>(std::lround(cap_val)),
                 width_ * 2 + (hud_font_ready_ ? 1 : 0) + 4 * static_cast<int>(std::lround(hud_row1_y))
             };
@@ -502,13 +488,22 @@ c.hud_inst_begin = instances_.size();
                 }
             }
             if (fps_dirty) {
-                if (fps_key[1] > 0 && fps_key[2] > 0) {
+                if (fps_key[3] <= -10000) {
+                    const double us_v = (-fps_key[3] - 10000) * 0.1;
                     if (fps_key[4] > 0) {
-                        std::snprintf(l5, sizeof(l5), "FPS | %d  Avg %d  1%%L %d (%.2f ms)  cap %d",
-                                      fps_key[0], fps_key[1], fps_key[2], fps_key[3] * 0.01, fps_key[4]);
+                        std::snprintf(l5, sizeof(l5), "FPS | %d (%.1f us)  cap %d",
+                                      fps_key[0], us_v, fps_key[4]);
                     } else {
-                        std::snprintf(l5, sizeof(l5), "FPS | %d  Avg %d  1%%L %d (%.2f ms)",
-                                      fps_key[0], fps_key[1], fps_key[2], fps_key[3] * 0.01);
+                        std::snprintf(l5, sizeof(l5), "FPS | %d (%.1f us)",
+                                      fps_key[0], us_v);
+                    }
+                } else if (fps_key[3] < 0) {
+                    if (fps_key[4] > 0) {
+                        std::snprintf(l5, sizeof(l5), "FPS | %d (%d ns)  cap %d",
+                                      fps_key[0], -fps_key[3], fps_key[4]);
+                    } else {
+                        std::snprintf(l5, sizeof(l5), "FPS | %d (%d ns)",
+                                      fps_key[0], -fps_key[3]);
                     }
                 } else {
                     if (fps_key[4] > 0) {
@@ -519,71 +514,67 @@ c.hud_inst_begin = instances_.size();
                                       fps_key[0], fps_key[3] * 0.01);
                     }
                 }
-                pack_cached_text(hud_fps_insts_, 18.0f, hud_row1_y + 5.0f * line_step, l5, hud_w, hud_h, hud_w, 0.45f, 1.00f, 0.58f, 0.95f);
+                pack_cached_text(hud_fps_insts_, 18.0f, hud_row1_y + 2.0f * line_step, l5, hud_w, hud_h, hud_w, 0.45f, 1.00f, 0.58f, 0.95f);
             }
 
             const double cpu_val = (std::isfinite(hud.cpu_pct) && hud.cpu_pct >= 0.0) ? std::clamp(hud.cpu_pct, 0.0, 100.0) : -1.0;
             const double gpu_val = (std::isfinite(hud.gpu_pct) && hud.gpu_pct >= 0.0) ? std::clamp(hud.gpu_pct, 0.0, 100.0) : -1.0;
+            const double vram_mb_val = (std::isfinite(hud.vram_mb) && hud.vram_mb >= 0.0) ? hud.vram_mb : -1.0;
             const double ram_mb_val = (std::isfinite(hud.ram_mb) && hud.ram_mb >= 0.0) ? hud.ram_mb : -1.0;
             const double ram_pct_val = (std::isfinite(hud.ram_pct) && hud.ram_pct >= 0.0) ? std::clamp(hud.ram_pct, 0.0, 100.0) : -1.0;
 
-            const int sys_key[5] = {
+            const int sys_key[6] = {
                 (cpu_val >= 0.0) ? static_cast<int>(std::lround(cpu_val)) : -1,
                 (gpu_val >= 0.0) ? static_cast<int>(std::lround(gpu_val)) : -1,
+                (vram_mb_val >= 0.0) ? static_cast<int>(std::lround(vram_mb_val)) : -1,
                 (ram_mb_val >= 0.0) ? static_cast<int>(std::lround(ram_mb_val)) : -1,
                 (ram_pct_val >= 0.0) ? static_cast<int>(std::lround(ram_pct_val)) : -1,
                 width_ * 2 + (hud_font_ready_ ? 1 : 0) + 4 * static_cast<int>(std::lround(hud_row1_y))
             };
             bool sys_dirty = false;
-            for (int ki = 0; ki < 5; ++ki) {
+            for (int ki = 0; ki < 6; ++ki) {
                 if (sys_key[ki] != hud_sys_key_[ki]) {
                     sys_dirty = true;
                     hud_sys_key_[ki] = sys_key[ki];
                 }
             }
             if (sys_dirty) {
-                char cpu_s[16], gpu_s[16], ram_s[32], l5_sys[96];
+                char cpu_s[16], gpu_s[32], ram_s[32], l5_sys[128];
                 if (sys_key[0] >= 0) std::snprintf(cpu_s, sizeof(cpu_s), "%d%%", sys_key[0]);
                 else std::snprintf(cpu_s, sizeof(cpu_s), "N/A");
-                if (sys_key[1] >= 0) std::snprintf(gpu_s, sizeof(gpu_s), "%d%%", sys_key[1]);
-                else std::snprintf(gpu_s, sizeof(gpu_s), "N/A");
-                if (sys_key[2] >= 0 && sys_key[3] >= 0) {
-                    std::snprintf(ram_s, sizeof(ram_s), "%dMB (%d%%)", sys_key[2], sys_key[3]);
+                if (sys_key[1] >= 0 && sys_key[2] >= 0) {
+                    std::snprintf(gpu_s, sizeof(gpu_s), "%d%% (%dMB)", sys_key[1], sys_key[2]);
+                } else if (sys_key[1] >= 0) {
+                    std::snprintf(gpu_s, sizeof(gpu_s), "%d%%", sys_key[1]);
                 } else if (sys_key[2] >= 0) {
-                    std::snprintf(ram_s, sizeof(ram_s), "%dMB", sys_key[2]);
+                    std::snprintf(gpu_s, sizeof(gpu_s), "N/A (%dMB)", sys_key[2]);
+                } else {
+                    std::snprintf(gpu_s, sizeof(gpu_s), "N/A");
+                }
+                if (sys_key[3] >= 0 && sys_key[4] >= 0) {
+                    std::snprintf(ram_s, sizeof(ram_s), "%dMB (%d%%)", sys_key[3], sys_key[4]);
                 } else if (sys_key[3] >= 0) {
-                    std::snprintf(ram_s, sizeof(ram_s), "%d%%", sys_key[3]);
+                    std::snprintf(ram_s, sizeof(ram_s), "%dMB", sys_key[3]);
+                } else if (sys_key[4] >= 0) {
+                    std::snprintf(ram_s, sizeof(ram_s), "%d%%", sys_key[4]);
                 } else {
                     std::snprintf(ram_s, sizeof(ram_s), "N/A");
                 }
                 std::snprintf(l5_sys, sizeof(l5_sys), "SYS | CPU %s  GPU %s  RAM %s", cpu_s, gpu_s, ram_s);
-                pack_cached_text(hud_sys_insts_, 18.0f, hud_row1_y + 6.0f * line_step, l5_sys, hud_w, hud_h, hud_w, 0.52f, 0.92f, 0.88f, 0.92f);
+                pack_cached_text(hud_sys_insts_, 18.0f, hud_row1_y + 3.0f * line_step, l5_sys, hud_w, hud_h, hud_w, 0.52f, 0.92f, 0.88f, 0.92f);
             }
 
             const uint64_t static_flags = (hud.cam_fit ? 1ull : 0ull) |
-                                          (hud.cam_free ? 2ull : 0ull) |
-                                          (hud.cam_locked ? 4ull : 0ull) |
-                                          (hud.vsync ? 8ull : 0ull) |
-                                          (hud.hitsound ? 16ull : 0ull) |
-                                          ((hud.fps_limit > 0.0) ? 32ull : 0ull) |
-                                          (track_anim_on_ ? 64ull : 0ull);
+                                          (hud.hitsound ? 2ull : 0ull);
             const uint64_t zoom_key = static_cast<uint64_t>(std::llround(user_zoom * 100000.0));
             if (hud_static_insts_.empty() || hud_static_key_[0] != static_flags ||
                 hud_static_key_[1] != layout_tag || hud_static_key_[2] != zoom_key) {
                 hud_static_key_[0] = static_flags;
                 hud_static_key_[1] = layout_tag;
                 hud_static_key_[2] = zoom_key;
-                char l5b[96];
-                std::snprintf(l5b, sizeof(l5b), "Cam:%s(F) VSync:%s(V) Hits:%s(H) HUD:F3",
-                              hud.cam_fit ? "Fit(Z)" : (hud.cam_free ? "Free" : (hud.cam_locked ? "Lock" : "Smooth")),
-                              hud.vsync ? "ON" : "OFF",
+                char l5b[64];
+                std::snprintf(l5b, sizeof(l5b), "Hits:%s(H) HUD:F3",
                               hud.hitsound ? "ON" : "OFF");
-                char l5c[96];
-                std::snprintf(l5c, sizeof(l5c), "Cap | %s%s",
-                              hud.fps_limit > 0.0 ? "ON" : "OFF",
-                              hud.fps_limit > 0.0 ? "  (F4 cycle)" : "  (F4 cycle, unlimited)");
-                char l7[40];
-                std::snprintf(l7, sizeof(l7), "Anim | %s  (F7)", track_anim_on_ ? "ON" : "OFF");
                 char l_zoom[64];
                 const char* fit_tag = hud.cam_fit ? "  FIT(Z)" : "";
                 if (user_zoom >= 1.0) {
@@ -593,31 +584,12 @@ c.hud_inst_begin = instances_.size();
                 } else {
                     std::snprintf(l_zoom, sizeof(l_zoom), "Zoom | %.5fx%s", user_zoom, fit_tag);
                 }
-                pack_cached_text(hud_static_insts_, 18.0f, hud_row1_y + 7.0f * line_step, l5c, hud_w, hud_h, hud_w, 0.55f, 0.80f, 1.00f, 0.88f);
-                append_cached_text(hud_static_insts_, 18.0f, hud_row1_y + 8.0f * line_step, l5b, hud_w, hud_h, hud_w, 0.65f, 0.70f, 0.78f, 0.85f);
-                if (track_anim_on_) {
-                    append_cached_text(hud_static_insts_, 18.0f, hud_row1_y + 10.0f * line_step, l7, hud_w, hud_h, hud_w, 0.65f, 0.70f, 0.78f, 0.85f);
-                } else {
-                    append_cached_text(hud_static_insts_, 18.0f, hud_row1_y + 10.0f * line_step, l7, hud_w, hud_h, hud_w, 1.00f, 0.78f, 0.30f, 0.95f);
-                }
-                append_cached_text(hud_static_insts_, 18.0f, hud_row1_y + 11.0f * line_step, l_zoom, hud_w, hud_h, hud_w, 0.65f, 0.78f, 0.95f, 0.85f);
-            }
-            char l6[64];
-            // 这一行是渲染器自己的统计：本帧实际画了多少块砖（撞到硬上限时才显示分母）
-            if (dbg_full_) {
-                std::snprintf(l6, sizeof(l6), "Drawn | %zu/%zu FULL%s", dbg_tiles_,
-                              static_cast<size_t>(inst_cap_ - 6144), dbg_ov_ ? " OV" : "");
-            } else {
-                std::snprintf(l6, sizeof(l6), "Drawn | %zu%s", dbg_tiles_, dbg_ov_ ? " OV" : "");
+                pack_cached_text(hud_static_insts_, 18.0f, hud_row1_y + 4.0f * line_step, l5b, hud_w, hud_h, hud_w, 0.65f, 0.70f, 0.78f, 0.85f);
+                append_cached_text(hud_static_insts_, 18.0f, hud_row1_y + 5.0f * line_step, l_zoom, hud_w, hud_h, hud_w, 0.65f, 0.78f, 0.95f, 0.85f);
             }
 
             draw_text(18.0f, hud_row1_y + 0.0f * line_step, l1, hud_w, hud_h, hud_w, 0.96f, 0.97f, 1.00f, 1.0f);
-            draw_text(18.0f, hud_row1_y + 1.0f * line_step, l2, hud_w, hud_h, hud_w, 0.72f, 0.92f, 1.00f, 1.0f);
             for (const auto& inst : hud_xacc_insts_) {
-                if (instances_.size() + tile_span >= inst_cap_) break;
-                instances_.push_back(inst);
-            }
-            for (const auto& inst : hud_time_insts_) {
                 if (instances_.size() + tile_span >= inst_cap_) break;
                 instances_.push_back(inst);
             }
@@ -633,7 +605,6 @@ c.hud_inst_begin = instances_.size();
                 if (instances_.size() + tile_span >= inst_cap_) break;
                 instances_.push_back(inst);
             }
-            draw_text(18.0f, hud_row1_y + 9.0f * line_step, l6, hud_w, hud_h, hud_w, 0.65f, 0.78f, 0.95f, 0.85f);
         }
 
         // 2) Top-Right Telemetry (right-aligned, no background)
@@ -654,120 +625,112 @@ c.hud_inst_begin = instances_.size();
             draw_right(14.0f + 2.0f * line_step, r3);
         }
 
-        // 3) Top-Center Progress Bar + "Perfect" + Purple Combo Counter
-        {
-            float bar_w = std::min(460.0f, W * 0.36f);
-            float bar_x = W * 0.5f - bar_w * 0.5f;
-            draw_rect(bar_x, 14.0f, bar_w, 5.0f, 2.5f,
-                      0.25f, 0.26f, 0.30f, 0.55f,
-                      0.25f, 0.26f, 0.30f, 0.55f);
-            float fill_w = std::max(6.0f, bar_w * static_cast<float>(std::clamp(hud.progress_pct / 100.0, 0.0, 1.0)));
-            draw_rect(bar_x, 14.0f, fill_w, 5.0f, 2.5f,
-                      0.96f, 0.97f, 1.00f, 0.95f,
-                      0.96f, 0.97f, 1.00f, 0.95f);
-
-            // 原版这里是"这一下的判定结果"。60fps 下永远是档 0 ⇒ 逐字节仍是 "Perfect"。
-            // 非档 0 用原版自己的短码（language 表 HitMarginShort.*：LP/L/TL/M），
-            // 不再写 PERFECT/GREAT/GOOD/MISS —— 那套英文词和弹字的中文「完美！」语义重叠，
-            // 看起来像"两个不同的完美"。
-            static const char* kTopGradeText[5] = {"Perfect", "LP", "L", "TL", "M"};
-            static const float kTopGradeCol[5][3] = {{1.00f, 1.00f, 1.00f},
-                                                     {0.85f, 1.00f, 0.88f},
-                                                     {1.00f, 0.95f, 0.55f},
-                                                     {1.00f, 0.78f, 0.45f},
-                                                     {1.00f, 0.48f, 0.48f}};
-            const uint8_t lgr = (last_grade_ <= 4) ? last_grade_ : 0;
-            const float grade_cw = hud_font_ready_ ? hud_font_tiers_[3].cell_w : (hud_w * 1.15f);
-            const float grade_ch = hud_font_ready_ ? hud_font_tiers_[3].cell_h : (hud_h * 1.15f);
-            draw_text(W * 0.5f, 32.0f, kTopGradeText[lgr], grade_cw, grade_ch, grade_cw,
-                      kTopGradeCol[lgr][0], kTopGradeCol[lgr][1], kTopGradeCol[lgr][2], 0.98f, true);
-
-            uint64_t combo = hud.flow_play ? static_cast<uint64_t>(std::max(0, hud.flow_combo))
-                                           : (hud.kv ? hud.kv->total_hits() : hud.cur_tile);
-            char combo_str[32];
-            std::snprintf(combo_str, sizeof(combo_str), "%llu", static_cast<unsigned long long>(combo));
-            double since_hit = hud.flow_play
-                                   ? std::max(0.0, hud.time_sec - hud.flow_last_hit_sec)
-                                   : (hud.kv ? std::max(0.0, hud.time_sec - hud.kv->last_hit_sec()) : 1.0);
-            float pop = (since_hit < 0.06) ? (1.0f + 0.14f * static_cast<float>(1.0 - since_hit / 0.06)) : 1.0f;
-            const float combo_ch = (hud_font_ready_ ? hud_font_tiers_[4].cell_h : 28.0f) * pop;
-            const float combo_cw = (hud_font_ready_ ? (hud_font_tiers_[4].cell_w * pop) : (combo_ch * (hud_w / std::max(1.0f, hud_h))));
-            draw_text(W * 0.5f, 32.0f + grade_ch + 6.0f, combo_str, combo_cw, combo_ch, combo_cw,
-                      0.78f, 0.62f, 1.00f, 1.0f, true);
-        }
-
-        // 4) Timing Scale & Precision Hit Error Dial (T20: semicircle gauge, moves below Combo when KeyViewer > 16 keys)
+        // 3) Timing Scale & Precision Hit Error Dial (T20: semicircle gauge, moves to top-center when KeyViewer > 16 keys)
         {
             float cx = W * 0.5f;
             int kv_nkeys = hud.kv ? hud.kv->active_keys() : 8;
-            float arc_cy = (kv_nkeys > 16) ? 168.0f : (H - 36.0f);
+            float arc_cy = (kv_nkeys > 16) ? 84.0f : (H - 36.0f);
             float bar_y = arc_cy - 18.0f;
             const float arc_r = 46.0f;
             const float arc_thick = 7.0f;
 
-            double m_total = 0.0, m_wsum = 0.0;
-            {
-                // 9 档权重同源：TooEarly/TooLate 是 0.2，不是 0（HitMarginHelper.cs:39-45，6.659）
-                // 6.660：玩家模式下这张直方图来自 flow 的命中记录（hud.flow_margins）
-                for (int i = 0; i < 9; ++i) {
-                    const std::uint64_t mc = hud.flow_play ? hud.flow_margins[i] : margin_count_[i];
-                    m_total += static_cast<double>(mc);
-                    m_wsum += ho::judge::margin_weight(i) * static_cast<double>(mc);
+            std::uint64_t mc[9]{};
+            std::uint64_t m_total = 0;
+            for (int i = 0; i < 9; ++i) {
+                mc[i] = hud.flow_play ? hud.flow_margins[i] : margin_count_[i];
+                m_total += mc[i];
+            }
+            double max_live_err = 0.0;
+            bool has_live_tick = false;
+            if (hud.kv) {
+                for (const auto& tk : hud.kv->error_ticks()) {
+                    const double age = std::max(0.0, hud.time_sec - tk.time_sec);
+                    if (age < 2.5) {
+                        max_live_err = std::max(max_live_err, std::abs(tk.err_ms));
+                        has_live_tick = true;
+                    }
                 }
             }
-            const double t_acc = (m_total > 0.0) ? (100.0 * m_wsum / m_total) : 100.0;
-            char ts_lbl[64];
-            if (hud.kv && !hud.kv->error_ticks().empty()) {
-                std::snprintf(ts_lbl, sizeof(ts_lbl), "Timing Scale - %.0f%% (%+.1fms)",
-                              t_acc, hud.kv->last_err_ms());
+            const bool no_outer = (mc[0] + mc[1] + mc[2] + mc[6] + mc[7] + mc[8]) == 0;
+            const bool all_xperf = (m_total > 0) && no_outer && (mc[3] == 0 && mc[5] == 0);
+            const bool all_perf = (m_total > 0) && no_outer && !all_xperf;
+            int zoom_mode = 0;
+            double target_range = 100.0;
+            if (all_xperf && max_live_err <= 16.67) {
+                zoom_mode = 2;
+                target_range = has_live_tick ? std::clamp(max_live_err * 1.25, 0.02, 16.67)
+                                             : std::min(ts_range_ms_, 16.67);
+            } else if ((all_perf || all_xperf) && max_live_err <= 25.0) {
+                zoom_mode = 1;
+                target_range = has_live_tick ? std::clamp(max_live_err * 1.25, 0.02, 25.0)
+                                             : std::min(ts_range_ms_, 25.0);
+            }
+            const double wall_now = hud.eff_wall_sec();
+            const double dt_w = (ts_prev_wall_ >= 0.0 && wall_now >= ts_prev_wall_)
+                                    ? std::min(0.1, wall_now - ts_prev_wall_)
+                                    : 0.016;
+            ts_prev_wall_ = wall_now;
+            if (m_total == 0 || target_range >= ts_range_ms_) {
+                ts_range_ms_ = target_range;
             } else {
-                std::snprintf(ts_lbl, sizeof(ts_lbl), "Timing Scale - %.0f%%", t_acc);
+                const double alpha = 1.0 - std::exp(-dt_w * 5.0);
+                ts_range_ms_ += (target_range - ts_range_ms_) * alpha;
+            }
+            const double range_ms = std::max(0.02, ts_range_ms_);
+
+            char ts_lbl[32];
+            const double err_ms = (hud.kv && !hud.kv->error_ticks().empty()) ? hud.kv->last_err_ms() : 0.0;
+            const double abs_err_ms = std::abs(err_ms);
+            if (!has_live_tick || abs_err_ms >= 1.0) {
+                std::snprintf(ts_lbl, sizeof(ts_lbl), "%+.1fms", err_ms);
+            } else if (abs_err_ms >= 0.001) {
+                const double err_us = err_ms * 1000.0;
+                if (std::abs(err_us) >= 100.0) {
+                    std::snprintf(ts_lbl, sizeof(ts_lbl), "%+.0fus", err_us);
+                } else {
+                    std::snprintf(ts_lbl, sizeof(ts_lbl), "%+.1fus", err_us);
+                }
+            } else {
+                std::snprintf(ts_lbl, sizeof(ts_lbl), "%+.0fns", err_ms * 1e6);
             }
             draw_text(cx, arc_cy - arc_r - hud_h - 8.0f, ts_lbl, hud_w, hud_h, hud_w, 0.88f, 0.92f, 0.95f, 0.94f, true);
 
-            // 7 段彩色半圆弧（从左 -PI 到右 0，每段 6 块旋转矩形无缝拼接）
-            static const float seg_cols[7][3] = {
-                {0.92f, 0.22f, 0.22f}, {0.95f, 0.55f, 0.18f}, {0.96f, 0.86f, 0.22f},
-                {0.28f, 0.90f, 0.36f},
-                {0.96f, 0.86f, 0.22f}, {0.95f, 0.55f, 0.18f}, {0.92f, 0.22f, 0.22f},
-            };
-            constexpr int kSub = 6;
-            const float total_seg = static_cast<float>(7 * kSub);
-            const float seg_arc_len = (static_cast<float>(PI) * arc_r) / total_seg + 1.2f;
-            for (int s = 0; s < 7; ++s) {
-                for (int j = 0; j < kSub; ++j) {
-                    const float u = (static_cast<float>(s * kSub + j) + 0.5f) / total_seg;
-                    const float ang = -static_cast<float>(PI) + u * static_cast<float>(PI); // -PI..0
-                    const float px = cx + std::cos(ang) * arc_r;
-                    const float py = arc_cy + std::sin(ang) * arc_r;
-                    draw_rot_rect(px, py, seg_arc_len, arc_thick, ang + static_cast<float>(PI * 0.5), 0.0f,
-                                  seg_cols[s][0], seg_cols[s][1], seg_cols[s][2], 0.92f,
-                                  seg_cols[s][0], seg_cols[s][1], seg_cols[s][2], 0.92f);
-                }
+            // 像素级抗锯齿 SDF 半圆弧（单实例无接缝，由 floor.hlsl shape=8 绘制）
+            if (instances_.size() + tile_span < inst_cap_) {
+                InstanceData arc{};
+                arc.x = cx;
+                arc.y = arc_cy;
+                arc.half_w = arc_r + arc_thick * 0.5f + 2.0f;
+                arc.half_h = arc_r + arc_thick * 0.5f + 2.0f;
+                arc.shape_type = 8.0f;
+                arc.corner_r = arc_r;
+                arc.r = arc_thick * 0.5f;
+                arc.g = static_cast<float>(zoom_mode);
+                arc.a = 0.92f;
+                instances_.push_back(arc);
             }
             // 顶部中心 0ms 刻度
             draw_rect(cx - 1.0f, arc_cy - arc_r - 6.0f, 2.0f, 12.0f, 0.5f,
                       1.0f, 1.0f, 1.0f, 0.85f, 1.0f, 1.0f, 1.0f, 0.85f);
 
-            // 历史误差刻度与主指针（-100ms..+100ms 映射 -PI/2..+PI/2）
+            // 历史误差刻度与主指针（-range_ms..+range_ms 映射 -PI/2..+PI/2）
             float latest_ang = -static_cast<float>(PI * 0.5);
             if (hud.kv) {
                 const auto& ticks = hud.kv->error_ticks();
                 for (size_t ti = 0; ti < ticks.size(); ++ti) {
                     const double age = std::max(0.0, hud.time_sec - ticks[ti].time_sec);
                     const float life = static_cast<float>(std::clamp(1.0 - age / 2.5, 0.0, 1.0));
-                    if (life <= 0.04f) continue;
-                    const float norm = static_cast<float>(std::clamp(ticks[ti].err_ms / 100.0, -1.0, 1.0));
+                    if (life <= 0.01f) continue;
+                    const float norm = static_cast<float>(std::clamp(ticks[ti].err_ms / range_ms, -1.0, 1.0));
                     const float tang = -static_cast<float>(PI * 0.5) + norm * static_cast<float>(PI * 0.46);
                     if (ti + 1 == ticks.size()) {
                         latest_ang = tang;
-                    } else {
-                        const float tx = cx + std::cos(tang) * arc_r;
-                        const float ty = arc_cy + std::sin(tang) * arc_r;
-                        draw_rot_rect(tx, ty, 2.0f, 11.0f, tang + static_cast<float>(PI * 0.5), 0.5f,
-                                      1.0f, 1.0f, 1.0f, life * 0.7f,
-                                      1.0f, 1.0f, 1.0f, life * 0.7f);
                     }
+                    const float tx = cx + std::cos(tang) * arc_r;
+                    const float ty = arc_cy + std::sin(tang) * arc_r;
+                    draw_rot_rect(tx, ty, 2.2f, 15.0f, tang + static_cast<float>(PI * 0.5), 0.5f,
+                                  1.0f, 1.0f, 1.0f, life,
+                                  1.0f, 1.0f, 1.0f, life);
                 }
             }
             const float needle_len = arc_r - 2.0f;
@@ -790,9 +753,8 @@ c.hud_inst_begin = instances_.size();
                 float sw[9];
                 float total_w = gap * 8.0f;
                 for (int i = 0; i < 9; ++i) {
-                    const std::uint64_t mc = hud.flow_play ? hud.flow_margins[i] : margin_count_[i];
                     std::snprintf(sbuf[i], sizeof(sbuf[i]), "%llu",
-                                  static_cast<unsigned long long>(mc));
+                                  static_cast<unsigned long long>(mc[i]));
                     const float len = static_cast<float>(std::strlen(sbuf[i]));
                     sw[i] = (len > 0.0f) ? ((len - 1.0f) * pitch + m_cw) : 0.0f;
                     total_w += sw[i];
@@ -823,10 +785,8 @@ c.hud_inst_begin = instances_.size();
             const float kh = (kw < 26.0f) ? 34.0f : 38.0f;
             const float step = kw + gap;
             const float keys_w = static_cast<float>(nkeys) * kw + static_cast<float>(nkeys - 1) * gap;
-            const float total_kv_w = std::max(180.0f, keys_w);
             const float ox = (nkeys > 16) ? (W - keys_w) * 0.5f : 18.0f;
-            const float row2_y = H - 14.0f - kh;
-            const float row1_y = row2_y - 4.0f - kh;
+            const float row1_y = H - 14.0f - kh;
 
             // Waterfall bars rising upward from row1_y using BPM-driven scroll_px
             constexpr float wf_height = 180.0f;
@@ -931,13 +891,6 @@ c.hud_inst_begin = instances_.size();
                 draw_key_cell(ox + k * step, row1_y, kw, kh,
                               hud.kv->key_label(k), hud.kv->key_count(k), hud.kv->key_pressed(k));
             }
-
-            // Row 2: [KPS] + [Total] cleanly aligned beneath (capped width when wide)
-            float row2_w = std::min(total_kv_w, 340.0f);
-            float row2_x = (nkeys > 16) ? (W - row2_w) * 0.5f : ox;
-            float half_w = (row2_w - 4.0f) * 0.5f;
-            draw_key_cell(row2_x, row2_y, half_w, kh, "KPS", static_cast<uint64_t>(std::llround(hud.kv->kps())), false, true);
-            draw_key_cell(row2_x + half_w + 4.0f, row2_y, half_w, kh, "Total", hud.kv->total_hits(), false, true);
             if (EngineConfig::get().raw("HYPERORBIT_KVDBG"))
                 std::fprintf(stderr, "[KV] inst=%zu tile_span=%zu cap=%zu nkeys=%d total=%llu base=%zu extra=%zu phys_end=%zu direct=%d\n",
                              instances_.size(), tile_span, inst_cap_, nkeys,

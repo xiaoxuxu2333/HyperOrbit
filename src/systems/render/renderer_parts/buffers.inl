@@ -668,7 +668,14 @@ void D3D12Renderer::wait_for_gpu() {
 }
 
 void D3D12Renderer::resize(int width, int height) {
-    if (!swapchain_ || width <= 0 || height <= 0) return;
+    if (!swapchain_ || width <= 0 || height <= 0 || in_fs_transition_) return;
+    if (fullscreen_dxgi_) {
+        BOOL dxgi_fs = FALSE;
+        if (SUCCEEDED(swapchain_->GetFullscreenState(&dxgi_fs, nullptr)) && !dxgi_fs) {
+            fullscreen_dxgi_ = false;
+            fullscreen_ = false;
+        }
+    }
     wait_for_gpu();
     for (UINT i = 0; i < FRAME_COUNT; ++i) {
         if (backbuffers_[i]) { backbuffers_[i]->Release(); backbuffers_[i] = nullptr; }
@@ -686,6 +693,108 @@ void D3D12Renderer::resize(int width, int height) {
     swapchain_->ResizeBuffers(FRAME_COUNT, width_, height_, DXGI_FORMAT_R8G8B8A8_UNORM, flags);
     create_rtvs();
     create_scene_rt();
+}
+
+bool D3D12Renderer::toggle_fullscreen() {
+    if (!swapchain_ || !hwnd_) return false;
+    BOOL dxgi_fs = FALSE;
+    if (SUCCEEDED(swapchain_->GetFullscreenState(&dxgi_fs, nullptr))) {
+        if (dxgi_fs) {
+            fullscreen_dxgi_ = true;
+            fullscreen_ = true;
+        } else if (fullscreen_dxgi_) {
+            fullscreen_dxgi_ = false;
+            fullscreen_ = false;
+        }
+    }
+    return set_fullscreen(!fullscreen_);
+}
+
+bool D3D12Renderer::set_fullscreen(bool enable) {
+    if (!swapchain_ || !hwnd_) return false;
+    BOOL dxgi_fs = FALSE;
+    if (FAILED(swapchain_->GetFullscreenState(&dxgi_fs, nullptr))) {
+        dxgi_fs = FALSE;
+    }
+
+    if (enable) {
+        if (fullscreen_ && (!fullscreen_dxgi_ || dxgi_fs)) return true;
+
+        windowed_style_ = GetWindowLongW(hwnd_, GWL_STYLE);
+        windowed_exstyle_ = GetWindowLongW(hwnd_, GWL_EXSTYLE);
+        GetWindowRect(hwnd_, &windowed_rect_);
+        windowed_placement_.length = sizeof(WINDOWPLACEMENT);
+        GetWindowPlacement(hwnd_, &windowed_placement_);
+        has_windowed_state_ = true;
+
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(mon, &mi);
+        const int mon_w = std::max(1, static_cast<int>(mi.rcMonitor.right - mi.rcMonitor.left));
+        const int mon_h = std::max(1, static_cast<int>(mi.rcMonitor.bottom - mi.rcMonitor.top));
+
+        wait_for_gpu();
+        in_fs_transition_ = true;
+        HRESULT hr = swapchain_->SetFullscreenState(TRUE, nullptr);
+        if (SUCCEEDED(hr)) {
+            fullscreen_ = true;
+            fullscreen_dxgi_ = true;
+            in_fs_transition_ = false;
+            RECT rc{};
+            GetClientRect(hwnd_, &rc);
+            const int w = (rc.right - rc.left) > 0 ? static_cast<int>(rc.right - rc.left) : mon_w;
+            const int h = (rc.bottom - rc.top) > 0 ? static_cast<int>(rc.bottom - rc.top) : mon_h;
+            resize(w, h);
+            std::fprintf(stderr, "[Display] Fullscreen (DXGI Exclusive) ON (%dx%d)\n", w, h);
+        } else {
+            const LONG fs_style = (windowed_style_ & ~(WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP | WS_VISIBLE;
+            const LONG fs_exstyle = windowed_exstyle_ & ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE);
+            SetWindowLongW(hwnd_, GWL_STYLE, fs_style);
+            SetWindowLongW(hwnd_, GWL_EXSTYLE, fs_exstyle);
+            SetWindowPos(hwnd_, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mon_w, mon_h,
+                         SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+            fullscreen_ = true;
+            fullscreen_dxgi_ = false;
+            in_fs_transition_ = false;
+            RECT rc{};
+            GetClientRect(hwnd_, &rc);
+            const int w = (rc.right - rc.left) > 0 ? static_cast<int>(rc.right - rc.left) : mon_w;
+            const int h = (rc.bottom - rc.top) > 0 ? static_cast<int>(rc.bottom - rc.top) : mon_h;
+            resize(w, h);
+            std::fprintf(stderr, "[Display] DXGI SetFullscreenState failed (hr=0x%08lX), fallback Borderless Fullscreen ON (%dx%d)\n",
+                         static_cast<unsigned long>(hr), w, h);
+        }
+    } else {
+        if (!fullscreen_ && !dxgi_fs) return false;
+        wait_for_gpu();
+        in_fs_transition_ = true;
+        if (dxgi_fs || fullscreen_dxgi_) {
+            swapchain_->SetFullscreenState(FALSE, nullptr);
+        }
+        if (has_windowed_state_) {
+            if (!fullscreen_dxgi_) {
+                SetWindowLongW(hwnd_, GWL_STYLE, windowed_style_);
+                SetWindowLongW(hwnd_, GWL_EXSTYLE, windowed_exstyle_);
+            }
+            SetWindowPlacement(hwnd_, &windowed_placement_);
+            SetWindowPos(hwnd_, HWND_NOTOPMOST,
+                         windowed_rect_.left, windowed_rect_.top,
+                         windowed_rect_.right - windowed_rect_.left,
+                         windowed_rect_.bottom - windowed_rect_.top,
+                         SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        }
+        fullscreen_ = false;
+        fullscreen_dxgi_ = false;
+        in_fs_transition_ = false;
+        RECT rc{};
+        GetClientRect(hwnd_, &rc);
+        const int w = static_cast<int>(rc.right - rc.left);
+        const int h = static_cast<int>(rc.bottom - rc.top);
+        if (w > 0 && h > 0) resize(w, h);
+        std::fprintf(stderr, "[Display] Fullscreen OFF (%dx%d)\n", w, h);
+    }
+    return fullscreen_;
 }
 
 // ---- 6.677 逐趟 GPU 计时（timestamp query）----

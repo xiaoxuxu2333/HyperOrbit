@@ -389,8 +389,16 @@ void D3D12Renderer::record_hud_present(FrameCtx& c, const Chart& chart, const Ca
     }
 
     UINT sync_interval = vsync ? 1 : 0;
-    UINT present_flags = (!vsync && allow_tearing_) ? DXGI_PRESENT_ALLOW_TEARING : 0;
-    swapchain_->Present(sync_interval, present_flags);
+    UINT present_flags = (!vsync && allow_tearing_ && !fullscreen_dxgi_) ? DXGI_PRESENT_ALLOW_TEARING : 0;
+    HRESULT phr = swapchain_->Present(sync_interval, present_flags);
+    if (phr == DXGI_ERROR_INVALID_CALL && (present_flags & DXGI_PRESENT_ALLOW_TEARING)) {
+        BOOL dxgi_fs = FALSE;
+        if (SUCCEEDED(swapchain_->GetFullscreenState(&dxgi_fs, nullptr)) && dxgi_fs) {
+            fullscreen_dxgi_ = true;
+            fullscreen_ = true;
+            swapchain_->Present(sync_interval, 0);
+        }
+    }
 
     const uint64_t fv = next_fence_++;
     queue_->Signal(fence_, fv);

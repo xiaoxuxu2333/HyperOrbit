@@ -98,6 +98,12 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                             break;
             case 'F':       if (app->cam) app->cam->toggle_free_cam(); break;
             case VK_F3:     app->show_hud = !app->show_hud; break;
+            case VK_F11:
+                if (app->renderer) {
+                    app->renderer->toggle_fullscreen();
+                    app->reset_fps_stats = true;
+                }
+                break;
             case VK_F7: {
                 // 轨道动画（trackAnimation / trackDisappearAnimation：Fade / Grow / Assemble /
                 // Drop / Extend…）的实时开关。关掉后砖块直接以"动画跑完的终态"出现，
@@ -136,7 +142,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_LBUTTONDOWN:
-        if (app && app->cam && app->cam->free_cam()) {
+        if (app && app->cam) {
             app->lmb_down = true;
             app->last_mx = static_cast<int>(static_cast<short>(LOWORD(lp)));
             app->last_my = static_cast<int>(static_cast<short>(HIWORD(lp)));
@@ -150,13 +156,18 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_MOUSEMOVE:
-        if (app && app->lmb_down && app->cam && app->cam->free_cam()) {
+        if (app && app->lmb_down && app->cam) {
             const int mx = static_cast<int>(static_cast<short>(LOWORD(lp)));
             const int my = static_cast<int>(static_cast<short>(HIWORD(lp)));
-            app->drag_dx += static_cast<double>(mx - app->last_mx);
-            app->drag_dy += static_cast<double>(my - app->last_my);
-            app->last_mx = mx;
-            app->last_my = my;
+            const int dx = mx - app->last_mx;
+            const int dy = my - app->last_my;
+            if (dx != 0 || dy != 0) {
+                if (!app->cam->free_cam()) app->cam->set_free_cam(true);
+                app->drag_dx += static_cast<double>(dx);
+                app->drag_dy += static_cast<double>(dy);
+                app->last_mx = mx;
+                app->last_my = my;
+            }
         }
         return 0;
     case WM_CAPTURECHANGED:
@@ -170,7 +181,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_MBUTTONDOWN:
-        if (app && app->cam) app->cam->reset_user_zoom();
+        if (app && app->cam) {
+            app->cam->set_free_cam(false);
+            app->cam->reset_user_zoom();
+        }
         return 0;
     case WM_CLOSE:
     case WM_DESTROY:

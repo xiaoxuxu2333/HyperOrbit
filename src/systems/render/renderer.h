@@ -31,7 +31,7 @@
 
 // 6.677 逐趟 GPU 计时槽位：顺序 = 命令列表里的录制顺序，段时长 = 相邻两点相减。
 //   [Prof] 原有的 wait/build/upload/record/submit 是 **CPU 侧**五段，框不住「滤镜链占 72%、
-//   bloom 占 18%」这类结论（CURRENT.md 的瓶颈表当初只能靠 NOFILTER/NOBLOOM 开关反推）。
+//   bloom 占 18%」这类结论（当前状态.md 的瓶颈表当初只能靠 NOFILTER/NOBLOOM 开关反推）。
 //   这里在命令队列自己的时间轴上取点，每趟的真实 GPU 时长才有出处。
 //
 // 6.682：逐趟槽位不是"随便给 10 个"，而是**按链表的物理上限取**——一条链最多把
@@ -62,6 +62,7 @@ struct HudStats {
     double fps_limit = 0.0;   // 0 = 不限帧；>0 时显示在 FPS 行（来自 SetFrameRate 事件或 HYPERORBIT_MAXFPS）
     double cpu_pct = -1.0;    // <0 = N/A
     double gpu_pct = -1.0;    // <0 = N/A
+    double vram_mb = -1.0;    // <0 = N/A
     double ram_mb = -1.0;     // <0 = N/A
     double ram_pct = -1.0;    // <0 = N/A
     size_t cur_tile = 0;
@@ -143,6 +144,9 @@ public:
     void set_sync_tex(bool v) { sync_tex_ = v; }
     void shutdown();
     void resize(int width, int height);
+    bool fullscreen() const { return fullscreen_; }
+    bool toggle_fullscreen();
+    bool set_fullscreen(bool enable);
     // SetInputEvent：键盘按下/抬起时派发当前生效的 input 事件 tag
     // state: 0 = Down（原版 InputEventState.Down），1 = Up
     // targets：本次真正 handled 的 InputEventTarget 位（systems/input/keymap.h 的 Target）；
@@ -199,6 +203,7 @@ public:
     const char* adapter_name() const { return adapter_name_; }
     int width() const { return width_; }
     int height() const { return height_; }
+    bool query_vram_mb(double& usage_mb, double& budget_mb) const;
     // 6.693：上一帧发射的砖实例数（--snap 汇总行用；不改任何渲染行为）
     size_t last_emit_tiles() const { return last_emit_tiles_; }
 
@@ -971,6 +976,15 @@ private:
     int height_ = 900;
     bool allow_tearing_ = false;
     HANDLE swapchain_waitable_ = nullptr;
+    HWND hwnd_ = nullptr;
+    bool fullscreen_ = false;
+    bool fullscreen_dxgi_ = false;
+    bool in_fs_transition_ = false;
+    LONG windowed_style_ = 0;
+    LONG windowed_exstyle_ = 0;
+    RECT windowed_rect_{};
+    WINDOWPLACEMENT windowed_placement_{};
+    bool has_windowed_state_ = false;
     char adapter_name_[128] = "D3D12 GPU";
     std::vector<InstanceData> instances_;
     std::vector<InstanceData> popup_instances_;
@@ -1073,14 +1087,14 @@ private:
     uint64_t margin_count_[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     int hud_fps_key_[6] = {-1, -1, -1, -1, -1, -1};
     std::vector<InstanceData> hud_fps_insts_;
-    int hud_sys_key_[5] = {-2, -2, -2, -2, -1};
+    int hud_sys_key_[6] = {-2, -2, -2, -2, -2, -1};
     std::vector<InstanceData> hud_sys_insts_;
     uint64_t hud_static_key_[3] = {0, 0, 0};
     std::vector<InstanceData> hud_static_insts_;
-    int hud_time_key_[4] = {-1, -1, -1, -1};
-    std::vector<InstanceData> hud_time_insts_;
     uint64_t hud_xacc_key_[2] = {0, 0};
     std::vector<InstanceData> hud_xacc_insts_;
+    double ts_range_ms_ = 100.0;
+    double ts_prev_wall_ = -1.0;
     VfxState vfx_;
     VfxState bg_vfx_;
     std::vector<VfxState> deco_filter_states_;

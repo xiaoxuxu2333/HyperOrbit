@@ -140,7 +140,7 @@ New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $t0 = Get-Date
 
 # ---------------------------------------------------------------- shader 生成物同步
-$embed = Join-Path $root 'scripts\embed_shaders.py'
+$embed = Join-Path $root 'tools\embed_shaders.py'
 if (Test-Path $embed) {
     $py = Get-Command python -ErrorAction SilentlyContinue
     if ($py) {
@@ -148,7 +148,7 @@ if (Test-Path $embed) {
         if ($LASTEXITCODE -ne 0) { throw "shader 生成失败（exit $LASTEXITCODE）" }
     } else {
         # 2026-12-24：缺 python 时不再静默用旧 gen\*_src.h —— 那会让「改了 .hlsl 却没同步」变成隐形错误。
-        throw "缺 python：无法同步 src\shaders\gen\（改过 .hlsl 就会编译到旧 shader）。装 python 后重试，或删掉 scripts\embed_shaders.py 显式放弃同步。"
+        throw "缺 python：无法同步 src\shaders\gen\（改过 .hlsl 就会编译到旧 shader）。装 python 后重试，或删掉 tools\embed_shaders.py 显式放弃同步。"
     }
 }
 

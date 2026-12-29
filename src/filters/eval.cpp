@@ -108,7 +108,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         gen_on_t[g] = -1;
         out.gen[g] = VfxState::GenFilterSlot{};
         if (g < std::size(kGenMeta)) {
-            for (int k = 0; k < 8; ++k) out.gen[g].p[k] = kGenMeta[g].def_p[k];
+            for (int k = 0; k < 16; ++k) out.gen[g].p[k] = kGenMeta[g].def_p[k];
             out.gen[g].col[0] = kGenMeta[g].def_col[0];
             out.gen[g].col[1] = kGenMeta[g].def_col[1];
             out.gen[g].tex_id = kGenMeta[g].tex_id;
@@ -640,7 +640,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                 if (fe.enabled) {
                     if (gen_on_t[g] < 0) gen_on_t[g] = fe.t_ns;
                     out.gen[g].on = true;
-                    for (int k = 0; k < 8; ++k) {
+                    for (int k = 0; k < 16; ++k) {
                         const bool ghas = (fe.gp_mask & (1u << k)) != 0;
                         // 6.535 advanced 语义：首启未给 ⇒ 0（IL L205 `flag ? num2 : 0f`）；
                         //   已启动过 ⇒ 保持当前值；被 disableOthers 复位过 ⇒ 回 ctor 缺省。

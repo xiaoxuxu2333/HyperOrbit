@@ -169,6 +169,7 @@ public:
 
     // 自由视角：脱离谱面自动运镜，手动平移 / 旋转（缩放仍走 user_zoom）
     void toggle_free_cam();
+    void set_free_cam(bool on);
     bool free_cam() const { return free_cam_; }
     void free_pan(double right, double up);   // 以屏幕方向给世界位移
     void free_rotate(double ddeg);

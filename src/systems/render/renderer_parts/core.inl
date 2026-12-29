@@ -161,6 +161,7 @@ D3D12Renderer::~D3D12Renderer() {
 }
 
 bool D3D12Renderer::init(HWND hwnd, int width, int height) {
+    hwnd_ = hwnd;
     width_ = std::max(1, width);
     height_ = std::max(1, height);
     // 提帧（零像素）：把本进程/主线程抬一档优先级，减少被后台进程抢占造成的长尾帧

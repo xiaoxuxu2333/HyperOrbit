@@ -11,7 +11,7 @@ src 的注释里写了大量"可核对坐标"——台账编号、文档/工具�
   python tests\\comment_links_check.py --list   # 打印扫描到的文件
 
 判据（只查能机械判定、不靠语义的）：
-  1) 台账编号 6.NNN：必须能在 docs\\原版对齐台账.md 或 docs\\archive\\*.md 里查到
+  1) 台账编号 6.NNN：必须能在 docs\\对齐台账.md 或 docs\\archive\\*.md 里查到
      —— 6.0–6.490 已归档，只要编号真的存在过就算通过（不算断链，只在 -v 里列出来）
   2) 路径：docs\\ tools\\ charts\\ scripts\\ 开头、或 temp\\evidence\\ 开头，必须真实存在；
      temp\\ 下的其它临时产物**不查**（它们本来就不入库）
@@ -31,7 +31,7 @@ import glob
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
-LEDGER = os.path.join(ROOT, "docs", "原版对齐台账.md")
+LEDGER = os.path.join(ROOT, "docs", "对齐台账.md")
 MEMORY = os.path.join(ROOT, "docs", "工程记忆.md")
 ARCHIVE = os.path.join(ROOT, "docs", "archive")
 ALLOW = os.path.join(ROOT, "tests", "comment_links_allow.txt")

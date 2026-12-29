@@ -349,6 +349,9 @@ enum class FilterType : uint8_t {
     TVOldMovie,
     AtmosphereRainPro,
     TVArcadeFast,
+    PixelisationOilPaint,
+    DistortionShockWave,
+    NoiseTV,
     Count
 };
 
@@ -782,9 +785,9 @@ struct FilterEvent {
     float cp_tun_val2;
     float cp_tun_int;
     // 批量通用滤镜载荷（GenFirst..Count-1 共用）
-    float gp[8] = {};
+    float gp[16] = {};
     uint32_t gcol[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
-    uint8_t gp_mask = 0;
+    uint16_t gp_mask = 0;
     uint8_t gcol_mask = 0;
     // 6.533：「参数值」与「是否提供」拆开。以前把 −1 / −100 / −9999 直接当哨兵塞进参数位
     //   （cp_fade / cp_zoomfade / cp_zoomspeed），而 chart.cpp 的 push 段又会 `max(0,·)` 钳一遍，

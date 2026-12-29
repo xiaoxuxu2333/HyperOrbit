@@ -124,12 +124,17 @@ void CameraController::apply_fit(const Chart& chart) {
     }
 }
 
-void CameraController::toggle_free_cam() {
-    free_cam_ = !free_cam_;
+void CameraController::set_free_cam(bool on) {
+    if (free_cam_ == on) return;
+    free_cam_ = on;
     if (!free_cam_) {
         // 退出自由视角：强制让下一帧从 0 重放相机事件，回到谱面正确的运镜
         last_t_ns_ = LLONG_MIN;
     }
+}
+
+void CameraController::toggle_free_cam() {
+    set_free_cam(!free_cam_);
 }
 
 void CameraController::free_pan(double right, double up) {

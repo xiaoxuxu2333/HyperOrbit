@@ -2084,7 +2084,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     {
         // 6.210：HOM 背景累积。原版背景相机 `clearFlags=Depth` ⇒ 每帧只把新的背景装饰叠上去，
         // 永不擦除；Background Flash 黑罩住在 layer 10（=背景相机层），所以它在背景层内按 (1-a)
-        // 逐帧擦掉累积，而不是擦整帧。见 docs\原版对齐台账.md 6.209。
+        // 逐帧擦掉累积，而不是擦整帧。见 docs\对齐台账.md 6.209。
         // HYPERORBIT_HOMBGIT=N 在**一帧内**多迭代 N 次，用来验证「累积收敛成固定点、与帧数无关」。
         int bg_iters = 1;
         if (hom_accum) {

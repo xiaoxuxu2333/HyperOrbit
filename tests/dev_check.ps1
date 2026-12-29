@@ -1,4 +1,4 @@
-# HyperOrbit 一键开发自检（构建 + 滤镜门禁 + PostCB + shader 同步 + 谱面守卫 + 注释指针 + 结构门禁 + 全系统回归 + --snap 烟测）
+﻿# HyperOrbit 一键开发自检（构建 + 滤镜门禁 + PostCB + shader 同步 + 谱面守卫 + 注释指针 + 结构门禁 + 全系统回归 + --snap 烟测）
 #   .\tests\dev_check.ps1            Fast -NoEmbed 快速自检
 #   .\tests\dev_check.ps1 -Release   Release 完整嵌入包自检
 #   .\tests\dev_check.ps1 -NoBuild   跳过编译直接复测
@@ -33,7 +33,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'check_postcb failed' }
 
     # 2026-12-24：生成物同步守卫。build 会重生成 gen\，但 -NoBuild 时看不出来，--check 才判过期。
-    python scripts\embed_shaders.py --check
+    python tools\embed_shaders.py --check
     if ($LASTEXITCODE -ne 0) { throw 'embed_shaders --check failed: src\shaders\gen\ 与 .hlsl 不同步' }
 
     # 2026-12-24：谱面守卫。charts/ 未被 git 跟踪，靠内容哈希清单兜住"手改 .adofai"。

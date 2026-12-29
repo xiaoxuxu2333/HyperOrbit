@@ -658,7 +658,7 @@ float np_green = 1.0f;
         bool on = false;
         uint16_t tex_id = 0;
         float time_x = 0.0f;
-        float p[8] = {};
+        float p[16] = {};
         uint32_t col[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
     };
     GenFilterSlot gen[kGenFilterCap]{};

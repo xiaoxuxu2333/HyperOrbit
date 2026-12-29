@@ -17,8 +17,8 @@ FilterType parse_filter_type(std::string_view s) {
     //   ⚠ Color_Noise 故意不在此列：SUPERMIX floor=3 起它一直 enabled，摘掉会让 t=268 掉出 quick 基线
     //   （实测 MAE 0.0402 / max 4 / 233356 字节）。待 Color_Noise 的 shader 真值到手后单独实现再摘。
     if (has("TV_Noise") && !has("Noise_TV")) return FilterType::TVNoise;
-    // 6.752：高级 Noise_TV（CameraFilterPack_Noise_TV，无后缀）shader = m + Fade*(n-m)，贴图 CameraFilterPack_TV_Noise，等价 Static
-    if (has("Noise_TV")) return FilterType::Static;
+    // 6.758：高级 Noise_TV（CameraFilterPack_Noise_TV，无后缀）独立走 FilterType::NoiseTV
+    if (has("Noise_TV")) return FilterType::NoiseTV;
     // 6.394：原版类名是 Color_GrayScale（大写 S），只认 "Grayscale" 会漏
     if (has("Grayscale") || has("GrayScale")) return FilterType::Grayscale;
     if (has("Sepia")) return FilterType::Sepia;
@@ -71,6 +71,7 @@ FilterType parse_filter_type(std::string_view s) {
     if (has("Color_Chromatic_Plus")) return FilterType::ColorChromaticPlus;
     if (has("Convert_Normal")) return FilterType::ConvertNormal;
     if (has("Distortion_ShockWaveManual")) return FilterType::DistortionShockWaveManual;
+    if (has("Distortion_ShockWave")) return FilterType::DistortionShockWave;
     if (has("TV_MovieNoise")) return FilterType::TVMovieNoise;
     if (has("Broken_Simple")) return FilterType::BrokenSimple;
     if (has("Broken_Spliter")) return FilterType::BrokenSpliter;
@@ -93,6 +94,7 @@ FilterType parse_filter_type(std::string_view s) {
     if (has("TV_ARCADE_2")) return FilterType::TVArcade2;
     if (has("VHS_Tracking")) return FilterType::VHSTracking;
     if (has("Pixelisation_OilPaintHQ")) return FilterType::PixelisationOilPaintHQ;
+    if (has("Pixelisation_OilPaint")) return FilterType::PixelisationOilPaint;
     if (has("FX_Glitch3")) return FilterType::FXGlitch3;
     if (has("TV_Old_Movie") && !has("TV_Old_Movie_2")) return FilterType::TVOldMovie;
     if (has("Atmosphere_Rain_Pro")) return FilterType::AtmosphereRainPro;
@@ -294,8 +296,6 @@ if (has("Blur")) return FilterType::Blur;
     if (has("Distortion_Dream") || has("DistortionDream")) return FilterType::DistortionDream;
     if (has("TV_Distorted")) return FilterType::TVDistorted;
     if (has("Wave") || has("Dream") || has("Flag") || has("Distorted")) return FilterType::Waves;
-    // 6.753：Legacy PixelSnow 走 CameraFilterPackLegacy_Atmosphere_Snow_8bits，不能落入下面的 Pixelate
-    if (has("PixelSnow")) return FilterType::AtmosphereSnow8bits;
     // 6.753：Legacy PixelSnow 走 CameraFilterPackLegacy_Atmosphere_Snow_8bits，不能落入下面的 Pixelate
     if (has("PixelSnow")) return FilterType::AtmosphereSnow8bits;
     if (has("Pixel")) return FilterType::Pixelate;

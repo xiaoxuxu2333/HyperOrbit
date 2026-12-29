@@ -8,7 +8,7 @@
   T02 TU 登记双向       build.ps1 的 $srcs 与磁盘上的 .cpp 必须一一对应（漏登记=没编，多登记=编译报错）
   T03 文件头职责        每个 src 源文件前 3 个非空行里要有注释（第一眼能知道这文件管什么）
   T04 编码与空白卫生    无 BOM、无 TAB、无行尾空白、文件以且仅以一个换行结尾（diff 噪声来源）
-  T05 台账编号           docs\\原版对齐台账.md 的 `## 6.xxx` 不得重复，6.6xx 段必须递增
+  T05 台账编号           docs\\对齐台账.md 的 `## 6.xxx` 不得重复，6.6xx 段必须递增
   T06 欠账登记          src 注释里的 TODO/FIXME/HACK 必须进 tests\\total_allow.txt（不许无声挂账）
   T07 shader include 图 每个 filters\\*.hlsl 必须能从某个 shaders\\*.hlsl 传递包含到；每个 include 目标存在
   T08 事件 TU 三向一致   src\\events\\*.cpp 定义的 ev_xxx 必须：① 在 events.h 有声明 ② 被 events 外的代码调用
@@ -50,7 +50,7 @@ TESTS = os.path.join(ROOT, "tests")
 SHADERS = os.path.join(SRC, "shaders")
 ALLOW = os.path.join(TESTS, "total_allow.txt")
 BUILD = os.path.join(ROOT, "build.ps1")
-LEDGER = os.path.join(ROOT, "docs", "原版对齐台账.md")
+LEDGER = os.path.join(ROOT, "docs", "对齐台账.md")
 GATE_DOC = os.path.join(ROOT, "docs", "门禁总表.md")
 DEV_CHECK = os.path.join(TESTS, "dev_check.ps1")
 
@@ -403,7 +403,7 @@ DEAD_TERMS = [
     (r"(缓存\s*magic|magic\s*升|升\s*magic|升\s*HORB)", "谱面缓存 magic 纪律（缓存没了，magic 也就不存在）"),
 ]
 DEAD_MARK = "DEADTERM-OK"   # 行级豁免：写明「这句是历史」的行
-DEAD_SCAN_MD = ("AGENTS.md", "HANDOFF.md", "README.md", "README.zh-CN.md")
+DEAD_SCAN_MD = ("AGENTS.md", "README.md", "README.zh-CN.md")
 
 
 def t12_dead_terms(allow, verbose):
@@ -497,7 +497,7 @@ def t13_mods(allow, verbose):
 # 调试产物：--snap 出 PPM（1280×720 一张 2.7 MB）、--render 出 out.mp4。它们一旦落到受管目录就会进 git 视野。
 ARTIFACT_EXT = (".ppm", ".pgm")
 ARTIFACT_ROOT_FILES = ("out.mp4",)
-ARTIFACT_DIRS = ("src", "tools", "tests", "scripts", "docs")
+ARTIFACT_DIRS = ("src", "tools", "tests", "docs")
 
 
 def t14_artifacts(allow, verbose):

@@ -954,7 +954,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
                                      static_cast<float>(rf.fp_tun_val == -1e9 ? 0.60 : rf.fp_tun_val / 100.0),
                                      static_cast<float>(rf.fp_tun_val2 == -1e9 ? 0.40 : rf.fp_tun_val2 / 100.0),
                                      static_cast<float>(rf.fp_tun_int == -1e9 ? 1.00 : rf.fp_tun_int / 100.0)};
-        for (int k = 0; k < 8; ++k) fe.gp[k] = rf.gp[k];
+        for (int k = 0; k < 16; ++k) fe.gp[k] = rf.gp[k];
         fe.gcol[0] = rf.gcol[0]; fe.gcol[1] = rf.gcol[1];
         fe.gp_mask = rf.gp_mask; fe.gcol_mask = rf.gcol_mask;
         // 6.533：mask + 显式标志（vfx.cpp 一律读这里，不再看参数位的负哨兵）

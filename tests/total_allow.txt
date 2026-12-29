@@ -4,7 +4,6 @@
 # 规矩: 只许减不许增 —— 每加一行都要在 PR/commit 里说明为什么不能修。
 #
 # 现有唯一欠账：
-T06 src\shaders\post.hlsl:2241  # TODO(6.535)：HANDOFF 明令禁止在 post.hlsl 原位改行，只能留账
 T09 src\systems\judge  # header-only：judge.h 里全是 constexpr/inline 纯算术，无 TU（6.659）
 
 # T11 构建警告棘轮：以下 9 条是历史欠账（2026-12-27 基数），只许减不许增。
