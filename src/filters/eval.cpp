@@ -20,7 +20,8 @@ namespace ho::filters {
 
 using ho::events::eval_progress;
 
-void eval_all(const std::vector<FilterEvent>& events, int64_t t_ns, int target_plane, VfxState& out) {
+void eval_all(const std::vector<FilterEvent>& events, int64_t t_ns, int target_plane, VfxState& out,
+              bool legacy_tween) {
 
     // SetFilter / SetFilterAdvanced
     for (size_t i = 0; i < static_cast<size_t>(FilterType::Count); ++i) {
@@ -163,12 +164,19 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
     constexpr size_t kFidCap = static_cast<size_t>(FilterType::Count);
     bool adv_started[kFidCap]{};
     bool adv_reset[kFidCap]{};   // 被 disableOthers 回滚到 .ctor 过的标记
+    bool leg_enabled[kFidCap]{};
     const bool kAdvLegacyDefaults = EngineConfig::get().raw("HYPERORBIT_ADV_LEGACY_DEFAULTS") != nullptr;
     for (const auto& fe : events) {
         if (fe.t_ns > t_ns) break;
         if (target_plane >= 0 && fe.plane != target_plane) continue;
         float u = eval_progress(t_ns, fe.t_ns, fe.duration_ns, fe.ease);
         const size_t fid_i = static_cast<size_t>(fe.filter_id);
+        if (!fe.advanced && fid_i < kFidCap) {
+            if (!leg_enabled[fid_i] && fe.enabled && fe.duration_ns > 0 && !legacy_tween) {
+                out.filter_val[fid_i] = (fid_i == static_cast<size_t>(FilterType::Fisheye)) ? 0.5f : 0.0f;
+            }
+            leg_enabled[fid_i] = (fe.enabled != 0);
+        }
         const bool adv_sem = (fe.advanced != 0) && !kAdvLegacyDefaults;
         const bool adv_started_before = (fid_i < kFidCap) ? adv_started[fid_i] : false;
         const bool adv_reset_before = (fid_i < kFidCap) ? adv_reset[fid_i] : false;

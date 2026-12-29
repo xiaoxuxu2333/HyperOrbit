@@ -49,8 +49,49 @@ struct FastScanner {
     double t_first_ms = 0.0;
 
     explicit FastScanner(FILE* f, size_t buf_sz = 8 * 1024 * 1024) : fp(f), buf(buf_sz) {}
+    FastScanner(const char* data, size_t n) : fp(nullptr), pos(0), len(n), eof(data == nullptr) {
+        if (data && n > 0) buf.assign(data, data + n);
+    }
+    void reset(const char* data, size_t n) {
+        fp = nullptr;
+        pos = 0;
+        len = n;
+        eof = (data == nullptr || n == 0);
+        if (data && n > 0) buf.assign(data, data + n);
+    }
+    bool capture_object(std::string& dst) {
+        dst.clear();
+        skip_ws();
+        if (peek() != '{') return false;
+        int depth = 0;
+        bool in_str = false;
+        while (true) {
+            int c = next();
+            if (c < 0) return false;
+            dst.push_back(static_cast<char>(c));
+            if (in_str) {
+                if (c == '\\') {
+                    int e = next();
+                    if (e < 0) return false;
+                    dst.push_back(static_cast<char>(e));
+                } else if (c == '"') {
+                    in_str = false;
+                }
+            } else {
+                if (c == '"') in_str = true;
+                else if (c == '{') ++depth;
+                else if (c == '}') {
+                    if (--depth == 0) return true;
+                }
+            }
+        }
+    }
 
     inline bool refill() {
+        if (!fp) {
+            eof = true;
+            return false;
+        }
         pos = 0;
         len = std::fread(buf.data(), 1, buf.size(), fp);
         if (len == 0) {
@@ -553,6 +594,8 @@ std::vector<HoldEv> holds;
     std::vector<RawSetObjEv> raw_set_objects;
 
     std::vector<RawChk> raw_checks;
+    std::vector<RawAutoPlayEv> raw_autoplays;
+    std::vector<uint8_t> deco_from_actions;
     std::unordered_map<std::string, int32_t> img_map;
 
     std::string key, val_str;
@@ -562,6 +605,633 @@ std::vector<HoldEv> holds;
         std::fclose(fp);
         return false;
     }
+
+    // 6.757：装饰对象解析器（供顶层 decorations 与 actions 中的 AddDecoration/AddText/AddParticle/AddObject 共用）
+    auto parse_deco_obj = [&](FastScanner& dsc, bool from_actions) {
+        Decoration d{};
+        std::string et, img_fn, dkey, dval, components_str;
+        bool deco_active = true;
+        bool is_mask_deco = false;
+        bool has_parallax = false, has_depth = false;
+        bool has_hitbox = false, has_fail_hitbox = false, fail_hitbox_val = false;
+        double sol0 = 100.0, sol1 = 100.0;
+        float par_alpha = -1.0f;
+
+        auto scalar_or_first = [&]() -> double {
+            if (dsc.peek() == '[') {
+                dsc.next();
+                dsc.skip_ws();
+                double a = 0.0;
+                if (dsc.peek() == '[') {
+                    dsc.next();
+                    dsc.skip_ws();
+                    a = dsc.read_number();
+                } else if (dsc.peek() >= 0 && dsc.peek() != ']') {
+                    a = dsc.read_number();
+                }
+                int guard = 0;
+                while (dsc.peek() >= 0 && guard < 4096) { if (dsc.next() == ']') break; ++guard; }
+                return a;
+            }
+            return dsc.read_number();
+        };
+        auto scalar_pair = [&](double& lo, double& hi) {
+            lo = 0.0; hi = 0.0;
+            if (dsc.peek() == '[') {
+                dsc.next();
+                dsc.skip_ws();
+                if (dsc.peek() == '[') {
+                    dsc.next(); dsc.skip_ws(); lo = dsc.read_number(); dsc.skip_ws_only();
+                    while (dsc.peek() >= 0 && dsc.peek() != ']' && dsc.peek() != ',') dsc.next();
+                    if (dsc.peek() == ',') { dsc.next(); dsc.skip_ws(); hi = dsc.read_number(); }
+                } else if (dsc.peek() >= 0 && dsc.peek() != ']') {
+                    lo = dsc.read_number(); hi = lo;
+                    dsc.skip_ws_only();
+                    while (dsc.peek() >= 0 && dsc.peek() != ']' && dsc.peek() != ',') dsc.next();
+                    if (dsc.peek() == ',') {
+                        dsc.next(); dsc.skip_ws();
+                        if (dsc.peek() >= 0 && dsc.peek() != ']') hi = dsc.read_number();
+                    }
+                }
+                int g = 0;
+                while (dsc.peek() >= 0 && g < 4096) { if (dsc.next() == ']') break; ++g; }
+                return;
+            }
+            lo = hi = dsc.read_number();
+        };
+        auto scalar_avg = [&]() -> double {
+            double lo = 0.0, hi = 0.0;
+            scalar_pair(lo, hi);
+            return 0.5 * (lo + hi);
+        };
+        auto dec_read_vrange = [&](double& ax, double& ay, double& bx, double& by) -> bool {
+            dsc.skip_ws_only();
+            if (dsc.peek() != '[') { dsc.skip_value(); return false; }
+            dsc.next(); dsc.skip_ws();
+            auto pair = [&](double& a, double& b) -> bool {
+                if (dsc.peek() != '[') return false;
+                dsc.next(); dsc.skip_ws();
+                bool got = false;
+                if (dsc.peek() >= 0 && dsc.peek() != ']') { a = dsc.read_number(); got = true; }
+                dsc.skip_ws_only();
+                while (dsc.peek() >= 0 && dsc.peek() != ']' && dsc.peek() != ',') dsc.next();
+                if (dsc.peek() == ',') { dsc.next(); dsc.skip_ws(); if (dsc.peek() >= 0 && dsc.peek() != ']') { b = dsc.read_number(); got = true; } }
+                int g = 0;
+                while (dsc.peek() >= 0 && g < 4096) { if (dsc.next() == ']') break; ++g; }
+                return got;
+            };
+            bool g1 = pair(ax, ay);
+            dsc.skip_ws();
+            while (dsc.peek() >= 0 && dsc.peek() != '[' && dsc.peek() != ']') dsc.next();
+            bool g2 = (dsc.peek() == '[') ? pair(bx, by) : false;
+            int g = 0;
+            while (dsc.peek() >= 0 && g < 4096) { if (dsc.next() == ']') break; ++g; }
+            return g1 && g2;
+        };
+        auto dec_read_col_over_keys = [&](std::vector<ParticleAlphaKey>& adst, std::vector<ParticleColorKey>& cdst) {
+            dsc.skip_ws_only();
+            if (dsc.peek() != '{') { dsc.skip_value(); return; }
+            dsc.next();
+            while (true) {
+                dsc.skip_ws();
+                int c = dsc.peek();
+                if (c < 0) break;
+                if (c == '}') { dsc.next(); break; }
+                if (c == ',') { dsc.next(); continue; }
+                std::string k2;
+                if (!dsc.read_string(k2)) break;
+                dsc.skip_ws();
+                if (dsc.peek() == ':') dsc.next();
+                dsc.skip_ws();
+                if (k2 == "alphaKeys" && dsc.peek() == '[') {
+                    dsc.next();
+                    while (true) {
+                        dsc.skip_ws();
+                        int c2 = dsc.peek();
+                        if (c2 < 0) break;
+                        if (c2 == ']') { dsc.next(); break; }
+                        if (c2 == ',') { dsc.next(); continue; }
+                        if (c2 != '{') { dsc.skip_value(); continue; }
+                        dsc.next();
+                        double kt = 0.0, ka = 1.0;
+                        while (true) {
+                            dsc.skip_ws();
+                            int c3 = dsc.peek();
+                            if (c3 < 0) break;
+                            if (c3 == '}') { dsc.next(); break; }
+                            if (c3 == ',') { dsc.next(); continue; }
+                            std::string k3;
+                            if (!dsc.read_string(k3)) break;
+                            dsc.skip_ws();
+                            if (dsc.peek() == ':') dsc.next();
+                            dsc.skip_ws();
+                            if (k3 == "time") kt = dsc.read_number();
+                            else if (k3 == "alpha") ka = dsc.read_number();
+                            else dsc.skip_value();
+                        }
+                        if (adst.size() < 8) adst.push_back({static_cast<float>(kt), static_cast<float>(ka)});
+                    }
+                } else if (k2 == "colorKeys" && dsc.peek() == '[') {
+                    dsc.next();
+                    while (true) {
+                        dsc.skip_ws();
+                        int c2 = dsc.peek();
+                        if (c2 < 0) break;
+                        if (c2 == ']') { dsc.next(); break; }
+                        if (c2 == ',') { dsc.next(); continue; }
+                        if (c2 != '{') { dsc.skip_value(); continue; }
+                        dsc.next();
+                        double kt = 0.0; std::string kc;
+                        while (true) {
+                            dsc.skip_ws();
+                            int c3 = dsc.peek();
+                            if (c3 < 0) break;
+                            if (c3 == '}') { dsc.next(); break; }
+                            if (c3 == ',') { dsc.next(); continue; }
+                            std::string k3;
+                            if (!dsc.read_string(k3)) break;
+                            dsc.skip_ws();
+                            if (dsc.peek() == ':') dsc.next();
+                            dsc.skip_ws();
+                            if (k3 == "time") kt = dsc.read_number();
+                            else if (k3 == "color") { if (dsc.peek() == '"') dsc.read_string(kc); else dsc.skip_value(); }
+                            else dsc.skip_value();
+                        }
+                        if (cdst.size() < 8 && !kc.empty()) {
+                            uint32_t c8 = parse_hex_color(kc.data(), kc.size(), 0xFFFFFFFFu);
+                            cdst.push_back({static_cast<float>(kt),
+                                            static_cast<float>(c8 & 0xFF) / 255.0f,
+                                            static_cast<float>((c8 >> 8) & 0xFF) / 255.0f,
+                                            static_cast<float>((c8 >> 16) & 0xFF) / 255.0f});
+                        }
+                    }
+                } else dsc.skip_value();
+            }
+            if (adst.size() > 1) std::stable_sort(adst.begin(), adst.end(), [](const ParticleAlphaKey& a, const ParticleAlphaKey& b) { return a.t < b.t; });
+            if (cdst.size() > 1) std::stable_sort(cdst.begin(), cdst.end(), [](const ParticleColorKey& a, const ParticleColorKey& b) { return a.t < b.t; });
+        };
+
+        ho::events::DecoTemps D{
+            out, img_map, d, img_fn, is_mask_deco, sol0, sol1, par_alpha
+        };
+        while (true) {
+            dsc.skip_ws();
+            int kch = dsc.peek();
+            if (kch < 0 || kch == '}') { dsc.next(); break; }
+            if (kch != '"') { dsc.next(); continue; }
+            dsc.read_string(dkey);
+            dsc.skip_ws_only();
+            if (dsc.peek() == ':') dsc.next();
+            dsc.skip_ws_only();
+
+            if (dkey == "floor") d.floor = static_cast<int32_t>(dsc.read_int());
+            else if (dkey == "eventType") { dsc.read_string(et); et = ho::parse::canon_event_type(et); }
+            else if (dkey == "decorationImage") { if (dsc.peek() == '"') dsc.read_string(img_fn); else dsc.skip_value(); }
+            else if (dkey == "tag") { if (dsc.peek() == '"') dsc.read_string(d.tag); else dsc.skip_value(); }
+            else if (dkey == "active" || dkey == "enabled") deco_active = dsc.read_bool() ? true : false;
+            else if (dkey == "visible") d.visible = dsc.read_bool() ? 1 : 0;
+            else if (dkey == "maskingType") {
+                if (dsc.peek() == '"') {
+                    dsc.read_string(dval);
+                    if (dval == "Mask") d.masking_type = 1;
+                    else if (dval == "VisibleInsideMask") d.masking_type = 2;
+                    else if (dval == "VisibleOutsideMask") d.masking_type = 3;
+                    else d.masking_type = 0;
+                } else dsc.skip_value();
+            }
+            else if (dkey == "useMaskingDepth") d.use_mask_depth = dsc.read_bool() ? 1 : 0;
+            else if (dkey == "maskingFrontDepth") d.mask_front_depth = static_cast<int32_t>(dsc.read_int());
+            else if (dkey == "maskingBackDepth") d.mask_back_depth = static_cast<int32_t>(dsc.read_int());
+            else if (dkey == "maskingTarget") { if (dsc.peek() == '"') dsc.read_string(d.mask_target_tag); else dsc.skip_value(); }
+            else if (dkey == "scaleMultiplier") d.scale_mul = static_cast<float>(dsc.read_number());
+            else if (dkey == "autoPlay") d.p_auto = dsc.read_bool() ? 1 : 0;
+            else if (dkey == "relativeTo") {
+                if (dsc.peek() == '"') {
+                    dsc.read_string(dval);
+                    if (dval == "Camera") d.rel_to = 1;
+                    else if (dval == "Global") d.rel_to = 2;
+                    else if (dval == "RedPlanet") d.rel_to = 3;
+                    else if (dval == "BluePlanet") d.rel_to = 4;
+                    else if (dval == "GreenPlanet") d.rel_to = 7;
+                    else if (dval == "CameraAspect") d.rel_to = 5;
+                    else d.rel_to = 0;
+                } else dsc.skip_value();
+            }
+            else if (dkey == "imageSmoothing") d.image_smoothing = dsc.read_bool() ? 1 : 0;
+            else if (dkey == "blendMode") {
+                if (dsc.peek() == '"') {
+                    dsc.read_string(dval);
+                    if (dval == "LinearDodge" || dval == "Additive") d.blend_mode = 1;
+                    else if (dval == "Screen") d.blend_mode = 2;
+                    else if (dval == "Multiply") d.blend_mode = 3;
+                    else if (dval == "Difference") d.blend_mode = 4;
+                    else if (dval == "Overlay") d.blend_mode = 5;
+                    else if (dval == "SoftLight") d.blend_mode = 6;
+                    else d.blend_mode = 0;
+                } else dsc.skip_value();
+            }
+            else if (dkey == "lockRotation") d.lock_rot = dsc.read_bool() ? 1 : 0;
+            else if (dkey == "lockScale") d.lock_scale = dsc.read_bool() ? 1 : 0;
+            else if (dkey == "stickToFloor") d.stick_to_floor = dsc.read_bool() ? 1 : 0;
+            else if (dkey == "position") { double x=0,y=0; uint8_t hx=0,hy=0; dsc.read_nullable_vec2(x,y,hx,hy); if(hx) d.pos_x=static_cast<float>(x); if(hy) d.pos_y=static_cast<float>(y); }
+            else if (dkey == "pivotOffset") { double x=0,y=0; uint8_t hx=0,hy=0; dsc.read_nullable_vec2(x,y,hx,hy); if(hx) d.pivot_x=static_cast<float>(x); if(hy) d.pivot_y=static_cast<float>(y); }
+            else if (dkey == "cropPivotOffset") { double x=0,y=0; uint8_t hx=0,hy=0; dsc.read_nullable_vec2(x,y,hx,hy); if(hx) d.crop_pivot_x=static_cast<float>(x); if(hy) d.crop_pivot_y=static_cast<float>(y); }
+            else if (dkey == "originalSize") { double x=0,y=0; uint8_t hx=0,hy=0; dsc.read_nullable_vec2(x,y,hx,hy); if(hx) d.orig_w=static_cast<float>(x); if(hy) d.orig_h=static_cast<float>(y); }
+            else if (dkey == "scale") { double x=100,y=100; uint8_t hx=0,hy=0; dsc.read_nullable_vec2(x,y,hx,hy); if(hx) d.scale_x=static_cast<float>(x); if(hy) d.scale_y=static_cast<float>(y); }
+            else if (dkey == "tile") { double x=1,y=1; uint8_t hx=0,hy=0; dsc.read_nullable_vec2(x,y,hx,hy); if(hx) d.tile_x=static_cast<float>(x); if(hy) d.tile_y=static_cast<float>(y); }
+            else if (dkey == "parallax") { has_parallax = true; double x=0,y=0; uint8_t hx=0,hy=0; dsc.read_nullable_vec2(x,y,hx,hy); if(hx) d.parallax_x=static_cast<float>(x); if(hy) d.parallax_y=static_cast<float>(y); }
+            else if (dkey == "parallaxOffset") { double x=0,y=0; uint8_t hx=0,hy=0; dsc.read_nullable_vec2(x,y,hx,hy); if(hx) d.parallax_ox=static_cast<float>(x); if(hy) d.parallax_oy=static_cast<float>(y); }
+            else if (dkey == "rotation") d.rot_deg = static_cast<float>(dsc.read_number());
+            else if (dkey == "opacity") d.opacity = static_cast<float>(dsc.read_number());
+            else if (dkey == "hitbox") {
+                has_hitbox = true;
+                if (dsc.peek() == '"') {
+                    dsc.read_string(dval);
+                    d.hitbox_type = (dval == "Kill") ? 1 : (dval == "Event") ? 2 : 0;
+                } else dsc.skip_value();
+            }
+            else if (dkey == "failHitbox") {
+                has_fail_hitbox = true;
+                if (dsc.peek() == '"') { dsc.read_string(dval); fail_hitbox_val = (dval == "Enabled"); }
+                else fail_hitbox_val = dsc.read_bool();
+            }
+            else if (dkey == "components") { if (dsc.peek() == '"') dsc.read_string(components_str); else dsc.skip_value(); }
+            else if (dkey == "failHitboxType") {
+                if (dsc.peek() == '"') {
+                    dsc.read_string(dval);
+                    d.hitbox_shape = (dval == "Circle") ? 1 : (dval == "Capsule") ? 2 : 0;
+                } else dsc.skip_value();
+            }
+            else if (dkey == "failHitboxScale") {
+                double x = 100.0, y = 100.0; uint8_t hx = 0, hy = 0;
+                dsc.read_nullable_vec2(x, y, hx, hy);
+                if (hx) d.hitbox_sx = static_cast<float>(x / 100.0);
+                if (hy) d.hitbox_sy = static_cast<float>(y / 100.0);
+            }
+            else if (dkey == "failHitboxOffset") {
+                double x = 0.0, y = 0.0; uint8_t hx = 0, hy = 0;
+                dsc.read_nullable_vec2(x, y, hx, hy);
+                if (hx) d.hitbox_ox = static_cast<float>(x);
+                if (hy) d.hitbox_oy = static_cast<float>(y);
+            }
+            else if (dkey == "failHitboxRotation") d.hitbox_rot_deg = static_cast<float>(dsc.read_number());
+            else if (dkey == "hitboxDetectTarget") {
+                if (dsc.peek() == '"') {
+                    dsc.read_string(dval);
+                    d.hitbox_detect = (dval == "Decoration") ? 1 : 0;
+                } else dsc.skip_value();
+            }
+            else if (dkey == "hitboxTargetPlanet") {
+                if (dsc.peek() == '"') {
+                    dsc.read_string(dval);
+                    d.hitbox_target_planet = (dval == "Center") ? 1 : (dval == "Orbiting") ? 2 : 0;
+                } else dsc.skip_value();
+            }
+            else if (dkey == "hitboxTriggerType") {
+                if (dsc.peek() == '"') {
+                    dsc.read_string(dval);
+                    d.hitbox_trigger = (dval == "PerTouch") ? 1 : (dval == "Repeat") ? 2 : 0;
+                } else dsc.skip_value();
+            }
+            else if (dkey == "hitboxRepeatInterval") {
+                d.hitbox_repeat_s = static_cast<float>(std::max(0.0, dsc.read_number() / 1000.0));
+            }
+            else if (dkey == "hitboxEventTag") {
+                if (dsc.peek() == '"') {
+                    dsc.read_string(dval);
+                    size_t p0 = 0;
+                    while (p0 < dval.size()) {
+                        while (p0 < dval.size() && dval[p0] == ' ') ++p0;
+                        size_t p1 = p0;
+                        while (p1 < dval.size() && dval[p1] != ' ') ++p1;
+                        if (p1 > p0) d.hitbox_event_tags.push_back(dval.substr(p0, p1 - p0));
+                        p0 = p1;
+                    }
+                } else dsc.skip_value();
+            }
+            else if (dkey == "hitboxDecoTag") {
+                if (dsc.peek() == '"') {
+                    dsc.read_string(dval);
+                    size_t p0 = 0;
+                    while (p0 < dval.size()) {
+                        while (p0 < dval.size() && dval[p0] == ' ') ++p0;
+                        size_t p1 = p0;
+                        while (p1 < dval.size() && dval[p1] != ' ') ++p1;
+                        if (p1 > p0) d.hitbox_deco_tags.push_back(dval.substr(p0, p1 - p0));
+                        p0 = p1;
+                    }
+                } else dsc.skip_value();
+            }
+            else if (dkey == "decText") { dsc.read_string(d.text); }
+            else if (dkey == "fontSize") {
+                const double bogus = dsc.read_number();
+                if (EngineConfig::get().decodbg) std::fprintf(stderr, "[Deco] ignore fontSize=%.2f (not in src; prefab startingSize 40)\n", bogus);
+            }
+            else if (dkey == "font") {
+                dsc.read_string(dval);
+                d.font_id = static_cast<uint8_t>(
+                    dval == "Arial" ? 1 :
+                    dval == "ComicSansMS" ? 2 :
+                    dval == "CourierNew" ? 3 :
+                    dval == "Georgia" ? 4 :
+                    dval == "Impact" ? 5 :
+                    dval == "TimesNewRoman" ? 6 : 0);
+            }
+            else if (dkey == "alignment") {
+                dsc.read_string(dval);
+                d.text_align = static_cast<uint8_t>(dval == "Center" ? 1 : dval == "Right" ? 2 : 0);
+            }
+            else if (dkey == "objectType") {
+                dsc.read_string(dval);
+                d.obj.type = static_cast<uint8_t>(
+                    dval == "Floor" ? 0 : dval == "Planet" ? 1 : dval == "PlayerBubble" ? 2 : 3);
+            }
+            else if (dkey == "planetColorType") { dsc.read_string(dval);
+                d.obj.planet_color_type = static_cast<uint8_t>(
+                    dval == "DefaultRed" ? 0 : dval == "DefaultBlue" ? 1 : dval == "Gold" ? 2 :
+                    dval == "Overseer" ? 3 : dval == "Custom" ? 4 : 0); }
+            else if (dkey == "planetColor") { dsc.read_string(dval);
+                d.obj.planet_color = parse_hex_color(dval.data(), dval.size(), d.obj.planet_color); }
+            else if (dkey == "planetTailColor") { dsc.read_string(dval);
+                d.obj.planet_tail_color = parse_hex_color(dval.data(), dval.size(), d.obj.planet_tail_color); }
+            else if (dkey == "trackType") { dsc.read_string(dval);
+                d.obj.track_type = static_cast<uint8_t>(dval == "Midspin" ? 1 : 0); }
+            else if (dkey == "trackAngle") d.obj.track_angle = static_cast<float>(dsc.read_number());
+            else if (dkey == "trackColor") { dsc.read_string(dval);
+                d.obj.track_color = parse_hex_color(dval.data(), dval.size(), d.obj.track_color); }
+            else if (dkey == "secondaryTrackColor") { dsc.read_string(dval);
+                d.obj.track2_color = parse_hex_color(dval.data(), dval.size(), d.obj.track2_color); }
+            else if (dkey == "trackColorType") { dsc.read_string(dval);
+                d.obj.track_color_type = static_cast<uint8_t>(
+                    dval == "Single" ? 0 : dval == "Glow" ? 1 : dval == "Blink" ? 2 :
+                    dval == "Switch" ? 3 : dval == "Rainbow" ? 4 : dval == "Volume" ? 5 : 0); }
+            else if (dkey == "trackColorAnimDuration") d.obj.track_color_anim = static_cast<float>(
+                dsc.read_number() / ho::time::pitch_mul(out.settings.song_pitch));
+            else if (dkey == "trackOpacity") d.obj.track_opacity = static_cast<float>(dsc.read_number());
+            else if (dkey == "trackStyle") { dsc.read_string(dval);
+                d.obj.track_style = static_cast<uint8_t>(
+                    dval == "Standard" ? 0 : dval == "Neon" ? 1 : dval == "NeonLight" ? 2 :
+                    dval == "Basic" ? 3 : dval == "Gems" ? 4 : dval == "Minimal" ? 5 : 0); }
+            else if (dkey == "trackGlowEnabled") d.obj.track_glow_en = static_cast<uint8_t>(dsc.read_bool());
+            else if (dkey == "trackGlowColor") { dsc.read_string(dval);
+                d.obj.track_glow_color = parse_hex_color(dval.data(), dval.size(), d.obj.track_glow_color); }
+            else if (dkey == "trackIcon") { dsc.read_string(dval); d.obj.track_icon = parse_floor_icon(dval); }
+            else if (dkey == "trackIconAngle") d.obj.track_icon_angle = static_cast<float>(dsc.read_number());
+            else if (dkey == "trackIconFlipped") d.obj.track_icon_flipped = static_cast<uint8_t>(dsc.read_bool());
+            else if (dkey == "trackRedSwirl") d.obj.track_red_swirl = static_cast<uint8_t>(dsc.read_bool());
+            else if (dkey == "trackGraySetSpeedIcon") d.obj.track_gray_set_speed = static_cast<uint8_t>(dsc.read_bool());
+            else if (dkey == "trackSetSpeedIconBpm") d.obj.track_ss_bpm = static_cast<float>(dsc.read_number());
+            else if (dkey == "trackIconOutlines") d.obj.track_icon_outline = static_cast<uint8_t>(dsc.read_bool());
+            else if (dkey == "bubbleAppearStartOffset") d.obj.bubble_appear_start = static_cast<int16_t>(dsc.read_number());
+            else if (dkey == "bubbleAppearEndOffset") d.obj.bubble_appear_end = static_cast<int16_t>(dsc.read_number());
+            else if (dkey == "bubbleDisappearOffset") d.obj.bubble_disappear = static_cast<int16_t>(dsc.read_number());
+            else if (dkey == "bubbleSpawnOffset") d.obj.bubble_spawn = static_cast<int16_t>(dsc.read_number());
+            else if (dkey == "syncFloorDepth") {
+                d.sync_floor_depth = static_cast<uint8_t>(dsc.read_bool());
+                d.obj.sync_floor_depth = d.sync_floor_depth;
+            }
+            else if (dkey == "emissionRate") d.p_rate = static_cast<float>(scalar_avg());
+            else if (dkey == "particleLifetime") {
+                double lo = 1.0, hi = 1.0;
+                scalar_pair(lo, hi);
+                d.p_life_lo = static_cast<float>(lo); d.p_life_hi = static_cast<float>(hi);
+                d.p_life = static_cast<float>(0.5 * (lo + hi));
+            }
+            else if (dkey == "particleSize") {
+                double lo = 10.0, hi = 10.0;
+                scalar_pair(lo, hi);
+                d.p_size_lo = static_cast<float>(lo); d.p_size_hi = static_cast<float>(hi);
+                d.p_size = static_cast<float>(0.5 * (lo + hi));
+            }
+            else if (dkey == "velocity") {
+                double ax = 0.0, ay = 0.0, bx = 0.0, by = 0.0;
+                if (dec_read_vrange(ax, ay, bx, by)) {
+                    d.p_vx = static_cast<float>(0.5 * (ax + bx));
+                    d.p_vx2 = static_cast<float>(0.5 * std::fabs(bx - ax));
+                    d.p_vy = static_cast<float>(0.5 * (ay + by));
+                    d.p_vy2 = static_cast<float>(0.5 * std::fabs(by - ay));
+                }
+            }
+            else if (dkey == "shapeRadius") d.p_spread = static_cast<float>(scalar_or_first());
+            else if (dkey == "gravity") d.p_gravity = static_cast<float>(scalar_or_first());
+            else if (dkey == "maxParticles") d.p_max = static_cast<float>(dsc.read_int());
+            else if (dkey == "randomSeed") d.p_seed = static_cast<uint32_t>(std::max<int64_t>(0, dsc.read_int()));
+            else if (dkey == "simulationSpeed") d.p_sim = static_cast<float>(dsc.read_number() / 100.0);
+            else if (dkey == "arc") d.p_arc = static_cast<float>(dsc.read_number());
+            else if (dkey == "playDuration") d.p_play_dur = static_cast<float>(dsc.read_number());
+            else if (dkey == "loop") d.p_loop = dsc.read_bool() ? 1 : 0;
+            else if (dkey == "shapeType") {
+                if (dsc.peek() == '"') { dsc.read_string(dval); d.p_shape = (dval == "Rectangle") ? 1 : 0; }
+                else dsc.skip_value();
+            }
+            else if (dkey == "arcMode") {
+                if (dsc.peek() == '"') {
+                    dsc.read_string(dval);
+                    d.p_arc_mode = (dval == "BurstSpread") ? 1 : (dval == "Loop") ? 2 : (dval == "PingPong") ? 3 : 0;
+                } else dsc.skip_value();
+            }
+            else if (dkey == "startRotation") {
+                double lo = 0.0, hi = 0.0;
+                scalar_pair(lo, hi);
+                d.p_srot_lo = static_cast<float>(lo * (PI / 180.0));
+                d.p_srot_hi = static_cast<float>(hi * (PI / 180.0));
+            }
+            else if (dkey == "rotationOverTime") {
+                double lo = 0.0, hi = 0.0;
+                scalar_pair(lo, hi);
+                d.p_rotot_lo = static_cast<float>(lo);
+                d.p_rotot_hi = static_cast<float>(hi);
+            }
+            else if (dkey == "velocityLimitOverLifetime") {
+                double lo = 0.0, hi = 0.0;
+                scalar_pair(lo, hi);
+                d.p_drag0 = static_cast<float>(lo / 100.0);
+                d.p_drag1 = static_cast<float>(hi / 100.0);
+            }
+            else if (dkey == "simulationSpace") {
+                if (dsc.peek() == '"') { dsc.read_string(dval); d.p_sim_space = (dval == "World") ? 1 : 0; }
+                else dsc.skip_value();
+            }
+            else if (dkey == "randomTextureTiling") {
+                double x = 1.0, y = 1.0; uint8_t hx = 0, hy = 0;
+                dsc.read_nullable_vec2(x, y, hx, hy);
+                d.p_tile_x = static_cast<int16_t>(std::max(1, static_cast<int>(std::lround(x))));
+                d.p_tile_y = static_cast<int16_t>(std::max(1, static_cast<int>(std::lround(y))));
+            }
+            else if (dkey == "sizeOverLifetime") {
+                double a = 100.0, b = 100.0;
+                if (dsc.peek() == '[') {
+                    dsc.next(); dsc.skip_ws();
+                    if (dsc.peek() >= 0 && dsc.peek() != ']') a = dsc.read_number();
+                    dsc.skip_ws_only();
+                    while (dsc.peek() >= 0 && dsc.peek() != ']' && dsc.peek() != ',') dsc.next();
+                    if (dsc.peek() == ',') { dsc.next(); dsc.skip_ws(); b = dsc.read_number(); }
+                    int guard = 0;
+                    while (dsc.peek() >= 0 && guard < 4096) { if (dsc.next() == ']') break; ++guard; }
+                } else dsc.skip_value();
+                sol0 = a; sol1 = b;
+            }
+            else if (dkey == "colorOverLifetime") dec_read_col_over_keys(d.p_alpha, d.p_col_over);
+            else if (dkey == "depth") { has_depth = true; d.depth = static_cast<int32_t>(dsc.read_int()); }
+            else if (dkey == "color") {
+                if (dsc.peek() == '"') {
+                    dsc.read_string(dval);
+                    d.color = parse_hex_color(dval.data(), dval.size(), d.color);
+                } else if (dsc.peek() == '{') {
+                    auto read_key_arrays = [&]() {
+                        std::vector<GradAlphaKey> akeys;
+                        std::vector<GradColorKey> ckeys;
+                        while (true) {
+                            dsc.skip_ws();
+                            int ch = dsc.peek();
+                            if (ch < 0) break;
+                            if (ch == '}') { dsc.next(); break; }
+                            if (ch == ',') { dsc.next(); continue; }
+                            std::string k2;
+                            if (!dsc.read_string(k2)) break;
+                            dsc.skip_ws();
+                            if (dsc.peek() == ':') dsc.next();
+                            dsc.skip_ws();
+                            if ((k2 == "alphaKeys" || k2 == "colorKeys") && dsc.peek() == '[') {
+                                dsc.next();
+                                while (true) {
+                                    dsc.skip_ws();
+                                    int c2 = dsc.peek();
+                                    if (c2 < 0) break;
+                                    if (c2 == ']') { dsc.next(); break; }
+                                    if (c2 == ',') { dsc.next(); continue; }
+                                    if (c2 != '{') { dsc.skip_value(); continue; }
+                                    dsc.next();
+                                    double kt = 0.0;
+                                    double av = -1.0; std::string cv;
+                                    while (true) {
+                                        dsc.skip_ws();
+                                        int c3 = dsc.peek();
+                                        if (c3 < 0) break;
+                                        if (c3 == '}') { dsc.next(); break; }
+                                        if (c3 == ',') { dsc.next(); continue; }
+                                        std::string k3;
+                                        if (!dsc.read_string(k3)) break;
+                                        dsc.skip_ws();
+                                        if (dsc.peek() == ':') dsc.next();
+                                        dsc.skip_ws();
+                                        if (k3 == "time") kt = dsc.read_number();
+                                        else if (k3 == "alpha") av = dsc.read_number();
+                                        else if (k3 == "color") { if (dsc.peek() == '"') dsc.read_string(cv); else dsc.skip_value(); }
+                                        else dsc.skip_value();
+                                    }
+                                    if (av >= 0.0) akeys.push_back({kt, av});
+                                    if (!cv.empty()) {
+                                        uint32_t c8 = parse_hex_color(cv.data(), cv.size(), 0xFFFFFFFFu);
+                                        ckeys.push_back({kt, static_cast<double>(c8 & 0xFF), static_cast<double>((c8 >> 8) & 0xFF), static_cast<double>((c8 >> 16) & 0xFF)});
+                                    }
+                                }
+                            } else if (k2 == "color1" && dsc.peek() == '"') {
+                                std::string v; dsc.read_string(v);
+                                d.color = parse_hex_color(v.data(), v.size(), d.color);
+                            } else dsc.skip_value();
+                        }
+                        integrate_color_keys(ckeys, d.color);
+                        if (!akeys.empty()) par_alpha = static_cast<float>(integrate_alpha_keys(akeys));
+                    };
+                    dsc.next();
+                    while (true) {
+                        dsc.skip_ws();
+                        int ch = dsc.peek();
+                        if (ch < 0) break;
+                        if (ch == '}') { dsc.next(); break; }
+                        if (ch == ',') { dsc.next(); continue; }
+                        std::string k2;
+                        if (!dsc.read_string(k2)) break;
+                        dsc.skip_ws();
+                        if (dsc.peek() == ':') dsc.next();
+                        dsc.skip_ws();
+                        if (k2 == "color1" && dsc.peek() == '"') {
+                            std::string v; dsc.read_string(v);
+                            d.color = parse_hex_color(v.data(), v.size(), d.color);
+                        } else if (k2 == "gradient1" && dsc.peek() == '{') {
+                            dsc.next(); read_key_arrays();
+                        } else if ((k2 == "alphaKeys" || k2 == "colorKeys") && dsc.peek() == '[') {
+                            read_key_arrays();
+                        } else dsc.skip_value();
+                    }
+                } else {
+                    dsc.skip_value();
+                }
+            }
+            else dsc.skip_value();
+        }
+        if (!deco_active) return;   // 6.735：active:false 的装饰原版不创建（scnGame.cs:1411）
+        if ((et.empty() || et == "AddDecoration") && img_fn.empty() && !d.text.empty()) {
+            img_fn = std::move(d.text);
+            d.text.clear();
+        }
+        if (!has_hitbox && has_fail_hitbox && fail_hitbox_val) d.hitbox_type = 1;
+        if ((et.empty() || et == "AddDecoration" || et == "AddText") && !has_parallax && has_depth) {
+            const float pv = static_cast<float>((d.depth == 1 || d.depth == -1) ? 0 : d.depth);
+            d.parallax_x = pv;
+            d.parallax_y = pv;
+        }
+        if (out.settings.version <= 12 && !components_str.empty()) {
+            std::string wrapped = "{" + components_str + "}";
+            FastScanner csc(wrapped.data(), wrapped.size());
+            csc.skip_ws();
+            if (csc.peek() == '{') {
+                csc.next();
+                while (true) {
+                    csc.skip_ws();
+                    int ch = csc.peek();
+                    if (ch < 0 || ch == '}') { if (ch == '}') csc.next(); break; }
+                    if (ch != '"') { csc.next(); continue; }
+                    std::string ck;
+                    if (!csc.read_string(ck)) break;
+                    csc.skip_ws_only();
+                    if (csc.peek() == ':') csc.next();
+                    csc.skip_ws_only();
+                    if (ck == "scrLockToCamera" && csc.peek() == '{') {
+                        csc.next();
+                        while (true) {
+                            csc.skip_ws();
+                            int c2 = csc.peek();
+                            if (c2 < 0 || c2 == '}') { if (c2 == '}') csc.next(); break; }
+                            if (c2 != '"') { csc.next(); continue; }
+                            std::string sk;
+                            if (!csc.read_string(sk)) break;
+                            csc.skip_ws_only();
+                            if (csc.peek() == ':') csc.next();
+                            csc.skip_ws_only();
+                            if (sk == "lockRot") {
+                                bool v = csc.read_bool();
+                                if (std::abs(d.scale_x - d.scale_y) < 0.001f) d.lock_rot = v ? 1 : 0;
+                            } else if (sk == "lockScale") {
+                                bool v = csc.read_bool();
+                                d.lock_scale = v ? 1 : 0;
+                                if (v) d.scale_mul = static_cast<float>(out.settings.cam_zoom / 240.0);
+                            } else if (sk == "lockPos") {
+                                bool v = csc.read_bool();
+                                if (v) { d.parallax_x = 100.0f; d.parallax_y = 100.0f; }
+                            } else csc.skip_value();
+                        }
+                    } else csc.skip_value();
+                }
+            }
+        }
+        if (et.empty() || et == "AddDecoration") {
+            if (d.hitbox_type != 0 && d.hitbox_detect == 0) out.has_planet_hitboxes = true;
+            if (d.hitbox_type != 0 && d.hitbox_detect == 1) out.has_deco_hitboxes = true;
+            deco_from_actions.push_back(from_actions ? 1 : 0);
+            ho::events::store_add_decoration(D);
+        } else if (et == "AddText") {
+            deco_from_actions.push_back(from_actions ? 1 : 0);
+            ho::events::store_add_text(D);
+        } else if (et == "AddParticle") {
+            deco_from_actions.push_back(from_actions ? 1 : 0);
+            ho::events::store_add_particle(D);
+        } else if (et == "AddObject") {
+            deco_from_actions.push_back(from_actions ? 1 : 0);
+            ho::events::store_add_object(D);
+        }
+    };
 
     while (true) {
         sc.skip_ws();
@@ -599,6 +1269,11 @@ std::vector<HoldEv> holds;
             }
         } else if (key == "settings") {
             bool has_legacy_cam_rel = false;
+            bool has_legacy_flash = false;
+            bool has_legacy_tween = false;
+            bool has_set_scaling_ratio = false;
+            double set_unscaled_size = 100.0;
+            uint8_t set_bg_mode = 0;
             if (sc.next() == '{') {
                 while (true) {
                     sc.skip_ws();
@@ -630,6 +1305,8 @@ std::vector<HoldEv> holds;
                     else if (key == "version") out.settings.version = static_cast<int>(sc.read_int());
                     else if (key == "relativeTo") { sc.read_string(val_str); out.settings.cam_relative_to = parse_rel_to(val_str); }
                     else if (key == "legacyCamRelativeTo") { out.settings.legacy_cam_relative_to = sc.read_bool(); has_legacy_cam_rel = true; }
+                    else if (key == "legacyFlash") { out.settings.legacy_flash = sc.read_bool(); has_legacy_flash = true; }
+                    else if (key == "legacyTween") { out.settings.legacy_tween = sc.read_bool(); has_legacy_tween = true; }
                     // HORB0077：MiscSettings 的行星位移缓动初值（LevelData.cs:331-335 → scnGame.cs:304-306）
                     else if (key == "planetEase") { sc.read_string(val_str); out.settings.planet_ease = parse_ease(val_str); }
                     else if (key == "planetEaseParts") out.settings.planet_ease_parts = static_cast<int32_t>(std::llround(sc.read_number()));
@@ -763,11 +1440,13 @@ std::vector<HoldEv> holds;
                         if (val_str == "Unscaled") out.settings.bg_display_mode_set = 1;
                         else if (val_str == "Tiled") out.settings.bg_display_mode_set = 2;
                         else out.settings.bg_display_mode_set = 0;   // FitToScreen
+                        set_bg_mode = out.settings.bg_display_mode_set;
                     }
                     else if (key == "loopBG") out.settings.bg_loop_set = sc.read_bool() ? 1 : 0;
                     else if (key == "lockRot") out.settings.bg_lock_rot_set = sc.read_bool() ? 1 : 0;
                     else if (key == "imageSmoothing") out.settings.bg_image_smoothing = sc.read_bool() ? 1 : 0;
-                    else if (key == "scalingRatio") out.settings.bg_scaling_set = static_cast<float>(sc.read_number() / 100.0);
+                    else if (key == "scalingRatio") { out.settings.bg_scaling_set = static_cast<float>(sc.read_number() / 100.0); has_set_scaling_ratio = true; }
+                    else if (key == "unscaledSize") set_unscaled_size = sc.read_number();
                     else if (key == "parallax") {
                         double px = 100.0, py = 100.0; uint8_t hx = 0, hy = 0;
                         sc.read_nullable_vec2(px, py, hx, hy);
@@ -791,6 +1470,11 @@ std::vector<HoldEv> holds;
             if (!has_legacy_cam_rel && out.settings.version < 11) {
                 out.settings.legacy_cam_relative_to = true;
             }
+            if (!has_legacy_flash && out.settings.version < 4) out.settings.legacy_flash = true;
+            if (!has_legacy_tween && out.settings.version < 14) out.settings.legacy_tween = true;
+            if (!has_set_scaling_ratio && set_bg_mode == 1) {
+                out.settings.bg_scaling_set = static_cast<float>(set_unscaled_size / 100.0);
+            }
             if (out.settings.version < 15) out.settings.disable_v15_features = 1;
             // 6.728：速通倍率同步乘进 song_pitch（对齐 scrConductor.cs:412-421）
             if (!speed_trial_applied && std::abs(speed_trial_eff - 1.0) > 1e-9) {
@@ -806,12 +1490,18 @@ std::vector<HoldEv> holds;
             out.settings.track_anim_dur /= ho::time::pitch_mul(out.settings.song_pitch);
         } else if (key == "actions") {
             if (sc.next() == '[') {
+                std::string act_buf;
+                FastScanner asc(static_cast<const char*>(nullptr), 0);
+                FastScanner dsc(static_cast<const char*>(nullptr), 0);
                 while (true) {
                     sc.skip_ws();
                     int ch = sc.peek();
                     if (ch < 0 || ch == ']') { sc.next(); break; }
                     if (ch != '{') { sc.next(); continue; }
-                    sc.next(); // '{'
+                    if (!sc.capture_object(act_buf)) break;
+                    asc.reset(act_buf.data(), act_buf.size());
+                    asc.next(); // '{'
+                    FastScanner& sc = asc;
 
                     int32_t floor = 0;
                     std::string et;
@@ -858,8 +1548,11 @@ std::vector<HoldEv> holds;
                     uint32_t bg_img_col = 0xFFFFFFFF;
                     uint8_t bg_mode = 0, bg_lock = 0, bg_loop = 0, bg_smooth = 1;
                     float bg_scaling = 1.0f;
+                    bool bg_has_scaling = false;
+                    double bg_unscaled_size = 100.0;
                     double fl_sop = 100.0, fl_eop = 0.0;
                     uint8_t fl_plane = 1, sh_fade = 1, bl_en = 1, sp_target = 0;
+                    uint8_t ap_safety = 0, ap_show_status = 1;
                     // SetFrameRate（ffxSetFrameRatePlus.cs）：enabled + frameRate
                     uint8_t fps_en = 0;
                     double fps_val = 0.0;
@@ -1054,8 +1747,12 @@ std::vector<HoldEv> holds;
                     uint8_t spc_col = 0, spc_life = 0, spc_size = 0, spc_sol = 0, spc_vel = 0;
                     uint8_t spc_rad = 0, spc_rate = 0, spc_max = 0, spc_sim = 0, spc_arc = 0;
                     uint8_t spc_shape = 0, spc_lrot = 0, spc_lscale = 0, spc_rotot = 0;
+                    uint8_t spc_arcmode = 0, spc_arcmode_v = 0, spc_drag = 0, spc_col_over = 0;
                     [[maybe_unused]] uint32_t spc_color = 0xFFFFFFFFu;
-                    double spc_life_v = 1.0, spc_size_v = 10.0, spc_sol0 = 100.0, spc_sol1 = 100.0;
+                    double spc_life_v = 1.0, spc_life_lo = 1.0, spc_life_hi = 1.0, spc_size_v = 10.0, spc_sol0 = 100.0, spc_sol1 = 100.0;
+                    double spc_drag0 = 0.0, spc_drag1 = 0.0;
+                    std::vector<ParticleAlphaKey> spc_alpha_keys;
+                    std::vector<ParticleColorKey> spc_col_keys;
                     double spc_size_lo = 10.0, spc_size_hi = 10.0;
                     double spc_vx0 = 0.0, spc_vx1 = 0.0, spc_vy0 = 0.0, spc_vy1 = 0.0;
                     double spc_rad_v = 1.0, spc_rate_v = 10.0, spc_max_v = 1000.0, spc_sim_v = 100.0, spc_arc_v = 360.0;
@@ -1068,8 +1765,8 @@ std::vector<HoldEv> holds;
                         if (sc.peek() != '[') { sc.skip_value(); return false; }
                         sc.next(); sc.skip_ws();
                         bool got = false;
-                        if (sc.peek() >= 0 && sc.peek() != ']') { a = sc.read_number(); got = true; }
-                        sc.skip_ws();
+                        if (sc.peek() >= 0 && sc.peek() != ']') { a = sc.read_number(); b = a; got = true; }
+                        sc.skip_ws_only();
                         while (sc.peek() >= 0 && sc.peek() != ']' && sc.peek() != ',') sc.next();
                         if (sc.peek() == ',') { sc.next(); sc.skip_ws(); if (sc.peek() >= 0 && sc.peek() != ']') { b = sc.read_number(); got = true; } }
                         int g = 0;
@@ -1187,7 +1884,7 @@ std::vector<HoldEv> holds;
                         raw_halls, raw_move_decos, raw_repeats, raw_anims, raw_colors, raw_scrolls,
                         raw_planet_eases, raw_scale_margins, raw_conds, raw_inputs, raw_sounds, raw_holdsounds,
                         raw_dims, raw_taps, raw_icons, raw_hudtexts, raw_set_texts, raw_set_objects,
-                        raw_checks, floor, et, ev_active, is_mult, has_speed_type,
+                        raw_checks, raw_autoplays, floor, et, ev_active, is_mult, has_speed_type,
                         has_mult, has_bpm_val, bpm_val, mult_val, dur_val, ao_val,
                         dm_val, pl_val, px, py, prot, pscale,
                         popac, pjust, pedit, pcd_ticks, pcorr, fr_snd_on, fr_snd_off, phas_x, phas_y, phas_scale,
@@ -1197,7 +1894,7 @@ std::vector<HoldEv> holds;
                         has_zoom, cam_x, cam_y, cam_rot, cam_zoom, st_off,
                         en_off, st_rel, en_rel, fl_scol, fl_ecol, ev_col,
                         bg_img_name, bg_img_col, bg_mode, bg_lock, bg_loop, bg_scaling, bg_smooth,
-                        fl_sop, fl_eop, fl_plane, sh_fade, bl_en, sp_target,
+                        fl_sop, fl_eop, fl_plane, sh_fade, ap_safety, ap_show_status, bl_en, sp_target,
                         fps_en, fps_val, sh_str, ev_int, bl_thresh, has_ev_int,
                         f_type, f_dis_others, f_tilt_shift_hole, f_vintage, f_target_type, f_deco_tag,
                         fp_raw, fp_radius, fp_intensity, fp_factor, fp_wave_int, fp_pix,
@@ -1246,7 +1943,9 @@ std::vector<HoldEv> holds;
                         so_glow_col, so_has_glow_col, so_outline, so_has_outline, so_sync_depth, so_has_sync_depth,
                         dim_has_len, dim_has_wid, spc_col, spc_life, spc_size, spc_sol,
                         spc_vel, spc_rad, spc_rate, spc_max, spc_sim, spc_arc,
-                        spc_shape, spc_lrot, spc_lscale, spc_rotot, spc_life_v, spc_size_v,
+                        spc_shape, spc_lrot, spc_lscale, spc_rotot,
+                        spc_arcmode, spc_arcmode_v, spc_drag, spc_drag0, spc_drag1,
+                        spc_life_lo, spc_life_hi, spc_col_over, spc_alpha_keys, spc_col_keys, spc_life_v, spc_size_v,
                         spc_sol0, spc_sol1, spc_size_lo, spc_size_hi, spc_vx0, spc_vx1,
                         spc_vy0, spc_vy1, spc_rad_v, spc_rate_v, spc_max_v, spc_sim_v,
                         spc_arc_v, spc_shape_v, spc_lrot_v, spc_lscale_v, spc_rotot_v, spc_rotot_lo,
@@ -1291,7 +1990,103 @@ std::vector<HoldEv> holds;
                         }
                         else if (key == "particleLifetime") {
                             double a = 1.0, b = 1.0;
-                            if (read_fpair(a, b)) { spc_life = 1; spc_life_v = 0.5 * (a + b); }
+                            if (read_fpair(a, b)) { spc_life = 1; spc_life_lo = a; spc_life_hi = b; spc_life_v = 0.5 * (a + b); }
+                        }
+                        else if (key == "arcMode") {
+                            if (sc.peek() == '"') {
+                                sc.read_string(val_str);
+                                spc_arcmode = 1;
+                                spc_arcmode_v = (val_str == "BurstSpread") ? 1 : (val_str == "Loop") ? 2 : (val_str == "PingPong") ? 3 : 0;
+                            } else sc.skip_value();
+                        }
+                        else if (key == "velocityLimitOverLifetime") {
+                            double a = 0.0, b = 0.0;
+                            if (read_fpair(a, b)) { spc_drag = 1; spc_drag0 = a / 100.0; spc_drag1 = b / 100.0; }
+                        }
+                        else if (key == "colorOverLifetime") {
+                            if (sc.peek() == '{') {
+                                sc.next();
+                                spc_col_over = 1;
+                                spc_alpha_keys.clear();
+                                spc_col_keys.clear();
+                                while (true) {
+                                    sc.skip_ws();
+                                    int c = sc.peek();
+                                    if (c < 0) break;
+                                    if (c == '}') { sc.next(); break; }
+                                    if (c == ',') { sc.next(); continue; }
+                                    std::string k2;
+                                    if (!sc.read_string(k2)) break;
+                                    sc.skip_ws();
+                                    if (sc.peek() == ':') sc.next();
+                                    sc.skip_ws();
+                                    if (k2 == "alphaKeys" && sc.peek() == '[') {
+                                        sc.next();
+                                        while (true) {
+                                            sc.skip_ws();
+                                            int c2 = sc.peek();
+                                            if (c2 < 0) break;
+                                            if (c2 == ']') { sc.next(); break; }
+                                            if (c2 == ',') { sc.next(); continue; }
+                                            if (c2 != '{') { sc.skip_value(); continue; }
+                                            sc.next();
+                                            double kt = 0.0, ka = 1.0;
+                                            while (true) {
+                                                sc.skip_ws();
+                                                int c3 = sc.peek();
+                                                if (c3 < 0) break;
+                                                if (c3 == '}') { sc.next(); break; }
+                                                if (c3 == ',') { sc.next(); continue; }
+                                                std::string k3;
+                                                if (!sc.read_string(k3)) break;
+                                                sc.skip_ws();
+                                                if (sc.peek() == ':') sc.next();
+                                                sc.skip_ws();
+                                                if (k3 == "time") kt = sc.read_number();
+                                                else if (k3 == "alpha") ka = sc.read_number();
+                                                else sc.skip_value();
+                                            }
+                                            spc_alpha_keys.push_back({static_cast<float>(kt), static_cast<float>(ka)});
+                                        }
+                                    } else if (k2 == "colorKeys" && sc.peek() == '[') {
+                                        sc.next();
+                                        while (true) {
+                                            sc.skip_ws();
+                                            int c2 = sc.peek();
+                                            if (c2 < 0) break;
+                                            if (c2 == ']') { sc.next(); break; }
+                                            if (c2 == ',') { sc.next(); continue; }
+                                            if (c2 != '{') { sc.skip_value(); continue; }
+                                            sc.next();
+                                            double kt = 0.0; std::string kc;
+                                            while (true) {
+                                                sc.skip_ws();
+                                                int c3 = sc.peek();
+                                                if (c3 < 0) break;
+                                                if (c3 == '}') { sc.next(); break; }
+                                                if (c3 == ',') { sc.next(); continue; }
+                                                std::string k3;
+                                                if (!sc.read_string(k3)) break;
+                                                sc.skip_ws();
+                                                if (sc.peek() == ':') sc.next();
+                                                sc.skip_ws();
+                                                if (k3 == "time") kt = sc.read_number();
+                                                else if (k3 == "color") { if (sc.peek() == '"') sc.read_string(kc); else sc.skip_value(); }
+                                                else sc.skip_value();
+                                            }
+                                            if (!kc.empty()) {
+                                                uint32_t c8 = parse_hex_color(kc.data(), kc.size(), 0xFFFFFFFFu);
+                                                spc_col_keys.push_back({static_cast<float>(kt),
+                                                                        static_cast<float>(c8 & 0xFF) / 255.0f,
+                                                                        static_cast<float>((c8 >> 8) & 0xFF) / 255.0f,
+                                                                        static_cast<float>((c8 >> 16) & 0xFF) / 255.0f});
+                                            }
+                                        }
+                                    } else sc.skip_value();
+                                }
+                                if (spc_alpha_keys.size() > 1) std::stable_sort(spc_alpha_keys.begin(), spc_alpha_keys.end(), [](const ParticleAlphaKey& a, const ParticleAlphaKey& b) { return a.t < b.t; });
+                                if (spc_col_keys.size() > 1) std::stable_sort(spc_col_keys.begin(), spc_col_keys.end(), [](const ParticleColorKey& a, const ParticleColorKey& b) { return a.t < b.t; });
+                            } else sc.skip_value();
                         }
                         else if (key == "sizeOverLifetime") {
                             double a = 100.0, b = 100.0;
@@ -1312,40 +2107,27 @@ std::vector<HoldEv> holds;
                         else if (key == "lockRotation") { spc_lrot = 1; spc_lrot_v = sc.read_bool() ? 1 : 0; }
                         else if (key == "lockScale") { spc_lscale = 1; spc_lscale_v = sc.read_bool() ? 1 : 0; }
                         else if (key == "visible") { d_vis = sc.read_bool() ? 1 : 0; md_mask |= (1u << 0); }
-                        // 6.513：pivotOffset（SUPERMIX 34 处）——scrVisualDecoration 的旋转/缩放支点，
-                        //   ffxMoveDecorationsPlus.cs:235-271 按绝对量补间后写回 dec.pivotOffset。
-                        else if (key == "pivotOffset" && et == "MoveDecorations") {
+                        else if (key == "pivotOffset") {
                             double vx = 0.0, vy = 0.0; uint8_t hx = 0, hy = 0;
                             sc.read_nullable_vec2(vx, vy, hx, hy);
                             mpiv_x = vx; mpiv_y = vy;
                             if (hx) md_mask |= (1u << 18);
                             if (hy) md_mask |= (1u << 19);
                         }
-                        else if (key == "cropPivotOffset" && et == "MoveDecorations") {
+                        else if (key == "cropPivotOffset") {
                             double vx = 0.0, vy = 0.0; uint8_t hx = 0, hy = 0;
                             sc.read_nullable_vec2(vx, vy, hx, hy);
                             if (hx) { mcrop_x = vx; md_mask |= (1u << 22); }
                             if (hy) { mcrop_y = vy; md_mask |= (1u << 23); }
                         }
-                        else if (key == "originalSize" && (et == "MoveDecorations" || et == "CustomBackground")) {
+                        else if (key == "originalSize") {
                             double vx = 0.0, vy = 0.0; uint8_t hx = 0, hy = 0;
                             sc.read_nullable_vec2(vx, vy, hx, hy);
                             if (hx || hy) {
                                 morig_w = vx;
                                 morig_h = vy;
-                                if (et == "MoveDecorations") md_mask |= (1u << 24);
+                                md_mask |= (1u << 24);
                             }
-                        }
-                        // 6.516：relativeTo（SUPERMIX 20 处：LastPosition 12 / Camera 3 / RedPlanet 2 / BluePlanet 2 / CameraAspect 1）
-                        //   SRC ffxMoveDecorationsPlus.cs:436-441 `movementType = (DecPlacementType)evnt["relativeTo"]`；
-                        //   :139-141 非 LastPosition 时 `dec.SetPlacementType(movementType)`（换参照系并重算 startPos）。
-                        else if (key == "relativeTo" && et == "MoveDecorations") {
-                            sc.read_string(val_str);
-                            mrel = (val_str == "Tile") ? 0 : (val_str == "Camera") ? 1
-                                 : (val_str == "Global") ? 2 : (val_str == "RedPlanet") ? 3
-                                 : (val_str == "BluePlanet") ? 4 : (val_str == "GreenPlanet") ? 7
-                                 : (val_str == "LastPosition") ? 6 : 5;
-                            md_mask |= (1u << 20);
                         }
                         // 原版 scrDecoration.cs / ffxMoveDecorationsPlus.cs：显式写空串也是“设图”事件，
                         // SetSprite(null) 清掉当前 sprite；是否发生由 bit13 表达，image_id=-1 表示清空。
@@ -1372,7 +2154,8 @@ std::vector<HoldEv> holds;
                         else if (key == "imageSmoothing") {
                             const uint8_t sm = sc.read_bool() ? 1 : 0;
                             bg_smooth = sm;
-                            if (et == "MoveDecorations") { md_smoothing = sm; md_mask |= (1u << 25); }
+                            md_smoothing = sm;
+                            md_mask |= (1u << 25);
                         }
                         else if (key == "repeatType") { sc.read_string(val_str); rep_is_floor = (val_str == "Floor") ? 1 : 0; }
                         else if (key == "repetitions") rep_cnt = static_cast<int32_t>(sc.read_int());
@@ -1400,6 +2183,8 @@ std::vector<HoldEv> holds;
                             if (sc.peek() == 'n') sc.skip_value();
                             else { mult_val = sc.read_number(); has_mult = 1; }
                         }
+                        else if (key == "safetyTiles") ap_safety = sc.read_bool() ? 1 : 0;
+                        else if (key == "showStatusText") ap_show_status = sc.read_bool() ? 1 : 0;
                         else if (key == "planets") { sc.read_string(val_str); pl_val = (val_str == "ThreePlanets") ? 3 : 2; }
                         else if (key == "duration") { dur_val = sc.read_number(); has_dur = true; }
                         // 6.648：Pause 的另两个字段（scnGame.cs:1149-1159）。angleCorrectionDir 原版是
@@ -1497,7 +2282,8 @@ std::vector<HoldEv> holds;
                         }
                         else if (key == "lockRot") bg_lock = sc.read_bool() ? 1 : 0;
                         else if (key == "loopBG") bg_loop = sc.read_bool() ? 1 : 0;
-                        else if (key == "scalingRatio") bg_scaling = static_cast<float>(sc.read_number() / 100.0);
+                        else if (key == "scalingRatio") { bg_scaling = static_cast<float>(sc.read_number() / 100.0); bg_has_scaling = true; }
+                        else if (key == "unscaledSize") bg_unscaled_size = sc.read_number();
                         else if (key == "startOpacity") fl_sop = sc.read_number();
                         else if (key == "endOpacity") fl_eop = sc.read_number();
                         else if (key == "plane") { sc.read_string(val_str); fl_plane = (val_str == "Background") ? 0 : 1; }
@@ -1510,9 +2296,13 @@ std::vector<HoldEv> holds;
                         else if (key == "intensity") { ev_int = sc.read_number(); has_ev_int = true; }
                         else if (key == "fadeOut") sh_fade = sc.read_bool() ? 1 : 0;
                         else if (key == "enabled") {
-                            bl_en = sc.read_bool() ? 1 : 0;
-                            fps_en = bl_en;   // 同一字段，SetFrameRate 也用它
-                            has_fps_en = true;
+                            if (out.settings.version == 7) {
+                                ev_active = sc.read_bool() ? 1 : 0;
+                            } else {
+                                bl_en = sc.read_bool() ? 1 : 0;
+                                fps_en = bl_en;   // 同一字段，SetFrameRate 也用它
+                                has_fps_en = true;
+                            }
                         }
                         else if (key == "disableOthers") f_dis_others = sc.read_bool() ? 1 : 0;
                         else if (key == "filter") {
@@ -2133,12 +2923,17 @@ std::vector<HoldEv> holds;
                             if (val_str == "FirePlanet") sp_target = 1;
                             else if (val_str == "IcePlanet") sp_target = 2;
                             else if (val_str == "GreenPlanet") sp_target = 3;
-                            else sp_target = 0;
+                            else sp_target = 0;   // "All" / "Both" (LevelEvent.cs:514-517)
                         }
                         else if (key == "relativeTo") {
                             if (sc.peek() == '"') {
                                 sc.read_string(val_str);
                                 cam_rel = parse_rel_to(val_str);
+                                mrel = (val_str == "Tile") ? 0 : (val_str == "Camera") ? 1
+                                     : (val_str == "Global") ? 2 : (val_str == "RedPlanet") ? 3
+                                     : (val_str == "BluePlanet") ? 4 : (val_str == "GreenPlanet") ? 7
+                                     : (val_str == "LastPosition") ? 6 : 5;
+                                md_mask |= (1u << 20);
                             } else if (sc.peek() == '[') {
                                 // 6.720：PositionTrack.relativeTo = [offset, "ThisTile"|"Start"|"End"]
                                 sc.read_tile_ref(pt_rel_off, pt_rel_mode);
@@ -2298,6 +3093,9 @@ std::vector<HoldEv> holds;
                         if (!has_dur) dur_val = 1.0;
                         ho::events::store_shake_screen(T);
                     } else if (et == "CustomBackground") {
+                        if (!bg_has_scaling && bg_mode == 1) {
+                            bg_scaling = static_cast<float>(bg_unscaled_size / 100.0);
+                        }
                         ho::events::store_custom_background(T);
                     } else if (et == "Bloom") {
                         ho::events::store_bloom(T);
@@ -2384,6 +3182,10 @@ std::vector<HoldEv> holds;
                         ho::events::store_editor_comment(T);
                     } else if (et == "AutoPlayTiles") {
                         ho::events::store_autoplay_tiles(T);
+                    } else if (et == "AddDecoration" || et == "AddText" || et == "AddParticle" || et == "AddObject") {
+                        dsc.reset(act_buf.data(), act_buf.size());
+                        dsc.next();
+                        parse_deco_obj(dsc, true);
                     } else if (et == "CallMethod" || et == "AddComponent") {
                         // 6.648：原版这两个是 Unity 反射入口（ffxCallMethod.cs / ffxAddComponent.cs：
                         //   MethodInfo.Invoke / AddComponent(type)），本引擎没有可对应的宿主对象。
@@ -2402,595 +3204,7 @@ std::vector<HoldEv> holds;
                     if (ch < 0 || ch == ']') { sc.next(); break; }
                     if (ch != '{') { sc.next(); continue; }
                     sc.next();
-
-                    Decoration d{};
-                    std::string et, img_fn;
-                    // 6.735：`active` —— LevelData.cs:606 `if (levelEvent.info.isActive && ...)`，
-                    //   scnGame.cs:1411 `if (!decoration.active) continue;`。谱面里 active:false 的装饰/文字/粒子/对象原版不创建。
-                    bool deco_active = true;
-                    // SRC: scrVisualDecoration.cs:434-435
-                    //   spriteRenderer.enabled = !isMask() && visible;
-                    //   spriteMask.enabled     =  isMask() && visible;
-                    // maskingType == "Mask" 的装饰**本身不画**，它只作为 SpriteMask 去裁剪
-                    // 其它 VisibleInside/OutsideMask 的装饰。把它当普通 sprite 画出来就是
-                    // 「158s 起屏幕中央出现巨型彩虹色轮」这类事故（4_31 rainbow.png 正是 Mask）。
-                    bool is_mask_deco = false;
-                    // 粒子：sizeOverLifetime（百分比，[起始,结束]）与 color 渐变里的平均 alpha
-                    double sol0 = 100.0, sol1 = 100.0;
-                    float par_alpha = -1.0f;
-                    // AddParticle 的数值字段可能是 [min,max] 也可能是单个数字：取第一个数
-                    auto scalar_or_first = [&]() -> double {
-                        if (sc.peek() == '[') {
-                            sc.next();
-                            sc.skip_ws();
-                            double a = 0.0;
-                            if (sc.peek() == '[') {
-                                sc.next();
-                                sc.skip_ws();
-                                a = sc.read_number();
-                            } else if (sc.peek() >= 0 && sc.peek() != ']') {
-                                a = sc.read_number();
-                            }
-                            int guard = 0;
-                            while (sc.peek() >= 0 && guard < 4096) { if (sc.next() == ']') break; ++guard; }
-                            return a;
-                        }
-                        return sc.read_number();
-                    };
-                    // 同一字段可能是 [min,max]（随机区间）：取两数平均值，贴近原版 Unity MinMaxCurve 的期望
-                    auto scalar_avg = [&]() -> double {
-                        if (sc.peek() == '[') {
-                            sc.next();
-                            sc.skip_ws();
-                            double a = 0.0, b = 0.0;
-                            if (sc.peek() == '[') {
-                                sc.next(); sc.skip_ws(); a = sc.read_number(); sc.skip_ws();
-                                while (sc.peek() >= 0 && sc.peek() != ']' && sc.peek() != ',') sc.next();
-                                if (sc.peek() == ',') sc.next();
-                                sc.skip_ws(); b = sc.read_number();
-                            } else if (sc.peek() >= 0 && sc.peek() != ']') {
-                                a = sc.read_number(); b = a;
-                            }
-                            int guard = 0;
-                            while (sc.peek() >= 0 && guard < 4096) { if (sc.next() == ']') break; ++guard; }
-                            return 0.5 * (a + b);
-                        }
-                        return sc.read_number();
-                    };
-                    // 同 scalar_avg，但同时把两端点交出来（Unity 的 MinMaxCurve 随机区间）
-                    auto scalar_pair = [&](double& lo, double& hi) {
-                        lo = 0.0; hi = 0.0;
-                        if (sc.peek() == '[') {
-                            sc.next();
-                            sc.skip_ws();
-                            if (sc.peek() == '[') {
-                                sc.next(); sc.skip_ws(); lo = sc.read_number(); sc.skip_ws();
-                                while (sc.peek() >= 0 && sc.peek() != ']' && sc.peek() != ',') sc.next();
-                                if (sc.peek() == ',') { sc.next(); sc.skip_ws(); hi = sc.read_number(); }
-                            } else if (sc.peek() >= 0 && sc.peek() != ']') {
-                                // 6.735：原版 FloatPair 是**扁平**的 [lo, hi]
-                                //   （LevelEditorProperties：AddParticle.particleLifetime = FloatPair；实测谱面 "particleLifetime": [0.1, 1]）。
-                                //   旧代码只读第一个数、把 hi 丢掉写回 lo，随机区间整体退化成单值。
-                                lo = sc.read_number(); hi = lo;
-                                sc.skip_ws();
-                                while (sc.peek() >= 0 && sc.peek() != ']' && sc.peek() != ',') sc.next();
-                                if (sc.peek() == ',') {
-                                    sc.next(); sc.skip_ws();
-                                    if (sc.peek() >= 0 && sc.peek() != ']') hi = sc.read_number();
-                                }
-                            }
-                            int g = 0;
-                            while (sc.peek() >= 0 && g < 4096) { if (sc.next() == ']') break; ++g; }
-                            return;
-                        }
-                        lo = hi = sc.read_number();
-                    };
-                    // [[x0,y0],[x1,y1]] → x0,y0,x1,y1（SRC: scrParticleDecoration.cs:176-178 的 Vector2Range）
-                    auto dec_read_vrange = [&](double& ax, double& ay, double& bx, double& by) -> bool {
-                        sc.skip_ws_only();
-                        if (sc.peek() != '[') { sc.skip_value(); return false; }
-                        sc.next(); sc.skip_ws();
-                        auto pair = [&](double& a, double& b) -> bool {
-                            if (sc.peek() != '[') return false;
-                            sc.next(); sc.skip_ws();
-                            bool got = false;
-                            if (sc.peek() >= 0 && sc.peek() != ']') { a = sc.read_number(); got = true; }
-                            sc.skip_ws();
-                            while (sc.peek() >= 0 && sc.peek() != ']' && sc.peek() != ',') sc.next();
-                            if (sc.peek() == ',') { sc.next(); sc.skip_ws(); if (sc.peek() >= 0 && sc.peek() != ']') { b = sc.read_number(); got = true; } }
-                            int g = 0;
-                            while (sc.peek() >= 0 && g < 4096) { if (sc.next() == ']') break; ++g; }
-                            return got;
-                        };
-                        bool g1 = pair(ax, ay);
-                        sc.skip_ws();
-                        while (sc.peek() >= 0 && sc.peek() != '[' && sc.peek() != ']') sc.next();
-                        bool g2 = (sc.peek() == '[') ? pair(bx, by) : false;
-                        int g = 0;
-                        while (sc.peek() >= 0 && g < 4096) { if (sc.next() == ']') break; ++g; }
-                        return g1 && g2;
-                    };
-                    // colorOverLifetime 的 alphaKeys 与 colorKeys（SRC: scrParticleDecoration.cs:187-189）：各存最多 8 个停靠点并按时间排序
-                    auto dec_read_col_over_keys = [&](std::vector<ParticleAlphaKey>& adst, std::vector<ParticleColorKey>& cdst) {
-                        sc.skip_ws_only();
-                        if (sc.peek() != '{') { sc.skip_value(); return; }
-                        sc.next();
-                        while (true) {
-                            sc.skip_ws();
-                            int c = sc.peek();
-                            if (c < 0) break;
-                            if (c == '}') { sc.next(); break; }
-                            if (c == ',') { sc.next(); continue; }
-                            std::string k2;
-                            if (!sc.read_string(k2)) break;
-                            sc.skip_ws();
-                            if (sc.peek() == ':') sc.next();
-                            sc.skip_ws();
-                            if (k2 == "alphaKeys" && sc.peek() == '[') {
-                                sc.next();
-                                while (true) {
-                                    sc.skip_ws();
-                                    int c2 = sc.peek();
-                                    if (c2 < 0) break;
-                                    if (c2 == ']') { sc.next(); break; }
-                                    if (c2 == ',') { sc.next(); continue; }
-                                    if (c2 != '{') { sc.skip_value(); continue; }
-                                    sc.next();
-                                    double kt = 0.0, ka = 1.0;
-                                    while (true) {
-                                        sc.skip_ws();
-                                        int c3 = sc.peek();
-                                        if (c3 < 0) break;
-                                        if (c3 == '}') { sc.next(); break; }
-                                        if (c3 == ',') { sc.next(); continue; }
-                                        std::string k3;
-                                        if (!sc.read_string(k3)) break;
-                                        sc.skip_ws();
-                                        if (sc.peek() == ':') sc.next();
-                                        sc.skip_ws();
-                                        if (k3 == "time") kt = sc.read_number();
-                                        else if (k3 == "alpha") ka = sc.read_number();
-                                        else sc.skip_value();
-                                    }
-                                    if (adst.size() < 8) adst.push_back({static_cast<float>(kt), static_cast<float>(ka)});
-                                }
-                            } else if (k2 == "colorKeys" && sc.peek() == '[') {
-                                sc.next();
-                                while (true) {
-                                    sc.skip_ws();
-                                    int c2 = sc.peek();
-                                    if (c2 < 0) break;
-                                    if (c2 == ']') { sc.next(); break; }
-                                    if (c2 == ',') { sc.next(); continue; }
-                                    if (c2 != '{') { sc.skip_value(); continue; }
-                                    sc.next();
-                                    double kt = 0.0; std::string kc;
-                                    while (true) {
-                                        sc.skip_ws();
-                                        int c3 = sc.peek();
-                                        if (c3 < 0) break;
-                                        if (c3 == '}') { sc.next(); break; }
-                                        if (c3 == ',') { sc.next(); continue; }
-                                        std::string k3;
-                                        if (!sc.read_string(k3)) break;
-                                        sc.skip_ws();
-                                        if (sc.peek() == ':') sc.next();
-                                        sc.skip_ws();
-                                        if (k3 == "time") kt = sc.read_number();
-                                        else if (k3 == "color") { if (sc.peek() == '"') sc.read_string(kc); else sc.skip_value(); }
-                                        else sc.skip_value();
-                                    }
-                                    if (cdst.size() < 8 && !kc.empty()) {
-                                        uint32_t c8 = parse_hex_color(kc.data(), kc.size(), 0xFFFFFFFFu);
-                                        cdst.push_back({static_cast<float>(kt),
-                                                        static_cast<float>(c8 & 0xFF) / 255.0f,
-                                                        static_cast<float>((c8 >> 8) & 0xFF) / 255.0f,
-                                                        static_cast<float>((c8 >> 16) & 0xFF) / 255.0f});
-                                    }
-                                }
-                            } else sc.skip_value();
-                        }
-                        if (adst.size() > 1) std::stable_sort(adst.begin(), adst.end(), [](const ParticleAlphaKey& a, const ParticleAlphaKey& b) { return a.t < b.t; });
-                        if (cdst.size() > 1) std::stable_sort(cdst.begin(), cdst.end(), [](const ParticleColorKey& a, const ParticleColorKey& b) { return a.t < b.t; });
-                    };
-                    ho::events::DecoTemps D{
-                    out, img_map, d, img_fn, is_mask_deco, sol0,
-                    sol1, par_alpha
-                    };
-                    while (true) {
-                        sc.skip_ws();
-                        int kch = sc.peek();
-                        if (kch < 0 || kch == '}') { sc.next(); break; }
-                        if (kch != '"') { sc.next(); continue; }
-                        sc.read_string(key);
-                        sc.skip_ws_only();
-                        if (sc.peek() == ':') sc.next();
-                        sc.skip_ws_only();
-
-                        if (key == "floor") d.floor = static_cast<int32_t>(sc.read_int());
-                        else if (key == "eventType") { sc.read_string(et); et = ho::parse::canon_event_type(et); }
-                        else if (key == "decorationImage") { if (sc.peek() == '"') sc.read_string(img_fn); else sc.skip_value(); }
-                        else if (key == "tag") { if (sc.peek() == '"') sc.read_string(d.tag); else sc.skip_value(); }
-                        else if (key == "active") deco_active = sc.read_bool() ? true : false;
-                        else if (key == "visible") d.visible = sc.read_bool() ? 1 : 0;
-                        else if (key == "maskingType") {
-                            if (sc.peek() == '"') {
-                                sc.read_string(val_str);
-                                if (val_str == "Mask") d.masking_type = 1;
-                                else if (val_str == "VisibleInsideMask") d.masking_type = 2;
-                                else if (val_str == "VisibleOutsideMask") d.masking_type = 3;
-                                else d.masking_type = 0;
-                            } else sc.skip_value();
-                        }
-                        else if (key == "useMaskingDepth") d.use_mask_depth = sc.read_bool() ? 1 : 0;
-                        else if (key == "maskingFrontDepth") d.mask_front_depth = static_cast<int32_t>(sc.read_int());
-                        else if (key == "maskingBackDepth") d.mask_back_depth = static_cast<int32_t>(sc.read_int());
-                        else if (key == "maskingTarget") { if (sc.peek() == '"') sc.read_string(d.mask_target_tag); else sc.skip_value(); }
-                        else if (key == "scaleMultiplier") d.scale_mul = static_cast<float>(sc.read_number());
-                        else if (key == "autoPlay") d.p_auto = sc.read_bool() ? 1 : 0;
-                        else if (key == "relativeTo") {
-                            if (sc.peek() == '"') {
-                                sc.read_string(val_str);
-                                if (val_str == "Camera") d.rel_to = 1;
-                                else if (val_str == "Global") d.rel_to = 2;
-                                else if (val_str == "RedPlanet") d.rel_to = 3;
-                                else if (val_str == "BluePlanet") d.rel_to = 4;
-                                else if (val_str == "GreenPlanet") d.rel_to = 7;
-                                else if (val_str == "CameraAspect") d.rel_to = 5;
-                                else d.rel_to = 0;
-                            } else sc.skip_value();
-                        }
-                        else if (key == "imageSmoothing") d.image_smoothing = sc.read_bool() ? 1 : 0;
-                        else if (key == "blendMode") {
-                            if (sc.peek() == '"') {
-                                sc.read_string(val_str);
-                                if (val_str == "LinearDodge" || val_str == "Additive") d.blend_mode = 1;
-                                else if (val_str == "Screen") d.blend_mode = 2;
-                                else if (val_str == "Multiply") d.blend_mode = 3;
-                                else if (val_str == "Difference") d.blend_mode = 4;
-                                else if (val_str == "Overlay") d.blend_mode = 5;
-                                else if (val_str == "SoftLight") d.blend_mode = 6;
-                                else d.blend_mode = 0;
-                            } else sc.skip_value();
-                        }
-                        else if (key == "lockRotation") d.lock_rot = sc.read_bool() ? 1 : 0;
-                        else if (key == "lockScale") d.lock_scale = sc.read_bool() ? 1 : 0;
-                        else if (key == "stickToFloor") d.stick_to_floor = sc.read_bool() ? 1 : 0;
-                        else if (key == "position") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.pos_x=static_cast<float>(x); if(hy) d.pos_y=static_cast<float>(y); }
-                        else if (key == "pivotOffset") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.pivot_x=static_cast<float>(x); if(hy) d.pivot_y=static_cast<float>(y); }
-                        // 原版 croppedPivotOffset = Vector2/100（像素→世界单位，标准 PPU=100）；
-                        // 本渲染器世界单位=1 砖间距，所以除以 100*tile_size 在解析完成后统一归一化。
-                        else if (key == "cropPivotOffset") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.crop_pivot_x=static_cast<float>(x); if(hy) d.crop_pivot_y=static_cast<float>(y); }
-                        else if (key == "originalSize") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.orig_w=static_cast<float>(x); if(hy) d.orig_h=static_cast<float>(y); }
-                        else if (key == "scale") { double x=100,y=100; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.scale_x=static_cast<float>(x); if(hy) d.scale_y=static_cast<float>(y); }
-                        else if (key == "tile") { double x=1,y=1; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.tile_x=static_cast<float>(x); if(hy) d.tile_y=static_cast<float>(y); }
-                        else if (key == "parallax") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.parallax_x=static_cast<float>(x); if(hy) d.parallax_y=static_cast<float>(y); }
-                        else if (key == "parallaxOffset") { double x=0,y=0; uint8_t hx=0,hy=0; sc.read_nullable_vec2(x,y,hx,hy); if(hx) d.parallax_ox=static_cast<float>(x); if(hy) d.parallax_oy=static_cast<float>(y); }
-                        else if (key == "rotation") d.rot_deg = static_cast<float>(sc.read_number());
-                        else if (key == "opacity") d.opacity = static_cast<float>(sc.read_number());
-                        else if (key == "hitbox") {
-                            if (sc.peek() == '"') {
-                                sc.read_string(val_str);
-                                d.hitbox_type = (val_str == "Kill") ? 1 : (val_str == "Event") ? 2 : 0;
-                            } else sc.skip_value();
-                        }
-                        else if (key == "failHitboxType") {
-                            if (sc.peek() == '"') {
-                                sc.read_string(val_str);
-                                d.hitbox_shape = (val_str == "Circle") ? 1 : (val_str == "Capsule") ? 2 : 0;
-                            } else sc.skip_value();
-                        }
-                        else if (key == "failHitboxScale") {
-                            double x = 100.0, y = 100.0; uint8_t hx = 0, hy = 0;
-                            sc.read_nullable_vec2(x, y, hx, hy);
-                            if (hx) d.hitbox_sx = static_cast<float>(x / 100.0);
-                            if (hy) d.hitbox_sy = static_cast<float>(y / 100.0);
-                        }
-                        else if (key == "failHitboxOffset") {
-                            double x = 0.0, y = 0.0; uint8_t hx = 0, hy = 0;
-                            sc.read_nullable_vec2(x, y, hx, hy);
-                            if (hx) d.hitbox_ox = static_cast<float>(x);
-                            if (hy) d.hitbox_oy = static_cast<float>(y);
-                        }
-                        else if (key == "failHitboxRotation") d.hitbox_rot_deg = static_cast<float>(sc.read_number());
-                        else if (key == "hitboxDetectTarget") {
-                            if (sc.peek() == '"') {
-                                sc.read_string(val_str);
-                                d.hitbox_detect = (val_str == "Decoration") ? 1 : 0;
-                            } else sc.skip_value();
-                        }
-                        else if (key == "hitboxTargetPlanet") {
-                            if (sc.peek() == '"') {
-                                sc.read_string(val_str);
-                                d.hitbox_target_planet = (val_str == "Center") ? 1 : (val_str == "Orbiting") ? 2 : 0;
-                            } else sc.skip_value();
-                        }
-                        else if (key == "hitboxTriggerType") {
-                            if (sc.peek() == '"') {
-                                sc.read_string(val_str);
-                                d.hitbox_trigger = (val_str == "PerTouch") ? 1 : (val_str == "Repeat") ? 2 : 0;
-                            } else sc.skip_value();
-                        }
-                        else if (key == "hitboxRepeatInterval") {
-                            d.hitbox_repeat_s = static_cast<float>(std::max(0.0, sc.read_number() / 1000.0));
-                        }
-                        else if (key == "hitboxEventTag") {
-                            if (sc.peek() == '"') {
-                                sc.read_string(val_str);
-                                size_t p0 = 0;
-                                while (p0 < val_str.size()) {
-                                    while (p0 < val_str.size() && val_str[p0] == ' ') ++p0;
-                                    size_t p1 = p0;
-                                    while (p1 < val_str.size() && val_str[p1] != ' ') ++p1;
-                                    if (p1 > p0) d.hitbox_event_tags.push_back(val_str.substr(p0, p1 - p0));
-                                    p0 = p1;
-                                }
-                            } else sc.skip_value();
-                        }
-                        // ---- 2.9：文字 / 粒子 装饰 ----
-                        else if (key == "decText") { sc.read_string(d.text); }
-                        // 字号不在事件里（scrTextDecoration.cs:50-56 startingSize 取自 prefab、:64-77 ×fontData.fontScale）
-                        // 谱面若写 fontSize 一律忽略，只留诊断日志，避免再被假键误导
-                        else if (key == "fontSize") {
-                            const double bogus = sc.read_number();
-                            if (EngineConfig::get().decodbg) std::fprintf(stderr, "[Deco] ignore fontSize=%.2f (not in src; prefab startingSize 40)\n", bogus);
-                        }
-                        else if (key == "font") {
-                            sc.read_string(val_str);
-                            d.font_id = static_cast<uint8_t>(
-                                val_str == "Arial" ? 1 :
-                                val_str == "ComicSansMS" ? 2 :
-                                val_str == "CourierNew" ? 3 :
-                                val_str == "Georgia" ? 4 :
-                                val_str == "Impact" ? 5 :
-                                val_str == "TimesNewRoman" ? 6 : 0);
-                        }
-                        else if (key == "alignment") {
-                            sc.read_string(val_str);
-                            d.text_align = static_cast<uint8_t>(val_str == "Center" ? 1 : val_str == "Right" ? 2 : 0);
-                        }
-                        // ---- AddObject 对象参数：逐键对应 scrDecoration.cs:619-645 ----
-                        else if (key == "objectType") {
-                            sc.read_string(val_str);
-                            d.obj.type = static_cast<uint8_t>(
-                                val_str == "Floor" ? 0 : val_str == "Planet" ? 1 : val_str == "PlayerBubble" ? 2 : 3);
-                        }
-                        else if (key == "planetColorType") { sc.read_string(val_str);
-                            d.obj.planet_color_type = static_cast<uint8_t>(
-                                val_str == "DefaultRed" ? 0 : val_str == "DefaultBlue" ? 1 : val_str == "Gold" ? 2 :
-                                val_str == "Overseer" ? 3 : val_str == "Custom" ? 4 : 0); }
-                        else if (key == "planetColor") { sc.read_string(val_str);
-                            d.obj.planet_color = parse_hex_color(val_str.data(), val_str.size(), d.obj.planet_color); }
-                        else if (key == "planetTailColor") { sc.read_string(val_str);
-                            d.obj.planet_tail_color = parse_hex_color(val_str.data(), val_str.size(), d.obj.planet_tail_color); }
-                        else if (key == "trackType") { sc.read_string(val_str);
-                            d.obj.track_type = static_cast<uint8_t>(val_str == "Midspin" ? 1 : 0); }
-                        else if (key == "trackAngle") d.obj.track_angle = static_cast<float>(sc.read_number());
-                        else if (key == "trackColor") { sc.read_string(val_str);
-                            d.obj.track_color = parse_hex_color(val_str.data(), val_str.size(), d.obj.track_color); }
-                        else if (key == "secondaryTrackColor") { sc.read_string(val_str);
-                            d.obj.track2_color = parse_hex_color(val_str.data(), val_str.size(), d.obj.track2_color); }
-                        else if (key == "trackColorType") { sc.read_string(val_str);
-                            d.obj.track_color_type = static_cast<uint8_t>(
-                                val_str == "Single" ? 0 : val_str == "Glow" ? 1 : val_str == "Blink" ? 2 :
-                                val_str == "Switch" ? 3 : val_str == "Rainbow" ? 4 : val_str == "Volume" ? 5 : 0); }
-                        // 6.707：对象装饰的色波周期同样除 song.pitch —— 真值 scrDecoration.cs:629
-                        //   读原值，SetFloorColor（scrDecoration.cs:874）落到 scrObjectDecoration.cs:267
-                        //   `trackColorAnimDuration / conductor.song.pitch`，与砖色波（:757）同口径。
-                        //   我方 vfx.cpp:397/1266/1400 直接把它当波周期用，不除就会比原版快 pitch 倍。
-                        else if (key == "trackColorAnimDuration") d.obj.track_color_anim = static_cast<float>(
-                            sc.read_number() / ho::time::pitch_mul(out.settings.song_pitch));
-                        else if (key == "trackOpacity") d.obj.track_opacity = static_cast<float>(sc.read_number());
-                        else if (key == "trackStyle") { sc.read_string(val_str);
-                            d.obj.track_style = static_cast<uint8_t>(
-                                val_str == "Standard" ? 0 : val_str == "Neon" ? 1 : val_str == "NeonLight" ? 2 :
-                                val_str == "Basic" ? 3 : val_str == "Gems" ? 4 : val_str == "Minimal" ? 5 : 0); }
-                        else if (key == "trackGlowEnabled") d.obj.track_glow_en = static_cast<uint8_t>(sc.read_bool());
-                        else if (key == "trackGlowColor") { sc.read_string(val_str);
-                            d.obj.track_glow_color = parse_hex_color(val_str.data(), val_str.size(), d.obj.track_glow_color); }
-                        else if (key == "trackIcon") { sc.read_string(val_str); d.obj.track_icon = parse_floor_icon(val_str); }
-                        else if (key == "trackIconAngle") d.obj.track_icon_angle = static_cast<float>(sc.read_number());
-                        else if (key == "trackIconFlipped") d.obj.track_icon_flipped = static_cast<uint8_t>(sc.read_bool());
-                        else if (key == "trackRedSwirl") d.obj.track_red_swirl = static_cast<uint8_t>(sc.read_bool());
-                        else if (key == "trackGraySetSpeedIcon") d.obj.track_gray_set_speed = static_cast<uint8_t>(sc.read_bool());
-                        else if (key == "trackSetSpeedIconBpm") d.obj.track_ss_bpm = static_cast<float>(sc.read_number());
-                        else if (key == "trackIconOutlines") d.obj.track_icon_outline = static_cast<uint8_t>(sc.read_bool());
-                        else if (key == "bubbleAppearStartOffset") d.obj.bubble_appear_start = static_cast<int16_t>(sc.read_number());
-                        else if (key == "bubbleAppearEndOffset") d.obj.bubble_appear_end = static_cast<int16_t>(sc.read_number());
-                        else if (key == "bubbleDisappearOffset") d.obj.bubble_disappear = static_cast<int16_t>(sc.read_number());
-                        else if (key == "bubbleSpawnOffset") d.obj.bubble_spawn = static_cast<int16_t>(sc.read_number());
-                        else if (key == "syncFloorDepth") {
-                            d.sync_floor_depth = static_cast<uint8_t>(sc.read_bool());
-                            d.obj.sync_floor_depth = d.sync_floor_depth;
-                        }
-                        else if (key == "emissionRate") d.p_rate = static_cast<float>(scalar_avg());
-                        else if (key == "particleLifetime") {
-                            double lo = 1.0, hi = 1.0;
-                            scalar_pair(lo, hi);
-                            d.p_life_lo = static_cast<float>(lo); d.p_life_hi = static_cast<float>(hi);
-                            d.p_life = static_cast<float>(0.5 * (lo + hi));
-                        }
-                        else if (key == "particleSize") {
-                            double lo = 10.0, hi = 10.0;
-                            scalar_pair(lo, hi);
-                            d.p_size_lo = static_cast<float>(lo); d.p_size_hi = static_cast<float>(hi);
-                            d.p_size = static_cast<float>(0.5 * (lo + hi));
-                        }
-                        // SRC: scrParticleDecoration.cs:176-178 —— velocity 是 Vector2Range：
-                        //   [[x0,y0],[x1,y1]] ⇒ x∈[x0,x1]、y∈[y0,y1]，单位 tileSize。
-                        else if (key == "velocity") {
-                            double ax = 0.0, ay = 0.0, bx = 0.0, by = 0.0;
-                            if (dec_read_vrange(ax, ay, bx, by)) {
-                                d.p_vx = static_cast<float>(0.5 * (ax + bx));
-                                d.p_vx2 = static_cast<float>(0.5 * std::fabs(bx - ax));
-                                d.p_vy = static_cast<float>(0.5 * (ay + by));
-                                d.p_vy2 = static_cast<float>(0.5 * std::fabs(by - ay));
-                            }
-                        }
-                        else if (key == "shapeRadius") d.p_spread = static_cast<float>(scalar_or_first());
-                        else if (key == "gravity") d.p_gravity = static_cast<float>(scalar_or_first());
-                        // ---- HORB0078：粒子系统的其余参数（SRC: scrParticleDecoration.cs:141-211）----
-                        else if (key == "maxParticles") d.p_max = static_cast<float>(sc.read_int());
-                        else if (key == "randomSeed") d.p_seed = static_cast<uint32_t>(std::max<int64_t>(0, sc.read_int()));
-                        else if (key == "simulationSpeed") d.p_sim = static_cast<float>(sc.read_number() / 100.0);
-                        else if (key == "arc") d.p_arc = static_cast<float>(sc.read_number());
-                        else if (key == "playDuration") d.p_play_dur = static_cast<float>(sc.read_number());
-                        else if (key == "loop") d.p_loop = sc.read_bool() ? 1 : 0;
-                        else if (key == "shapeType") {
-                            if (sc.peek() == '"') { sc.read_string(val_str); d.p_shape = (val_str == "Rectangle") ? 1 : 0; }
-                            else sc.skip_value();
-                        }
-                        else if (key == "arcMode") {
-                            if (sc.peek() == '"') {
-                                sc.read_string(val_str);
-                                d.p_arc_mode = (val_str == "BurstSpread") ? 1 : (val_str == "Loop") ? 2 : (val_str == "PingPong") ? 3 : 0;
-                            } else sc.skip_value();
-                        }
-                        else if (key == "startRotation") {
-                            double lo = 0.0, hi = 0.0;
-                            scalar_pair(lo, hi);
-                            d.p_srot_lo = static_cast<float>(lo * (PI / 180.0));
-                            d.p_srot_hi = static_cast<float>(hi * (PI / 180.0));
-                        }
-                        else if (key == "rotationOverTime") {
-                            double lo = 0.0, hi = 0.0;
-                            scalar_pair(lo, hi);
-                            d.p_rotot_lo = static_cast<float>(lo);
-                            d.p_rotot_hi = static_cast<float>(hi);
-                        }
-                        else if (key == "velocityLimitOverLifetime") {
-                            double lo = 0.0, hi = 0.0;
-                            scalar_pair(lo, hi);
-                            d.p_drag0 = static_cast<float>(lo / 100.0);
-                            d.p_drag1 = static_cast<float>(hi / 100.0);
-                        }
-                        else if (key == "simulationSpace") {
-                            if (sc.peek() == '"') { sc.read_string(val_str); d.p_sim_space = (val_str == "World") ? 1 : 0; }
-                            else sc.skip_value();
-                        }
-                        else if (key == "randomTextureTiling") {
-                            double x = 1.0, y = 1.0; uint8_t hx = 0, hy = 0;
-                            sc.read_nullable_vec2(x, y, hx, hy);
-                            d.p_tile_x = static_cast<int16_t>(std::max(1, static_cast<int>(std::lround(x))));
-                            d.p_tile_y = static_cast<int16_t>(std::max(1, static_cast<int>(std::lround(y))));
-                        }
-                        else if (key == "sizeOverLifetime") {
-                            double a = 100.0, b = 100.0;
-                            if (sc.peek() == '[') {
-                                sc.next(); sc.skip_ws();
-                                if (sc.peek() >= 0 && sc.peek() != ']') a = sc.read_number();
-                                sc.skip_ws();
-                                while (sc.peek() >= 0 && sc.peek() != ']' && sc.peek() != ',') sc.next();
-                                if (sc.peek() == ',') { sc.next(); sc.skip_ws(); b = sc.read_number(); }
-                                int guard = 0;
-                                while (sc.peek() >= 0 && guard < 4096) { if (sc.next() == ']') break; ++guard; }
-                            } else sc.skip_value();
-                            sol0 = a; sol1 = b;
-                        }
-                        else if (key == "colorOverLifetime") dec_read_col_over_keys(d.p_alpha, d.p_col_over);
-                        else if (key == "depth") d.depth = static_cast<int32_t>(sc.read_int());
-                        else if (key == "color") {
-                            if (sc.peek() == '"') {
-                                sc.read_string(val_str);
-                                d.color = parse_hex_color(val_str.data(), val_str.size(), d.color);
-                            } else if (sc.peek() == '{') {
-                                // 原版 color 是 Unity MinMaxGradient：{"mode","color1","gradient1":{"alphaKeys":[...],"colorKeys":[...]}}
-                                // 按 time 梯形积分求平均 alpha 与颜色（对齐 Unity Gradient）
-                                auto read_key_arrays = [&]() {
-                                    std::vector<GradAlphaKey> akeys;
-                                    std::vector<GradColorKey> ckeys;
-                                    while (true) {
-                                        sc.skip_ws();
-                                        int ch = sc.peek();
-                                        if (ch < 0) break;
-                                        if (ch == '}') { sc.next(); break; }
-                                        if (ch == ',') { sc.next(); continue; }
-                                        std::string k2;
-                                        if (!sc.read_string(k2)) break;
-                                        sc.skip_ws();
-                                        if (sc.peek() == ':') sc.next();
-                                        sc.skip_ws();
-                                        if ((k2 == "alphaKeys" || k2 == "colorKeys") && sc.peek() == '[') {
-                                            sc.next();
-                                            while (true) {
-                                                sc.skip_ws();
-                                                int c2 = sc.peek();
-                                                if (c2 < 0) break;
-                                                if (c2 == ']') { sc.next(); break; }
-                                                if (c2 == ',') { sc.next(); continue; }
-                                                if (c2 != '{') { sc.skip_value(); continue; }
-                                                sc.next();
-                                                double kt = 0.0;
-                                                double av = -1.0; std::string cv;
-                                                while (true) {
-                                                    sc.skip_ws();
-                                                    int c3 = sc.peek();
-                                                    if (c3 < 0) break;
-                                                    if (c3 == '}') { sc.next(); break; }
-                                                    if (c3 == ',') { sc.next(); continue; }
-                                                    std::string k3;
-                                                    if (!sc.read_string(k3)) break;
-                                                    sc.skip_ws();
-                                                    if (sc.peek() == ':') sc.next();
-                                                    sc.skip_ws();
-                                                    if (k3 == "time") kt = sc.read_number();
-                                                    else if (k3 == "alpha") av = sc.read_number();
-                                                    else if (k3 == "color") { if (sc.peek() == '"') sc.read_string(cv); else sc.skip_value(); }
-                                                    else sc.skip_value();
-                                                }
-                                                if (av >= 0.0) akeys.push_back({kt, av});
-                                                if (!cv.empty()) {
-                                                    uint32_t c8 = parse_hex_color(cv.data(), cv.size(), 0xFFFFFFFFu);
-                                                    ckeys.push_back({kt, static_cast<double>(c8 & 0xFF), static_cast<double>((c8 >> 8) & 0xFF), static_cast<double>((c8 >> 16) & 0xFF)});
-                                                }
-                                            }
-                                        } else if (k2 == "color1" && sc.peek() == '"') {
-                                            std::string v; sc.read_string(v);
-                                            d.color = parse_hex_color(v.data(), v.size(), d.color);
-                                        } else sc.skip_value();
-                                    }
-                                    integrate_color_keys(ckeys, d.color);
-                                    if (!akeys.empty()) par_alpha = static_cast<float>(integrate_alpha_keys(akeys));
-                                };
-                                sc.next(); // '{'
-                                while (true) {
-                                    sc.skip_ws();
-                                    int ch = sc.peek();
-                                    if (ch < 0) break;
-                                    if (ch == '}') { sc.next(); break; }
-                                    if (ch == ',') { sc.next(); continue; }
-                                    std::string k2;
-                                    if (!sc.read_string(k2)) break;
-                                    sc.skip_ws();
-                                    if (sc.peek() == ':') sc.next();
-                                    sc.skip_ws();
-                                    if (k2 == "color1" && sc.peek() == '"') {
-                                        std::string v; sc.read_string(v);
-                                        d.color = parse_hex_color(v.data(), v.size(), d.color);
-                                    } else if (k2 == "gradient1" && sc.peek() == '{') {
-                                        sc.next(); read_key_arrays();
-                                    } else if ((k2 == "alphaKeys" || k2 == "colorKeys") && sc.peek() == '[') {
-                                        // 顶层直接给 keys 的旧格式：退回一层重新解析
-                                        read_key_arrays();
-                                    } else sc.skip_value();
-                                }
-                            } else {
-                                sc.skip_value();
-                            }
-                        }
-                        else sc.skip_value();
-                    }
-                    if (!deco_active) continue;   // 6.735：active:false 的装饰原版不创建（scnGame.cs:1411）
-                    if (et.empty() || et == "AddDecoration") {
-                        if (d.hitbox_type != 0 && d.hitbox_detect == 0) out.has_planet_hitboxes = true;
-                        ho::events::store_add_decoration(D);
-                    } else if (et == "AddText") {
-                        ho::events::store_add_text(D);
-                    } else if (et == "AddParticle") {
-                        ho::events::store_add_particle(D);
-                    } else if (et == "AddObject") {
-                        ho::events::store_add_object(D);
-                    }
+                    parse_deco_obj(sc, false);
                 }
             }
         } else {
@@ -3019,6 +3233,137 @@ std::vector<HoldEv> holds;
     //   即 floor1 正好落在音乐起点（countdown=4），floor10=13 结束。
     //   我方旧实现补的那块在**末尾**且要多走一拍（14.0），等于谱面结束后还多一块砖/一拍。
     const size_t N = raw_angles.size();
+
+    // LevelData.cs:606：actions 中的越界 floor（< 0 || > N）按原版丢弃（decorations 数组中的 floor=-1 保留）
+    {
+        const int32_t max_fl = static_cast<int32_t>(N);
+        auto drop_oor = [&](auto& vec) {
+            vec.erase(std::remove_if(vec.begin(), vec.end(),
+                                     [max_fl](const auto& e) { return e.floor < 0 || e.floor > max_fl; }),
+                      vec.end());
+        };
+        twirl_floors.erase(std::remove_if(twirl_floors.begin(), twirl_floors.end(),
+                                          [max_fl](int32_t f) { return f < 0 || f > max_fl; }),
+                           twirl_floors.end());
+        drop_oor(setspeeds); drop_oor(multiplanets); drop_oor(pauses); drop_oor(freeroams);
+        drop_oor(holds); drop_oor(postracks); drop_oor(colortracks); drop_oor(hides);
+        drop_oor(raw_cams); drop_oor(raw_flashes); drop_oor(raw_shakes); drop_oor(raw_bgs);
+        drop_oor(raw_setparticles); drop_oor(raw_emitparticles); drop_oor(raw_blooms); drop_oor(raw_fps);
+        drop_oor(raw_scale_planets); drop_oor(raw_scale_radii); drop_oor(raw_moves); drop_oor(raw_recolors);
+        drop_oor(raw_filters); drop_oor(raw_screen_tiles); drop_oor(raw_halls); drop_oor(raw_move_decos);
+        drop_oor(raw_repeats); drop_oor(raw_anims); drop_oor(raw_colors); drop_oor(raw_scrolls);
+        drop_oor(raw_planet_eases); drop_oor(raw_scale_margins); drop_oor(raw_conds); drop_oor(raw_inputs);
+        drop_oor(raw_sounds); drop_oor(raw_holdsounds); drop_oor(raw_dims); drop_oor(raw_taps);
+        drop_oor(raw_icons); drop_oor(raw_hudtexts); drop_oor(raw_set_texts); drop_oor(raw_set_objects);
+        drop_oor(raw_checks); drop_oor(raw_autoplays);
+        out.kill_events.erase(std::remove_if(out.kill_events.begin(), out.kill_events.end(),
+                                             [max_fl](const KillEv& k) { return k.floor < 0 || k.floor > max_fl; }),
+                              out.kill_events.end());
+        if (deco_from_actions.size() == out.decorations.size()) {
+            size_t w = 0;
+            out.has_planet_hitboxes = false;
+            out.has_deco_hitboxes = false;
+            for (size_t i = 0; i < out.decorations.size(); ++i) {
+                const auto& d = out.decorations[i];
+                if (deco_from_actions[i] && (d.floor < 0 || d.floor > max_fl)) continue;
+                if (d.kind == 0 && d.hitbox_type != 0) {
+                    if (d.hitbox_detect == 0) out.has_planet_hitboxes = true;
+                    else if (d.hitbox_detect == 1) out.has_deco_hitboxes = true;
+                }
+                if (w != i) out.decorations[w] = std::move(out.decorations[i]);
+                ++w;
+            }
+            out.decorations.resize(w);
+        }
+    }
+
+    // LevelData.cs:618-808：version 9..16 的 Pause / FreeRoam 时长迁移
+    if (out.settings.version >= 9 && out.settings.version <= 16 && (!pauses.empty() || !freeroams.empty())) {
+        constexpr double kTwoPi = 6.2831854820251465;
+        constexpr double kPi = 3.14159265358979323846;
+        auto angle_moved_2p = [&](double from_rad, double to_rad, bool cw) -> double {
+            double num = (to_rad - from_rad) * (cw ? 1.0 : -1.0);
+            num = std::fmod(num, kTwoPi);
+            if (num < 0.0) num += kTwoPi;
+            return num;
+        };
+        auto inv_ang_per_beat = [](int np) -> double {
+            return 3.1415926 * static_cast<double>(np - 2) / static_cast<double>(std::max(1, np));
+        };
+        struct MinFloor {
+            double entry = 0.0, exit = 0.0;
+            bool ccw = false, midspin = false, turnaround = false;
+            int np = 2, hold_len = -1;
+        };
+        std::vector<uint8_t> mig_tw(N, 0);
+        for (int32_t fl : twirl_floors) {
+            const int32_t idx = fl - 1;
+            if (idx >= 0 && static_cast<size_t>(idx) < N) mig_tw[static_cast<size_t>(idx)] ^= 1u;
+        }
+        std::unordered_map<int32_t, int> mig_mp;
+        for (const auto& mp : multiplanets) mig_mp[mp.floor - 1] = mp.planets;
+        std::unordered_map<int32_t, int> mig_hold;
+        for (const auto& h : holds) mig_hold[h.floor - 1] = (static_cast<int32_t>(N) > h.floor - 1) ? h.duration : -1;
+
+        std::vector<MinFloor> mfs;
+        mfs.reserve(N + 1);
+        mfs.push_back({4.71238899230957, 0.0, false, false, false, 2, -1});
+        bool m_ccw = false;
+        int m_np = 2, m_hl = -1;
+        for (size_t i = 0; i < N; ++i) {
+            const double ang = raw_angles[i];
+            const double ex = (ang != 999.0) ? ((0.0 - ang + 90.0) * (kPi / 180.0)) : mfs.back().entry;
+            mfs.back().exit = ex;
+            if (mig_tw[i]) m_ccw = !m_ccw;
+            auto it_mp = mig_mp.find(static_cast<int32_t>(i));
+            if (it_mp != mig_mp.end()) m_np = it_mp->second;
+            auto it_hl = mig_hold.find(static_cast<int32_t>(i));
+            if (it_hl != mig_hold.end()) m_hl = it_hl->second;
+            if (ang == 999.0) mfs.back().midspin = true;
+            mfs.push_back({std::fmod(ex + 3.1415927410125732, kTwoPi), 0.0, m_ccw, false, false, m_np, m_hl});
+        }
+        for (size_t j = 0; j < mfs.size(); ++j) {
+            auto& cur = mfs[j];
+            const auto& prev = mfs[(j > 0) ? (j - 1) : 0];
+            double num6 = inv_ang_per_beat(cur.np) * (cur.ccw ? -1.0 : 1.0);
+            if (cur.midspin) num6 = 0.0;
+            if (prev.midspin && cur.np > 2) num6 -= (kTwoPi + inv_ang_per_beat(cur.np)) * (cur.ccw ? -1.0 : 1.0);
+            const double num7 = angle_moved_2p(cur.entry + num6, cur.exit + (cur.midspin ? num6 : 0.0), !cur.ccw);
+            const double num8 = std::abs(num7);
+            if (num8 <= 1e-6 || num8 >= kTwoPi - 1e-6) cur.turnaround = !cur.midspin;
+            else cur.turnaround = false;
+        }
+        for (auto& pe : pauses) {
+            if (pe.floor < 0 || static_cast<size_t>(pe.floor) >= mfs.size()) continue;
+            const auto& mf = mfs[static_cast<size_t>(pe.floor)];
+            if (out.settings.version == 9) {
+                if (mf.turnaround) pe.duration_beats += 1.0;
+            } else {
+                const bool flag2 = std::abs(angle_moved_2p(mf.entry, mf.exit, !mf.ccw) - kTwoPi) < 0.0001;
+                if (mf.turnaround ^ flag2) {
+                    const double adj = mf.turnaround ? -1.0 : 1.0;
+                    pe.duration_beats = std::max(0.0, pe.duration_beats + adj);
+                }
+            }
+        }
+        std::vector<PauseEv> extra_pauses;
+        for (auto& fr : freeroams) {
+            const double frac = std::fmod(fr.duration_beats, 1.0);
+            if (std::abs(frac) > 1e-6) {
+                bool found = false;
+                for (auto& pe : pauses) {
+                    if (pe.floor == fr.floor) { pe.duration_beats += frac; found = true; break; }
+                }
+                if (!found) {
+                    PauseEv np_ev = fr;
+                    np_ev.duration_beats = frac;
+                    extra_pauses.push_back(np_ev);
+                }
+            }
+            fr.duration_beats = std::max(0.0, std::round(fr.duration_beats - frac));
+        }
+        pauses.insert(pauses.end(), extra_pauses.begin(), extra_pauses.end());
+    }
 
     // Compact Twirl parity (floor 0..N)
     std::vector<uint8_t> twirl_parity(N + 1, 0);
@@ -3742,6 +4087,7 @@ std::vector<HoldEv> holds;
         stamp_origin(raw_scrolls); stamp_origin(raw_fps); stamp_origin(raw_emitparticles);
         stamp_origin(raw_set_texts); stamp_origin(raw_set_objects); stamp_origin(raw_hudtexts);
         stamp_origin(raw_setparticles); stamp_origin(raw_inputs);
+        stamp_origin(raw_scale_planets); stamp_origin(raw_scale_radii); stamp_origin(raw_checks);
         chart_build_cond_owned(out, raw_conds);
     }
 
@@ -3799,6 +4145,10 @@ std::vector<HoldEv> holds;
         auto expand_vec = [&](auto& vec) {
             const size_t orig_sz = vec.size();
             for (size_t i = 0; i < orig_sz; ++i) {
+                // SetHitsound 与 PlaySound 共用 raw_sounds；SetHitsound 原版无 eventTag schema，空 tag RepeatEvents 不得误展开
+                if constexpr (requires { vec[i].is_play_sound; }) {
+                    if (!vec[i].is_play_sound) continue;
+                }
                 // 6.745：先拷出标量 —— push_back 会让 vec[i] 的引用失效（Floor 分支循环里还要用源砖号）
                 const int32_t ev_floor = vec[i].floor;
                 const int32_t ev_origin = vec[i].origin_floor;
@@ -3867,6 +4217,7 @@ std::vector<HoldEv> holds;
         expand_vec(raw_hudtexts);
         expand_vec(raw_setparticles);
         expand_vec(raw_inputs);
+        expand_vec(raw_scale_planets);
         if (!std::is_sorted(raw_cams.begin(), raw_cams.end(), cmp_floor)) std::stable_sort(raw_cams.begin(), raw_cams.end(), cmp_floor);
     }
 
@@ -3879,7 +4230,7 @@ std::vector<HoldEv> holds;
 
     {
         ChartRawEvents raws{
-hides, raw_cams, raw_flashes, raw_shakes, raw_bgs, raw_setparticles, raw_emitparticles, raw_blooms, raw_fps, raw_scale_planets, raw_scale_radii, raw_moves, raw_recolors, raw_filters, raw_screen_tiles, raw_halls, raw_move_decos, raw_repeats, raw_scrolls, raw_conds, raw_inputs, raw_sounds, raw_holdsounds, raw_dims, raw_taps, raw_icons, raw_hudtexts, raw_set_texts, raw_set_objects, raw_checks
+hides, raw_cams, raw_flashes, raw_shakes, raw_bgs, raw_setparticles, raw_emitparticles, raw_blooms, raw_fps, raw_scale_planets, raw_scale_radii, raw_moves, raw_recolors, raw_filters, raw_screen_tiles, raw_halls, raw_move_decos, raw_repeats, raw_scrolls, raw_conds, raw_inputs, raw_sounds, raw_holdsounds, raw_dims, raw_taps, raw_icons, raw_hudtexts, raw_set_texts, raw_set_objects, raw_checks, raw_autoplays
 };
         chart_build_runtime_events(out, raws, pitch_mul);
     }

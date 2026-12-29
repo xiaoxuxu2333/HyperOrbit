@@ -65,7 +65,9 @@ inline double pos_fmod(double x, double m) {
 
 } // namespace
 
-static void eval_filters_for_plane(const Chart& chart, int64_t t_ns, uint8_t target_plane, VfxState& out);
+static void eval_filters_for_plane(const Chart& chart, int64_t t_ns, uint8_t target_plane, VfxState& out,
+                                   const std::vector<VfxState::ManualFilterRef>* manual = nullptr);
+static bool deco_tag_matches(std::string_view deco_tags, std::string_view ev_tags);
 
 void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end,
               double cam_x, double cam_y, double half_w, double half_h, VfxState& out,
@@ -75,6 +77,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
               double green_x, double green_y) {
     out.wall_time_sec = wall_time_sec;
     drain_delayed(chart, t_ns, out);   // 6.745：到点的 StartEffectWithOffset 延迟触发
+    dispatch_oncp_events(chart, t_ns, out);
     unpack_col(chart.settings.bg_color, out.bg_color);
     bool has_bg_img = chart.settings.bg_has_image;
     // 6.315：settings.bgImage 的图像（scnGame.cs:1905-1912 开局 SetCustomBG）
@@ -153,7 +156,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     // ScaleRadius
     ho::events::ev_scale_radius(evc);
 
-    eval_filters_for_plane(chart, t_ns, 1, out);
+    eval_filters_for_plane(chart, t_ns, 1, out, &out.manual_filters);
 
     // ScreenTile
     ho::events::ev_screen_tile(evc);
@@ -550,7 +553,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
 
     using LastPropMap = std::unordered_map<uint32_t, std::array<size_t, 13>>;
     auto apply_move_deco = [&](size_t mi, float u, std::vector<VfxState::DecoWork>& work_vec, bool track_dirty,
-                               const LastPropMap* last_map) {
+                               const LastPropMap* last_map, size_t order_idx) {
         const auto& md = chart.move_deco_events[mi];
         for (uint32_t di : out.move_targets[mi]) {
             if (track_dirty && !out.dirty_deco_mark[di]) {
@@ -563,7 +566,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 if (lit != last_map->end()) last_arr = &lit->second;
             }
             auto prop_u = [&](size_t k) -> float {
-                return (last_arr && mi < (*last_arr)[k]) ? 1.0f : u;
+                return (last_arr && order_idx < (*last_arr)[k]) ? 1.0f : u;
             };
             VfxState::DecoWork& d = work_vec[di];
             const Decoration& orig = chart.decorations[d.orig_idx];
@@ -620,10 +623,12 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
     while (out.settled_move_idx < chart.move_deco_events.size()) {
         const auto& md = chart.move_deco_events[out.settled_move_idx];
         if (md.t_ns > t_ns || md.t_ns + std::max<int64_t>(0, md.duration_ns) > t_ns) break;
-        if (md.mask & (1u << 8)) out.settled_depth_dirty = true;
-        apply_move_deco(out.settled_move_idx, 1.0f, out.settled_work_decos, false, nullptr);
-        for (uint32_t di : out.move_targets[out.settled_move_idx]) {
-            out.work_decos[di] = out.settled_work_decos[di];
+        if (!md.manual_only) {
+            if (md.mask & (1u << 8)) out.settled_depth_dirty = true;
+            apply_move_deco(out.settled_move_idx, 1.0f, out.settled_work_decos, false, nullptr, out.settled_move_idx);
+            for (uint32_t di : out.move_targets[out.settled_move_idx]) {
+                out.work_decos[di] = out.settled_work_decos[di];
+            }
         }
         ++out.settled_move_idx;
     }
@@ -659,6 +664,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         for (size_t mi = out.settled_move_idx; mi < chart.move_deco_events.size(); ++mi) {
             const auto& md = chart.move_deco_events[mi];
             if (md.t_ns > t_ns) break;
+            if (md.manual_only) continue;
             for (uint32_t di : out.move_targets[mi]) {
                 auto [it, ins] = last_map.try_emplace(di, std::array<size_t, 13>{});
                 if (ins) it->second.fill(0);
@@ -670,9 +676,37 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         for (size_t mi = out.settled_move_idx; mi < chart.move_deco_events.size(); ++mi) {
             const auto& md = chart.move_deco_events[mi];
             if (md.t_ns > t_ns) break;
+            if (md.manual_only) continue;
             if (md.mask & (1u << 8)) frame_depth_dirty = true;
             float u = eval_progress(t_ns, md.t_ns, md.duration_ns, md.ease);
-            apply_move_deco(mi, u, out.work_decos, true, &last_map);
+            apply_move_deco(mi, u, out.work_decos, true, &last_map, mi);
+        }
+    }
+    if (!out.manual_move_decos.empty()) {
+        static constexpr uint32_t kPropBitsM[13] = {
+            1u << 1, 1u << 2, 1u << 3, 1u << 4, 1u << 5, 1u << 6, 1u << 7,
+            1u << 9, 1u << 10, 1u << 11, 1u << 12, 1u << 18, 1u << 19
+        };
+        LastPropMap manual_last;
+        for (size_t mmi = 0; mmi < out.manual_move_decos.size(); ++mmi) {
+            const auto& mm = out.manual_move_decos[mmi];
+            if (mm.src < 0 || static_cast<size_t>(mm.src) >= chart.move_deco_events.size() || mm.t0_ns > t_ns) continue;
+            const auto& md = chart.move_deco_events[static_cast<size_t>(mm.src)];
+            for (uint32_t di : out.move_targets[static_cast<size_t>(mm.src)]) {
+                auto [it, ins] = manual_last.try_emplace(di, std::array<size_t, 13>{});
+                if (ins) it->second.fill(0);
+                for (size_t k = 0; k < 13; ++k) {
+                    if (md.mask & kPropBitsM[k]) it->second[k] = mmi;
+                }
+            }
+        }
+        for (size_t mmi = 0; mmi < out.manual_move_decos.size(); ++mmi) {
+            const auto& mm = out.manual_move_decos[mmi];
+            if (mm.src < 0 || static_cast<size_t>(mm.src) >= chart.move_deco_events.size() || mm.t0_ns > t_ns) continue;
+            const auto& md = chart.move_deco_events[static_cast<size_t>(mm.src)];
+            if (md.mask & (1u << 8)) frame_depth_dirty = true;
+            float u = eval_progress(t_ns, mm.t0_ns, md.duration_ns, md.ease);
+            apply_move_deco(static_cast<size_t>(mm.src), u, out.work_decos, true, &manual_last, mmi);
         }
     }
 
@@ -803,7 +837,6 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
 
     const size_t n_tiles = chart.tiles.size();
     const double now_sec = static_cast<double>(t_ns) / 1e9;
-    int32_t deco_seq = 0;
     int stat_total = 0, stat_vis = 0, stat_op = 0, stat_scale = 0;
     double kbg_dbg = 1.0;
     // 2026-12-12（6.164）：HYPERORBIT_NODECO=1 整层关闭装饰，用来把「整屏过曝」拆成
@@ -1022,8 +1055,14 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             //   原版 runManually 是往同一个 DOTween 序列里追一条，这里用「合并 + 按 t0 稳定排序」等价。
             const std::vector<ParticleTween>* tws = &dc.p_twens;
             const std::vector<ParticleMode>* pms = &dc.p_modes;
+            const std::vector<Decoration::ParticleShapeEv>* sh_evs = &dc.p_shape_evs;
+            const std::vector<Decoration::ParticleShapeEv>* am_evs = &dc.p_arcmode_evs;
+            const std::vector<Decoration::ParticleColOverEv>* co_evs = &dc.p_colover_evs;
             std::vector<ParticleTween> tws_merge;
             std::vector<ParticleMode> pms_merge;
+            std::vector<Decoration::ParticleShapeEv> sh_merge;
+            std::vector<Decoration::ParticleShapeEv> am_merge;
+            std::vector<Decoration::ParticleColOverEv> co_merge;
             for (const auto& mr : out.manual_ptwens) {
                 if (mr.di != orig_di) continue;
                 tws_merge = dc.p_twens;
@@ -1037,6 +1076,24 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     std::stable_sort(pms_merge.begin(), pms_merge.end(),
                                      [](const ParticleMode& x, const ParticleMode& y) { return x.t < y.t; });
                     pms = &pms_merge;
+                }
+                if (!mr.shapes.empty()) {
+                    sh_merge = dc.p_shape_evs;
+                    sh_merge.insert(sh_merge.end(), mr.shapes.begin(), mr.shapes.end());
+                    std::stable_sort(sh_merge.begin(), sh_merge.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+                    sh_evs = &sh_merge;
+                }
+                if (!mr.arcmodes.empty()) {
+                    am_merge = dc.p_arcmode_evs;
+                    am_merge.insert(am_merge.end(), mr.arcmodes.begin(), mr.arcmodes.end());
+                    std::stable_sort(am_merge.begin(), am_merge.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+                    am_evs = &am_merge;
+                }
+                if (!mr.colovers.empty()) {
+                    co_merge = dc.p_colover_evs;
+                    co_merge.insert(co_merge.end(), mr.colovers.begin(), mr.colovers.end());
+                    std::stable_sort(co_merge.begin(), co_merge.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+                    co_evs = &co_merge;
                 }
                 break;
             }
@@ -1095,6 +1152,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             int emitted_this = 0;
             struct BirthEval {
                 bool valid = false;
+                uint8_t shape = 0;
+                uint8_t arc_mode = 0;
                 double age = 0.0;
                 double life = 0.0;
                 float u = 0.0f;
@@ -1120,13 +1179,9 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             auto eval_birth = [&](double birth, double life_rnd = 0.5) -> BirthEval {
                 BirthEval be{};
                 const double sim = std::max(0.0, tw_at(PF_SIM, dc.p_sim, birth)) * static_cast<double>(chart.settings.song_pitch);
-                double life = tw_at(PF_LIFE, d.p_life, birth);
-                if (dc.p_life_hi > dc.p_life_lo + 1e-6f) {
-                    const double lo = static_cast<double>(dc.p_life_lo);
-                    const double hi = static_cast<double>(dc.p_life_hi);
-                    const double mean = std::max(1e-6, 0.5 * (lo + hi));
-                    life *= (lo + (hi - lo) * life_rnd) / mean;
-                }
+                const double life_lo = tw_at(PF_LIFE_LO, dc.p_life_lo, birth);
+                const double life_hi = tw_at(PF_LIFE_HI, dc.p_life_hi, birth);
+                const double life = (life_hi > life_lo + 1e-6) ? (life_lo + (life_hi - life_lo) * life_rnd) : life_lo;
                 if (life <= 1e-6) return be;
                 const double age_real = now_sec - birth;
                 if (age_real < 0.0) return be;
@@ -1135,13 +1190,19 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 be.valid = true;
                 be.age = age;
                 be.life = life;
+                be.shape = d.p_shape;
+                for (const auto& se : *sh_evs) { if (se.t > birth) break; be.shape = se.val; }
+                be.arc_mode = d.p_arc_mode;
+                for (const auto& ae : *am_evs) { if (ae.t > birth) break; be.arc_mode = ae.val; }
                 const float u = static_cast<float>(age / life);
                 be.u = u;
                 be.spread = tw_at(PF_SPREAD, d.p_spread, birth);
-                if (d.p_shape != 1) {
+                if (be.shape != 1) {
                     be.arc_rad = std::clamp(tw_at(PF_ARC, dc.p_arc, birth), 0.0, 360.0) * (3.14159265358979323846 / 180.0);
                 }
-                const double d_avg = std::max(0.0, static_cast<double>(dc.p_drag0) + 0.5 * static_cast<double>(dc.p_drag1 - dc.p_drag0) * static_cast<double>(u));
+                const double d0_cur = tw_at(PF_DRAG0, dc.p_drag0, birth);
+                const double d1_cur = tw_at(PF_DRAG1, dc.p_drag1, birth);
+                const double d_avg = std::max(0.0, d0_cur + 0.5 * (d1_cur - d0_cur) * static_cast<double>(u));
                 be.eff_t = (d_avg > 1e-5) ? ((1.0 - std::exp(-d_avg * age)) / d_avg) : age;
                 be.vxm = tw_at(PF_VX_MEAN, d.p_vx, birth);
                 be.vxh = tw_at(PF_VX_HALF, d.p_vx2, birth);
@@ -1199,14 +1260,21 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 be.r_base = static_cast<float>(tw_at(PF_C_R, col[0], birth));
                 be.g_base = static_cast<float>(tw_at(PF_C_G, col[1], birth));
                 be.b_base = static_cast<float>(tw_at(PF_C_B, col[2], birth));
-                if (!dc.p_col_over.empty()) {
-                    float cr_o = dc.p_col_over.back().r, cg_o = dc.p_col_over.back().g, cb_o = dc.p_col_over.back().b;
-                    if (u <= dc.p_col_over.front().t) {
-                        cr_o = dc.p_col_over.front().r; cg_o = dc.p_col_over.front().g; cb_o = dc.p_col_over.front().b;
+                const std::vector<ParticleColorKey>* pcol_ptr = &dc.p_col_over;
+                const std::vector<ParticleAlphaKey>* palp_ptr = &dc.p_alpha;
+                for (const auto& ce : *co_evs) {
+                    if (ce.t > birth) break;
+                    pcol_ptr = &ce.col;
+                    palp_ptr = &ce.alpha;
+                }
+                if (!pcol_ptr->empty()) {
+                    float cr_o = pcol_ptr->back().r, cg_o = pcol_ptr->back().g, cb_o = pcol_ptr->back().b;
+                    if (u <= pcol_ptr->front().t) {
+                        cr_o = pcol_ptr->front().r; cg_o = pcol_ptr->front().g; cb_o = pcol_ptr->front().b;
                     } else {
-                        for (size_t i = 1; i < dc.p_col_over.size(); ++i) {
-                            const auto& k0 = dc.p_col_over[i - 1];
-                            const auto& k1 = dc.p_col_over[i];
+                        for (size_t i = 1; i < pcol_ptr->size(); ++i) {
+                            const auto& k0 = (*pcol_ptr)[i - 1];
+                            const auto& k1 = (*pcol_ptr)[i];
                             if (u <= k1.t) {
                                 const float span = std::max(1e-6f, k1.t - k0.t);
                                 const float f = (u - k0.t) / span;
@@ -1220,13 +1288,13 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     be.r_base *= cr_o; be.g_base *= cg_o; be.b_base *= cb_o;
                 }
                 float a_over = 1.0f;
-                if (!dc.p_alpha.empty()) {
-                    a_over = dc.p_alpha.back().a;
-                    if (u <= dc.p_alpha.front().t) a_over = dc.p_alpha.front().a;
+                if (!palp_ptr->empty()) {
+                    a_over = palp_ptr->back().a;
+                    if (u <= palp_ptr->front().t) a_over = palp_ptr->front().a;
                     else {
-                        for (size_t i = 1; i < dc.p_alpha.size(); ++i) {
-                            const auto& k0 = dc.p_alpha[i - 1];
-                            const auto& k1 = dc.p_alpha[i];
+                        for (size_t i = 1; i < palp_ptr->size(); ++i) {
+                            const auto& k0 = (*palp_ptr)[i - 1];
+                            const auto& k1 = (*palp_ptr)[i];
                             if (u <= k1.t) {
                                 const float span = std::max(1e-6f, k1.t - k0.t);
                                 a_over = k0.a + (k1.a - k0.a) * ((u - k0.t) / span);
@@ -1252,18 +1320,18 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 };
                 double sx = 0.0, sy = 0.0;
                 double radial_vx = 0.0, radial_vy = 0.0;
-                if (d.p_shape == 1) {
+                if (be.shape == 1) {
                     const double hx = std::fabs(static_cast<double>(d.scale_x)) / 100.0 * 0.5;
                     const double hy = std::fabs(static_cast<double>(d.scale_y)) / 100.0 * 0.5;
                     sx = (rnd(1) * 2.0 - 1.0) * hx;
                     sy = (rnd(2) * 2.0 - 1.0) * hy;
                 } else {
                     double ang = 0.0;
-                    if (d.p_arc_mode == 1) {
+                    if (be.arc_mode == 1) {
                         ang = 0.0;
-                    } else if (d.p_arc_mode == 2) {
+                    } else if (be.arc_mode == 2) {
                         ang = (std::fmod(static_cast<double>(seq) * 0.61803398875, 1.0) - 0.5) * be.arc_rad;
-                    } else if (d.p_arc_mode == 3) {
+                    } else if (be.arc_mode == 3) {
                         double ph = std::fmod(static_cast<double>(seq) * 0.25, 2.0);
                         if (ph > 1.0) ph = 2.0 - ph;
                         ang = (ph - 0.5) * be.arc_rad;
@@ -2385,6 +2453,10 @@ static void fire_tagged_action(const Chart& chart, const TaggedAction& ta, int64
             st.manual_objs.push_back({ta.src, t_ns});
             continue;
         }
+        if (ta.kind == TFX_MOVE_DECO) {
+            st.manual_move_decos.push_back({ta.src, t_ns});
+            continue;
+        }
         if (ta.kind == TFX_INPUT) {
             st.manual_inputs.push_back({ta.src, t_ns});
             continue;
@@ -2399,7 +2471,7 @@ static void fire_tagged_action(const Chart& chart, const TaggedAction& ta, int64
             const double shift = t_trig - static_cast<double>(ev.t_ns) / 1e9;
             for (uint32_t di = 0; di < chart.decorations.size(); ++di) {
                 const Decoration& dec = chart.decorations[di];
-                if (dec.kind != 2 || dec.tag != ev.tag) continue;
+                if (dec.kind != 2 || !deco_tag_matches(dec.tag, ev.tag)) continue;
                 auto ex = std::find_if(st.manual_ptwens.begin(), st.manual_ptwens.end(),
                                        [di](const VfxState::ManualPtwRef& r) { return r.di == di; });
                 const size_t ex_idx = (ex == st.manual_ptwens.end())
@@ -2409,8 +2481,6 @@ static void fire_tagged_action(const Chart& chart, const TaggedAction& ta, int64
                 if (ex_idx < st.manual_ptwens.size()) slot = std::move(st.manual_ptwens[ex_idx]);
                 slot.di = di;
                 slot.twens.reserve(slot.twens.size() + ev.twens.size());
-                // 原版是同一条 DOTween 序列：同字段后到者 Kill 前者，不同字段各自累积。
-                //   （所以这里不能整表清空 —— 同一 eventTag 往往挂着多条 SetParticle）
                 for (auto tw : ev.twens) {
                     slot.twens.erase(std::remove_if(slot.twens.begin(), slot.twens.end(),
                                                     [&tw](const ParticleTween& x) { return x.field == tw.field; }),
@@ -2421,6 +2491,18 @@ static void fire_tagged_action(const Chart& chart, const TaggedAction& ta, int64
                 std::stable_sort(slot.twens.begin(), slot.twens.end(),
                                  [](const ParticleTween& x, const ParticleTween& y) { return x.t0 < y.t0; });
                 if (ev.has_mode) slot.modes.push_back({t_trig, ev.mode});
+                if (ev.has_shape) {
+                    slot.shapes.push_back({t_trig, ev.shape});
+                    std::stable_sort(slot.shapes.begin(), slot.shapes.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+                }
+                if (ev.has_arcmode) {
+                    slot.arcmodes.push_back({t_trig, ev.arc_mode});
+                    std::stable_sort(slot.arcmodes.begin(), slot.arcmodes.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+                }
+                if (ev.has_col_over) {
+                    slot.colovers.push_back({t_trig, ev.alpha_keys, ev.color_keys});
+                    std::stable_sort(slot.colovers.begin(), slot.colovers.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+                }
                 if (ex_idx < st.manual_ptwens.size()) st.manual_ptwens[ex_idx] = std::move(slot);
                 else st.manual_ptwens.push_back(std::move(slot));
             }
@@ -2433,9 +2515,21 @@ static void fire_tagged_action(const Chart& chart, const TaggedAction& ta, int64
             const double t_trig = static_cast<double>(t_ns) / 1e9;
             for (uint32_t di = 0; di < chart.decorations.size(); ++di) {
                 const Decoration& dec = chart.decorations[di];
-                if (dec.kind != 2 || dec.tag != ev.tag) continue;
+                if (dec.kind != 2 || !deco_tag_matches(dec.tag, ev.tag)) continue;
                 st.manual_pbursts.push_back({di, t_trig, ev.count});
             }
+            continue;
+        }
+        if (ta.kind == TFX_BGCOLOR) {
+            st.manual_bgs.push_back({ta.src, t_ns});
+            continue;
+        }
+        if (ta.kind == TFX_RECOLOR) {
+            st.manual_recolors.push_back({ta.src, t_ns});
+            continue;
+        }
+        if (ta.kind == TFX_FILTER) {
+            st.manual_filters.push_back({ta.src, t_ns});
             continue;
         }
         // 6.740：Checkpoint —— 原版 StartEffect 有实质效果（复活 + checkpointNum 前进 + 白闪），
@@ -2540,6 +2634,31 @@ void trigger_input_event(const Chart& chart, int32_t input_idx, int64_t t_ns, Vf
     }
 }
 
+void trigger_hitbox_tags(const Chart& chart, const std::vector<std::string>& hb_tags, int64_t t_ns, VfxState& st) {
+    if (hb_tags.empty() || chart.tagged_actions.empty()) return;
+    for (const auto& ta : chart.tagged_actions) {
+        if (ta.tag.empty()) continue;
+        bool hit = false;
+        size_t p = 0;
+        while (p < ta.tag.size()) {
+            while (p < ta.tag.size() && ta.tag[p] == ' ') ++p;
+            size_t sp = p;
+            while (sp < ta.tag.size() && ta.tag[sp] != ' ') ++sp;
+            if (sp > p) {
+                const std::string_view tok(ta.tag.data() + p, sp - p);
+                for (const auto& ht : hb_tags) {
+                    if (tok == ht) { hit = true; break; }
+                }
+                if (hit) break;
+            }
+            p = sp;
+        }
+        if (!hit) continue;
+        if (ta.delay_ns > 0) st.delayed.push_back({t_ns + ta.delay_ns, ta});
+        else fire_tagged_action(chart, ta, t_ns, st);
+    }
+}
+
 // 6.745：到点的延迟触发。
 void drain_delayed(const Chart& chart, int64_t t_ns, VfxState& st) {
     if (st.delayed.empty()) return;
@@ -2557,6 +2676,14 @@ void drain_delayed(const Chart& chart, int64_t t_ns, VfxState& st) {
     for (const auto& d : ready) fire_tagged_action(chart, d.action, d.t0_ns, st);
 }
 
+static bool is_none_cond_tag(const std::string& s) {
+    static const char* const kNone[] = {"NONE", "无", "無", "AUCUN", "ŽÁDNÝ", "NICHTS"};
+    for (const char* n : kNone) {
+        if (s == n) return true;
+    }
+    return false;
+}
+
 // 自动播放通道：RDC.auto 时 hitMargin 恒 Auto（scrPlanet.cs:889-905 的 IsPerfect 分支），
 //   所以到砖就发 perfect 槽。玩家模式这里只推进游标，发不发由 cond_slot_tag 按判定结果决定。
 void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st, bool autoplay) {
@@ -2564,14 +2691,88 @@ void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st, bool a
     if (t_ns < st.cond_base_ns) {
         reset_runtime_fx(st);
     }
-    while (st.cond_cursor < chart.cond_events.size() && chart.cond_events[st.cond_cursor].t_ns <= t_ns) {
-        const auto& ce = chart.cond_events[st.cond_cursor];
-        if (autoplay) {
-            if (!ce.perfect.empty()) trigger_tags(chart, ce.perfect, ce.t_ns, st);
+    if (autoplay && !chart.tiles.empty()) {
+        while (st.cond_auto_tile < chart.tiles.size() &&
+               chart.tiles[st.cond_auto_tile].t_ns <= t_ns) {
+            const size_t k = st.cond_auto_tile;
+            const int32_t ci = chart.cond_index_at_floor(static_cast<int32_t>(k));
+            if (ci >= 0) st.cond_floor_active = ci;
+            if (k >= 1 && st.cond_floor_active >= 0 &&
+                static_cast<size_t>(st.cond_floor_active) < chart.cond_events.size()) {
+                const auto& ce = chart.cond_events[static_cast<size_t>(st.cond_floor_active)];
+                if (!is_none_cond_tag(ce.perfect)) {
+                    trigger_cond_tag(chart, ce.floor, ce.perfect, chart.tiles[k].t_ns, st, true);
+                }
+            }
+            ++st.cond_auto_tile;
         }
+    }
+    while (st.cond_cursor < chart.cond_events.size() && chart.cond_events[st.cond_cursor].t_ns <= t_ns) {
         ++st.cond_cursor;
     }
     st.cond_base_ns = t_ns;
+}
+
+int32_t cond_active_floor(const Chart& chart, const VfxState& st) {
+    if (st.cond_floor_active < 0 || static_cast<size_t>(st.cond_floor_active) >= chart.cond_events.size())
+        return -1;
+    return chart.cond_events[static_cast<size_t>(st.cond_floor_active)].floor;
+}
+
+void trigger_cond_tag(const Chart& chart, int32_t cond_floor, const std::string& exact_tag,
+                      int64_t t_ns, VfxState& st, bool with_offset) {
+    if (cond_floor < 0 || is_none_cond_tag(exact_tag) || chart.tagged_actions.empty()) return;
+    auto lo = std::lower_bound(chart.tagged_actions.begin(), chart.tagged_actions.end(), exact_tag,
+                               [](const TaggedAction& a, const std::string& v) { return a.tag < v; });
+    for (auto it = lo; it != chart.tagged_actions.end() && it->tag == exact_tag; ++it) {
+        if (it->origin_floor != cond_floor) continue;
+        if (with_offset && it->delay_ns > 0) st.delayed.push_back({t_ns + it->delay_ns, *it});
+        else fire_tagged_action(chart, *it, t_ns, st);
+    }
+}
+
+void sync_cond_on_checkpoint(const Chart& chart, int32_t cp_floor, VfxState& st) {
+    if (chart.cond_events.empty()) return;
+    int32_t active_idx = -1;
+    int32_t oncp_idx = -1;
+    for (int32_t i = 0; i < static_cast<int32_t>(chart.cond_events.size()); ++i) {
+        const auto& ce = chart.cond_events[static_cast<size_t>(i)];
+        if (ce.floor <= cp_floor) {
+            active_idx = i;
+            if (!is_none_cond_tag(ce.oncp)) oncp_idx = i;
+        }
+    }
+    if (active_idx >= 0) {
+        st.cond_floor_active = active_idx;
+        st.cond_loss_done = 0;
+        st.cond_cp_done = 0;
+    }
+    if (oncp_idx >= 0) {
+        const auto& ce = chart.cond_events[static_cast<size_t>(oncp_idx)];
+        st.cond_oncp_floor = ce.floor;
+        st.cond_oncp_tag = ce.oncp;
+        st.cond_oncp_fired.assign(chart.tagged_actions.size(), 0);
+    } else {
+        st.cond_oncp_floor = -1;
+        st.cond_oncp_tag.clear();
+        st.cond_oncp_fired.clear();
+    }
+}
+
+void dispatch_oncp_events(const Chart& chart, int64_t t_ns, VfxState& st) {
+    if (st.cond_oncp_floor < 0 || chart.tagged_actions.empty()) return;
+    if (st.cond_oncp_fired.size() != chart.tagged_actions.size()) {
+        st.cond_oncp_fired.assign(chart.tagged_actions.size(), 0);
+    }
+    for (size_t i = 0; i < chart.tagged_actions.size(); ++i) {
+        if (st.cond_oncp_fired[i]) continue;
+        const auto& ta = chart.tagged_actions[i];
+        if (ta.origin_floor != st.cond_oncp_floor || ta.tag != st.cond_oncp_tag) continue;
+        if (ta.event_t_ns <= t_ns) {
+            st.cond_oncp_fired[i] = 1;
+            fire_tagged_action(chart, ta, ta.event_t_ns, st);
+        }
+    }
 }
 
 // scrPlanet.cs:904-906 —— 落砖时若该砖 hasConditionalChange 就把 conditionalFloor 换掉；
@@ -2583,13 +2784,6 @@ void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st, bool a
 //   lossTag / onCheckpointTag 也**不**走"回落兜底"（:1006-1007 直接 GetString），
 //   但 6.744 复查 :1073 的 `!text2.IsNoneConditionalTag() && ...` 是对全部九槽生效的：
 //   这两槽写 "NONE"（或缺键→schema 默认 "NONE"）同样不收编、也不派发 ⇒ 下面同样过 none 过滤。
-static bool is_none_cond_tag(const std::string& s) {
-    static const char* const kNone[] = {"NONE", "无", "無", "AUCUN", "ŽÁDNÝ", "NICHTS"};
-    for (const char* n : kNone) {
-        if (s == n) return true;
-    }
-    return false;
-}
 
 const std::string* cond_slot_tag(const Chart& chart, int32_t floor, int margin, VfxState& st) {
     static const std::string kEmpty;
@@ -2618,7 +2812,7 @@ const std::string* cond_slot_tag(const Chart& chart, int32_t floor, int margin, 
     case 8: tag = &ce.too_late; break;
     default: return nullptr;
     }
-    if (!tag || tag->empty() || is_none_cond_tag(*tag)) return nullptr;
+    if (!tag || is_none_cond_tag(*tag)) return nullptr;
     return tag;
 }
 
@@ -2628,7 +2822,7 @@ const std::string* cond_loss_tag(const Chart& chart, VfxState& st) {
     if (ai >= chart.cond_events.size()) return nullptr;
     st.cond_loss_done = 1;
     const std::string& t = chart.cond_events[ai].loss;
-    return (t.empty() || is_none_cond_tag(t)) ? nullptr : &t;   // 6.744：缺键默认 "NONE" 不算 tag
+    return is_none_cond_tag(t) ? nullptr : &t;   // 6.744：缺键默认 "NONE" 不算 tag
 }
 
 const std::string* cond_checkpoint_tag(const Chart& chart, VfxState& st) {
@@ -2637,7 +2831,7 @@ const std::string* cond_checkpoint_tag(const Chart& chart, VfxState& st) {
     if (ai >= chart.cond_events.size()) return nullptr;
     st.cond_cp_done = 1;
     const std::string& t = chart.cond_events[ai].oncp;
-    return (t.empty() || is_none_cond_tag(t)) ? nullptr : &t;   // 6.744：同 loss
+    return is_none_cond_tag(t) ? nullptr : &t;   // 6.744：同 loss
 }
 
 void reset_runtime_fx(VfxState& st) {
@@ -2654,14 +2848,22 @@ void reset_runtime_fx(VfxState& st) {
     st.cond_floor_active = -1;
     st.cond_loss_done = 0;
     st.cond_cp_done = 0;
+    st.cond_auto_tile = 0;
+    st.cond_oncp_floor = -1;
+    st.cond_oncp_tag.clear();
+    st.cond_oncp_fired.clear();
     st.manual_text.clear();
     st.manual_hud.clear();
     st.manual_objs.clear();
+    st.manual_move_decos.clear();
     st.manual_inputs.clear();
     st.manual_ptwens.clear();
     st.manual_pbursts.clear();
     st.manual_sounds.clear();
     st.settled_sound_idx = 0;
+    st.manual_bgs.clear();
+    st.manual_recolors.clear();
+    st.manual_filters.clear();
     st.checkpoint_advance = -1;
     st.hitbox_states.clear();
     st.hitbox_frame = 0;
@@ -2673,7 +2875,7 @@ bool eval_planet_hitboxes(const Chart& chart, int64_t t_ns, double wall_s, bool 
                           double cam_x, double cam_y, double half_w, double half_h,
                           const double px[3], const double py[3], uint8_t active_mask, uint8_t p0_id,
                           const std::vector<std::pair<uint32_t, uint32_t>>* img_dims, VfxState& st) {
-    if (!chart.has_planet_hitboxes) return false;
+    if (!chart.has_planet_hitboxes && !chart.has_deco_hitboxes) return false;
     const size_t n = st.work_decos.size();
     if (st.hitbox_states.size() != chart.decorations.size()) {
         st.hitbox_states.assign(chart.decorations.size(), VfxState::HitboxState{});
@@ -2681,22 +2883,18 @@ bool eval_planet_hitboxes(const Chart& chart, int64_t t_ns, double wall_s, bool 
     ++st.hitbox_frame;
     bool killed = false;
     const double rp = 0.2;
-    for (size_t si = 0; si < n; ++si) {
-        const auto& w = st.work_decos[si];
-        if (w.orig_idx >= chart.decorations.size()) continue;
-        const Decoration& d_src = chart.decorations[w.orig_idx];
-        if (d_src.hitbox_type == 0 || d_src.hitbox_detect != 0) continue;
-        if (d_src.hitbox_type == 1 && autoplay) continue;
-        auto& hs = st.hitbox_states[w.orig_idx];
-        if (d_src.hitbox_trigger == 1) {
-            if (st.hitbox_frame != hs.last_hit_frame + 1) hs.hit_once = 0;
-        } else if (d_src.hitbox_trigger == 2) {
-            if (hs.hit_once && (wall_s - hs.last_trigger_s) >= static_cast<double>(d_src.hitbox_repeat_s)) {
-                hs.hit_once = 0;
-            }
-        }
-        if (!w.visible || w.opacity <= 0.01f) continue;
-
+    const double deco_ppu = [&] {
+        const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_PPU");
+        if (s && *s) return std::atof(s);
+        const double ts = (chart.settings.tile_size > 1e-4f) ? static_cast<double>(chart.settings.tile_size) : 1.5;
+        return 100.0 * ts;
+    }();
+    struct DecoGeom {
+        double rx = 0.0, ry = 0.0, cs = 1.0, sn = 0.0, sx = 1.0, sy = 1.0, bw = 1.0, bh = 1.0, hx = 0.5, hy = 0.5;
+        double cx = 0.0, cy = 0.0;
+    };
+    auto compute_geom = [&](const VfxState::DecoWork& w, const Decoration& d_src, bool use_hitbox_params) -> DecoGeom {
+        DecoGeom g{};
         double ax = 0.0, ay = 0.0;
         TileMoveEval fm{};
         if (w.rel_to == 0) {
@@ -2721,13 +2919,12 @@ bool eval_planet_hitboxes(const Chart& chart, int64_t t_ns, double wall_s, bool 
         }
         const float eff_piv_x = w.pivot_x + w.crop_pivot_x;
         const float eff_piv_y = w.pivot_y + w.crop_pivot_y;
-        double rx = 0.0, ry = 0.0;
         if (w.rel_to == 1 || w.rel_to == 5) {
             const double aspect_inv = (w.rel_to == 5 && half_w > 1e-9) ? (half_h / half_w) : 1.0;
             const double sx_c = (w.pos_x + eff_piv_x) * aspect_inv / 20.0 + 0.5;
             const double sy_c = (w.pos_y + eff_piv_y) / 20.0 + 0.5;
-            rx = cam_x + (sx_c - 0.5) * 2.0 * half_w + w.parallax_ox;
-            ry = cam_y + (sy_c - 0.5) * 2.0 * half_h + w.parallax_oy;
+            g.rx = cam_x + (sx_c - 0.5) * 2.0 * half_w + w.parallax_ox;
+            g.ry = cam_y + (sy_c - 0.5) * 2.0 * half_h + w.parallax_oy;
         } else {
             const double pxf = w.parallax_x / 100.0;
             const double pyf = w.parallax_y / 100.0;
@@ -2737,66 +2934,144 @@ bool eval_planet_hitboxes(const Chart& chart, int64_t t_ns, double wall_s, bool 
                 const double cz = (chart.settings.cam_zoom > 1.0) ? (chart.settings.cam_zoom / 100.0) : 1.0;
                 p_lm = ortho_orig * 0.2 / cz;
             }
-            rx = cam_x * pxf + (ax + w.pos_x) * (1.0 - pxf) + w.parallax_ox * p_lm;
-            ry = cam_y * pyf + (ay + w.pos_y) * (1.0 - pyf) + w.parallax_oy * p_lm;
+            g.rx = cam_x * pxf + (ax + w.pos_x) * (1.0 - pxf) + w.parallax_ox * p_lm;
+            g.ry = cam_y * pyf + (ay + w.pos_y) * (1.0 - pyf) + w.parallax_oy * p_lm;
         }
-
-        const double deco_ppu = [&] {
-            const char* s = EngineConfig::get().raw("HYPERORBIT_DECO_PPU");
-            if (s && *s) return std::atof(s);
-            const double ts = (chart.settings.tile_size > 1e-4f) ? static_cast<double>(chart.settings.tile_size) : 1.5;
-            return 100.0 * ts;
-        }();
-        double bw = 1.0, bh = 1.0;
+        g.bw = 1.0; g.bh = 1.0;
         if (w.orig_w > 0.0f && w.orig_h > 0.0f) {
-            bw = static_cast<double>(w.orig_w) / deco_ppu;
-            bh = static_cast<double>(w.orig_h) / deco_ppu;
+            g.bw = static_cast<double>(w.orig_w) / deco_ppu;
+            g.bh = static_cast<double>(w.orig_h) / deco_ppu;
         } else if (w.image_id >= 0 && img_dims && static_cast<size_t>(w.image_id) < img_dims->size()) {
             const auto [ow, oh] = (*img_dims)[static_cast<size_t>(w.image_id)];
             if (ow > 0 && oh > 0) {
-                bw = static_cast<double>(ow) / deco_ppu;
-                bh = static_cast<double>(oh) / deco_ppu;
+                g.bw = static_cast<double>(ow) / deco_ppu;
+                g.bh = static_cast<double>(oh) / deco_ppu;
             }
         }
-        // 原版 collider 在 pivotTrans 下，世界尺寸 × pivotTrans.localScale（含 scaleMultiplier）。
-        const double sx = static_cast<double>(w.scale_x) * static_cast<double>(fm.scale) * 0.01 *
-                          static_cast<double>(w.scale_mul);
-        const double sy = static_cast<double>(w.scale_y) * static_cast<double>(fm.scale) * 0.01 *
-                          static_cast<double>(w.scale_mul);
-        const double rot_rad = (static_cast<double>(w.rot_deg) + fm.drot_deg + static_cast<double>(d_src.hitbox_rot_deg)) *
-                               (3.14159265358979323846 / 180.0);
-        const double cs = std::cos(rot_rad);
-        const double sn = std::sin(rot_rad);
-        const double hx = 0.5 * bw * static_cast<double>(d_src.hitbox_sx) * std::abs(sx);
-        const double hy = 0.5 * bh * static_cast<double>(d_src.hitbox_sy) * std::abs(sy);
-
-        bool overlap = false;
-        for (uint8_t p = 0; p < 3; ++p) {
-            if ((active_mask & (1u << p)) == 0) continue;
-            if (d_src.hitbox_target_planet == 1 && p != p0_id) continue;
-            if (d_src.hitbox_target_planet == 2 && p == p0_id) continue;
-            const double dx = px[p] - rx;
-            const double dy = py[p] - ry;
-            const double lx = dx * cs + dy * sn - static_cast<double>(d_src.hitbox_ox) * sx;
-            const double ly = -dx * sn + dy * cs - static_cast<double>(d_src.hitbox_oy) * sy;
-            double dist = 1e9;
-            if (d_src.hitbox_shape == 1) {
-                const double rad = 0.5 * bw * std::hypot(static_cast<double>(d_src.hitbox_sx),
-                                                         static_cast<double>(d_src.hitbox_sy)) *
-                                   std::max(std::abs(sx), std::abs(sy));
-                dist = std::hypot(lx, ly) - rad;
-            } else if (d_src.hitbox_shape == 2) {
-                const double r_cap = std::min(hx, hy);
-                const double seg = std::max(0.0, std::max(hx, hy) - r_cap);
-                const double cx_p = (hx >= hy) ? std::clamp(lx, -seg, seg) : 0.0;
-                const double cy_p = (hy > hx) ? std::clamp(ly, -seg, seg) : 0.0;
-                dist = std::hypot(lx - cx_p, ly - cy_p) - r_cap;
-            } else {
-                const double qx = std::abs(lx) - hx;
-                const double qy = std::abs(ly) - hy;
-                dist = std::hypot(std::max(qx, 0.0), std::max(qy, 0.0)) + std::min(std::max(qx, qy), 0.0);
+        g.sx = static_cast<double>(w.scale_x) * static_cast<double>(fm.scale) * 0.01 * static_cast<double>(w.scale_mul);
+        g.sy = static_cast<double>(w.scale_y) * static_cast<double>(fm.scale) * 0.01 * static_cast<double>(w.scale_mul);
+        const double hrot = use_hitbox_params ? static_cast<double>(d_src.hitbox_rot_deg) : 0.0;
+        const double rot_rad = (static_cast<double>(w.rot_deg) + fm.drot_deg + hrot) * (3.14159265358979323846 / 180.0);
+        g.cs = std::cos(rot_rad);
+        g.sn = std::sin(rot_rad);
+        const double hsx = use_hitbox_params ? static_cast<double>(d_src.hitbox_sx) : 1.0;
+        const double hsy = use_hitbox_params ? static_cast<double>(d_src.hitbox_sy) : 1.0;
+        const double hox = use_hitbox_params ? static_cast<double>(d_src.hitbox_ox) : 0.0;
+        const double hoy = use_hitbox_params ? static_cast<double>(d_src.hitbox_oy) : 0.0;
+        g.hx = 0.5 * g.bw * hsx * std::abs(g.sx);
+        g.hy = 0.5 * g.bh * hsy * std::abs(g.sy);
+        g.cx = g.rx + (hox * g.sx) * g.cs - (hoy * g.sy) * g.sn;
+        g.cy = g.ry + (hox * g.sx) * g.sn + (hoy * g.sy) * g.cs;
+        return g;
+    };
+    auto obb_overlap = [](const DecoGeom& a, const DecoGeom& b) -> bool {
+        const double ax[2] = {a.cs, a.sn};
+        const double ay[2] = {-a.sn, a.cs};
+        const double bx[2] = {b.cs, b.sn};
+        const double by[2] = {-b.sn, b.cs};
+        const double dx = b.cx - a.cx;
+        const double dy = b.cy - a.cy;
+        auto sep = [&](double ux, double uy) -> bool {
+            const double dist = std::abs(dx * ux + dy * uy);
+            const double ra = a.hx * std::abs(ax[0] * ux + ax[1] * uy) + a.hy * std::abs(ay[0] * ux + ay[1] * uy);
+            const double rb = b.hx * std::abs(bx[0] * ux + bx[1] * uy) + b.hy * std::abs(by[0] * ux + by[1] * uy);
+            return dist > (ra + rb);
+        };
+        return !(sep(ax[0], ax[1]) || sep(ay[0], ay[1]) || sep(bx[0], bx[1]) || sep(by[0], by[1]));
+    };
+    auto point_to_obb_dist = [](double px0, double py0, const DecoGeom& b) -> double {
+        const double dx = px0 - b.cx;
+        const double dy = py0 - b.cy;
+        const double lx = dx * b.cs + dy * b.sn;
+        const double ly = -dx * b.sn + dy * b.cs;
+        const double qx = std::abs(lx) - b.hx;
+        const double qy = std::abs(ly) - b.hy;
+        return std::hypot(std::max(qx, 0.0), std::max(qy, 0.0)) + std::min(std::max(qx, qy), 0.0);
+    };
+    auto deco_tag_hits_list = [](std::string_view deco_tags, const std::vector<std::string>& want) -> bool {
+        if (want.empty()) return false;
+        if (deco_tags.empty() || deco_tags == "NO TAG") {
+            for (const auto& t : want) if (t == "NO TAG") return true;
+            return false;
+        }
+        size_t a = 0;
+        while (a < deco_tags.size()) {
+            while (a < deco_tags.size() && deco_tags[a] == ' ') ++a;
+            size_t b = a;
+            while (b < deco_tags.size() && deco_tags[b] != ' ') ++b;
+            if (b > a) {
+                const std::string_view tok = deco_tags.substr(a, b - a);
+                for (const auto& t : want) if (tok == t) return true;
             }
-            if (dist <= rp) { overlap = true; break; }
+            a = b;
+        }
+        return false;
+    };
+
+    for (size_t si = 0; si < n; ++si) {
+        const auto& w = st.work_decos[si];
+        if (w.orig_idx >= chart.decorations.size()) continue;
+        const Decoration& d_src = chart.decorations[w.orig_idx];
+        if (d_src.hitbox_type == 0) continue;
+        if (d_src.hitbox_type == 1 && autoplay) continue;
+        auto& hs = st.hitbox_states[w.orig_idx];
+        if (d_src.hitbox_trigger == 1) {
+            if (st.hitbox_frame != hs.last_hit_frame + 1) hs.hit_once = 0;
+        } else if (d_src.hitbox_trigger == 2) {
+            if (hs.hit_once && (wall_s - hs.last_trigger_s) >= static_cast<double>(d_src.hitbox_repeat_s)) {
+                hs.hit_once = 0;
+            }
+        }
+        if (!w.visible || w.opacity <= 0.01f) continue;
+
+        const DecoGeom g = compute_geom(w, d_src, true);
+        bool overlap = false;
+        if (d_src.hitbox_detect == 0) {
+            for (uint8_t p = 0; p < 3; ++p) {
+                if ((active_mask & (1u << p)) == 0) continue;
+                if (d_src.hitbox_target_planet == 1 && p != p0_id) continue;
+                if (d_src.hitbox_target_planet == 2 && p == p0_id) continue;
+                const double dx = px[p] - g.rx;
+                const double dy = py[p] - g.ry;
+                const double lx = dx * g.cs + dy * g.sn - static_cast<double>(d_src.hitbox_ox) * g.sx;
+                const double ly = -dx * g.sn + dy * g.cs - static_cast<double>(d_src.hitbox_oy) * g.sy;
+                double dist = 1e9;
+                if (d_src.hitbox_shape == 1) {
+                    const double rad = 0.5 * g.bw * std::hypot(static_cast<double>(d_src.hitbox_sx),
+                                                               static_cast<double>(d_src.hitbox_sy)) *
+                                       std::max(std::abs(g.sx), std::abs(g.sy));
+                    dist = std::hypot(lx, ly) - rad;
+                } else if (d_src.hitbox_shape == 2) {
+                    const double r_cap = std::min(g.hx, g.hy);
+                    const double seg = std::max(0.0, std::max(g.hx, g.hy) - r_cap);
+                    const double cx_p = (g.hx >= g.hy) ? std::clamp(lx, -seg, seg) : 0.0;
+                    const double cy_p = (g.hy > g.hx) ? std::clamp(ly, -seg, seg) : 0.0;
+                    dist = std::hypot(lx - cx_p, ly - cy_p) - r_cap;
+                } else {
+                    const double qx = std::abs(lx) - g.hx;
+                    const double qy = std::abs(ly) - g.hy;
+                    dist = std::hypot(std::max(qx, 0.0), std::max(qy, 0.0)) + std::min(std::max(qx, qy), 0.0);
+                }
+                if (dist <= rp) { overlap = true; break; }
+            }
+        } else {
+            for (size_t sj = 0; sj < n; ++sj) {
+                if (sj == si) continue;
+                const auto& w2 = st.work_decos[sj];
+                if (!w2.visible || w2.opacity <= 0.01f) continue;
+                if (w2.orig_idx >= chart.decorations.size()) continue;
+                const Decoration& d_dst = chart.decorations[w2.orig_idx];
+                if (!deco_tag_hits_list(d_dst.tag, d_src.hitbox_deco_tags)) continue;
+                const DecoGeom g2 = compute_geom(w2, d_dst, d_dst.hitbox_type != 0);
+                if (d_src.hitbox_shape == 1) {
+                    const double rad = 0.5 * g.bw * std::hypot(static_cast<double>(d_src.hitbox_sx),
+                                                               static_cast<double>(d_src.hitbox_sy)) *
+                                       std::max(std::abs(g.sx), std::abs(g.sy));
+                    if (point_to_obb_dist(g.cx, g.cy, g2) <= rad) { overlap = true; break; }
+                } else {
+                    if (obb_overlap(g, g2)) { overlap = true; break; }
+                }
+            }
         }
         if (overlap) {
             hs.last_hit_frame = st.hitbox_frame;
@@ -2806,9 +3081,7 @@ bool eval_planet_hitboxes(const Chart& chart, int64_t t_ns, double wall_s, bool 
                 if (d_src.hitbox_type == 1) {
                     if (!autoplay) { st.hitbox_killed = true; killed = true; }
                 } else if (d_src.hitbox_type == 2) {
-                    for (const auto& tag : d_src.hitbox_event_tags) {
-                        trigger_tag(chart, tag, t_ns, st);
-                    }
+                    trigger_hitbox_tags(chart, d_src.hitbox_event_tags, t_ns, st);
                 }
             }
         }
@@ -2817,23 +3090,48 @@ bool eval_planet_hitboxes(const Chart& chart, int64_t t_ns, double wall_s, bool 
 }
 
 static void eval_filters_from_list(const std::vector<FilterEvent>& events, int64_t t_ns,
-                                   int target_plane, VfxState& out) {
+                                   int target_plane, VfxState& out, bool legacy_tween) {
     // 6.559：84 个滤镜的求值体已按滤镜切到 src\filters\<FilterType>.cpp，
     //   骨架（初始化 / 事件循环 / 收尾）在 src\filters\eval.cpp。
-    ho::filters::eval_all(events, t_ns, target_plane, out);
+    ho::filters::eval_all(events, t_ns, target_plane, out, legacy_tween);
 }
 
-static void eval_filters_for_plane(const Chart& chart, int64_t t_ns, uint8_t target_plane, VfxState& out) {
-    eval_filters_from_list(chart.filter_events, t_ns, static_cast<int>(target_plane), out);
+static void eval_filters_for_plane(const Chart& chart, int64_t t_ns, uint8_t target_plane, VfxState& out,
+                                   const std::vector<VfxState::ManualFilterRef>* manual) {
+    if (!manual || manual->empty()) {
+        eval_filters_from_list(chart.filter_events, t_ns, static_cast<int>(target_plane), out,
+                               chart.settings.legacy_tween);
+        return;
+    }
+    std::vector<FilterEvent> merged;
+    merged.reserve(chart.filter_events.size() + manual->size());
+    for (const auto& fe : chart.filter_events) {
+        if (fe.t_ns > t_ns) break;
+        if (fe.plane == target_plane) merged.push_back(fe);
+    }
+    for (const auto& mf : *manual) {
+        if (mf.src < 0 || static_cast<size_t>(mf.src) >= chart.manual_filter_events.size()) continue;
+        if (mf.t0_ns > t_ns) continue;
+        const auto& mfe = chart.manual_filter_events[static_cast<size_t>(mf.src)];
+        if (mfe.target_type != 0 || mfe.ev.plane != target_plane) continue;
+        FilterEvent fe = mfe.ev;
+        fe.t_ns = mf.t0_ns;
+        merged.push_back(fe);
+    }
+    std::stable_sort(merged.begin(), merged.end(),
+                     [](const FilterEvent& a, const FilterEvent& b) { return a.t_ns < b.t_ns; });
+    eval_filters_from_list(merged, t_ns, static_cast<int>(target_plane), out, chart.settings.legacy_tween);
 }
 
-void eval_bg_filters(const Chart& chart, int64_t t_ns, VfxState& out) {
+void eval_bg_filters(const Chart& chart, int64_t t_ns, VfxState& out,
+                     const std::vector<VfxState::ManualFilterRef>* manual) {
     out = VfxState{};
-    eval_filters_for_plane(chart, t_ns, 0, out);
+    eval_filters_for_plane(chart, t_ns, 0, out, manual);
 }
 
 static bool deco_tag_matches(std::string_view deco_tags, std::string_view ev_tags) {
     if (deco_tags.empty() || ev_tags.empty()) return false;
+    if (deco_tags == "NO TAG" || ev_tags == "NO TAG") return deco_tags == ev_tags;
     size_t i = 0;
     while (i < ev_tags.size()) {
         while (i < ev_tags.size() && ev_tags[i] == ' ') ++i;
@@ -2858,10 +3156,20 @@ static bool deco_tag_matches(std::string_view deco_tags, std::string_view ev_tag
 void eval_deco_filters(const Chart& chart, int64_t t_ns, VfxState& vfx,
                        std::vector<VfxState>& out_states) {
     out_states.clear();
-    if (chart.deco_filter_events.empty()) return;
+    if (chart.deco_filter_events.empty() && vfx.manual_filters.empty()) return;
     bool any_due = false;
     for (const auto& dfe : chart.deco_filter_events) {
         if (dfe.ev.t_ns <= t_ns) { any_due = true; break; }
+    }
+    if (!any_due) {
+        for (const auto& mf : vfx.manual_filters) {
+            if (mf.src >= 0 && static_cast<size_t>(mf.src) < chart.manual_filter_events.size() &&
+                chart.manual_filter_events[static_cast<size_t>(mf.src)].target_type == 1 &&
+                mf.t0_ns <= t_ns) {
+                any_due = true;
+                break;
+            }
+        }
     }
     if (!any_due) return;
 
@@ -2881,10 +3189,30 @@ void eval_deco_filters(const Chart& chart, int64_t t_ns, VfxState& vfx,
                 if (dfe.ev.t_ns > t_ns) break;
                 if (deco_tag_matches(d.tag, dfe.tag)) matched.push_back(dfe.ev);
             }
+            if (!vfx.manual_filters.empty()) {
+                const bool had_tl = !matched.empty();
+                bool added_man = false;
+                for (const auto& mf : vfx.manual_filters) {
+                    if (mf.src < 0 || static_cast<size_t>(mf.src) >= chart.manual_filter_events.size()) continue;
+                    if (mf.t0_ns > t_ns) continue;
+                    const auto& mfe = chart.manual_filter_events[static_cast<size_t>(mf.src)];
+                    if (mfe.target_type != 1) continue;
+                    if (deco_tag_matches(d.tag, mfe.deco_tag)) {
+                        FilterEvent fe = mfe.ev;
+                        fe.t_ns = mf.t0_ns;
+                        matched.push_back(fe);
+                        added_man = true;
+                    }
+                }
+                if (had_tl && added_man) {
+                    std::stable_sort(matched.begin(), matched.end(),
+                                     [](const FilterEvent& a, const FilterEvent& b) { return a.t_ns < b.t_ns; });
+                }
+            }
             int32_t res = -2;
             if (!matched.empty()) {
                 VfxState st{};
-                eval_filters_from_list(matched, t_ns, -1, st);
+                eval_filters_from_list(matched, t_ns, -1, st, chart.settings.legacy_tween);
                 if (has_active_filters(st)) {
                     res = static_cast<int32_t>(out_states.size());
                     out_states.push_back(std::move(st));

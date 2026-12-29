@@ -161,7 +161,7 @@ static void test_mid_tile_setspeed_and_pitch(const fs::path& tmp_dir) {
     //    - floor 1 FreeRoam duration=4 (ang_beats=1 -> extraBeats=3 -> 总 4 拍 @ 120 BPM = 2.0s)
     const std::string trk_json = R"({
         "angleData": [0, 0, 0, 0],
-        "settings": { "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
+        "settings": { "version": 17, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
         "actions": [
             { "floor": 1, "eventType": "ScaleRadius", "scale": 1500 },
             { "floor": 1, "eventType": "TileDimensions", "length": 0, "width": 0 },
@@ -244,7 +244,7 @@ static void test_mid_tile_setspeed_and_pitch(const fs::path& tmp_dir) {
     //   floor 6 是终点门（i==N）⇒ 原版整条无效，不该留下 extraBeats 或倒数击打。
     const std::string pause_json = R"({
         "angleData": [0, 0, 999, 0, 0, 0],
-        "settings": { "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
+        "settings": { "version": 17, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
         "actions": [
             { "floor": 1, "eventType": "Pause", "duration": 2, "countdownTicks": 2, "angleCorrectionDir": -1 },
             { "floor": 2, "eventType": "Pause", "duration": 5, "countdownTicks": 4, "angleCorrectionDir": "Forward" },
@@ -296,12 +296,12 @@ static void test_mid_tile_setspeed_and_pitch(const fs::path& tmp_dir) {
     };
     check_pause_dwell("turn90", R"({
         "angleData": [0, 90, 90, 90],
-        "settings": { "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
+        "settings": { "version": 17, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
         "actions": [ { "floor": 1, "eventType": "Pause", "duration": 1, "angleCorrectionDir": -1 } ]
     })");
     check_pause_dwell("turn45", R"({
         "angleData": [0, 45, 45, 45],
-        "settings": { "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
+        "settings": { "version": 17, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
         "actions": [ { "floor": 1, "eventType": "Pause", "duration": 1, "angleCorrectionDir": "Forward" } ]
     })");
     // 6. 6.640：动画层拍长与砖时轴同一口径 —— pitch=200% 时 anim_segs 的 beat_ev_ns 必须是
@@ -368,7 +368,7 @@ static void test_all_systems(const fs::path& tmp_dir) {
             { "floor": 2, "eventType": "SetFilterAdvanced", "filter": "CameraFilterPack/TV_Chromatical2", "enabled": true, "filterProperties": "\"Aberration\": 10, \"Fade\": 100", "angleOffset": 0 }
         ],
         "decorations": [
-            { "floor": 1, "eventType": "AddDecoration", "decorationImage": "a.png", "tag": "ov", "relativeTo": "Global", "position": [0, 0], "scale": [100, 100], "opacity": 100, "depth": -5, "imageSmoothing": true },
+            { "floor": 1, "eventType": "AddDecoration", "decorationImage": "a.png", "tag": "ov", "relativeTo": "Global", "position": [0, 0], "parallax": [0, 0], "scale": [100, 100], "opacity": 100, "depth": -5, "imageSmoothing": true },
             { "floor": 1, "eventType": "AddDecoration", "decorationImage": "b.png", "tag": "ca", "relativeTo": "CameraAspect", "position": [10, 2], "scale": [100, 100], "opacity": 100, "depth": -4, "imageSmoothing": false },
             { "floor": 1, "eventType": "AddDecoration", "decorationImage": "m.png", "tag": "mk", "maskingType": "Mask", "maskingTarget": "grp1", "depth": 0 },
             { "floor": 1, "eventType": "AddDecoration", "decorationImage": "c.png", "tag": "inmk", "maskingType": "VisibleInsideMask", "maskingTarget": "grp1", "depth": -2 },
@@ -1381,7 +1381,7 @@ static void test_track_fixes(const fs::path& tmp_dir) {
             // 两条 SetParticle 都命中这个 tag：mode 一条（floor 1 只有第一条带 targetMode）、
             //   补间按字段各一条（rate 250 / rate 400 / life 1.5）
             GATE_CHECK(pb->p_modes.size() == 1, "one mode change from targetMode:Start");
-            GATE_CHECK(pb->p_twens.size() == 3, "three tweens (rate250 + rate400 + life)");
+            GATE_CHECK(pb->p_twens.size() == 5, "five tweens (rate250 + rate400 + life + life_lo + life_hi)");
             int n_rate = 0;
             bool life_ok = false;
             for (const auto& tw : pb->p_twens) {
@@ -1425,7 +1425,7 @@ static void test_track_fixes(const fs::path& tmp_dir) {
                 }
                 trigger_tag(c, "pe2", trig, st);
                 GATE_CHECK(st.manual_pbursts.size() == 1 && st.manual_pbursts[0].count == 7, "TFX_PEMIT lands a manual burst");
-                GATE_CHECK(pb->p_twens.size() == 3 && pb->p_bursts.size() == 1, "baked tables untouched by manual replay");
+                GATE_CHECK(pb->p_twens.size() == 5 && pb->p_bursts.size() == 1, "baked tables untouched by manual replay");
             }
         }
     }
@@ -1744,12 +1744,13 @@ static void test_track_fixes(const fs::path& tmp_dir) {
         //   砖 1 的 hk1（Kill 装饰，hitbox_type!=0 才注册 —— 旧实现只注册 Event 型）被摘掉。
         //   空 hitboxEventTag 回落注册的是整串 key "NO TAG"，而匹配侧是 eventTag 按单空格切出的 token 精确相等
         //   ⇒ "NO TAG" 这个 key 永远不可达：eventTag "NO TAG"（token 是 "NO"/"TAG"）和 "NO" 都留在时间轴上。
-        GATE_CHECK(cc.shake_events.size() == 3 &&
-                       cc.shake_events[0].t_ns == cc.tiles[1].t_ns &&
+        GATE_CHECK(cc.shake_events.size() == 4 &&
+                       cc.shake_events[0].manual_only &&
                        cc.shake_events[1].t_ns == cc.tiles[1].t_ns &&
-                       cc.shake_events[2].t_ns == cc.tiles[2].t_ns &&
-                       !cc.shake_events[0].manual_only && !cc.shake_events[1].manual_only && !cc.shake_events[2].manual_only,
-                   "Kill hitbox tag strips hk1; \"NO TAG\" key is an unreachable whole-string (tokens NO / TAG / NO TAG stay)");
+                       cc.shake_events[2].t_ns == cc.tiles[1].t_ns &&
+                       cc.shake_events[3].t_ns == cc.tiles[2].t_ns &&
+                       !cc.shake_events[1].manual_only && !cc.shake_events[2].manual_only && !cc.shake_events[3].manual_only,
+                   "Kill hitbox tag marks hk1 manual_only; \"NO TAG\" key is an unreachable whole-string (tokens NO / TAG / NO TAG stay)");
 
         // (d) SetInputEvent 捕获（ffxSetInputEventPlus.cs:26-39）：同砖 + eventTag token 含 targetEventTag 整串的事件
         //     不进时间轴（manual_only），按键只触发捕获集（不同砖的同 tag 事件不触发、也不摘除）。
@@ -2448,7 +2449,7 @@ static void test_time_full_parity(const fs::path& tmp_dir) {
 static void test_planet_full_parity(const fs::path& tmp_dir) {
     const std::string json = R"({
         "angleData": [0, 0, 0, 0, 0, 0],
-        "settings": { "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
+        "settings": { "version": 17, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
         "actions": [
             { "floor": 2, "eventType": "MultiPlanet", "planets": "ThreePlanets" },
             { "floor": 4, "eventType": "MultiPlanet", "planets": "TwoPlanets" },
@@ -2494,7 +2495,7 @@ static void test_planet_full_parity(const fs::path& tmp_dir) {
     {
         const std::string hb_json = R"({
             "angleData": [0, 0, 0, 0],
-            "settings": { "version": 13, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
+            "settings": { "version": 17, "bpm": 120, "pitch": 100, "countdownTicks": 0, "separateCountdownTime": true },
             "actions": [
                 { "floor": 1, "eventType": "Hold", "duration": 1, "distanceMultiplier": 100 },
                 { "floor": 1, "eventType": "Flash", "duration": 1, "plane": "Background", "startColor": "ffffff", "startOpacity": 100, "endColor": "000000", "endOpacity": 0, "eventTag": "hb_ev" }
@@ -3203,6 +3204,289 @@ static void test_deco_alignment(const fs::path& tmp_dir) {
     }
 }
 
+static void test_event_parity_6757(const fs::path& tmp_dir) {
+    // 1. MoveDecorations manual-only (TFX_MOVE_DECO) + Kill(complete:true) overlap,
+    //    ScalePlanets repeat + capture, ScaleRadius/Checkpoint capture, empty-tag RepeatEvents skipping SetHitsound
+    {
+        const fs::path p = tmp_dir / "parity_6757_1.adofai";
+        const std::string json = R"({
+            "angleData": [0, 0, 0, 0, 0, 0, 0, 0],
+            "settings": { "version": 17, "bpm": 120.0, "countdownTicks": 0 },
+            "decorations": [
+                { "floor": 1, "eventType": "AddDecoration", "tag": "box", "position": [0, 0], "scale": [100, 100] }
+            ],
+            "actions": [
+                { "floor": 1, "eventType": "SetConditionalEvents", "perfectTag": "go", "lossTag": "NONE", "onCheckpointTag": "NONE" },
+                { "floor": 1, "eventType": "MoveDecorations", "tag": "box", "duration": 2, "positionOffset": [10, 0], "eventTag": "go" },
+                { "floor": 1, "eventType": "MoveDecorations", "tag": "box", "duration": 2, "angleOffset": 180, "positionOffset": [20, 5], "eventTag": "go" },
+                { "floor": 2, "eventType": "ScalePlanets", "duration": 1, "targetPlanet": "Both", "scale": 200, "eventTag": "sp_rep" },
+                { "floor": 2, "eventType": "RepeatEvents", "repeatType": "Beat", "repetitions": 2, "interval": 1, "tag": "sp_rep" },
+                { "floor": 2, "eventType": "ScalePlanets", "duration": 1, "targetPlanet": "Both", "scale": 150, "eventTag": "sp_cond" },
+                { "floor": 2, "eventType": "ScaleRadius", "scale": 150, "eventTag": "sr" },
+                { "floor": 2, "eventType": "Checkpoint", "tileOffset": 0, "eventTag": "cp" },
+                { "floor": 2, "eventType": "SetConditionalEvents", "perfectTag": "sr", "earlyPerfectTag": "cp", "latePerfectTag": "sp_cond", "lossTag": "NONE", "onCheckpointTag": "NONE" },
+                { "floor": 4, "eventType": "SetHitsound", "hitsound": "Kick" },
+                { "floor": 4, "eventType": "RepeatEvents", "repeatType": "Beat", "repetitions": 2, "interval": 1, "tag": "" }
+            ]
+        })";
+        GATE_CHECK(write_text_file(p, json), "write parity_6757_1.adofai");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c), "load parity_6757_1");
+        GATE_CHECK(c.move_deco_events.size() == 2 && c.move_deco_events[0].manual_only && c.move_deco_events[1].manual_only,
+                   "MoveDecorations captured by SetConditionalEvents are manual_only");
+        GATE_CHECK(c.checkpoints.size() == 1 && c.checkpoints[0].manual_only,
+                   "Checkpoint captured by SetConditionalEvents is manual_only");
+        GATE_CHECK(c.scale_radius_events.size() == 1 && c.scale_radius_events[0].manual_only,
+                   "ScaleRadius captured by SetConditionalEvents is manual_only");
+        int sp_man = 0, sp_tl = 0;
+        for (const auto& sp : c.scale_planet_events) {
+            if (sp.manual_only) ++sp_man; else ++sp_tl;
+        }
+        GATE_CHECK(sp_tl == 3 && sp_man == 1,
+                   "ScalePlanets expanded by RepeatEvents (3) + conditional captured (1 manual_only)");
+        GATE_CHECK(c.hitsound_events.size() == 1,
+                   "empty-tag RepeatEvents does not expand SetHitsound");
+
+        // Trigger MoveDecorations via conditional autoplay at tile 1 -> overlapping Kill(complete:true)
+        VfxState st{};
+        const int64_t t1 = c.tiles[1].t_ns;
+        dispatch_cond_events(c, t1, st, true);
+        eval_vfx(c, t1 + 1000000000LL, 0, c.tiles.size(), 0, 0, 10, 10, st);
+        GATE_CHECK(st.work_decos.size() == 1, "work_decos has 1 box");
+        if (!st.work_decos.empty()) {
+            // First MoveDecorations (+10, 0) was Kill(complete:true) when second fired at +0.5s;
+            // second MoveDecorations (+20, +5) is halfway at +1.0s (dur=1.0s, started at +0.5s -> prog=0.5 -> x=15.0, y=2.5)
+            GATE_NEAR(st.work_decos[0].pos_x, 15.0f, 1e-4, "MoveDecorations Kill(complete:true) preserves first target pos_x");
+            GATE_NEAR(st.work_decos[0].pos_y, 2.5f, 1e-4, "second MoveDecorations animates pos_y");
+        }
+        // Check that captured Checkpoint didn't fire on timeline at floor 2
+        eval_vfx(c, c.tiles[2].t_ns + 10000000LL, 0, c.tiles.size(), 0, 0, 10, 10, st);
+        GATE_CHECK(st.checkpoint_advance < 0, "manual_only Checkpoint does not advance on timeline");
+    }
+
+    // 2. SetConditionalEvents: same-floor isolation, exact multi-word tag "a b", explicit "", autoplay per-tile & NONE, checkpoint backtrack + oncp
+    {
+        const fs::path p = tmp_dir / "parity_6757_2.adofai";
+        const std::string json = R"({
+            "angleData": [0, 0, 0, 0, 0, 0],
+            "settings": { "version": 17, "bpm": 120.0, "countdownTicks": 0 },
+            "actions": [
+                { "floor": 1, "eventType": "SetConditionalEvents", "perfectTag": "a b", "hitTag": "", "earlyPerfectTag": "", "lossTag": "NONE", "onCheckpointTag": "cp_go" },
+                { "floor": 1, "eventType": "Flash", "plane": "Foreground", "startColor": "ff0000ff", "endColor": "ff0000ff", "startOpacity": 100, "endOpacity": 100, "duration": 1, "eventTag": "a b" },
+                { "floor": 1, "eventType": "Flash", "plane": "Background", "startColor": "00ff00ff", "endColor": "00ff00ff", "startOpacity": 80, "endOpacity": 80, "duration": 1, "eventTag": "" },
+                { "floor": 1, "eventType": "Flash", "plane": "Foreground", "startColor": "0000ffff", "endColor": "0000ffff", "startOpacity": 50, "endOpacity": 50, "duration": 1, "eventTag": "cp_go" },
+                { "floor": 2, "eventType": "Flash", "plane": "Foreground", "startColor": "ffffffff", "endColor": "ffffffff", "startOpacity": 40, "endOpacity": 40, "duration": 1, "eventTag": "a b" },
+                { "floor": 3, "eventType": "SetConditionalEvents", "perfectTag": "NONE", "lossTag": "NONE", "onCheckpointTag": "NONE" }
+            ]
+        })";
+        GATE_CHECK(write_text_file(p, json), "write parity_6757_2.adofai");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c), "load parity_6757_2");
+        GATE_CHECK(c.cond_events.size() == 2, "2 SetConditionalEvents loaded");
+        GATE_CHECK(c.cond_events[0].early.empty(), "explicit empty earlyPerfectTag preserved");
+        GATE_CHECK(c.flash_events.size() == 4 && c.flash_events[0].manual_only && c.flash_events[1].manual_only &&
+                   c.flash_events[2].manual_only && !c.flash_events[3].manual_only,
+                   "same-floor isolation: floor 2 'a b' stays on timeline, floor 1 slots captured");
+
+        VfxState st{};
+        // Trigger floor 1 exact multi-word tag "a b" -> fires only floor 1 Flash (fg red), not floor 2
+        trigger_cond_tag(c, 1, "a b", c.tiles[1].t_ns, st, true);
+        GATE_CHECK(st.one_shots.size() == 1, "exact multi-word tag 'a b' fires only same-floor match");
+        // Explicit empty slot "" fires same-floor empty-tag Flash
+        const std::string* ep_tag = cond_slot_tag(c, 1, 2, st); // EarlyPerfect
+        GATE_CHECK(ep_tag != nullptr && ep_tag->empty(), "explicit empty earlyPerfectTag returns non-null empty tag");
+        if (ep_tag) trigger_cond_tag(c, 1, *ep_tag, c.tiles[1].t_ns, st, true);
+        GATE_CHECK(st.one_shots.size() == 2, "empty slot fires same-floor empty-tag Flash");
+
+        // Autoplay per-tile + NONE silence at floor 3
+        VfxState st_auto{};
+        dispatch_cond_events(c, c.tiles[3].t_ns + 1000000LL, st_auto, true);
+        // Tiles 1 and 2 fire floor 1's perfectTag ("a b"), tile 3 switches to NONE and stays silent
+        GATE_CHECK(st_auto.one_shots.size() == 2, "autoplay dispatches per-tile perfectTag until NONE");
+
+        // Checkpoint backtrack & oncp replay
+        VfxState st_cp{};
+        st_cp.cond_floor_active = 1; // at floor 3
+        sync_cond_on_checkpoint(c, 2, st_cp);
+        GATE_CHECK(st_cp.cond_floor_active == 0, "sync_cond_on_checkpoint backtracks active cond floor");
+        GATE_CHECK(st_cp.cond_oncp_floor == 1 && st_cp.cond_oncp_tag == "cp_go", "sync_cond_on_checkpoint arms oncp");
+        dispatch_oncp_events(c, c.tiles[1].t_ns, st_cp);
+        GATE_CHECK(st_cp.one_shots.size() == 1, "dispatch_oncp_events fires oncp at event_t_ns");
+    }
+
+    // 3. hitboxEventTag (all event types manual + multi-token) + HitboxDetectTarget.Decoration
+    //    + AddParticle.emissionRate [10,30] + SetParticle multi-tag & new fields
+    {
+        const fs::path p = tmp_dir / "parity_6757_3.adofai";
+        const std::string json = R"({
+            "angleData": [0, 0, 0, 0],
+            "settings": { "version": 17, "bpm": 120.0, "countdownTicks": 0 },
+            "decorations": [
+                {
+                    "floor": 1, "eventType": "AddDecoration", "tag": "det", "position": [0, 0], "scale": [200, 200],
+                    "hitbox": "Event", "hitboxDetectTarget": "Decoration", "hitboxDecoTag": "tgt",
+                    "hitboxTriggerType": "Once", "hitboxEventTag": "hb1 hb2"
+                },
+                {
+                    "floor": 1, "eventType": "AddDecoration", "tag": "tgt", "position": [0, 0], "scale": [200, 200]
+                },
+                {
+                    "floor": 1, "eventType": "AddParticle", "tag": "pa pb", "position": [0, 0],
+                    "emissionRate": [10, 30], "autoPlay": true
+                }
+            ],
+            "actions": [
+                { "floor": 1, "eventType": "CustomBackground", "color": "123456ff", "eventTag": "hb1" },
+                { "floor": 1, "eventType": "RecolorTrack", "startTile": [0, "ThisTile"], "endTile": [0, "ThisTile"], "trackColor": "00ff00ff", "eventTag": "hb2" },
+                { "floor": 1, "eventType": "SetFilterAdvanced", "enabled": true, "filter": "Blur", "targetType": "Camera", "intensity": 50, "eventTag": "hb1" },
+                {
+                    "floor": 2, "eventType": "SetParticle", "tag": "pb", "targetMode": "Start",
+                    "particleLifetime": [0.5, 1.5], "arcMode": "PingPong",
+                    "velocityLimitOverLifetime": [25, 75],
+                    "colorOverLifetime": { "alphaKeys": [{"time": 0, "alpha": 1}, {"time": 1, "alpha": 0}], "colorKeys": [] }
+                },
+                { "floor": 1, "eventType": "Bloom", "enabled": true, "intensity": 200, "threshold": 40, "duration": 1 },
+                { "floor": 2, "eventType": "Bloom", "enabled": false, "intensity": 300, "threshold": 60, "duration": 1 }
+            ]
+        })";
+        GATE_CHECK(write_text_file(p, json), "write parity_6757_3.adofai");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c), "load parity_6757_3");
+        GATE_CHECK(c.has_deco_hitboxes, "has_deco_hitboxes set for HitboxDetectTarget.Decoration");
+        GATE_CHECK(c.bg_color_events.size() == 1 && c.bg_color_events[0].manual_only, "hitboxEventTag marks CustomBackground manual_only");
+        GATE_CHECK(c.manual_recolor_events.size() == 1 && c.recolor_track_events.empty(),
+                   "hitboxEventTag moves RecolorTrack to manual_recolor_events");
+        GATE_CHECK(c.manual_filter_events.size() == 1 && c.filter_events.empty(),
+                   "hitboxEventTag moves SetFilterAdvanced to manual_filter_events");
+        GATE_CHECK(c.decorations.size() == 3 && std::abs(c.decorations[2].p_rate - 20.0f) < 1e-4f,
+                   "AddParticle.emissionRate [10,30] averages to 20");
+        GATE_CHECK(!c.decorations[2].p_arcmode_evs.empty() && c.decorations[2].p_arcmode_evs[0].val == 3,
+                   "SetParticle multi-tag 'pb' matches deco 'pa pb' and sets arcMode PingPong");
+        GATE_CHECK(!c.decorations[2].p_colover_evs.empty(), "SetParticle colorOverLifetime baked");
+        GATE_CHECK(!c.decorations[2].p_twens.empty(), "SetParticle particleLifetime/velocityLimitOverLifetime baked");
+
+        VfxState st{};
+        eval_vfx(c, c.tiles[1].t_ns, 0, c.tiles.size(), 0, 0, 10, 10, st);
+        const double px[3] = {100.0, 100.0, 100.0}, py[3] = {100.0, 100.0, 100.0};
+        const bool killed = eval_planet_hitboxes(c, c.tiles[1].t_ns, 1.0, false, 0, 0, 10, 10,
+                                                 px, py, 0x3u, 0, nullptr, st);
+        GATE_CHECK(!killed, "Decoration hitbox Event does not kill");
+        GATE_CHECK(st.manual_bgs.size() == 1 && st.manual_recolors.size() == 1 && st.manual_filters.size() == 1,
+                   "Decoration hitbox triggers multi-token hb1 hb2 manual replay");
+
+        // Bloom enabled:false preserves threshold/color targets and outputs 0 intensity
+        eval_vfx(c, c.tiles[2].t_ns + 600000000LL, 0, c.tiles.size(), 0, 0, 10, 10, st);
+        GATE_NEAR(st.bloom_intensity, 0.0f, 1e-5, "Bloom enabled:false outputs 0 intensity");
+        GATE_NEAR(st.bloom_threshold, 0.6f, 1e-4, "Bloom enabled:false keeps target threshold");
+    }
+
+    // 4. AutoPlayTiles (safetyTiles + auto) & Multitap (taps:2 + multitap_hit_once)
+    {
+        const fs::path p = tmp_dir / "parity_6757_4.adofai";
+        const std::string json = R"({
+            "angleData": [0, 0, 0, 0, 0, 0],
+            "settings": { "version": 17, "bpm": 120.0, "countdownTicks": 0 },
+            "actions": [
+                { "floor": 1, "eventType": "AutoPlayTiles", "enabled": true, "safetyTiles": true },
+                { "floor": 2, "eventType": "AutoPlayTiles", "enabled": false, "safetyTiles": true },
+                { "floor": 3, "eventType": "AutoPlayTiles", "enabled": false, "safetyTiles": false },
+                { "floor": 2, "eventType": "Multitap", "taps": 2 }
+            ]
+        })";
+        GATE_CHECK(write_text_file(p, json), "write parity_6757_4.adofai");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c), "load parity_6757_4");
+        GATE_CHECK((c.tile_auto_flag(1) & 1u) != 0 && (c.tile_auto_flag(2) & 1u) == 0,
+                   "AutoPlayTiles enabled/disabled per-tile flags");
+        GATE_CHECK((c.tile_auto_flag(2) & 2u) != 0 && (c.tile_auto_flag(3) & 2u) == 0,
+                   "AutoPlayTiles safetyTiles flag");
+        GATE_CHECK(c.tile_taps_needed(2) == 2, "Multitap taps=2 on tile 2");
+
+        ho::flow::Flow fl;
+        fl.attach(&c);
+        fl.begin();
+        // Advance past tile 1 (auto) -> lands on tile 2 (Multitap taps=2, safetyTiles=true)
+        fl.tick(static_cast<double>(c.tiles[1].t_ns) * 1e-9 + 0.01, 0.01, 0.01);
+        GATE_CHECK(fl.current_seq() == 1 && fl.next_tile() == 2, "AutoPlayTiles auto-hits tile 1");
+        const double t2 = static_cast<double>(c.tiles[2].t_ns) * 1e-9;
+        const auto p1 = fl.press(t2, 0, 'A');
+        GATE_CHECK(p1.counted && !p1.advanced, "Multitap taps=2 first press does not advance");
+        const auto p2 = fl.press(t2, 0, 'S');
+        GATE_CHECK(p2.counted && p2.advanced && fl.next_tile() == 3, "Multitap taps=2 second press advances");
+        // Missing tile 3 with safetyTiles on current_seq==2 does not kill
+        fl.tick(static_cast<double>(c.tiles[3].t_ns) * 1e-9 + 0.5, 0.5, 0.5);
+        GATE_CHECK(fl.state() == ho::flow::State::kPlayerControl, "safetyTiles prevents death on miss");
+
+        // multitap_hit_once = true advances in 1 hit
+        ho::flow::Settings fs2{};
+        fs2.multitap_hit_once = true;
+        fl.set_settings(fs2);
+        fl.begin();
+        fl.tick(static_cast<double>(c.tiles[1].t_ns) * 1e-9 + 0.01, 0.01, 0.01);
+        const auto p_once = fl.press(t2, 0, 'A');
+        GATE_CHECK(p_once.counted && p_once.advanced, "multitap_hit_once advances in 1 hit");
+    }
+
+    // 5. Parser & legacy migrations: key-order independence, AddDecoration/AddText in actions,
+    //    OOR floor discard vs decorations -1, legacyFlash/legacyTween, v7 enabled->active,
+    //    v9..16 Pause/FreeRoam, unscaledSize, failHitbox, parallax fallback, v<=12 scrLockToCamera
+    {
+        const fs::path p = tmp_dir / "parity_6757_5.adofai";
+        const std::string json = R"({
+            "angleData": [0, 180, 0, 0],
+            "settings": {
+                "version": 12, "bpm": 120.0, "countdownTicks": 0,
+                "legacyFlash": true, "legacyTween": true,
+                "bgDisplayMode": "Unscaled", "unscaledSize": 250
+            },
+            "decorations": [
+                { "floor": -1, "eventType": "AddDecoration", "decorationImage": "a.png", "depth": 3, "failHitbox": "Enabled" },
+                { "floor": 1, "eventType": "AddText", "decText": "hi", "depth": -1 },
+                { "floor": 1, "eventType": "AddDecoration", "decorationImage": "off.png", "enabled": false },
+                { "floor": 1, "eventType": "AddDecoration", "decorationImage": "cam.png", "components": "\"scrLockToCamera\":{\"lockRot\":true,\"lockScale\":true,\"lockPos\":true}" }
+            ],
+            "actions": [
+                { "pivotOffset": [4, 5], "floor": 1, "eventType": "MoveDecorations", "tag": "t" },
+                { "targetPlanet": "Both", "floor": 1, "eventType": "ScalePlanets", "scale": 150 },
+                { "floor": 1, "eventType": "AddText", "decText": "act_txt", "depth": 4 },
+                { "floor": 99, "eventType": "Flash", "plane": "Foreground", "startOpacity": 50, "endOpacity": 50, "duration": 1 },
+                { "floor": 1, "eventType": "Pause", "duration": 2 },
+                { "floor": 2, "eventType": "FreeRoam", "duration": 3.5 }
+            ]
+        })";
+        GATE_CHECK(write_text_file(p, json), "write parity_6757_5.adofai");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c), "load parity_6757_5");
+        GATE_CHECK(c.settings.legacy_flash == 1 && c.settings.legacy_tween == 1, "legacyFlash & legacyTween parsed");
+        GATE_NEAR(c.settings.bg_scaling_set, 2.5f, 1e-4, "unscaledSize 250 -> bg_scaling_set 2.5");
+        GATE_CHECK(c.flash_events.empty(), "out-of-range floor=99 Flash discarded from actions");
+        GATE_CHECK(c.decorations.size() == 4, "v7 enabled:false dropped, floor=-1 kept, AddText from actions kept");
+        if (c.decorations.size() == 4) {
+            GATE_CHECK(c.decorations[0].floor == -1 && c.decorations[0].hitbox_type == 1 &&
+                       c.decorations[0].parallax_x == 3.0f,
+                       "decorations[0]: floor=-1, failHitbox='Enabled'->Kill, parallax fallback=3");
+            GATE_CHECK(c.decorations[1].parallax_x == 0.0f && c.decorations[1].parallax_y == 0.0f,
+                       "depth=-1 parallax fallback clamps to 0");
+            GATE_CHECK(c.decorations[2].lock_rot == 1 && c.decorations[2].lock_scale == 1 &&
+                       std::abs(c.decorations[2].scale_mul - 100.0f / 240.0f) < 1e-4f &&
+                       c.decorations[2].parallax_x == 100.0f,
+                       "v<=12 scrLockToCamera migrates lockRot/lockScale/lockPos");
+            GATE_CHECK(c.decorations[3].kind == 1 && c.decorations[3].parallax_x == 4.0f,
+                       "AddText from actions parsed with parallax fallback=4");
+        }
+        GATE_CHECK(c.move_deco_events.size() == 1 && (c.move_deco_events[0].mask & (1u << 18)) != 0 &&
+                   std::abs(c.move_deco_events[0].pivot_x - 4.0f) < 1e-4f,
+                   "actions key-order independence: pivotOffset before eventType");
+        GATE_CHECK(c.scale_planet_events.size() == 1 && c.scale_planet_events[0].target == 0,
+                   "targetPlanet:'Both' normalized to All (0)");
+        // v12 migration: floor 1 has angleData 0->180 (turnaround), Pause duration 2 -> 1;
+        // floor 2 FreeRoam 3.5 -> integer 3 (extra_beats=2.0) + Pause 0.5 -> tile 2 extra_beats == 2.5
+        GATE_CHECK(c.tiles.size() > 2 && std::abs(c.tiles[1].extra_beats - 1.0f) < 1e-4f &&
+                   std::abs(c.tiles[2].extra_beats - 2.5f) < 1e-4f,
+                   "v12 Pause turnaround & FreeRoam fractional split migrated");
+    }
+}
+
 int main() {
     test_time_system();
     test_glitch_dynamic_time();
@@ -3218,6 +3502,7 @@ int main() {
     test_planet_full_parity(tmp_dir);
     test_camera_full_parity(tmp_dir);
     test_planet_trail_system(tmp_dir);
+    test_event_parity_6757(tmp_dir);
     std::error_code ec;
     fs::remove_all(tmp_dir, ec);
     if (g_fails > 0) {

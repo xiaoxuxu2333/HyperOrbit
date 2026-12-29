@@ -62,6 +62,7 @@ struct ParseTemps {
     std::vector<RawSetTextEv>& raw_set_texts;
     std::vector<RawSetObjEv>& raw_set_objects;
     std::vector<RawChk>& raw_checks;
+    std::vector<RawAutoPlayEv>& raw_autoplays;
     int32_t& floor;
     std::string& et;
     uint8_t& ev_active;
@@ -133,6 +134,8 @@ struct ParseTemps {
     double& fl_eop;
     uint8_t& fl_plane;
     uint8_t& sh_fade;
+    uint8_t& ap_safety;
+    uint8_t& ap_show_status;
     uint8_t& bl_en;
     uint8_t& sp_target;
     uint8_t& fps_en;
@@ -431,6 +434,16 @@ struct ParseTemps {
     uint8_t& spc_lrot;
     uint8_t& spc_lscale;
     uint8_t& spc_rotot;
+    uint8_t& spc_arcmode;
+    uint8_t& spc_arcmode_v;
+    uint8_t& spc_drag;
+    double& spc_drag0;
+    double& spc_drag1;
+    double& spc_life_lo;
+    double& spc_life_hi;
+    uint8_t& spc_col_over;
+    std::vector<ParticleAlphaKey>& spc_alpha_keys;
+    std::vector<ParticleColorKey>& spc_col_keys;
     double& spc_life_v;
     double& spc_size_v;
     double& spc_sol0;

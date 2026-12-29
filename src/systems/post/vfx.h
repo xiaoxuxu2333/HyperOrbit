@@ -777,9 +777,11 @@ struct VfxState : VfxPostScalars {
     struct ManualTextRef { uint32_t di = 0; const std::string* text = nullptr; };
     struct ManualHudRef { int32_t src = -1; int64_t t0_ns = 0; };
     struct ManualObjRef { int32_t src = -1; int64_t t0_ns = 0; };
+    struct ManualMoveDecoRef { int32_t src = -1; int64_t t0_ns = 0; };
     std::vector<ManualTextRef> manual_text;   // 每个装饰只留最后一次覆盖
     std::vector<ManualHudRef> manual_hud;     // 常驻关卡名，最多一条（后到覆盖）
     std::vector<ManualObjRef> manual_objs;    // 可叠加多条（不同 tag）
+    std::vector<ManualMoveDecoRef> manual_move_decos;
     // SetInputEvent 的 tag 重放：装上一条闸门（state/target + tag），t0 决定它压过时间轴上的旧闸门
     struct ManualInputRef { int32_t src = -1; int64_t t0_ns = 0; };
     std::vector<ManualInputRef> manual_inputs;
@@ -792,6 +794,9 @@ struct VfxState : VfxPostScalars {
         uint32_t di = 0;                      // 目标粒子装饰
         std::vector<ParticleTween> twens;     // 已平移到触发时刻的补间
         std::vector<ParticleMode> modes;      // 触发时刻的 Start/Stop/Clear（无 targetMode 时为空）
+        std::vector<Decoration::ParticleShapeEv> shapes;
+        std::vector<Decoration::ParticleShapeEv> arcmodes;
+        std::vector<Decoration::ParticleColOverEv> colovers;
     };
     std::vector<ManualPtwRef> manual_ptwens;  // 每个装饰只留最后一次覆盖（原版同名 tween 后到 Kill 前者）
     struct ManualPBurstRef { uint32_t di = 0; double t = 0.0; int32_t count = 0; };
@@ -802,6 +807,12 @@ struct VfxState : VfxPostScalars {
     struct ManualSoundRef { int32_t src = -1; int64_t t0_ns = 0; };
     std::vector<ManualSoundRef> manual_sounds;
     size_t settled_sound_idx = 0;
+    struct ManualBgRef { int32_t src = -1; int64_t t0_ns = 0; };
+    std::vector<ManualBgRef> manual_bgs;
+    struct ManualRecolorRef { int32_t src = -1; int64_t t0_ns = 0; };
+    std::vector<ManualRecolorRef> manual_recolors;
+    struct ManualFilterRef { int32_t src = -1; int64_t t0_ns = 0; };
+    std::vector<ManualFilterRef> manual_filters;
     // SetObject 改写后的对象装饰运行态（每帧从谱面初值重算再套事件；台账 6.494）
     struct ObjState {
         uint32_t color = 0xFFFFFFFFu;   // planet: planetColor / floor: specialColor1
@@ -886,6 +897,10 @@ struct VfxState : VfxPostScalars {
     //   先压这里，到 t0_ns 由 drain_delayed 走同一条即时派发路径（ffxPlusBase.cs:105-114）。
     struct DelayedTrig { int64_t t0_ns = 0; TaggedAction action; };
     std::vector<DelayedTrig> delayed;
+    size_t cond_auto_tile = 0;
+    int32_t cond_oncp_floor = -1;
+    std::string cond_oncp_tag;
+    std::vector<uint8_t> cond_oncp_fired;
 };
 
 // half_w / half_h = 相机可视半宽/半高（世界格）。relativeTo:Camera / CameraAspect 的装饰
@@ -896,7 +911,8 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
               const std::vector<std::pair<uint32_t, uint32_t>>* img_dims = nullptr,
               double cam_rot_deg = 0.0, double wall_time_sec = -1.0,
               double green_x = 0.0, double green_y = 0.0);
-void eval_bg_filters(const Chart& chart, int64_t t_ns, VfxState& out);
+void eval_bg_filters(const Chart& chart, int64_t t_ns, VfxState& out,
+                     const std::vector<VfxState::ManualFilterRef>* manual = nullptr);
 bool has_active_filters(const VfxState& v);
 void eval_deco_filters(const Chart& chart, int64_t t_ns, VfxState& vfx,
                        std::vector<VfxState>& out_states);
@@ -910,10 +926,16 @@ void trigger_tags_now(const Chart& chart, const std::string& multi, int64_t t_ns
 // 6.745：SetInputEvent 按键派发 —— 只触发该闸门 PrepVfx 时捕获的**同砖**效果，targetEventTag 整串比对
 //   （ffxSetInputEventPlus.cs:26-39 + scrPlayer.cs:685-688；见 trigger_input_event 注释）。
 void trigger_input_event(const Chart& chart, int32_t input_idx, int64_t t_ns, VfxState& st);
+void trigger_hitbox_tags(const Chart& chart, const std::vector<std::string>& hb_tags, int64_t t_ns, VfxState& st);
 // 6.745：到点的延迟触发（eval_vfx 每帧开头调用；reset_runtime_fx 清空队列）
 void drain_delayed(const Chart& chart, int64_t t_ns, VfxState& st);
 // 每帧推进 SetConditionalEvents 的**自动播放**通道（自动播放恒 Perfect；玩家模式走 cond_slot_tag）
 void dispatch_cond_events(const Chart& chart, int64_t t_ns, VfxState& st, bool autoplay = true);
+int32_t cond_active_floor(const Chart& chart, const VfxState& st);
+void trigger_cond_tag(const Chart& chart, int32_t cond_floor, const std::string& exact_tag,
+                      int64_t t_ns, VfxState& st, bool with_offset = true);
+void sync_cond_on_checkpoint(const Chart& chart, int32_t cp_floor, VfxState& st);
+void dispatch_oncp_events(const Chart& chart, int64_t t_ns, VfxState& st);
 // 6.737：一次玩家判定 → 返回当前生效 SetConditionalEvents 的对应判定槽 tag 串（空 ⇒ 不动）。
 //   顺带维护"粘住的 conditionalFloor"（scrPlanet.cs:904-906 / :1417-1426）：
 //   落在带 SetConditionalEvents 的砖上就换成那条，落别的砖沿用上一条。

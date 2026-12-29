@@ -399,7 +399,8 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
         if (!chart.cond_events.empty()) {
             for (const auto& ph : cond_hits_) {
                 if (const std::string* tagp = cond_slot_tag(chart, static_cast<int32_t>(ph.tile), ph.margin, vfx_)) {
-                    trigger_tags(chart, *tagp, static_cast<int64_t>(ph.t_sec * 1e9), vfx_);
+                    trigger_cond_tag(chart, cond_active_floor(chart, vfx_), *tagp,
+                                     static_cast<int64_t>(ph.t_sec * 1e9), vfx_, true);
                 }
             }
         }
@@ -409,17 +410,15 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
     if (hud.flow_state >= 5 && prev_flow_state_ < 5 && prev_flow_state_ != 0) {
         if (const std::string* tagp = cond_loss_tag(chart, vfx_)) {
             // 6.745：loss 在原版是 lossEffect.StartEffect() 直呼（scrController.cs:645-648），不走角度延迟
-            trigger_tags_now(chart, *tagp, static_cast<int64_t>(hud.time_sec * 1e9), vfx_);
+            trigger_cond_tag(chart, cond_active_floor(chart, vfx_), *tagp,
+                             static_cast<int64_t>(hud.time_sec * 1e9), vfx_, false);
         }
     }
+    dispatch_cond_events(chart, static_cast<int64_t>(hud.time_sec * 1e9), vfx_, !hud.flow_play);
     if (hud.flow_state == 3 && prev_flow_state_ != 3) {
-        if (const std::string* tagp = cond_checkpoint_tag(chart, vfx_)) {
-            // 6.745：oncp 在原版是回时间轴（台账 6.745 债务栏），这里保持即时近似（不走角度延迟）
-            trigger_tags_now(chart, *tagp, static_cast<int64_t>(hud.time_sec * 1e9), vfx_);
-        }
+        sync_cond_on_checkpoint(chart, static_cast<int32_t>(ap.cur_tile), vfx_);
     }
     prev_flow_state_ = hud.flow_state;
-    dispatch_cond_events(chart, static_cast<int64_t>(hud.time_sec * 1e9), vfx_, !hud.flow_play);
     // SetInputEvent：按原版语义派发——inputEventFfx[state][target] 存"当前生效"的那条，
     // 键按下/抬起时按 target 顺序 Any → Action1 → Action2 → Confirm → Up → Down → Left → Right
     // 处理（scrPlayer.cs:647-675）；哪个 target 真的命中由调用端的 mask 决定（systems/input/keymap.h），
@@ -484,7 +483,7 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
              blocks_ok ? size_t(0) : start, blocks_ok ? N : end, cam_x, cam_y,
              units_half_w, units_half_h, vfx_, rx_p, ry_p, bx_p, by_p, &deco_img_dims_,
              cam.rot_deg, hud.wall_time_sec, gx_p, gy_p);
-    if (chart.has_planet_hitboxes) {
+    if (chart.has_planet_hitboxes || chart.has_deco_hitboxes) {
         if (eval_planet_hitboxes(chart, vfx_t_ns, hud.eff_wall_sec(), !hud.flow_play,
                                  cam_x, cam_y, units_half_w, units_half_h,
                                  px_arr, py_arr, ap.active_mask, ap.p0_id, &deco_img_dims_, vfx_)) {
@@ -498,8 +497,8 @@ c.cam_y = cam.world_y + vfx_.shake_dy;
         if (kill_cause_ == 0) kill_cause_ = 2;
     }
     c.post_cb_slot = 0;
-    if (chart.has_bg_filters) {
-        eval_bg_filters(chart, static_cast<int64_t>(hud.time_sec * 1e9), bg_vfx_);
+    if (chart.has_bg_filters || !vfx_.manual_filters.empty()) {
+        eval_bg_filters(chart, static_cast<int64_t>(hud.time_sec * 1e9), bg_vfx_, &vfx_.manual_filters);
         c.bg_filter_active = has_active_filters(bg_vfx_);
     } else {
         c.bg_filter_active = false;

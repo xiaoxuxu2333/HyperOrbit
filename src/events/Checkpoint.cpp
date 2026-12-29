@@ -15,6 +15,7 @@ void ev_checkpoint(EvCtx& c) {
     out.extra_flash[0] = out.extra_flash[1] = out.extra_flash[2] = out.extra_flash[3] = 0.0f;
     for (const auto& cp : chart.checkpoints) {
         if (cp.t_ns > c.t_ns) break;
+        if (cp.manual_only) continue;
         // 6.740：原版 StartEffect 的实质是"checkpointNum 前进"（ffxCheckpoint.cs:28-49）：
         //   num = seqID + tileOffset，只有比当前大才生效；砖序号按 Decode 的 clamp 夹在 [0, 末砖-2]。
         int32_t seq = cp.floor + cp.tile_offset;

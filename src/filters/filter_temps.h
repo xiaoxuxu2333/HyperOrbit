@@ -84,7 +84,8 @@ struct FilterTemps {
 };
 
 // 驱动：初始化 → 逐个事件 → 收尾（定义在 eval.cpp）
-void eval_all(const std::vector<FilterEvent>& events, int64_t t_ns, int target_plane, VfxState& out);
+void eval_all(const std::vector<FilterEvent>& events, int64_t t_ns, int target_plane, VfxState& out,
+              bool legacy_tween = false);
 
 // 一个滤镜一个 TU
 void apply_OldMovie2(FilterTemps&);

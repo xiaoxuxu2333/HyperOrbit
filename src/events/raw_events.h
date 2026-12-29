@@ -191,6 +191,7 @@ struct RawScaleRadiusEv {
     double angle_offset = 0.0;
     double scale = 100.0;
     std::string event_tag;   // 6.736：ScaleRadius 带 eventTag，可被 RepeatEvents 复制 / 手动触发
+    int32_t origin_floor = -1;
 };
 
 // SetParticle：按 tag 启动/停止某个粒子发射器（原版语义：autoPlay=false 的发射器只有在 Start 之后才发）
@@ -208,6 +209,13 @@ struct RawSetParticleEv {
     uint8_t has_color = 0, has_life = 0, has_size = 0, has_sol = 0, has_vel = 0;
     uint8_t has_radius = 0, has_rate = 0, has_max = 0, has_sim = 0, has_arc = 0;
     uint8_t has_shape = 0, has_lockrot = 0, has_lockscale = 0, has_rotot = 0;
+    uint8_t has_arcmode = 0, arc_mode = 0;
+    uint8_t has_drag = 0;
+    double drag0 = 0.0, drag1 = 0.0;
+    double life_lo = 1.0, life_hi = 1.0;
+    uint8_t has_col_over = 0;
+    std::vector<ParticleAlphaKey> alpha_keys;
+    std::vector<ParticleColorKey> color_keys;
     uint32_t color = 0xFFFFFFFFu;
     double life = 1.0, size = 10.0, sol0 = 100.0, sol1 = 100.0;
     double size_lo = 10.0, size_hi = 10.0;   // particleSize 随机区间（原版 MinMaxCurve）
@@ -610,6 +618,13 @@ struct RawHudTextEv {
     struct RawSetObjEv { int32_t floor = 0; double angle_offset = 0.0; SetObjectEv ev{}; double duration_beats = 0.0;
                          std::string event_tag; int32_t origin_floor = -1; };   // 6.736
 
-    struct RawChk { int32_t floor; double ao; int32_t off; std::string event_tag; };
+    struct RawChk { int32_t floor; double ao; int32_t off; std::string event_tag; int32_t origin_floor = -1; };
+
+    struct RawAutoPlayEv {
+        int32_t floor = 0;
+        uint8_t enabled = 1;
+        uint8_t safety_tiles = 0;
+        uint8_t show_status = 1;
+    };
 
 }  // namespace ho::parse

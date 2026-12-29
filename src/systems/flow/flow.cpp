@@ -142,6 +142,7 @@ void Flow::reset() {
     hold_entry_sec_ = 0.0;
     hold_dur_sec_ = 0.0;
     lock_left_ = 0.0;
+    taps_on_floor_ = 0;
     down_keys_.clear();
     over_counter_ = 0;
     mp_has_first_ = false;
@@ -205,6 +206,7 @@ void Flow::begin() {
                      : (n > 1 ? 1 : 0);
     hold_active_ = false;
     lock_left_ = 0.0;
+    taps_on_floor_ = 0;
     down_keys_.clear();
     cp_entered_ = false;
     cp_start_sec_ = 0.0;
@@ -237,9 +239,13 @@ void Flow::damage_multipress() {
 // scrFailBar.cs:71-84 DidFail
 bool Flow::bar_failed() const { return overload_ > 1.0 || mp_counter_ > 1.0; }
 
+bool Flow::curr_tile_safe() const {
+    return chart_ && (chart_->tile_auto_flag(current_seq()) & 2u) != 0;
+}
+
 // scrFailBar.cs:69-88：overload > 1 才死（0.5/次 ⇒ 未衰减时第三次才到 1.5）
 void Flow::fail(const char* reason, bool overload) {
-    if (set_.no_fail) {
+    if (set_.no_fail || curr_tile_safe()) {
         // controller.noFail：不死，但这块砖按 Fail* 记一次并放行（scrPlayer.cs:359-379 Hit(null)）；
         // scrFailBar.Update:42-43 把两个计数夹到 0.5，避免每帧重复结算
         stats_.add_fail(overload);
@@ -416,7 +422,7 @@ void Flow::check_post_hold_fail(double t_sec) {
     const double counted = min_counted_ms(next_tile_);
     // 180° = 一拍（scrMisc.AngleToTime），再除 pitch；2·minAngleMargin 的毫秒当量 = 2·Counted
     double limit = std::max(ho::judge::angle_to_ms(180.0, bpm_at(next_tile_)) / pitch, 2.0 * counted);
-    if (set_.no_fail) limit = counted * 1.01;   // noFail：几乎立刻过砖补判
+    if (set_.no_fail || curr_tile_safe()) limit = counted * 1.01;   // noFail / safetyTiles：几乎立刻过砖补判
     if (late_ms > limit) fail("passed tile", false);
 }
 
@@ -473,8 +479,31 @@ void Flow::tick(double t_sec, double dt_sec, double wall_dt_sec) {
         break;
     case State::kPlayerControl: {
         if (!set_.autoplay) {
-            check_post_hold_fail(t_sec);      // 漏砖/按住不放 → Die
-            if (state_ == State::kPlayerControl && bar_failed()) fail("multipress", true);
+            // scrPlayer.cs:490-516 OttoHoldHit：自动砖（AutoPlayTiles）在手动模式下自动过砖/结 Hold
+            const std::size_t n = chart_->playable();
+            if (hold_active_ && (chart_->tile_auto_flag(hold_tile_) & 1u) != 0) {
+                if (t_sec >= hold_entry_sec_ + hold_dur_sec_) {
+                    hold_active_ = false;
+                    stats_.add(4);
+                    stats_.note_hit();
+                    last_hit_sec_ = t_sec;
+                    land_after_hit(next_tile_, t_sec);
+                }
+            }
+            while (state_ == State::kPlayerControl && !hold_active_ && next_tile_ < n &&
+                   (chart_->tile_auto_flag(next_tile_) & 1u) != 0 &&
+                   t_sec >= static_cast<double>(chart_->tiles[next_tile_].t_ns) * 1e-9) {
+                const std::size_t k = next_tile_;
+                if (chart_->tiles[k].is_midspin) stats_.add_midspin();
+                else stats_.add(4);
+                stats_.note_hit();
+                last_hit_sec_ = t_sec;
+                land_after_hit(k, t_sec);
+            }
+            if (state_ == State::kPlayerControl) {
+                check_post_hold_fail(t_sec);      // 漏砖/按住不放 → Die
+                if (state_ == State::kPlayerControl && bar_failed()) fail("multipress", true);
+            }
             break;
         }
         // RDC.auto：恒 XPerfect（中旋砖记 Midspin）；这里只记账，不改画面
@@ -498,6 +527,7 @@ void Flow::tick(double t_sec, double dt_sec, double wall_dt_sec) {
 // 推进：落在 k 之后那块，中旋砖免费过并记 Midspin（scrPlanet.cs:777-798）。
 // 返回 true = 已到末砖（Won）。
 bool Flow::land_after_hit(std::size_t k, double t_sec) {
+    taps_on_floor_ = 0;
     const std::size_t n = chart_->playable();
     std::size_t cur = k;
     while (cur < n && chart_->tiles[cur].is_midspin) {
@@ -560,6 +590,14 @@ Flow::Press Flow::hit_now(double t_sec, std::uint8_t key_targets) {
     // （HitMarginHelper.cs:88-104；TooEarly/TooLate 不计入 ⇒ 走 OnDamage，且不进 hitMargins）
     const bool counted = (m >= 1 && m <= 7);
     if (counted) {
+        ++taps_on_floor_;
+        const int needed = chart_->tile_taps_needed(k);
+        if (taps_on_floor_ < needed && !set_.multitap_hit_once) {
+            r.counted = true;
+            r.advanced = false;
+            return r;
+        }
+        taps_on_floor_ = 0;
         stats_.add(m);
         stats_.note_hit();
         last_hit_sec_ = t_sec;

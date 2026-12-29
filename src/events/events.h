@@ -43,7 +43,7 @@ void ev_recolor_track(EvCtx& c);        // RecolorTrack    SRC: ffxRecolorFloorP
 //   ev_one_shots 负责「过期剔除 + 按 kind 分发」，每个 kind 的求值体在它自己的事件 TU 里。
 void ev_one_shots(EvCtx& c);
 
-void os_flash(const VfxState::OneShot& o, float prog, VfxState& out);                 // TFX_FLASH
+void os_flash(const VfxState::OneShot& o, float prog, VfxState& out, bool legacy_flash = false);                 // TFX_FLASH
 void os_shake(const VfxState::OneShot& o, float prog, int64_t t_ns, const Chart& chart, VfxState& out);   // TFX_SHAKE
 void os_bloom(const VfxState::OneShot& o, float prog, VfxState& out);                 // TFX_BLOOM
 void os_filter(const VfxState::OneShot& o, float prog, VfxState& out);                // TFX_FILTER

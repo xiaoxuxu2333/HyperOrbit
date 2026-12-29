@@ -42,4 +42,5 @@ struct ChartRawEvents {
     std::vector<RawSetTextEv>& raw_set_texts;
     std::vector<RawSetObjEv>& raw_set_objects;
     std::vector<RawChk>& raw_checks;
+    std::vector<RawAutoPlayEv>& raw_autoplays;
 };

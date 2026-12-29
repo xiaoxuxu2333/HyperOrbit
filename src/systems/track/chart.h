@@ -497,6 +497,9 @@ struct BgColorEvent {
     float bg_parallax_x = 100.0f, bg_parallax_y = 100.0f;
     // 6.742：被条件槽收编 -> 不进时间轴（原版 scnGame.cs:1795-1819 把它从 effects 摘掉）
     bool manual_only = false;
+    std::string event_tag;
+    int32_t floor = -1;
+    int32_t origin_floor = -1;
 };
 
 struct BloomEvent {
@@ -906,6 +909,8 @@ struct CheckpointEv {
     int32_t floor = 0;
     int32_t tile_offset = 0;
     std::string event_tag;   // 6.740：可被 tag 重放（src → 本表下标）
+    bool manual_only = false;
+    int32_t origin_floor = -1;
 };
 
 // SetHitsound / SetHoldsound：从该砖起改击打音（gameSound 索引 + hitsound 索引 + 音量）
@@ -945,6 +950,7 @@ struct PlaySoundEv {
     std::string event_tag;   // 6.739：可被 tag 重放（src 指向本表下标）
     int32_t floor = -1;      // 6.742：见 SetTextEvent 的同名字段
     bool manual_only = false;
+    int32_t origin_floor = -1;
 };
 
 // 可被 tag 触发的事件（SetConditionalEvents / SetInputEvent 手动执行时的动作）
@@ -1004,11 +1010,8 @@ struct TaggedAction {
     // 6.745：事件组件所在砖（floor_time_info 的 clamp 口径）。SetInputEvent 的 targetEventTag 捕获只作用于
     //   同砖效果（ffxSetInputEventPlus.cs:26-39 `foreach (plusEffect in floor.plusEffects)`）。
     int32_t floor = -1;
-    // 6.745：StartEffectWithOffset 延迟（ffxPlusBase.cs:105-114）。tag / 判定槽 / hitbox 触发的效果不是立刻
-    //   起跑，而是 DOVirtual.DelayedCall(60/bpm/pitch * floor.speed * (degreeOffset/180)) 秒后才 StartEffect。
-    //   degreeOffset = 事件角度偏移（ApplyEvent 传 angleOffset+RepeatEvents offset，即我们 t_ns 相对本砖
-    //   entry 的偏移）；换到本引擎 t_ns 口径：delay_ns = (t_ns - tiles[floor].t_ns) * speed²，
-    //   speed = |tiles[floor].bpm| / |settings.bpm|（推导见 docs\原版对齐台账.md 6.745）。0 = 立即。
+    int32_t origin_floor = -1;
+    int64_t event_t_ns = 0;
     int64_t delay_ns = 0;
 };
 
@@ -1055,6 +1058,7 @@ struct InputEv {
     std::string event_tag;
     // 6.742：被条件槽收编 → 时间轴的闸门不生效，只由判定槽装（scnGame.cs:1795-1819）
     bool manual_only = false;
+    int32_t origin_floor = -1;
 };
 
 // SetDefaultText / SetText：HUD 文字（标题、congrats 等）
@@ -1082,6 +1086,7 @@ struct HudTextEv {
     std::string event_tag;   // 6.738：tag 手动重放用
     int32_t floor = -1;      // 6.742：见 SetTextEvent 的同名字段
     bool manual_only = false;
+    int32_t origin_floor = -1;
 };
 
 // ---- 粒子参数时间线（HORB0078：SetParticle / EmitParticle）----
@@ -1101,6 +1106,7 @@ enum PartField : uint8_t {
     PF_MAX, PF_SIM, PF_ARC,
     PF_ROTOT_LO, PF_ROTOT_HI,
     PF_C_R, PF_C_G, PF_C_B, PF_C_A,
+    PF_LIFE_LO, PF_LIFE_HI, PF_DRAG0, PF_DRAG1,
     PF_COUNT
 };
 // SRC: ffxSetParticlePlus.cs:113-127 —— targetMode 三态：Start 播放 / Stop 停止发射 / Clear 停止并清屏
@@ -1247,11 +1253,17 @@ struct Decoration {
     float hitbox_ox = 0.0f, hitbox_oy = 0.0f;
     float hitbox_rot_deg = 0.0f;
     std::vector<std::string> hitbox_event_tags;
+    std::vector<std::string> hitbox_deco_tags;
     std::vector<ParticleMode> p_modes;     // Start/Stop/Clear 时间线
     std::vector<ParticleBurst> p_bursts;   // EmitParticle 爆发
     std::vector<ParticleTween> p_twens;    // 参数补间
     std::vector<ParticleAlphaKey> p_alpha; // colorOverLifetime 的 alpha 曲线
     std::vector<ParticleColorKey> p_col_over; // colorOverLifetime 的 color 曲线
+    struct ParticleShapeEv { double t = 0.0; uint8_t val = 0; };
+    struct ParticleColOverEv { double t = 0.0; std::vector<ParticleAlphaKey> alpha; std::vector<ParticleColorKey> col; };
+    std::vector<ParticleShapeEv> p_shape_evs;
+    std::vector<ParticleShapeEv> p_arcmode_evs;
+    std::vector<ParticleColOverEv> p_colover_evs;
 };
 
 struct MoveDecoEvent {
@@ -1281,6 +1293,10 @@ struct MoveDecoEvent {
     int32_t mask_back_depth = -1;
     std::string mask_target_tag;
     uint8_t image_smoothing = 1;
+    std::string event_tag;
+    int32_t floor = -1;
+    int32_t origin_floor = -1;
+    bool manual_only = false;
 };
 
 struct ChartSettings {
@@ -1306,6 +1322,8 @@ struct ChartSettings {
     uint8_t disable_v15_features = 1;
     CamRelativeTo cam_relative_to = CamRelativeTo::Player;
     bool legacy_cam_relative_to = false;
+    bool legacy_flash = false;
+    bool legacy_tween = false;
     double cam_pos_x = 0.0;
     double cam_pos_y = 0.0;
     double cam_rot = 0.0;
@@ -1442,6 +1460,7 @@ struct SetTextEvent {
     //   我们过去只在时间轴播、判定时再播一遍 = 双发。manual_only 为真时时间轴通道跳过。
     int32_t floor = -1;
     bool manual_only = false;
+    int32_t origin_floor = -1;
 };
 
 // SRC: ffxSetObjectPlus.cs:238-283（Decode）+ :104-236（StartEffect）
@@ -1480,6 +1499,7 @@ struct SetObjectEv {
     std::string event_tag;
     int32_t floor = -1;          // 6.742：见 SetTextEvent 的同名字段
     bool manual_only = false;
+    int32_t origin_floor = -1;
 };
 
 // 6.739：SetParticle / EmitParticle 的"逐事件副本"。
@@ -1494,9 +1514,17 @@ struct ParticleSetEv {
     int64_t dur_ns = 0;    // 事件 duration（拍 → ns）
     uint8_t has_mode = 0;
     uint8_t mode = 0;      // 0 Start / 1 Stop / 2 Clear
+    uint8_t has_shape = 0, shape = 0;
+    uint8_t has_arcmode = 0, arc_mode = 0;
+    uint8_t has_lockrot = 0, lock_rot = 0;
+    uint8_t has_lockscale = 0, lock_scale = 0;
+    uint8_t has_col_over = 0;
+    std::vector<ParticleAlphaKey> alpha_keys;
+    std::vector<ParticleColorKey> color_keys;
     std::vector<ParticleTween> twens;
     int32_t floor = -1;    // 6.742：见 SetTextEvent 的同名字段
     bool manual_only = false;
+    int32_t origin_floor = -1;
 };
 
 struct ParticleEmitEv {
@@ -1506,6 +1534,7 @@ struct ParticleEmitEv {
     int32_t count = 0;
     int32_t floor = -1;
     bool manual_only = false;
+    int32_t origin_floor = -1;
 };
 
 struct Chart {
@@ -1541,6 +1570,13 @@ struct Chart {
         FilterEvent ev;
     };
     std::vector<DecoFilterEvent> deco_filter_events;
+    struct ManualFilterEntry {
+        uint8_t target_type = 0;
+        std::string deco_tag;
+        FilterEvent ev;
+    };
+    std::vector<ManualFilterEntry> manual_filter_events;
+    std::vector<RecolorTrackEvent> manual_recolor_events;
     std::vector<ScreenTileEvent> screen_tile_events;
     std::vector<HallOfMirrorsEvent> hall_of_mirrors_events;
     std::vector<FpsEv> fps_events;   // HORB0031：SetFrameRate，按 t_ns 升序
@@ -1637,9 +1673,25 @@ struct Chart {
         }
         return false;
     }
-    // 时间轴摘除谓词（6.745）：条件槽收编（整串相等，看起始砖）∨ SetInputEvent 捕获（token 命中，看组件砖）
+    // 时间轴摘除谓词（6.745 / 6.757）：条件槽收编 ∨ SetInputEvent 捕获 ∨ HitboxEventTag 绑定
+    std::vector<std::string> hitbox_owned_tags;
+    bool hitbox_owns(const std::string& ev_tag) const {
+        if (hitbox_owned_tags.empty() || ev_tag.empty()) return false;
+        size_t i = 0;
+        while (i < ev_tag.size()) {
+            while (i < ev_tag.size() && ev_tag[i] == ' ') ++i;
+            size_t j = i;
+            while (j < ev_tag.size() && ev_tag[j] != ' ') ++j;
+            if (j > i && std::binary_search(hitbox_owned_tags.begin(), hitbox_owned_tags.end(),
+                                            ev_tag.substr(i, j - i))) {
+                return true;
+            }
+            i = j;
+        }
+        return false;
+    }
     bool event_manual(int32_t comp_floor, int32_t origin_floor, const std::string& tag) const {
-        return cond_owns(origin_floor, tag) || input_captured_by(comp_floor, tag);
+        return cond_owns(origin_floor, tag) || input_captured_by(comp_floor, tag) || hitbox_owns(tag);
     }
     std::vector<std::pair<int32_t, int32_t>> cond_floor_index;
     // 落到某块砖时生效的条件事件下标；-1 = 该砖没有条件事件（调用方沿用上一次的 sticky 值，
@@ -1659,6 +1711,18 @@ struct Chart {
     std::vector<uint8_t> hide_judge_state;
     std::vector<int32_t> mp_change_floors;    // 发生 MultiPlanet 2<->3 切换的砖下标（PlanetDummy/Line/爆炸）
     bool has_planet_hitboxes = false;         // 存在 HitboxDetectTarget.Planet 的装饰碰撞体
+    bool has_deco_hitboxes = false;           // 存在 HitboxDetectTarget.Decoration 的装饰碰撞体
+    // 6.757：AutoPlayTiles（bit0=auto, bit1=isSafe, bit2=showStatusText）与 Multitap（每砖敲击次数）
+    //   无对应事件时向量为空（不占用额外内存，且不改 Tile 112B 大小）。
+    std::vector<uint8_t> tile_auto_flags;
+    bool has_safety_tiles = false;
+    uint8_t tile_auto_flag(size_t i) const {
+        return (i < tile_auto_flags.size()) ? tile_auto_flags[i] : 0u;
+    }
+    std::vector<int32_t> tile_taps;
+    int32_t tile_taps_needed(size_t i) const {
+        return (i < tile_taps.size()) ? tile_taps[i] : 1;
+    }
     int64_t countdown_ns = 0;
     int64_t total_duration_ns = 0;
     double parse_ms = 0.0;

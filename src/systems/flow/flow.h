@@ -88,6 +88,7 @@ struct Settings {
     // Persistence.holdBehavior：Normal → requireHolding / strictHolds 都为 true（scrController.cs:1066）
     bool require_holding = true;
     bool strict_holds = true;
+    bool multitap_hit_once = false;
 };
 
 // scrMarginTracker 的计数与派生量（hitMargins 直方图 + 死亡/漏砖）
@@ -174,6 +175,7 @@ public:
     bool autoplay() const { return set_.autoplay; }
     void set_autoplay(bool on) { set_.autoplay = on; }
     bool holding() const { return hold_active_; }
+    int taps_on_floor() const { return taps_on_floor_; }
 
     std::size_t next_tile() const { return next_tile_; }   // 下一块要打的砖（= currfloor+1）
     int consec_multipress() const { return consec_mp_; }   // scrPlayer.consecMultipressCounter
@@ -248,6 +250,8 @@ private:
     double hold_entry_sec_ = 0.0;
     double hold_dur_sec_ = 0.0;
     double lock_left_ = 0.0;         // LockInput：0.4 s / pitch
+    int taps_on_floor_ = 0;
+    bool curr_tile_safe() const;
     // key limiter 的 0.5 s 窗口（scrPlayer.cs:929-990）：按**键**去重，不是按键次数
     std::vector<std::pair<int, double>> down_keys_;   // (vk, 按下时刻)
     int over_counter_ = 0;           // scrPlayer.keyLimiterOverCounter（被限速的键数，等下一次 Hit 消费）

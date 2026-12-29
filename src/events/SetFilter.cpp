@@ -11,15 +11,7 @@
 namespace ho::events {
 
 void os_filter(const VfxState::OneShot& o, float prog, VfxState& out) {
-    if (o.i[2]) {
-        for (size_t fi = 1; fi < static_cast<size_t>(FilterType::Count); ++fi) {
-            if (fi != o.i[0]) out.filter_val[fi] = 0.0f;
-        }
-    }
-    if (o.i[0] > 0 && o.i[0] < static_cast<uint8_t>(FilterType::Count)) {
-        float target = o.i[1] ? std::clamp(o.f[0] / 100.0f, 0.0f, 3.0f) : 0.0f;
-        out.filter_val[o.i[0]] += (target - out.filter_val[o.i[0]]) * prog;
-    }
+    (void)o; (void)prog; (void)out;
 }
 
 void store_set_filter(ParseTemps& T) {

@@ -30,7 +30,7 @@ void ev_one_shots(EvCtx& c) {
         float u = eval_progress(t_ns, o.t0, o.t1 - o.t0, o.ease);
         float prog = (o.t1 <= o.t0) ? 1.0f : u;
         switch (o.kind) {
-        case TFX_FLASH: os_flash(o, prog, out); break;
+        case TFX_FLASH: os_flash(o, prog, out, c.chart.settings.legacy_flash); break;
         case TFX_SHAKE: os_shake(o, prog, t_ns, c.chart, out); break;
         case TFX_BLOOM: os_bloom(o, prog, out); break;
         case TFX_FILTER: os_filter(o, prog, out); break;

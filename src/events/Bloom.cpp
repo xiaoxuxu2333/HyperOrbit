@@ -1,8 +1,7 @@
-// Bloom（泛光）—— SRC: ffxBloomPlus.cs:58-59
+// Bloom（泛光）—— SRC: ffxBloomPlus.cs:35-59
 //
-//   ev_bloom   时间轴版本：threshold / intensity 都取谱面原值 /100、**不截断**（旧代码把 intensity
-//              硬钳在 4.0，导致 84 s 的红泛光只有原版一半，见台账 6.2xx）；
-//   os_bloom   SetConditionalEvents 的 TFX_BLOOM 一次性版本。
+//   ev_bloom   时间轴 + tag 重放合并求值：threshold / intensity 取谱面原值 /100、不截断；
+//              重叠补间 Kill(complete:true)，enabled:false 仍保留目标值供后续启用补间起点。
 #include "events.h"
 #include "parse_temps.h"
 
@@ -15,43 +14,65 @@ namespace ho::events {
 void ev_bloom(EvCtx& c) {
     const Chart& chart = c.chart;
     VfxState& out = c.out;
-    out.bloom_intensity = 0.0f;
-    out.bloom_threshold = 0.5f;
-    out.bloom_color[0] = out.bloom_color[1] = out.bloom_color[2] = 1.0f;
+    struct BlEv {
+        int64_t t0 = 0, dur = 0;
+        float thresh = 50.0f, intensity = 100.0f;
+        uint32_t color = 0xFFFFFFFFu;
+        uint8_t enabled = 1;
+        EaseType ease = EaseType::Linear;
+    };
+    std::vector<BlEv> evs;
+    evs.reserve(chart.bloom_events.size());
     for (const auto& bl : chart.bloom_events) {
         if (bl.t_ns > c.t_ns) break;
         if (bl.manual_only) continue;
-        if (!bl.enabled) {
-            out.bloom_intensity = 0.0f;
-            continue;
-        }
-        float u = eval_progress(c.t_ns, bl.t_ns, bl.duration_ns, bl.ease);
-        float target_i = std::max(0.0f, bl.intensity / 100.0f);
-        float target_t = std::max(0.0f, bl.threshold / 100.0f);
-        float bc[4];
-        unpack_col(bl.color, bc);
-        out.bloom_intensity = out.bloom_intensity + (target_i - out.bloom_intensity) * u;
-        out.bloom_threshold = out.bloom_threshold + (target_t - out.bloom_threshold) * u;
-        out.bloom_color[0] = out.bloom_color[0] + (bc[0] - out.bloom_color[0]) * u;
-        out.bloom_color[1] = out.bloom_color[1] + (bc[1] - out.bloom_color[1]) * u;
-        out.bloom_color[2] = out.bloom_color[2] + (bc[2] - out.bloom_color[2]) * u;
+        evs.push_back({bl.t_ns, bl.duration_ns, bl.threshold, bl.intensity, bl.color, bl.enabled, bl.ease});
     }
+    for (const auto& o : out.one_shots) {
+        if (o.kind != TFX_BLOOM || o.t0 > c.t_ns) continue;
+        evs.push_back({o.t0, std::max<int64_t>(0, o.t1 - o.t0), o.f[0], o.f[1], o.color, o.i[0], o.ease});
+    }
+    std::stable_sort(evs.begin(), evs.end(), [](const BlEv& a, const BlEv& b) { return a.t0 < b.t0; });
+
+    bool enabled = false;
+    float cur_i = 0.0f, cur_t = 0.5f, cur_c[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    bool has_tw = false;
+    int64_t tw_t0 = 0, tw_dur = 0;
+    EaseType tw_ease = EaseType::Linear;
+    float s_i = 0.0f, s_t = 0.5f, s_c[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    float e_i = 0.0f, e_t = 0.5f, e_c[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+
+    for (const auto& ev : evs) {
+        if (has_tw) {
+            cur_i = e_i; cur_t = e_t;
+            for (int k = 0; k < 4; ++k) cur_c[k] = e_c[k];
+        }
+        enabled = (ev.enabled != 0);
+        s_i = cur_i; s_t = cur_t;
+        for (int k = 0; k < 4; ++k) s_c[k] = cur_c[k];
+        e_i = std::max(0.0f, ev.intensity / 100.0f);
+        e_t = std::max(0.0f, ev.thresh / 100.0f);
+        unpack_col(ev.color, e_c);
+        tw_t0 = ev.t0;
+        tw_dur = ev.dur;
+        tw_ease = ev.ease;
+        has_tw = true;
+    }
+    if (has_tw) {
+        const float u = eval_progress(c.t_ns, tw_t0, tw_dur, tw_ease);
+        cur_i = s_i + (e_i - s_i) * u;
+        cur_t = s_t + (e_t - s_t) * u;
+        for (int k = 0; k < 3; ++k) cur_c[k] = s_c[k] + (e_c[k] - s_c[k]) * u;
+    }
+    out.bloom_threshold = cur_t;
+    out.bloom_color[0] = cur_c[0];
+    out.bloom_color[1] = cur_c[1];
+    out.bloom_color[2] = cur_c[2];
+    out.bloom_intensity = enabled ? cur_i : 0.0f;
 }
 
 void os_bloom(const VfxState::OneShot& o, float prog, VfxState& out) {
-    if (!o.i[0]) {
-        out.bloom_intensity = 0.0f;
-        return;
-    }
-    float target_i = std::max(0.0f, o.f[1] / 100.0f);
-    float target_t = std::max(0.0f, o.f[0] / 100.0f);
-    float bc[4];
-    unpack_col(o.color, bc);
-    out.bloom_intensity += (target_i - out.bloom_intensity) * prog;
-    out.bloom_threshold += (target_t - out.bloom_threshold) * prog;
-    out.bloom_color[0] += (bc[0] - out.bloom_color[0]) * prog;
-    out.bloom_color[1] += (bc[1] - out.bloom_color[1]) * prog;
-    out.bloom_color[2] += (bc[2] - out.bloom_color[2]) * prog;
+    (void)o; (void)prog; (void)out;
 }
 
 void store_bloom(ParseTemps& T) {

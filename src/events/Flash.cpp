@@ -33,6 +33,9 @@ void ev_flash(EvCtx& c) {
         float a = std::clamp(sa + (ea - sa) * u, 0.0f, 1.0f);
         float* dst = (fl.plane == 0) ? out.bg_flash : out.fg_flash;
         dst[0] = r; dst[1] = g; dst[2] = b; dst[3] = a;
+        if (chart.settings.legacy_flash) {
+            (fl.plane == 0 ? out.fg_flash[3] : out.bg_flash[3]) = 0.0f;
+        }
         if (EngineConfig::get().decodbg) {
             std::fprintf(stderr, "[Flash] t=%.3f dur=%.3f plane=%d sc=%08X ec=%08X op=%.2f->%.2f u=%.3f a=%.3f\n",
                          static_cast<double>(fl.t_ns) / 1e9, static_cast<double>(fl.duration_ns) / 1e9,
@@ -43,7 +46,7 @@ void ev_flash(EvCtx& c) {
     }
 }
 
-void os_flash(const VfxState::OneShot& o, float prog, VfxState& out) {
+void os_flash(const VfxState::OneShot& o, float prog, VfxState& out, bool legacy_flash) {
     float sc[4], ec[4];
     unpack_col(o.color, sc);
     ec[0] = static_cast<float>(((o.a >> 0) & 0xFF)) / 255.0f;
@@ -56,6 +59,9 @@ void os_flash(const VfxState::OneShot& o, float prog, VfxState& out) {
     float a = std::clamp(o.f[0] + (o.f[1] - o.f[0]) * prog, 0.0f, 1.0f);
     float* dst = (o.i[0] == 0) ? out.bg_flash : out.fg_flash;
     dst[0] = r; dst[1] = g; dst[2] = b; dst[3] = a;
+    if (legacy_flash) {
+        (o.i[0] == 0 ? out.fg_flash[3] : out.bg_flash[3]) = 0.0f;
+    }
 }
 
 void store_flash(ParseTemps& T) {

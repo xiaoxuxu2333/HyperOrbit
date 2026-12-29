@@ -34,6 +34,18 @@ void ev_recolor_track(EvCtx& c) {
             rc.tex_index, rc.tex_scale, rc.has_tex
         });
     }
+    for (const auto& mr : out.manual_recolors) {
+        if (mr.src < 0 || static_cast<size_t>(mr.src) >= chart.manual_recolor_events.size()) continue;
+        if (mr.t0_ns > t_ns) continue;
+        const auto& rc = chart.manual_recolor_events[static_cast<size_t>(mr.src)];
+        if (rc.end_floor < vs || rc.start_floor >= ve) continue;
+        float u = eval_progress(t_ns, mr.t0_ns, rc.duration_ns, rc.ease);
+        out.active_recolors.push_back({
+            rc.start_floor, rc.end_floor, rc.color, rc.style, rc.has_color, rc.has_style, u, rc.glow, rc.has_glow, rc.color_seg, rc.gap_length,
+            rc.color2, rc.has_color2, rc.type, rc.pulse, rc.anim_dur, rc.pulse_len,
+            rc.tex_index, rc.tex_scale, rc.has_tex
+        });
+    }
     out.recolor_min_floor = INT32_MAX;
     out.recolor_max_floor = INT32_MIN;
     for (const auto& rc : out.active_recolors) {
@@ -44,9 +56,7 @@ void ev_recolor_track(EvCtx& c) {
 
 // SetConditionalEvents 的 TFX_RECOLOR 一次性版本（prog 由 ev_one_shots 按 t0/t1 算好）。
 void os_recolor_track(const VfxState::OneShot& o, float prog, int32_t vis_start, int32_t vis_end, VfxState& out) {
-    if (o.b >= vis_start && o.a < vis_end) {
-        out.active_recolors.push_back({o.a, o.b, o.color, o.i[2], o.i[0], o.i[1], prog, 100.0f, 0, 0, o.gap_length, o.color, 0, 0, 0, 1.0f, 1.0f, 0, 1.0f, 0});
-    }
+    (void)o; (void)prog; (void)vis_start; (void)vis_end; (void)out;
 }
 
 void store_recolor_track(ParseTemps& T) {

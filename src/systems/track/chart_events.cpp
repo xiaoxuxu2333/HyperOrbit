@@ -28,7 +28,15 @@ static void dump_bloom_events(const Chart& c);   // 定义在文件末尾（HYPE
 static void ho_particle_twens(const RawSetParticleEv& sp, double t0, double dur, std::vector<ParticleTween>& dst) {
     auto push = [&](uint8_t f, float to) { dst.push_back({t0, dur, f, sp.ease, to}); };
     if (sp.has_rate) push(PF_RATE, static_cast<float>(std::llround(sp.rate)));   // :286 GetInt
-    if (sp.has_life) push(PF_LIFE, static_cast<float>(sp.life));
+    if (sp.has_life) {
+        push(PF_LIFE, static_cast<float>(sp.life));
+        push(PF_LIFE_LO, static_cast<float>(sp.life_lo));
+        push(PF_LIFE_HI, static_cast<float>(sp.life_hi));
+    }
+    if (sp.has_drag) {
+        dst.push_back({t0, 0.0, PF_DRAG0, sp.ease, static_cast<float>(sp.drag0)});
+        dst.push_back({t0, 0.0, PF_DRAG1, sp.ease, static_cast<float>(sp.drag1)});
+    }
     if (sp.has_size) {   // :281 ToRandomCurve(0.01f) → 世界单位直径
         push(PF_SIZE_LO, static_cast<float>(sp.size_lo * 0.01));
         push(PF_SIZE_HI, static_cast<float>(sp.size_hi * 0.01));
@@ -114,6 +122,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     auto& raw_set_texts = raws.raw_set_texts;
     auto& raw_set_objects = raws.raw_set_objects;
     auto& raw_checks = raws.raw_checks;
+    auto& raw_autoplays = raws.raw_autoplays;
 
     // ---- RecolorTrack 的 startTile/endTile 区间覆盖 ----
     // SRC: ADOFAI v15 的 RecolorTrack 是所有砖色/砖风格的常规入口，语义是"区间内每块砖"：
@@ -157,27 +166,18 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     // 6.745：原版注册条件是 useHitbox = (hitbox != None)（scrDecoration.cs:174 / :812-830）—— Kill 与 Event
     //   两类都注册 hitboxEventTag（只要 hitbox 键存在且非 None）；hitboxEventTag 空串则回落成 "NO TAG"
     //   （scrDecoration.cs:817-821 `Split(' ', RemoveEmptyEntries)` 为空 → new[]{"NO TAG"}）。
-    std::unordered_set<std::string> hitbox_tags;
+    out.hitbox_owned_tags.clear();
     for (const auto& d : out.decorations) {
         if (d.hitbox_type != 0) {
-            if (d.hitbox_event_tags.empty()) hitbox_tags.insert("NO TAG");
+            if (d.hitbox_event_tags.empty()) out.hitbox_owned_tags.push_back("NO TAG");
             for (const auto& ht : d.hitbox_event_tags) {
-                if (!ht.empty()) hitbox_tags.insert(ht);
+                if (!ht.empty()) out.hitbox_owned_tags.push_back(ht);
             }
         }
     }
-    auto is_hitbox_manual = [&](const std::string& ev_tag) -> bool {
-        if (hitbox_tags.empty() || ev_tag.empty()) return false;
-        size_t i = 0;
-        while (i < ev_tag.size()) {
-            while (i < ev_tag.size() && ev_tag[i] == ' ') ++i;
-            size_t j = i;
-            while (j < ev_tag.size() && ev_tag[j] != ' ') ++j;
-            if (j > i && hitbox_tags.count(ev_tag.substr(i, j - i))) return true;
-            i = j;
-        }
-        return false;
-    };
+    std::sort(out.hitbox_owned_tags.begin(), out.hitbox_owned_tags.end());
+    out.hitbox_owned_tags.erase(std::unique(out.hitbox_owned_tags.begin(), out.hitbox_owned_tags.end()),
+                                out.hitbox_owned_tags.end());
 
     // 6.745：SetInputEvent 的 targetEventTag 捕获表（按组件砖；ffxSetInputEventPlus.cs:26-39）。
     //   raw_inputs 已按 RepeatEvents 展开：exec_cur 副本的 .floor 是目标砖（组件就挂在目标砖上），其余副本保持
@@ -238,7 +238,6 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rc : raw_cams) {
         size_t fl = (rc.floor < 0) ? 0 : (static_cast<size_t>(rc.floor) >= n_tiles ? n_tiles - 1 : static_cast<size_t>(rc.floor));
         out.tiles[fl].icon_flags |= ICON_CAMERA;
-        if (is_hitbox_manual(rc.event_tag)) continue;
         double abs_bpm = std::abs(out.tiles[fl].bpm);
         if (abs_bpm < 1e-6) abs_bpm = 100.0;
         // 6.640：每拍纳秒归时间系统（原来是第 2 份自算式，与 floor_time_info 各写一遍）
@@ -370,7 +369,6 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
 
     out.shake_events.reserve(raw_shakes.size());
     for (const auto& rs : raw_shakes) {
-        if (is_hitbox_manual(rs.event_tag)) continue;
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rs.floor, rs.angle_offset, rs.duration_beats, t_ns, dur_ns, fl);
         out.shake_events.push_back({t_ns, dur_ns, static_cast<float>(rs.strength), static_cast<float>(rs.intensity), rs.fade_out, rs.ease, {0, 0}, out.event_manual(rs.floor, rs.origin_floor, rs.event_tag)});
@@ -384,7 +382,9 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         out.bg_color_events.push_back({t_ns, rb.color, rb.has_image ? 1u : 0u,
                                        rb.image_id, rb.image_color, rb.display_mode, rb.lock_rot,
                                        rb.loop_bg, rb.scaling, rb.orig_w, rb.orig_h,
-                                       rb.image_smoothing, rb.parallax_x, rb.parallax_y, out.event_manual(rb.floor, rb.origin_floor, rb.event_tag)});
+                                       rb.image_smoothing, rb.parallax_x, rb.parallax_y,
+                                       out.event_manual(rb.floor, rb.origin_floor, rb.event_tag),
+                                       rb.event_tag, fl, rb.origin_floor});
     }
     if (!std::is_sorted(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t)) std::stable_sort(out.bg_color_events.begin(), out.bg_color_events.end(), cmp_t);
 
@@ -436,6 +436,14 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
             ev.has_mode = sp.has_mode;
             ev.mode = sp.mode;
             ev.floor = fl;            // 6.742
+            ev.origin_floor = sp.origin_floor;
+            ev.has_shape = sp.has_shape; ev.shape = sp.shape;
+            ev.has_arcmode = sp.has_arcmode; ev.arc_mode = sp.arc_mode;
+            ev.has_lockrot = sp.has_lockrot; ev.lock_rot = sp.lock_rot;
+            ev.has_lockscale = sp.has_lockscale; ev.lock_scale = sp.lock_scale;
+            ev.has_col_over = sp.has_col_over;
+            ev.alpha_keys = sp.alpha_keys;
+            ev.color_keys = sp.color_keys;
             ho_particle_twens(sp, static_cast<double>(t_ns) / 1e9, static_cast<double>(dur_ns) / 1e9, ev.twens);
             out.particle_set_events.push_back(std::move(ev));
         }
@@ -449,6 +457,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
             ev.t_ns = t_ns;
             ev.count = ep.count;
             ev.floor = fl;            // 6.742
+            ev.origin_floor = ep.origin_floor;
             out.particle_emit_events.push_back(std::move(ev));
         }
         for (auto& d : out.decorations) {
@@ -461,6 +470,9 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
             d.p_modes.clear();
             d.p_twens.clear();
             d.p_bursts.clear();
+            d.p_shape_evs.clear();
+            d.p_arcmode_evs.clear();
+            d.p_colover_evs.clear();
             for (const auto& sp : raw_setparticles) {
                 if (!sp.active) continue;   // scnGame.cs:1015 active:false 的事件原版不执行
                 if (sp.tag.empty()) continue;
@@ -480,10 +492,15 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
                 // SRC: :128-241 —— 每个出现过的参数各自一条 DOTween（起点=事件时刻当前值，终点=to）
                 //   6.739：算法抽到 ho_particle_twens，与 Chart::particle_set_events 共用一份
                 ho_particle_twens(sp, t0, static_cast<double>(dur_ns) / 1e9, d.p_twens);
-                if (sp.has_shape) d.p_shape = sp.shape;
+                if (sp.has_shape) { d.p_shape = sp.shape; d.p_shape_evs.push_back({t0, sp.shape}); }
+                if (sp.has_arcmode) { d.p_arc_mode = sp.arc_mode; d.p_arcmode_evs.push_back({t0, sp.arc_mode}); }
+                if (sp.has_col_over) d.p_colover_evs.push_back({t0, sp.alpha_keys, sp.color_keys});
                 if (sp.has_lockrot) d.lock_rot = sp.lock_rot;
                 if (sp.has_lockscale) d.lock_scale = sp.lock_scale;
             }
+            std::stable_sort(d.p_shape_evs.begin(), d.p_shape_evs.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+            std::stable_sort(d.p_arcmode_evs.begin(), d.p_arcmode_evs.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+            std::stable_sort(d.p_colover_evs.begin(), d.p_colover_evs.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
             // SRC: ffxEmitParticlePlus.cs:19 —— 到点就喷 count 颗
             for (const auto& ep : raw_emitparticles) {
                 if (ep.tag.empty() || ep.count <= 0) continue;
@@ -526,7 +543,6 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     // HORB0033：SetFrameRate → 按时间排序（原版事件没有 duration，取 angleOffset 作为生效点）
     out.fps_events.reserve(raw_fps.size());
     for (const auto& rf : raw_fps) {
-        if (is_hitbox_manual(rf.event_tag)) continue;
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rf.floor, rf.angle_offset, 0.0, t_ns, dur_ns, fl);
         // 6.742：被条件槽收编 -> 不进时间轴
@@ -557,7 +573,8 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rr : raw_scale_radii) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rr.floor, rr.angle_offset, 0.0, t_ns, dur_ns, fl);
-        out.scale_radius_events.push_back({t_ns, static_cast<float>(rr.scale / 100.0), 0, false});
+        out.scale_radius_events.push_back({t_ns, static_cast<float>(rr.scale / 100.0), 0,
+                                           out.event_manual(rr.floor, rr.origin_floor, rr.event_tag)});
     }
     if (!std::is_sorted(out.scale_radius_events.begin(), out.scale_radius_events.end(), cmp_t)) std::stable_sort(out.scale_radius_events.begin(), out.scale_radius_events.end(), cmp_t);
 
@@ -850,8 +867,6 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rf : raw_filters) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rf.floor, rf.angle_offset, rf.duration_beats, t_ns, dur_ns, fl);
-        // 6.742：被条件槽收编 -> 不进时间轴
-        if (out.event_manual(rf.floor, rf.origin_floor, rf.event_tag)) continue;
         if (EngineConfig::get().fdbg)
             std::fprintf(stderr, "[rf] floor=%d t=%.3f id=%u en=%d fade=%g int=%g\n",
                          rf.floor, static_cast<double>(t_ns) / 1e9,
@@ -950,6 +965,19 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         fe.cp_hole = rf.cp_hole;
         fe.cp_vintage = rf.cp_vintage;
         fe.cp_fly_zoom = static_cast<float>(rf.fp_fly_zoom == -1e9 ? 0.0 : rf.fp_fly_zoom / 100.0);
+        if (!rf.event_tag.empty() || out.cond_owns(rf.origin_floor, rf.event_tag)) {
+            const int32_t mf_idx = static_cast<int32_t>(out.manual_filter_events.size());
+            out.manual_filter_events.push_back({rf.target_type, rf.deco_tag, fe});
+            TaggedAction ta{}; ta.tag = rf.event_tag; ta.floor = clamp_fl_ev(rf.floor);
+            ta.origin_floor = rf.origin_floor; ta.event_t_ns = t_ns;
+            ta.delay_ns = delay_of_raw(rf.floor, rf.angle_offset); ta.kind = TFX_FILTER; ta.ease = rf.ease;
+            ta.dur_ns = dur_ns; ta.src = mf_idx;
+            ta.f[0] = static_cast<float>(rf.intensity);
+            ta.i[0] = static_cast<uint8_t>(rf.filter); ta.i[1] = rf.enabled; ta.i[2] = rf.disable_others;
+            out.tagged_actions.push_back(std::move(ta));
+        }
+        // 6.742：被条件槽收编 -> 不进时间轴
+        if (out.event_manual(rf.floor, rf.origin_floor, rf.event_tag)) continue;
         if (rf.target_type == 1) {
             out.deco_filter_events.push_back({rf.deco_tag, fe});
         } else {
@@ -963,7 +991,6 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
 
     out.screen_tile_events.reserve(raw_screen_tiles.size());
     for (const auto& rs : raw_screen_tiles) {
-        if (is_hitbox_manual(rs.event_tag)) continue;
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rs.floor, rs.angle_offset, rs.duration_beats, t_ns, dur_ns, fl);
         out.screen_tile_events.push_back({t_ns, dur_ns, static_cast<float>(rs.tile_x), static_cast<float>(rs.tile_y), rs.ease, {0, 0, 0}, out.event_manual(rs.floor, rs.origin_floor, rs.event_tag)});
@@ -982,8 +1009,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& md : raw_move_decos) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(md.floor, md.angle_offset, md.duration_beats, t_ns, dur_ns, fl);
-        // 6.742：被条件槽收编 -> 不进时间轴（MoveDecoEvent::tag 是目标装饰 tag，匹配用 event_tag）
-        if (out.event_manual(md.floor, md.origin_floor, md.event_tag)) continue;
+        const bool is_manual = out.event_manual(md.floor, md.origin_floor, md.event_tag);
         if (EngineConfig::get().decodbg && (md.mask & (1u << 13))) {
             const char* nm = (md.image_id >= 0 && static_cast<size_t>(md.image_id) < out.image_names.size())
                                  ? out.image_names[static_cast<size_t>(md.image_id)].c_str() : "(none)";
@@ -1003,7 +1029,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
             static_cast<float>(md.orig_w), static_cast<float>(md.orig_h),
             md.rel_to,
             md.masking_type, md.use_mask_depth, md.mask_front_depth, md.mask_back_depth, md.mask_target_tag,
-            md.image_smoothing
+            md.image_smoothing, md.event_tag, fl, md.origin_floor, is_manual
         });
     }
     if (!std::is_sorted(out.move_deco_events.begin(), out.move_deco_events.end(), cmp_t)) std::stable_sort(out.move_deco_events.begin(), out.move_deco_events.end(), cmp_t);
@@ -1071,7 +1097,6 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     // ---------- 2.9 新事件：原始记录 → 运行时结构（HORB0023） ----------
     out.scroll_events.reserve(raw_scrolls.size());
     for (const auto& rs : raw_scrolls) {
-        if (is_hitbox_manual(rs.event_tag)) continue;
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rs.floor, rs.angle_offset, 0.0, t_ns, dur_ns, fl);
         out.scroll_events.push_back({t_ns,
@@ -1085,13 +1110,16 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
 
     }
 
+    auto want_tagged = [&](int32_t ofl, const std::string& tag) -> bool {
+        return !tag.empty() || out.cond_owns(ofl, tag);
+    };
     out.input_events.reserve(raw_inputs.size());
     for (const auto& ri : raw_inputs) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(ri.floor, ri.angle_offset, 0.0, t_ns, dur_ns, fl);
         out.input_events.push_back({t_ns, fl, ri.target, ri.state,
                                 static_cast<uint8_t>(ri.ignore_input ? 1 : 0), 0, ri.tag, ri.event_tag,
-                                out.event_manual(ri.floor, ri.origin_floor, ri.event_tag)});
+                                out.event_manual(ri.floor, ri.origin_floor, ri.event_tag), ri.origin_floor});
     }
     if (!std::is_sorted(out.input_events.begin(), out.input_events.end(), cmp_t)) std::stable_sort(out.input_events.begin(), out.input_events.end(), cmp_t);
 
@@ -1129,6 +1157,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
                 pe.event_tag = rs.event_tag;
                 pe.floor = fl;                                                  // 6.742
                 pe.manual_only = out.event_manual(rs.floor, rs.origin_floor, rs.event_tag);               // 6.742：被条件槽收编则不自动播
+                pe.origin_floor = rs.origin_floor;
                 out.play_sound_events.push_back(std::move(pe));
             }
         }
@@ -1139,8 +1168,8 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     //   所以从解析循环里挪到排序之后登记。
     for (int32_t i = 0; i < static_cast<int32_t>(out.play_sound_events.size()); ++i) {
         const auto& pe = out.play_sound_events[static_cast<size_t>(i)];
-        if (pe.event_tag.empty()) continue;
-        TaggedAction ta{}; ta.tag = pe.event_tag; ta.floor = clamp_fl_ev(pe.floor); ta.delay_ns = delay_of(pe.floor, pe.t_ns); ta.kind = TFX_SOUND; ta.src = i;
+        if (!want_tagged(pe.origin_floor, pe.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = pe.event_tag; ta.floor = clamp_fl_ev(pe.floor); ta.origin_floor = pe.origin_floor; ta.event_t_ns = pe.t_ns; ta.delay_ns = delay_of(pe.floor, pe.t_ns); ta.kind = TFX_SOUND; ta.src = i;
         out.tagged_actions.push_back(std::move(ta));
     }
 
@@ -1153,8 +1182,8 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         floor_time_info(ke.floor, ke.angle_offset, 0.0, t_ns, dur_ns, fl);
         ke.t_ns = t_ns;
         ke.floor = fl;
-        if (!ke.event_tag.empty()) {
-            TaggedAction ta{}; ta.tag = ke.event_tag; ta.floor = clamp_fl_ev(ke.floor); ta.delay_ns = delay_of(ke.floor, ke.t_ns); ta.kind = TFX_KILL;
+        if (want_tagged(fl, ke.event_tag)) {
+            TaggedAction ta{}; ta.tag = ke.event_tag; ta.floor = clamp_fl_ev(ke.floor); ta.origin_floor = fl; ta.event_t_ns = ke.t_ns; ta.delay_ns = delay_of(ke.floor, ke.t_ns); ta.kind = TFX_KILL;
             ta.src = static_cast<int32_t>(ki);
             out.tagged_actions.push_back(std::move(ta));
         }
@@ -1181,10 +1210,36 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         std::stable_sort(out.holdsound_events.begin(), out.holdsound_events.end(), cmp_t);
     }
 
-    // Multitap / TileDimensions / 图标 / Checkpoint
+    // Multitap / AutoPlayTiles / TileDimensions / 图标 / Checkpoint
     out.taps.reserve(raw_taps.size());
     for (const auto& rt : raw_taps) out.taps.push_back({rt.floor, static_cast<uint8_t>(std::clamp(rt.taps, 1, 99)), {0, 0, 0}});
     std::sort(out.taps.begin(), out.taps.end(), cmp_floor);
+    if (!raw_taps.empty() && n_tiles > 0) {
+        out.tile_taps.assign(n_tiles, 1);
+        for (const auto& rt : raw_taps) {
+            const int32_t f = clamp_fl_ev(rt.floor);
+            out.tile_taps[static_cast<size_t>(f)] = std::max<int32_t>(1, rt.taps);
+        }
+    }
+    if (!raw_autoplays.empty() && n_tiles > 0) {
+        std::vector<RawAutoPlayEv> aps = raw_autoplays;
+        std::stable_sort(aps.begin(), aps.end(), [](const RawAutoPlayEv& a, const RawAutoPlayEv& b) {
+            return a.floor < b.floor;
+        });
+        out.tile_auto_flags.assign(n_tiles, 0u);
+        uint8_t cur_auto = 0, cur_safe = 0, cur_status = 1;
+        size_t ai = 0;
+        for (size_t f = 0; f < n_tiles; ++f) {
+            while (ai < aps.size() && aps[ai].floor <= static_cast<int32_t>(f)) {
+                cur_auto = aps[ai].enabled ? 1u : 0u;
+                cur_safe = aps[ai].safety_tiles ? 2u : 0u;
+                cur_status = aps[ai].show_status ? 4u : 0u;
+                ++ai;
+            }
+            out.tile_auto_flags[f] = static_cast<uint8_t>(cur_auto | cur_safe | cur_status);
+            if (cur_safe) out.has_safety_tiles = true;
+        }
+    }
 
     if (!raw_dims.empty()) {
         if (!std::is_sorted(raw_dims.begin(), raw_dims.end(), cmp_floor)) std::stable_sort(raw_dims.begin(), raw_dims.end(), cmp_floor);
@@ -1210,14 +1265,15 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rch : raw_checks) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rch.floor, rch.ao, 0.0, t_ns, dur_ns, fl);
-        out.checkpoints.push_back({t_ns, fl, rch.off, rch.event_tag});
+        out.checkpoints.push_back({t_ns, fl, rch.off, rch.event_tag,
+                                   out.event_manual(rch.floor, rch.origin_floor, rch.event_tag), rch.origin_floor});
     }
     if (!std::is_sorted(out.checkpoints.begin(), out.checkpoints.end(), cmp_t)) std::stable_sort(out.checkpoints.begin(), out.checkpoints.end(), cmp_t);
     // 6.740：Checkpoint 的 tag 重放（src → 排序后 checkpoints 下标）
     for (int32_t i = 0; i < static_cast<int32_t>(out.checkpoints.size()); ++i) {
         const auto& cp = out.checkpoints[static_cast<size_t>(i)];
-        if (cp.event_tag.empty()) continue;
-        TaggedAction ta{}; ta.tag = cp.event_tag; ta.floor = clamp_fl_ev(cp.floor); ta.delay_ns = delay_of(cp.floor, cp.t_ns); ta.kind = TFX_CHECKPOINT; ta.src = i;
+        if (!want_tagged(cp.origin_floor, cp.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = cp.event_tag; ta.floor = clamp_fl_ev(cp.floor); ta.origin_floor = cp.origin_floor; ta.event_t_ns = cp.t_ns; ta.delay_ns = delay_of(cp.floor, cp.t_ns); ta.kind = TFX_CHECKPOINT; ta.src = i;
         out.tagged_actions.push_back(std::move(ta));
     }
 
@@ -1236,6 +1292,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         he.event_tag = rh.event_tag;   // 6.738
         he.floor = fl;                 // 6.742
         he.manual_only = out.event_manual(rh.floor, rh.origin_floor, rh.event_tag);   // 6.744：收编看起始砖
+        he.origin_floor = rh.origin_floor;
         out.hud_text_events.push_back(std::move(he));
     }
     if (!std::is_sorted(out.hud_text_events.begin(), out.hud_text_events.end(), cmp_t)) std::stable_sort(out.hud_text_events.begin(), out.hud_text_events.end(), cmp_t);
@@ -1244,7 +1301,7 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
     for (const auto& rs : raw_set_texts) {
         int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
         floor_time_info(rs.floor, rs.angle_offset, 0.0, t_ns, dur_ns, fl);
-        out.set_text_events.push_back({t_ns, rs.tag, rs.text, rs.event_tag, fl, out.event_manual(rs.floor, rs.origin_floor, rs.event_tag)});   // 6.738/6.742/6.744：带 eventTag + 所在砖 + 起始砖收编
+        out.set_text_events.push_back({t_ns, rs.tag, rs.text, rs.event_tag, fl, out.event_manual(rs.floor, rs.origin_floor, rs.event_tag), rs.origin_floor});   // 6.738/6.742/6.744：带 eventTag + 所在砖 + 起始砖收编
     }
     if (!std::is_sorted(out.set_text_events.begin(), out.set_text_events.end(), cmp_t)) std::stable_sort(out.set_text_events.begin(), out.set_text_events.end(), cmp_t);
 
@@ -1258,58 +1315,70 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         e.event_tag = rs.event_tag;   // 6.738
         e.floor = fl;                 // 6.742
         e.manual_only = out.event_manual(rs.floor, rs.origin_floor, rs.event_tag);   // 6.744：收编看起始砖
+        e.origin_floor = rs.origin_floor;
         out.set_object_events.push_back(std::move(e));
     }
     if (!std::is_sorted(out.set_object_events.begin(), out.set_object_events.end(), cmp_t)) std::stable_sort(out.set_object_events.begin(), out.set_object_events.end(), cmp_t);
 
     // 带 eventTag 的视觉事件 → 可被 SetConditionalEvents / SetInputEvent 手动重放的动作
-    auto add_tag = [&](const std::string& tag) -> bool { return !tag.empty(); };
     // 6.738：SetText / SetDefaultText / SetObject 这三种"状态型"事件也支持 tag 重放。
     //   TaggedAction 塞不进整条事件（有字符串），所以 src 记"已排序事件表的下标"，
     //   手动触发时按 src 回查源事件、走各自的每帧覆盖通道（见 vfx.h VfxState::manual_*）。
+    for (int32_t i = 0; i < static_cast<int32_t>(out.move_deco_events.size()); ++i) {
+        const auto& e = out.move_deco_events[static_cast<size_t>(i)];
+        if (!want_tagged(e.origin_floor, e.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = e.event_tag; ta.floor = clamp_fl_ev(e.floor); ta.origin_floor = e.origin_floor; ta.event_t_ns = e.t_ns; ta.delay_ns = delay_of(e.floor, e.t_ns); ta.kind = TFX_MOVE_DECO; ta.src = i;
+        ta.dur_ns = e.duration_ns; ta.ease = e.ease;
+        out.tagged_actions.push_back(std::move(ta));
+    }
     for (int32_t i = 0; i < static_cast<int32_t>(out.set_text_events.size()); ++i) {
         const auto& e = out.set_text_events[static_cast<size_t>(i)];
-        if (e.event_tag.empty()) continue;
-        TaggedAction ta{}; ta.tag = e.event_tag; ta.floor = clamp_fl_ev(e.floor); ta.delay_ns = delay_of(e.floor, e.t_ns); ta.kind = TFX_TEXT; ta.src = i;
+        if (!want_tagged(e.origin_floor, e.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = e.event_tag; ta.floor = clamp_fl_ev(e.floor); ta.origin_floor = e.origin_floor; ta.event_t_ns = e.t_ns; ta.delay_ns = delay_of(e.floor, e.t_ns); ta.kind = TFX_TEXT; ta.src = i;
         out.tagged_actions.push_back(std::move(ta));
     }
     for (int32_t i = 0; i < static_cast<int32_t>(out.hud_text_events.size()); ++i) {
         const auto& e = out.hud_text_events[static_cast<size_t>(i)];
-        if (e.event_tag.empty()) continue;
-        TaggedAction ta{}; ta.tag = e.event_tag; ta.floor = clamp_fl_ev(e.floor); ta.delay_ns = delay_of(e.floor, e.t_ns); ta.kind = TFX_HUD; ta.src = i;
+        if (!want_tagged(e.origin_floor, e.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = e.event_tag; ta.floor = clamp_fl_ev(e.floor); ta.origin_floor = e.origin_floor; ta.event_t_ns = e.t_ns; ta.delay_ns = delay_of(e.floor, e.t_ns); ta.kind = TFX_HUD; ta.src = i;
         ta.dur_ns = e.dur_ns; ta.ease = e.ease;
         out.tagged_actions.push_back(std::move(ta));
     }
     for (int32_t i = 0; i < static_cast<int32_t>(out.set_object_events.size()); ++i) {
         const auto& e = out.set_object_events[static_cast<size_t>(i)];
-        if (e.event_tag.empty()) continue;
-        TaggedAction ta{}; ta.tag = e.event_tag; ta.floor = clamp_fl_ev(e.floor); ta.delay_ns = delay_of(e.floor, e.t_ns); ta.kind = TFX_OBJ; ta.src = i;
+        if (!want_tagged(e.origin_floor, e.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = e.event_tag; ta.floor = clamp_fl_ev(e.floor); ta.origin_floor = e.origin_floor; ta.event_t_ns = e.t_ns; ta.delay_ns = delay_of(e.floor, e.t_ns); ta.kind = TFX_OBJ; ta.src = i;
         ta.dur_ns = e.dur_ns; ta.ease = e.ease;
         out.tagged_actions.push_back(std::move(ta));
     }
     // 6.738：SetInputEvent 的 tag 重放 = 立刻把这条闸门装上（消费端见 render_frame.inl 的 latest 解析）
     for (int32_t i = 0; i < static_cast<int32_t>(out.input_events.size()); ++i) {
         const auto& e = out.input_events[static_cast<size_t>(i)];
-        if (e.event_tag.empty()) continue;
-        TaggedAction ta{}; ta.tag = e.event_tag; ta.floor = clamp_fl_ev(e.floor); ta.delay_ns = delay_of(e.floor, e.t_ns); ta.kind = TFX_INPUT; ta.src = i;
+        if (!want_tagged(e.origin_floor, e.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = e.event_tag; ta.floor = clamp_fl_ev(e.floor); ta.origin_floor = e.origin_floor; ta.event_t_ns = e.t_ns; ta.delay_ns = delay_of(e.floor, e.t_ns); ta.kind = TFX_INPUT; ta.src = i;
         out.tagged_actions.push_back(std::move(ta));
     }
     // 6.739：SetParticle / EmitParticle 的 tag 重放（消费端见 vfx 粒子求值块的 manual_ptwens / manual_pbursts）
     for (int32_t i = 0; i < static_cast<int32_t>(out.particle_set_events.size()); ++i) {
         const auto& e = out.particle_set_events[static_cast<size_t>(i)];
-        if (e.event_tag.empty()) continue;
-        TaggedAction ta{}; ta.tag = e.event_tag; ta.floor = clamp_fl_ev(e.floor); ta.delay_ns = delay_of(e.floor, e.t_ns); ta.kind = TFX_PTW; ta.src = i;
+        if (!want_tagged(e.origin_floor, e.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = e.event_tag; ta.floor = clamp_fl_ev(e.floor); ta.origin_floor = e.origin_floor; ta.event_t_ns = e.t_ns; ta.delay_ns = delay_of(e.floor, e.t_ns); ta.kind = TFX_PTW; ta.src = i;
         out.tagged_actions.push_back(std::move(ta));
     }
     for (int32_t i = 0; i < static_cast<int32_t>(out.particle_emit_events.size()); ++i) {
         const auto& e = out.particle_emit_events[static_cast<size_t>(i)];
-        if (e.event_tag.empty()) continue;
-        TaggedAction ta{}; ta.tag = e.event_tag; ta.floor = clamp_fl_ev(e.floor); ta.delay_ns = delay_of(e.floor, e.t_ns); ta.kind = TFX_PEMIT; ta.src = i;
+        if (!want_tagged(e.origin_floor, e.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = e.event_tag; ta.floor = clamp_fl_ev(e.floor); ta.origin_floor = e.origin_floor; ta.event_t_ns = e.t_ns; ta.delay_ns = delay_of(e.floor, e.t_ns); ta.kind = TFX_PEMIT; ta.src = i;
         out.tagged_actions.push_back(std::move(ta));
     }
+    auto raw_t_ns = [&](int32_t fl, double ao) -> int64_t {
+        int64_t t_ns = 0, dur_ns = 0; int32_t cfl = 0;
+        floor_time_info(fl, ao, 0.0, t_ns, dur_ns, cfl);
+        return t_ns;
+    };
     for (const auto& rf : raw_flashes) {
-        if (!add_tag(rf.event_tag)) continue;
-        TaggedAction ta{}; ta.tag = rf.event_tag; ta.floor = clamp_fl_ev(rf.floor); ta.delay_ns = delay_of_raw(rf.floor, rf.angle_offset); ta.kind = TFX_FLASH; ta.ease = rf.ease;
+        if (!want_tagged(rf.origin_floor, rf.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rf.event_tag; ta.floor = clamp_fl_ev(rf.floor); ta.origin_floor = rf.origin_floor; ta.event_t_ns = raw_t_ns(rf.floor, rf.angle_offset); ta.delay_ns = delay_of_raw(rf.floor, rf.angle_offset); ta.kind = TFX_FLASH; ta.ease = rf.ease;
         ta.dur_ns = dur_from_beats(rf.floor, rf.duration_beats);
         ta.color = rf.start_color;
         ta.a = static_cast<int32_t>(rf.end_color);              // 终点色（原样塞进 int32）
@@ -1319,32 +1388,25 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         out.tagged_actions.push_back(std::move(ta));
     }
     for (const auto& rsh : raw_shakes) {
-        if (!add_tag(rsh.event_tag)) continue;
-        TaggedAction ta{}; ta.tag = rsh.event_tag; ta.floor = clamp_fl_ev(rsh.floor); ta.delay_ns = delay_of_raw(rsh.floor, rsh.angle_offset); ta.kind = TFX_SHAKE; ta.ease = rsh.ease;
+        if (!want_tagged(rsh.origin_floor, rsh.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rsh.event_tag; ta.floor = clamp_fl_ev(rsh.floor); ta.origin_floor = rsh.origin_floor; ta.event_t_ns = raw_t_ns(rsh.floor, rsh.angle_offset); ta.delay_ns = delay_of_raw(rsh.floor, rsh.angle_offset); ta.kind = TFX_SHAKE; ta.ease = rsh.ease;
         ta.dur_ns = dur_from_beats(rsh.floor, rsh.duration_beats);
         ta.f[0] = static_cast<float>(rsh.strength); ta.f[1] = static_cast<float>(rsh.intensity);
         ta.i[0] = rsh.fade_out;
         out.tagged_actions.push_back(std::move(ta));
     }
     for (const auto& rb : raw_blooms) {
-        if (!add_tag(rb.event_tag)) continue;
-        TaggedAction ta{}; ta.tag = rb.event_tag; ta.floor = clamp_fl_ev(rb.floor); ta.delay_ns = delay_of_raw(rb.floor, rb.angle_offset); ta.kind = TFX_BLOOM; ta.ease = rb.ease;
+        if (!want_tagged(rb.origin_floor, rb.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rb.event_tag; ta.floor = clamp_fl_ev(rb.floor); ta.origin_floor = rb.origin_floor; ta.event_t_ns = raw_t_ns(rb.floor, rb.angle_offset); ta.delay_ns = delay_of_raw(rb.floor, rb.angle_offset); ta.kind = TFX_BLOOM; ta.ease = rb.ease;
         ta.dur_ns = dur_from_beats(rb.floor, rb.duration_beats);
         ta.f[0] = static_cast<float>(rb.threshold); ta.f[1] = static_cast<float>(rb.intensity);
         ta.i[0] = rb.enabled; ta.color = rb.color;
         out.tagged_actions.push_back(std::move(ta));
     }
-    for (const auto& rf : raw_filters) {
-        if (!add_tag(rf.event_tag)) continue;
-        TaggedAction ta{}; ta.tag = rf.event_tag; ta.floor = clamp_fl_ev(rf.floor); ta.delay_ns = delay_of_raw(rf.floor, rf.angle_offset); ta.kind = TFX_FILTER; ta.ease = rf.ease;
-        ta.dur_ns = dur_from_beats(rf.floor, rf.duration_beats);
-        ta.f[0] = static_cast<float>(rf.intensity);
-        ta.i[0] = static_cast<uint8_t>(rf.filter); ta.i[1] = rf.enabled; ta.i[2] = rf.disable_others;
-        out.tagged_actions.push_back(std::move(ta));
-    }
+    // TFX_FILTER 已在上方 raw_filters 循环内携带完整 FilterEvent 填入 manual_filter_events 与 tagged_actions
     for (const auto& rm : raw_moves) {
-        if (!add_tag(rm.event_tag)) continue;
-        TaggedAction ta{}; ta.tag = rm.event_tag; ta.floor = clamp_fl_ev(rm.floor); ta.delay_ns = delay_of_raw(rm.floor, rm.angle_offset); ta.kind = TFX_MOVETRACK; ta.ease = rm.ease;
+        if (!want_tagged(rm.origin_floor, rm.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rm.event_tag; ta.floor = clamp_fl_ev(rm.floor); ta.origin_floor = rm.origin_floor; ta.event_t_ns = raw_t_ns(rm.floor, rm.angle_offset); ta.delay_ns = delay_of_raw(rm.floor, rm.angle_offset); ta.kind = TFX_MOVETRACK; ta.ease = rm.ease;
         ta.dur_ns = dur_from_beats(rm.floor, rm.duration_beats);
         ta.a = resolve_tile_ref(rm.floor, rm.start_off, rm.start_rel);
         ta.b = resolve_tile_ref(rm.floor, rm.end_off, rm.end_rel);
@@ -1357,19 +1419,33 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         ta.gap_length = rm.gap_length;
         out.tagged_actions.push_back(std::move(ta));
     }
-    for (const auto& rc : raw_recolors) {
-        if (!add_tag(rc.event_tag)) continue;
-        TaggedAction ta{}; ta.tag = rc.event_tag; ta.floor = clamp_fl_ev(rc.floor); ta.delay_ns = delay_of_raw(rc.floor, rc.angle_offset); ta.kind = TFX_RECOLOR; ta.ease = rc.ease;
-        ta.dur_ns = dur_from_beats(rc.floor, rc.duration_beats);
-        ta.a = resolve_tile_ref(rc.floor, rc.start_off, rc.start_rel);
-        ta.b = resolve_tile_ref(rc.floor, rc.end_off, rc.end_rel);
-        ta.color = rc.color;
+    for (size_t rci = 0; rci < raw_recolors.size(); ++rci) {
+        const auto& rc = raw_recolors[rci];
+        if (!want_tagged(rc.origin_floor, rc.event_tag)) continue;
+        int64_t t_ns = 0, dur_ns = 0; int32_t fl = 0;
+        floor_time_info(rc.floor, rc.angle_offset, rc.duration_beats, t_ns, dur_ns, fl);
+        int32_t s_fl = resolve_tile_ref(fl, rc.start_off, rc.start_rel);
+        int32_t e_fl = resolve_tile_ref(fl, rc.end_off, rc.end_rel);
+        if (s_fl > e_fl) std::swap(s_fl, e_fl);
+        const int32_t mr_idx = static_cast<int32_t>(out.manual_recolor_events.size());
+        RecolorTrackEvent rce{
+            t_ns, dur_ns, s_fl, e_fl, rc.color, rc.style, rc.has_color, rc.has_style, rc.ease,
+            static_cast<float>(rc.glow), rc.has_glow, {0, 0, 0}, 0u, rc.gap_length,
+            rc.color2, rc.has_color2, rc.type, rc.pulse, {0, 0, 0},
+            rc.anim_dur > 1e-4f ? rc.anim_dur : 2.0f,
+            rc.pulse_len >= 1.0f ? rc.pulse_len : 10.0f,
+            rc_tex_ids[rci], rc_tex_scales[rci], rc_has_tex[rci]
+        };
+        out.manual_recolor_events.push_back(rce);
+        TaggedAction ta{}; ta.tag = rc.event_tag; ta.floor = clamp_fl_ev(rc.floor); ta.origin_floor = rc.origin_floor; ta.event_t_ns = t_ns; ta.delay_ns = delay_of_raw(rc.floor, rc.angle_offset); ta.kind = TFX_RECOLOR; ta.ease = rc.ease;
+        ta.dur_ns = dur_ns; ta.src = mr_idx;
+        ta.a = s_fl; ta.b = e_fl; ta.color = rc.color;
         ta.i[0] = rc.has_color; ta.i[1] = rc.has_style; ta.i[2] = rc.style;
         out.tagged_actions.push_back(std::move(ta));
     }
     for (const auto& rc : raw_cams) {
-        if (!add_tag(rc.event_tag)) continue;
-        TaggedAction ta{}; ta.tag = rc.event_tag; ta.floor = clamp_fl_ev(rc.floor); ta.delay_ns = delay_of_raw(rc.floor, rc.angle_offset); ta.kind = TFX_CAMERA; ta.ease = rc.ease;
+        if (!want_tagged(rc.origin_floor, rc.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rc.event_tag; ta.floor = clamp_fl_ev(rc.floor); ta.origin_floor = rc.origin_floor; ta.event_t_ns = raw_t_ns(rc.floor, rc.angle_offset); ta.delay_ns = delay_of_raw(rc.floor, rc.angle_offset); ta.kind = TFX_CAMERA; ta.ease = rc.ease;
         ta.dur_ns = dur_from_beats(rc.floor, rc.duration_beats);
         ta.a = rc.floor;
         ta.b = static_cast<int32_t>(std::llround(rc.angle_offset * 1000.0));
@@ -1379,46 +1455,47 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
         out.tagged_actions.push_back(std::move(ta));
     }
     for (const auto& rf : raw_fps) {
-        if (!add_tag(rf.event_tag)) continue;
-        TaggedAction ta{}; ta.tag = rf.event_tag; ta.floor = clamp_fl_ev(rf.floor); ta.delay_ns = delay_of_raw(rf.floor, rf.angle_offset); ta.kind = TFX_FPS;
+        if (!want_tagged(rf.origin_floor, rf.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rf.event_tag; ta.floor = clamp_fl_ev(rf.floor); ta.origin_floor = rf.origin_floor; ta.event_t_ns = raw_t_ns(rf.floor, rf.angle_offset); ta.delay_ns = delay_of_raw(rf.floor, rf.angle_offset); ta.kind = TFX_FPS;
         ta.i[0] = rf.enabled; ta.f[0] = rf.fps;
         out.tagged_actions.push_back(std::move(ta));
     }
-    for (const auto& rb : raw_bgs) {
-        if (rb.event_tag.empty()) continue;
-        TaggedAction ta{}; ta.tag = rb.event_tag; ta.floor = clamp_fl_ev(rb.floor); ta.delay_ns = delay_of_raw(rb.floor, rb.angle_offset); ta.kind = TFX_BGCOLOR; ta.color = rb.color; ta.i[0] = (rb.image_id >= 0) ? 1 : 0;
+    for (int32_t i = 0; i < static_cast<int32_t>(out.bg_color_events.size()); ++i) {
+        const auto& rb = out.bg_color_events[static_cast<size_t>(i)];
+        if (!want_tagged(rb.origin_floor, rb.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rb.event_tag; ta.floor = clamp_fl_ev(rb.floor); ta.origin_floor = rb.origin_floor; ta.event_t_ns = rb.t_ns; ta.delay_ns = delay_of(rb.floor, rb.t_ns); ta.kind = TFX_BGCOLOR; ta.src = i; ta.color = rb.color; ta.i[0] = (rb.image_id >= 0) ? 1 : 0;
         out.tagged_actions.push_back(std::move(ta));
     }
     for (const auto& rh : raw_halls) {
-        if (rh.event_tag.empty()) continue;
-        TaggedAction ta{}; ta.tag = rh.event_tag; ta.floor = clamp_fl_ev(rh.floor); ta.delay_ns = delay_of_raw(rh.floor, rh.angle_offset); ta.kind = TFX_HALL; ta.i[0] = rh.enabled;
+        if (!want_tagged(rh.origin_floor, rh.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rh.event_tag; ta.floor = clamp_fl_ev(rh.floor); ta.origin_floor = rh.origin_floor; ta.event_t_ns = raw_t_ns(rh.floor, rh.angle_offset); ta.delay_ns = delay_of_raw(rh.floor, rh.angle_offset); ta.kind = TFX_HALL; ta.i[0] = rh.enabled;
         out.tagged_actions.push_back(std::move(ta));
     }
     for (const auto& rs : raw_scrolls) {
-        if (rs.event_tag.empty()) continue;
-        TaggedAction ta{}; ta.tag = rs.event_tag; ta.floor = clamp_fl_ev(rs.floor); ta.delay_ns = delay_of_raw(rs.floor, rs.angle_offset); ta.kind = TFX_SCROLL;
+        if (!want_tagged(rs.origin_floor, rs.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rs.event_tag; ta.floor = clamp_fl_ev(rs.floor); ta.origin_floor = rs.origin_floor; ta.event_t_ns = raw_t_ns(rs.floor, rs.angle_offset); ta.delay_ns = delay_of_raw(rs.floor, rs.angle_offset); ta.kind = TFX_SCROLL;
         ta.f[0] = static_cast<float>((rs.sx / 100.0) * pitch_mul);
         ta.f[1] = static_cast<float>((rs.sy / 100.0) * pitch_mul);
         out.tagged_actions.push_back(std::move(ta));
     }
     for (const auto& rst : raw_screen_tiles) {
-        if (rst.event_tag.empty()) continue;
-        TaggedAction ta{}; ta.tag = rst.event_tag; ta.floor = clamp_fl_ev(rst.floor); ta.delay_ns = delay_of_raw(rst.floor, rst.angle_offset); ta.kind = TFX_SCREENTILE; ta.ease = rst.ease;
+        if (!want_tagged(rst.origin_floor, rst.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rst.event_tag; ta.floor = clamp_fl_ev(rst.floor); ta.origin_floor = rst.origin_floor; ta.event_t_ns = raw_t_ns(rst.floor, rst.angle_offset); ta.delay_ns = delay_of_raw(rst.floor, rst.angle_offset); ta.kind = TFX_SCREENTILE; ta.ease = rst.ease;
         ta.dur_ns = dur_from_beats(rst.floor, rst.duration_beats);
         ta.f[0] = static_cast<float>(rst.tile_x); ta.f[1] = static_cast<float>(rst.tile_y);
         out.tagged_actions.push_back(std::move(ta));
     }
     for (const auto& rsp : raw_scale_planets) {
-        if (rsp.event_tag.empty()) continue;
-        TaggedAction ta{}; ta.tag = rsp.event_tag; ta.floor = clamp_fl_ev(rsp.floor); ta.delay_ns = delay_of_raw(rsp.floor, rsp.angle_offset); ta.kind = TFX_SCALE_PLANETS; ta.ease = rsp.ease;
+        if (!want_tagged(rsp.origin_floor, rsp.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rsp.event_tag; ta.floor = clamp_fl_ev(rsp.floor); ta.origin_floor = rsp.origin_floor; ta.event_t_ns = raw_t_ns(rsp.floor, rsp.angle_offset); ta.delay_ns = delay_of_raw(rsp.floor, rsp.angle_offset); ta.kind = TFX_SCALE_PLANETS; ta.ease = rsp.ease;
         ta.dur_ns = dur_from_beats(rsp.floor, rsp.duration_beats);
         ta.f[0] = static_cast<float>(rsp.scale / 100.0); ta.i[0] = rsp.target;
         out.tagged_actions.push_back(std::move(ta));
     }
     // 6.736：ScaleRadius 支持手动触发（原版 ffxScaleRadiusPlus 同样继承 ffxPlusBase，可被 tag 重放）
     for (const auto& rr : raw_scale_radii) {
-        if (rr.event_tag.empty()) continue;
-        TaggedAction ta{}; ta.tag = rr.event_tag; ta.floor = clamp_fl_ev(rr.floor); ta.delay_ns = delay_of_raw(rr.floor, rr.angle_offset); ta.kind = TFX_SCALE_RADIUS;
+        if (!want_tagged(rr.origin_floor, rr.event_tag)) continue;
+        TaggedAction ta{}; ta.tag = rr.event_tag; ta.floor = clamp_fl_ev(rr.floor); ta.origin_floor = rr.origin_floor; ta.event_t_ns = raw_t_ns(rr.floor, rr.angle_offset); ta.delay_ns = delay_of_raw(rr.floor, rr.angle_offset); ta.kind = TFX_SCALE_RADIUS;
         ta.f[0] = static_cast<float>(rr.scale / 100.0);
         out.tagged_actions.push_back(std::move(ta));
     }
