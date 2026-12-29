@@ -1,11 +1,14 @@
-// FreeRoamTwirl（6.558）：原版在自由漫游里加一次自转（ADOFAI\LevelEvent\FreeRoamTwirl.cs），依赖 FreeRoam 的漫游态。
-//   **本复刻未实装**：随 freeroam.cpp 一起欠账（漫游态都不存在，自转无处施加）。
+// FreeRoamTwirl（6.758 完整实装）：自由漫游网格中的旋向翻转格（scnGame.cs:1178-1182）。
 #include "parse_temps.h"
+
+#include <cmath>
 
 namespace ho::events {
 
 void store_freeroam_twirl(ParseTemps& T) {
-    (void)T;  // 未实装（欠账见文件头）
+    const int32_t x = T.phas_x ? static_cast<int32_t>(std::llround(T.px)) : 1;
+    const int32_t y = T.phas_y ? static_cast<int32_t>(std::llround(T.py)) : 0;
+    T.freeroam_twirls.push_back({T.floor, x, y});
 }
 
 }  // namespace ho::events

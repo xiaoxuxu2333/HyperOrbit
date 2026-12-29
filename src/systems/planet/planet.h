@@ -60,6 +60,14 @@ struct PlayPlanetInput {
     bool fail_was_hold = false;  // 死前是否处于 Hold
     int64_t fail_t_ns = 0;       // 进入 kFail 瞬间的歌曲时间
     bool allow_overrun = true;   // kPlayerControl 下未按键时允许 u > 1.0 继续转
+    bool freeroam_active = false;
+    bool freeroam_exiting = false;
+    int freeroam_region = -1;
+    double freeroam_x = 0.0;
+    double freeroam_y = 0.0;
+    double freeroam_orbit_deg = 0.0;
+    bool freeroam_cw = true;
+    int freeroam_step_count = 0;
 };
 
 // Evaluated per frame in O(log N)

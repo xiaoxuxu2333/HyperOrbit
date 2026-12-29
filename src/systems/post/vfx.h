@@ -774,11 +774,12 @@ struct VfxState : VfxPostScalars {
     //   原版这三种事件都继承 ffxPlusBase，可以被 SetConditionalEvents 判定槽 / SetInputEvent 的
     //   eventTag 直接重放（`runManually` 路径）。它们改写的是**持久状态**而不是一次性特效，
     //   所以不能走 one_shots；这里存"源事件下标 + 触发时刻"，每帧在时间轴求值之后重铺一遍。
-    struct ManualTextRef { uint32_t di = 0; const std::string* text = nullptr; };
+    struct ManualTextRef { uint32_t di = 0; const std::string* text = nullptr; int64_t t0_ns = 0; };
     struct ManualHudRef { int32_t src = -1; int64_t t0_ns = 0; };
     struct ManualObjRef { int32_t src = -1; int64_t t0_ns = 0; };
     struct ManualMoveDecoRef { int32_t src = -1; int64_t t0_ns = 0; };
-    std::vector<ManualTextRef> manual_text;   // 每个装饰只留最后一次覆盖
+    std::vector<ManualTextRef> manual_text;   // 6.758: 带触发时刻，按时间归并
+    std::vector<int64_t> manual_cp_flashes;   // 6.758: TFX_CHECKPOINT 手动触发白闪时刻
     std::vector<ManualHudRef> manual_hud;     // 常驻关卡名，最多一条（后到覆盖）
     std::vector<ManualObjRef> manual_objs;    // 可叠加多条（不同 tag）
     std::vector<ManualMoveDecoRef> manual_move_decos;

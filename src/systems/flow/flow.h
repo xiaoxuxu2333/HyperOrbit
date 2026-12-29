@@ -89,6 +89,7 @@ struct Settings {
     bool require_holding = true;
     bool strict_holds = true;
     bool multitap_hit_once = false;
+    int hit_margin_limit = 0; // 0=None, 1=NoMiss, 2=PurePerfectOnly (scrPlayer.cs:316,342)
 };
 
 // scrMarginTracker 的计数与派生量（hitMargins 直方图 + 死亡/漏砖）
@@ -176,6 +177,22 @@ public:
     void set_autoplay(bool on) { set_.autoplay = on; }
     bool holding() const { return hold_active_; }
     int taps_on_floor() const { return taps_on_floor_; }
+    double multitap_flash_sec() const { return multitap_flash_sec_; }
+    std::size_t multitap_flash_tile() const { return multitap_flash_tile_; }
+    bool show_auto_status() const;
+    bool curr_tile_safe() const;
+    // 6.758: FreeRoam 运行态只读查询
+    bool freeroam_active() const { return fr_active_; }
+    bool freeroam_exiting() const { return fr_exiting_; }
+    int freeroam_region() const { return fr_region_idx_; }
+    int freeroam_gx() const { return fr_gx_; }
+    int freeroam_gy() const { return fr_gy_; }
+    int freeroam_step_count() const { return fr_step_count_; }
+    double freeroam_x() const { return fr_x_; }
+    double freeroam_y() const { return fr_y_; }
+    double freeroam_orbit_deg(double t_sec) const;
+    bool freeroam_cw() const { return fr_cw_; }
+    bool freeroam_swirl_flipped() const { return fr_swirl_flipped_; }
 
     std::size_t next_tile() const { return next_tile_; }   // 下一块要打的砖（= currfloor+1）
     int consec_multipress() const { return consec_mp_; }   // scrPlayer.consecMultipressCounter
@@ -217,6 +234,7 @@ private:
     bool multipress_geometry(std::size_t k) const; // scrPlanet.cs:1312-1372
     double angle_moved_deg(std::size_t i) const;   // scrMisc.cs:434-438 GetAngleMoved（度）
     void check_post_hold_fail(double t_sec);       // scrPlayer.cs:466-488
+    void enter_freeroam_if_needed(std::size_t floor, double t_sec);
 
     double countdown_control_sec() const;
     const Chart* chart_ = nullptr;
@@ -251,7 +269,8 @@ private:
     double hold_dur_sec_ = 0.0;
     double lock_left_ = 0.0;         // LockInput：0.4 s / pitch
     int taps_on_floor_ = 0;
-    bool curr_tile_safe() const;
+    double multitap_flash_sec_ = -1e9;
+    std::size_t multitap_flash_tile_ = 0;
     // key limiter 的 0.5 s 窗口（scrPlayer.cs:929-990）：按**键**去重，不是按键次数
     std::vector<std::pair<int, double>> down_keys_;   // (vk, 按下时刻)
     int over_counter_ = 0;           // scrPlayer.keyLimiterOverCounter（被限速的键数，等下一次 Hit 消费）
@@ -261,6 +280,21 @@ private:
     std::size_t mp_floor_ = 0;       // 上面那个 geometry 的砖号
     double avg_frame_sec_ = 1.0 / 60.0;   // controller.averageFrameTime（tick 的滑动平均）
     const char* fail_reason_ = "";
+    // 6.758: FreeRoam 运行态
+    bool fr_active_ = false;
+    bool fr_exiting_ = false;
+    int fr_region_idx_ = -1;
+    int fr_gx_ = 0;
+    int fr_gy_ = 0;
+    bool fr_cw_ = true;
+    bool fr_swirl_flipped_ = false;
+    int fr_step_count_ = 0;
+    double fr_x_ = 0.0;
+    double fr_y_ = 0.0;
+    double fr_exit_from_x_ = 0.0;
+    double fr_exit_from_y_ = 0.0;
+    double fr_anchor_t_ = 0.0;
+    double fr_anchor_deg_ = 0.0;
 };
 
 }   // namespace ho::flow

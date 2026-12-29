@@ -32,9 +32,44 @@ struct PauseEv {
     double duration_beats;
     int32_t countdown_ticks;
     int8_t angle_correction;
-    // 6.697：只有 FreeRoam 用这两项（scnGame.cs:1172-1173），Pause 留 -1。
     int8_t snd_on = -1;
     int8_t snd_off = -1;
+};
+
+struct FreeRoamEv {
+    int32_t floor = 0;
+    double duration_beats = 16.0;
+    int32_t width = 4;
+    int32_t height = 4;
+    int32_t off_x = 0;
+    int32_t off_y = 0;
+    double out_time = 4.0;
+    EaseType out_ease = EaseType::InOutSine;
+    uint8_t out_cam = 1;
+    int32_t countdown_ticks = 4;
+    int8_t angle_correction = -1;
+    int8_t snd_on = -1;
+    int8_t snd_off = -1;
+};
+
+struct FreeRoamTwirlEv {
+    int32_t floor = 0;
+    int32_t x = 1;
+    int32_t y = 0;
+};
+
+struct FreeRoamRemoveEv {
+    int32_t floor = 0;
+    int32_t x = 1;
+    int32_t y = 0;
+    int32_t sx = 1;
+    int32_t sy = 1;
+};
+
+struct FreeRoamWarningEv {
+    int32_t floor = 0;
+    int32_t x = 1;
+    int32_t y = 0;
 };
 
 // HORB0075：Hold 事件（scnGame.cs:488-502 / scrLevelMaker.cs:598-648）

@@ -24,7 +24,10 @@ struct ParseTemps {
     std::vector<SetSpeedEv>& setspeeds;
     std::vector<MultiPlanetEv>& multiplanets;
     std::vector<PauseEv>& pauses;
-    std::vector<PauseEv>& freeroams;
+    std::vector<FreeRoamEv>& freeroams;
+    std::vector<FreeRoamTwirlEv>& freeroam_twirls;
+    std::vector<FreeRoamRemoveEv>& freeroam_removes;
+    std::vector<FreeRoamWarningEv>& freeroam_warnings;
     std::vector<HoldEv>& holds;
     std::vector<PosTrackEv>& postracks;
     std::vector<ColorTrackEv>& colortracks;
@@ -472,6 +475,14 @@ struct ParseTemps {
     int32_t& pt_rel_off;
     uint8_t& pt_rel_mode;
     uint8_t& pt_has_rel;
+    double& fr_sz_x;
+    double& fr_sz_y;
+    uint8_t& fr_has_sz_x;
+    uint8_t& fr_has_sz_y;
+    double& fr_out_time;
+    EaseType& fr_out_ease;
+    uint8_t& fr_out_cam;
+    uint8_t& has_pcd_ticks;
 };
 
 // 每条事件一个 TU：读谱落库入口（定义在 <事件>.cpp 里）
@@ -528,5 +539,6 @@ void store_autoplay_tiles(ParseTemps&);
 void store_freeroam(ParseTemps&);
 void store_freeroam_twirl(ParseTemps&);
 void store_freeroam_remove(ParseTemps&);
+void store_freeroam_warning(ParseTemps&);
 
 }  // namespace ho::events

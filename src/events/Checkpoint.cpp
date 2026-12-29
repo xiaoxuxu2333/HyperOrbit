@@ -13,6 +13,7 @@ void ev_checkpoint(EvCtx& c) {
     const Chart& chart = c.chart;
     VfxState& out = c.out;
     out.extra_flash[0] = out.extra_flash[1] = out.extra_flash[2] = out.extra_flash[3] = 0.0f;
+    int64_t latest_flash_t = INT64_MIN;
     for (const auto& cp : chart.checkpoints) {
         if (cp.t_ns > c.t_ns) break;
         if (cp.manual_only) continue;
@@ -23,8 +24,14 @@ void ev_checkpoint(EvCtx& c) {
         if (chart.tiles.size() >= 2 && seq > static_cast<int32_t>(chart.tiles.size()) - 2)
             seq = static_cast<int32_t>(chart.tiles.size()) - 2;
         if (seq > out.checkpoint_advance) out.checkpoint_advance = seq;
-        double dt = static_cast<double>(c.t_ns - cp.t_ns) / 1e9;
-        if (dt < 0.4) {
+        if (cp.t_ns >= latest_flash_t) latest_flash_t = cp.t_ns;
+    }
+    for (int64_t mt : out.manual_cp_flashes) {
+        if (mt <= c.t_ns && mt >= latest_flash_t) latest_flash_t = mt;
+    }
+    if (latest_flash_t != INT64_MIN) {
+        const double dt = static_cast<double>(c.t_ns - latest_flash_t) / 1e9;
+        if (dt >= 0.0 && dt < 0.4) {
             const float inv = static_cast<float>(1.0 - dt / 0.4);
             const float a = 0.3f * inv;
             out.extra_flash[0] = inv; out.extra_flash[1] = inv;

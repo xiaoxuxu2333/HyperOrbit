@@ -107,6 +107,18 @@ struct HudStats {
     double flow_fail_seconds = 0.0;
     double flow_fail_t_sec = 0.0;
     bool flow_fail_was_hold = false;
+    bool flow_show_auto_status = false;
+    int flow_taps_on_floor = 0;
+    size_t flow_multitap_tile = 0;
+    double flow_multitap_flash_sec = -1e9;
+    bool flow_freeroam_active = false;
+    bool flow_freeroam_exiting = false;
+    int flow_freeroam_region = -1;
+    int flow_freeroam_gx = 0;
+    int flow_freeroam_gy = 0;
+    double flow_freeroam_x = 0.0;
+    double flow_freeroam_y = 0.0;
+    bool flow_freeroam_swirl_flipped = false;
 };
 
 struct InstanceData {

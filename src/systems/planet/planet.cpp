@@ -214,6 +214,61 @@ AutoPlayState eval_core(const Chart& chart, int64_t t_ns, const PlayPlanetInput*
     ap.ring_target_radius = nxt.radius_scale;
     fill_planet_ids(ap, prev);
 
+    // 6.758: FreeRoam 行星位置与旋转求值（手玩 + 自动播放）
+    if (play && play->freeroam_active) {
+        ap.pivot_x = play->freeroam_x;
+        ap.pivot_y = play->freeroam_y;
+        ap.orbit_cx = ap.pivot_x;
+        ap.orbit_cy = ap.pivot_y;
+        ap.orbit_radius = prev.radius_scale;
+        const double dir = play->freeroam_cw ? -1.0 : 1.0;
+        if (play->freeroam_step_count & 1) std::swap(ap.p0_id, ap.p1_id);
+        if (play->freeroam_exiting) {
+            const double rem_s = static_cast<double>(nxt.t_ns - eval_t_ns) / 1e9;
+            const double deg_per_s = 180.0 / ho::time::beat_s(prev.bpm, pitch);
+            ap.orbit_deg = static_cast<double>(prev.angle_deg) - dir * rem_s * deg_per_s;
+        } else {
+            ap.orbit_deg = play->freeroam_orbit_deg;
+        }
+        place_planets(ap, ap.orbit_deg, dir, (prev.planets == 3) ? 1.0 : 0.0, 0.0, 0.0, 0.0);
+        return ap;
+    }
+    if (!play && !chart.freeroam_regions.empty()) {
+        const int32_t ridx = chart.freeroam_region_for(prev_idx);
+        if (ridx >= 0 && static_cast<size_t>(ridx) < chart.freeroam_regions.size()) {
+            const auto& reg = chart.freeroam_regions[static_cast<size_t>(ridx)];
+            double px = prev.x, py = prev.y;
+            if (reg.start_gx >= 0 && reg.start_gy >= 0) {
+                const auto& scell = reg.cells[static_cast<size_t>(reg.start_gy) * static_cast<size_t>(reg.width) +
+                                              static_cast<size_t>(reg.start_gx)];
+                px = static_cast<double>(scell.x);
+                py = static_cast<double>(scell.y);
+            }
+            if (eval_t_ns >= reg.exit_start_ns && reg.exit_move_dur_ns > 0) {
+                const double u_fr = std::clamp(
+                    static_cast<double>(eval_t_ns - reg.exit_start_ns) / static_cast<double>(reg.exit_move_dur_ns),
+                    0.0, 1.0);
+                const double k_fr = static_cast<double>(eval_ease(reg.out_ease, u_fr));
+                px = px + (reg.end_x - px) * k_fr;
+                py = py + (reg.end_y - py) * k_fr;
+            } else if (eval_t_ns >= reg.exit_start_ns) {
+                px = reg.end_x;
+                py = reg.end_y;
+            }
+            ap.pivot_x = px;
+            ap.pivot_y = py;
+            ap.orbit_cx = px;
+            ap.orbit_cy = py;
+            ap.orbit_radius = prev.radius_scale;
+            const double dir = (prev.chir >= 0) ? -1.0 : 1.0;
+            const double rem_s = static_cast<double>(nxt.t_ns - eval_t_ns) / 1e9;
+            const double deg_per_s = 180.0 / ho::time::beat_s(prev.bpm, pitch);
+            ap.orbit_deg = static_cast<double>(prev.angle_deg) - dir * rem_s * deg_per_s;
+            place_planets(ap, ap.orbit_deg, dir, (prev.planets == 3) ? 1.0 : 0.0, 0.0, 0.0, 0.0);
+            return ap;
+        }
+    }
+
     const double dir_chir = (prev.chir >= 0) ? -1.0 : 1.0;
     const double start_deg = static_cast<double>(nxt.start_deg);
     const double end_deg = static_cast<double>(prev.angle_deg);

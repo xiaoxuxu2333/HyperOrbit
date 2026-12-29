@@ -2,6 +2,7 @@
 // 真值行号见 flow.h 文件头；本文件每个函数只做分位，不新增口径。
 #include "systems/flow/flow.h"
 #include "systems/time/time.h"
+#include "easing.h"
 
 #include <algorithm>
 #include <cmath>
@@ -143,6 +144,8 @@ void Flow::reset() {
     hold_dur_sec_ = 0.0;
     lock_left_ = 0.0;
     taps_on_floor_ = 0;
+    multitap_flash_sec_ = -1e9;
+    multitap_flash_tile_ = 0;
     down_keys_.clear();
     over_counter_ = 0;
     mp_has_first_ = false;
@@ -160,6 +163,20 @@ void Flow::reset() {
     cp_start_sec_ = 0.0;
     cp_entered_ = false;
     cp_vol_scale_ = 1.0f;
+    fr_active_ = false;
+    fr_exiting_ = false;
+    fr_region_idx_ = -1;
+    fr_gx_ = 0;
+    fr_gy_ = 0;
+    fr_cw_ = true;
+    fr_swirl_flipped_ = false;
+    fr_step_count_ = 0;
+    fr_x_ = 0.0;
+    fr_y_ = 0.0;
+    fr_exit_from_x_ = 0.0;
+    fr_exit_from_y_ = 0.0;
+    fr_anchor_t_ = 0.0;
+    fr_anchor_deg_ = 0.0;
     state_ = State::kNone;
 }
 
@@ -207,6 +224,8 @@ void Flow::begin() {
     hold_active_ = false;
     lock_left_ = 0.0;
     taps_on_floor_ = 0;
+    multitap_flash_sec_ = -1e9;
+    multitap_flash_tile_ = 0;
     down_keys_.clear();
     cp_entered_ = false;
     cp_start_sec_ = 0.0;
@@ -217,7 +236,54 @@ void Flow::begin() {
         change(State::kCountdown);
     } else {
         change(State::kPlayerControl);
+        enter_freeroam_if_needed(current_seq(), 0.0);
     }
+}
+
+void Flow::enter_freeroam_if_needed(std::size_t floor, double t_sec) {
+    fr_active_ = false;
+    fr_exiting_ = false;
+    fr_region_idx_ = -1;
+    if (!chart_ || set_.autoplay || state_ != State::kPlayerControl) return;
+    const int32_t ridx = chart_->freeroam_region_for(floor);
+    if (ridx < 0 || static_cast<size_t>(ridx) >= chart_->freeroam_regions.size()) return;
+    const auto& reg = chart_->freeroam_regions[static_cast<size_t>(ridx)];
+    if (reg.start_gx < 0 || reg.start_gy < 0) {
+        fail("invalid freeroam", false);
+        return;
+    }
+    const auto& scell = reg.cells[static_cast<size_t>(reg.start_gy) * static_cast<size_t>(reg.width) +
+                                  static_cast<size_t>(reg.start_gx)];
+    const Tile& tile = chart_->tiles[floor];
+    fr_active_ = true;
+    fr_exiting_ = false;
+    fr_region_idx_ = ridx;
+    fr_gx_ = reg.start_gx;
+    fr_gy_ = reg.start_gy;
+    fr_cw_ = (tile.chir >= 0);
+    fr_swirl_flipped_ = false;
+    fr_step_count_ = 0;
+    fr_x_ = static_cast<double>(scell.x);
+    fr_y_ = static_cast<double>(scell.y);
+    fr_exit_from_x_ = fr_x_;
+    fr_exit_from_y_ = fr_y_;
+    fr_anchor_t_ = t_sec;
+    fr_anchor_deg_ = static_cast<double>(tile.start_deg);
+    lock_left_ = std::max(lock_left_, 0.05);
+}
+
+double Flow::freeroam_orbit_deg(double t_sec) const {
+    if (!chart_ || !fr_active_ || fr_region_idx_ < 0 ||
+        static_cast<size_t>(fr_region_idx_) >= chart_->freeroam_regions.size()) {
+        return 0.0;
+    }
+    const auto& reg = chart_->freeroam_regions[static_cast<size_t>(fr_region_idx_)];
+    const Tile& tile = chart_->tiles[static_cast<size_t>(reg.floor)];
+    const double eff_pitch = ho::time::pitch_mul(static_cast<float>(set_.pitch));
+    const double deg_per_s = 180.0 / ho::time::beat_s(tile.bpm, eff_pitch);
+    const double dir = fr_cw_ ? -1.0 : 1.0;
+    double deg = std::fmod(fr_anchor_deg_ + dir * (t_sec - fr_anchor_t_) * deg_per_s, 360.0);
+    return (deg < 0.0) ? (deg + 360.0) : deg;
 }
 
 void Flow::change(State s) {
@@ -240,7 +306,12 @@ void Flow::damage_multipress() {
 bool Flow::bar_failed() const { return overload_ > 1.0 || mp_counter_ > 1.0; }
 
 bool Flow::curr_tile_safe() const {
-    return chart_ && (chart_->tile_auto_flag(current_seq()) & 2u) != 0;
+    return set_.hit_margin_limit == 0 && chart_ && (chart_->tile_auto_flag(current_seq()) & 2u) != 0;
+}
+
+bool Flow::show_auto_status() const {
+    return !set_.autoplay && chart_ && state_ == State::kPlayerControl &&
+           (chart_->tile_auto_flag(next_tile_) & 5u) == 5u;
 }
 
 // scrFailBar.cs:69-88：overload > 1 才死（0.5/次 ⇒ 未衰减时第三次才到 1.5）
@@ -270,6 +341,8 @@ void Flow::fail(const char* reason, bool overload) {
         fail_tile_ = hold_active_ ? hold_tile_ : next_tile_;
     }
     hold_active_ = false;
+    fr_active_ = false;
+    fr_exiting_ = false;
     change(State::kFail);
 }
 
@@ -449,7 +522,10 @@ void Flow::tick(double t_sec, double dt_sec, double wall_dt_sec) {
     switch (state_) {
     case State::kCountdown:
         // scrController.cs:472-476 + scrConductor.cs:884-889：第 1 砖前 1 拍切入 PlayerControl
-        if (t_sec >= countdown_control_sec()) change(State::kPlayerControl);
+        if (t_sec >= countdown_control_sec()) {
+            change(State::kPlayerControl);
+            enter_freeroam_if_needed(current_seq(), t_sec);
+        }
         break;
     case State::kCheckpoint: {
         const double entry = checkpoint_entry_sec();
@@ -464,6 +540,7 @@ void Flow::tick(double t_sec, double dt_sec, double wall_dt_sec) {
         if (t_sec >= entry) {
             cp_vol_scale_ = 1.0f;
             change(State::kPlayerControl);
+            enter_freeroam_if_needed(current_seq(), t_sec);
         }
         break;
     }
@@ -500,10 +577,34 @@ void Flow::tick(double t_sec, double dt_sec, double wall_dt_sec) {
                 last_hit_sec_ = t_sec;
                 land_after_hit(k, t_sec);
             }
-            if (state_ == State::kPlayerControl) {
+            if (fr_active_ && fr_region_idx_ >= 0 &&
+                static_cast<size_t>(fr_region_idx_) < chart_->freeroam_regions.size()) {
+                const auto& reg = chart_->freeroam_regions[static_cast<size_t>(fr_region_idx_)];
+                const double exit_start_s = static_cast<double>(reg.exit_start_ns) * 1e-9;
+                const double exit_end_s = static_cast<double>(reg.exit_end_ns) * 1e-9;
+                if (!fr_exiting_ && t_sec >= exit_start_s) {
+                    fr_exiting_ = true;
+                    fr_exit_from_x_ = fr_x_;
+                    fr_exit_from_y_ = fr_y_;
+                    const Tile& tile = chart_->tiles[static_cast<size_t>(reg.floor)];
+                    fr_cw_ = (tile.chir >= 0);
+                    const double lock_dur = ho::time::beat_s(tile.bpm, eff_pitch) * (reg.out_time - 0.8);
+                    if (lock_dur >= 0.05) lock_left_ = std::max(lock_left_, lock_dur);
+                }
+                if (fr_exiting_) {
+                    const double mdur = static_cast<double>(reg.exit_move_dur_ns) * 1e-9;
+                    const double u = (mdur > 1e-6) ? std::clamp((t_sec - exit_start_s) / mdur, 0.0, 1.0) : 1.0;
+                    const double k = static_cast<double>(eval_ease(reg.out_ease, u));
+                    fr_x_ = fr_exit_from_x_ + (reg.end_x - fr_exit_from_x_) * k;
+                    fr_y_ = fr_exit_from_y_ + (reg.end_y - fr_exit_from_y_) * k;
+                }
+                if (t_sec >= exit_end_s) {
+                    check_post_hold_fail(t_sec);
+                }
+            } else if (state_ == State::kPlayerControl) {
                 check_post_hold_fail(t_sec);      // 漏砖/按住不放 → Die
-                if (state_ == State::kPlayerControl && bar_failed()) fail("multipress", true);
             }
+            if (state_ == State::kPlayerControl && bar_failed()) fail("multipress", true);
             break;
         }
         // RDC.auto：恒 XPerfect（中旋砖记 Midspin）；这里只记账，不改画面
@@ -549,6 +650,7 @@ bool Flow::land_after_hit(std::size_t k, double t_sec) {
         cur != static_cast<std::size_t>(checkpoint_)) {
         begin_hold(cur);
     }
+    enter_freeroam_if_needed(cur, t_sec);
     return false;
 }
 
@@ -586,13 +688,28 @@ Flow::Press Flow::hit_now(double t_sec, std::uint8_t key_targets) {
     r.margin = m;
     r.dt_ms = dt_ms;
 
-    // IsCounted(GCS.hitMarginLimit = None)：perfect + 半完美 + VeryEarly/Late
-    // （HitMarginHelper.cs:88-104；TooEarly/TooLate 不计入 ⇒ 走 OnDamage，且不进 hitMargins）
+    // IsCounted(GCS.hitMarginLimit): 0=None(1..7), 1=NoMiss(1..7, miss fails), 2=PurePerfectOnly(3..5, others fail)
     const bool counted = (m >= 1 && m <= 7);
+    if (set_.hit_margin_limit == 2 && !(m >= 3 && m <= 5)) {
+        stats_.note_miss();
+        fail("pure perfect only", false);
+        r.died = !set_.no_fail && !curr_tile_safe();
+        r.advanced = set_.no_fail || curr_tile_safe();
+        return r;
+    }
+    if (set_.hit_margin_limit == 1 && !counted) {
+        stats_.note_miss();
+        fail("no miss", false);
+        r.died = !set_.no_fail && !curr_tile_safe();
+        r.advanced = set_.no_fail || curr_tile_safe();
+        return r;
+    }
     if (counted) {
         ++taps_on_floor_;
         const int needed = chart_->tile_taps_needed(k);
         if (taps_on_floor_ < needed && !set_.multitap_hit_once) {
+            multitap_flash_sec_ = t_sec;
+            multitap_flash_tile_ = k;
             r.counted = true;
             r.advanced = false;
             return r;
@@ -662,6 +779,52 @@ Flow::Press Flow::press(double t_sec, int keys_left, int key) {
     if (hold_active_) {
         // scrPlayer.cs:705-710：hold 期间的 keyTime 被吞；strictHolds=false 时按键等同松开
         if (!set_.strict_holds) return release(t_sec, key);
+        return r;
+    }
+
+    if (fr_active_ && !fr_exiting_ && fr_region_idx_ >= 0 &&
+        static_cast<size_t>(fr_region_idx_) < chart_->freeroam_regions.size()) {
+        bool ignore = false;
+        r.targets = input_event_targets(t_sec, true, key_targets, &ignore);
+        r.handled = true;
+        r.tile = current_seq();
+        if (ignore) {
+            r.ignored = true;
+            return r;
+        }
+        const auto& reg = chart_->freeroam_regions[static_cast<size_t>(fr_region_idx_)];
+        const double cur_deg = freeroam_orbit_deg(t_sec);
+        const int card = static_cast<int>(std::llround(cur_deg / 90.0)) & 3;
+        static constexpr int kDx[4] = {1, 0, -1, 0};
+        static constexpr int kDy[4] = {0, 1, 0, -1};
+        const int nx = fr_gx_ + kDx[card];
+        const int ny = fr_gy_ + kDy[card];
+        if (nx >= 0 && nx < reg.width && ny >= 0 && ny < reg.height) {
+            const auto& cell = reg.cells[static_cast<size_t>(ny) * static_cast<size_t>(reg.width) +
+                                         static_cast<size_t>(nx)];
+            if (!cell.removed) {
+                fr_gx_ = nx;
+                fr_gy_ = ny;
+                fr_x_ = static_cast<double>(cell.x);
+                fr_y_ = static_cast<double>(cell.y);
+                ++fr_step_count_;
+                fr_anchor_t_ = t_sec;
+                fr_anchor_deg_ = std::fmod(static_cast<double>(card) * 90.0 + 180.0, 360.0);
+                if (cell.is_swirl) {
+                    fr_cw_ = !fr_cw_;
+                    fr_swirl_flipped_ = !fr_swirl_flipped_;
+                }
+                stats_.note_hit();
+                last_hit_sec_ = t_sec;
+                r.counted = true;
+                r.advanced = false;
+                return r;
+            }
+        }
+        // scrPlanet.cs:774: currfloor.freeroam => skipDamage (misses do not advance or deal damage)
+        stats_.note_miss();
+        r.counted = false;
+        r.advanced = false;
         return r;
     }
 

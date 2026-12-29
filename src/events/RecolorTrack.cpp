@@ -24,27 +24,48 @@ void ev_recolor_track(EvCtx& c) {
     const int32_t ve = c.vis_end;
     VfxState& out = c.out;
 
-    for (const auto& rc : chart.recolor_track_events) {
-        if (rc.t_ns > t_ns) break;
-        if (rc.end_floor < vs || rc.start_floor >= ve) continue;
-        float u = eval_progress(t_ns, rc.t_ns, rc.duration_ns, rc.ease);
-        out.active_recolors.push_back({
-            rc.start_floor, rc.end_floor, rc.color, rc.style, rc.has_color, rc.has_style, u, rc.glow, rc.has_glow, rc.color_seg, rc.gap_length,
-            rc.color2, rc.has_color2, rc.type, rc.pulse, rc.anim_dur, rc.pulse_len,
-            rc.tex_index, rc.tex_scale, rc.has_tex
-        });
-    }
-    for (const auto& mr : out.manual_recolors) {
-        if (mr.src < 0 || static_cast<size_t>(mr.src) >= chart.manual_recolor_events.size()) continue;
-        if (mr.t0_ns > t_ns) continue;
-        const auto& rc = chart.manual_recolor_events[static_cast<size_t>(mr.src)];
-        if (rc.end_floor < vs || rc.start_floor >= ve) continue;
-        float u = eval_progress(t_ns, mr.t0_ns, rc.duration_ns, rc.ease);
-        out.active_recolors.push_back({
-            rc.start_floor, rc.end_floor, rc.color, rc.style, rc.has_color, rc.has_style, u, rc.glow, rc.has_glow, rc.color_seg, rc.gap_length,
-            rc.color2, rc.has_color2, rc.type, rc.pulse, rc.anim_dur, rc.pulse_len,
-            rc.tex_index, rc.tex_scale, rc.has_tex
-        });
+    if (out.manual_recolors.empty()) {
+        for (const auto& rc : chart.recolor_track_events) {
+            if (rc.t_ns > t_ns) break;
+            if (rc.end_floor < vs || rc.start_floor >= ve) continue;
+            float u = eval_progress(t_ns, rc.t_ns, rc.duration_ns, rc.ease);
+            out.active_recolors.push_back({
+                rc.start_floor, rc.end_floor, rc.color, rc.style, rc.has_color, rc.has_style, u, rc.glow, rc.has_glow, rc.color_seg, rc.gap_length,
+                rc.color2, rc.has_color2, rc.type, rc.pulse, rc.anim_dur, rc.pulse_len,
+                rc.tex_index, rc.tex_scale, rc.has_tex
+            });
+        }
+    } else {
+        struct MergedRC {
+            int64_t t0_ns = 0;
+            TileRecolorActive item{};
+        };
+        std::vector<MergedRC> merged;
+        for (const auto& rc : chart.recolor_track_events) {
+            if (rc.t_ns > t_ns) break;
+            if (rc.end_floor < vs || rc.start_floor >= ve) continue;
+            float u = eval_progress(t_ns, rc.t_ns, rc.duration_ns, rc.ease);
+            merged.push_back({rc.t_ns, {
+                rc.start_floor, rc.end_floor, rc.color, rc.style, rc.has_color, rc.has_style, u, rc.glow, rc.has_glow, rc.color_seg, rc.gap_length,
+                rc.color2, rc.has_color2, rc.type, rc.pulse, rc.anim_dur, rc.pulse_len,
+                rc.tex_index, rc.tex_scale, rc.has_tex
+            }});
+        }
+        for (const auto& mr : out.manual_recolors) {
+            if (mr.src < 0 || static_cast<size_t>(mr.src) >= chart.manual_recolor_events.size()) continue;
+            if (mr.t0_ns > t_ns) continue;
+            const auto& rc = chart.manual_recolor_events[static_cast<size_t>(mr.src)];
+            if (rc.end_floor < vs || rc.start_floor >= ve) continue;
+            float u = eval_progress(t_ns, mr.t0_ns, rc.duration_ns, rc.ease);
+            merged.push_back({mr.t0_ns, {
+                rc.start_floor, rc.end_floor, rc.color, rc.style, rc.has_color, rc.has_style, u, rc.glow, rc.has_glow, rc.color_seg, rc.gap_length,
+                rc.color2, rc.has_color2, rc.type, rc.pulse, rc.anim_dur, rc.pulse_len,
+                rc.tex_index, rc.tex_scale, rc.has_tex
+            }});
+        }
+        std::stable_sort(merged.begin(), merged.end(),
+                         [](const MergedRC& a, const MergedRC& b) { return a.t0_ns < b.t0_ns; });
+        for (const auto& m : merged) out.active_recolors.push_back(m.item);
     }
     out.recolor_min_floor = INT32_MAX;
     out.recolor_max_floor = INT32_MIN;

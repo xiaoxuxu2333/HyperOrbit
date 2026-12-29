@@ -26,13 +26,55 @@ void ev_move_track(EvCtx& c) {
     const int32_t ve = c.vis_end;
     VfxState& out = c.out;
 
-    // 一次性 tag 事件（SetConditionalEvents / SetInputEvent）已经往 active_moves 里塞过东西时，
-    //   本轮不做 settled 增量（那批事件是「此刻重放」，与静态时间轴的游标不能混）。
+    // 一次性 tag 事件（SetConditionalEvents / SetInputEvent）已经往 one_shots 里塞过东西时，
+    //   本轮不做 settled 增量，改把时间轴与手动事件按 t0_ns 归并排序后再推进 active_moves。
     bool has_one_shot_mt = false;
-    for (const auto& mv : out.active_moves) {
-        (void)mv;
-        has_one_shot_mt = true;
-        break;
+    for (const auto& o : out.one_shots) {
+        if (o.kind == TFX_MOVETRACK && o.t0 <= t_ns) {
+            has_one_shot_mt = true;
+            break;
+        }
+    }
+    if (has_one_shot_mt) {
+        out.settled_move_track_idx = 0;
+        out.has_settled_tile_moves = false;
+        out.settled_move_min_floor = INT32_MAX;
+        out.settled_move_max_floor = INT32_MIN;
+        struct MergedMT {
+            int64_t t0_ns = 0;
+            TileMoveActive item{};
+        };
+        std::vector<MergedMT> merged;
+        for (const auto& mv : chart.move_track_events) {
+            if (mv.t_ns > t_ns) break;
+            if (mv.end_floor < vs || mv.start_floor >= ve) continue;
+            const float u = eval_progress(t_ns - kMoveStartLatencyNs, mv.t_ns, mv.duration_ns, mv.ease);
+            merged.push_back({mv.t_ns, {
+                mv.start_floor, mv.end_floor, mv.dx, mv.dy, mv.rot_deg, mv.scale, mv.opacity,
+                mv.has_dx, mv.has_dy, mv.has_rot, mv.has_scale, mv.has_opacity, u, mv.gap_length,
+                mv.scale_y, mv.has_scale_y
+            }});
+        }
+        for (const auto& o : out.one_shots) {
+            if (o.kind != TFX_MOVETRACK || o.t0 > t_ns) continue;
+            if (o.b < vs || o.a >= ve) continue;
+            const float u = eval_progress(t_ns, o.t0, o.t1 - o.t0, o.ease);
+            merged.push_back({o.t0, {
+                o.a, o.b, o.f[0], o.f[1], o.f[2], o.f[3], o.f[4],
+                o.i[0], o.i[1], o.i[2], o.i[3], o.i[4], u, o.gap_length,
+                o.f[5], o.i[5]
+            }});
+        }
+        std::stable_sort(merged.begin(), merged.end(),
+                         [](const MergedMT& a, const MergedMT& b) { return a.t0_ns < b.t0_ns; });
+        out.move_min_floor = INT32_MAX;
+        out.move_max_floor = INT32_MIN;
+        for (const auto& m : merged) {
+            out.active_moves.push_back(m.item);
+            out.move_min_floor = (std::min)(out.move_min_floor, m.item.start_floor);
+            out.move_max_floor = (std::max)(out.move_max_floor, m.item.end_floor);
+        }
+        return;
     }
     if (chart.move_track_events.empty()) {
         if (!out.settled_tile_moves.empty()) {
@@ -129,11 +171,7 @@ void ev_move_track(EvCtx& c) {
 // SetConditionalEvents 的 TFX_MOVETRACK 一次性版本：tag 触发后也压一条 active_moves，
 //   与时间轴那条走同一条渲染路径（prog 由 ev_one_shots 按 t0/t1 算好）。
 void os_move_track(const VfxState::OneShot& o, float prog, int32_t vis_start, int32_t vis_end, VfxState& out) {
-    if (o.b >= vis_start && o.a < vis_end) {
-        out.active_moves.push_back({o.a, o.b, o.f[0], o.f[1], o.f[2], o.f[3], o.f[4],
-                                    o.i[0], o.i[1], o.i[2], o.i[3], o.i[4], prog, o.gap_length,
-                                    o.f[5], o.i[5]});
-    }
+    (void)o; (void)prog; (void)vis_start; (void)vis_end; (void)out;
 }
 
 void store_move_track(ParseTemps& T) {

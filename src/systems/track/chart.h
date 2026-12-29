@@ -1723,6 +1723,40 @@ struct Chart {
     int32_t tile_taps_needed(size_t i) const {
         return (i < tile_taps.size()) ? tile_taps[i] : 1;
     }
+    struct FreeRoamCell {
+        float x = 0.0f, y = 0.0f;
+        int32_t gx = 0, gy = 0;
+        uint8_t removed = 0;
+        uint8_t is_swirl = 0;
+        uint8_t is_warning = 0;
+        uint8_t pad = 0;
+    };
+    struct FreeRoamRegion {
+        int32_t floor = 0;
+        int32_t width = 4;
+        int32_t height = 4;
+        int32_t off_x = 0;
+        int32_t off_y = 0;
+        int32_t start_gx = -1;
+        int32_t start_gy = -1;
+        float step = 1.0f;
+        double duration_beats = 16.0;
+        double out_time = 4.0;
+        EaseType out_ease = EaseType::InOutSine;
+        uint8_t out_cam = 1;
+        int64_t enter_ns = 0;
+        int64_t exit_start_ns = 0;
+        int64_t exit_move_dur_ns = 0;
+        int64_t exit_end_ns = 0;
+        double end_x = 0.0;
+        double end_y = 0.0;
+        std::vector<FreeRoamCell> cells;
+    };
+    std::vector<FreeRoamRegion> freeroam_regions;
+    std::vector<int32_t> tile_freeroam_region;
+    int32_t freeroam_region_for(size_t i) const {
+        return (i < tile_freeroam_region.size()) ? tile_freeroam_region[i] : -1;
+    }
     int64_t countdown_ns = 0;
     int64_t total_duration_ns = 0;
     double parse_ms = 0.0;

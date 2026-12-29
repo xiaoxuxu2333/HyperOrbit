@@ -620,93 +620,140 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         }
     };
 
-    while (out.settled_move_idx < chart.move_deco_events.size()) {
-        const auto& md = chart.move_deco_events[out.settled_move_idx];
-        if (md.t_ns > t_ns || md.t_ns + std::max<int64_t>(0, md.duration_ns) > t_ns) break;
-        if (!md.manual_only) {
-            if (md.mask & (1u << 8)) out.settled_depth_dirty = true;
-            apply_move_deco(out.settled_move_idx, 1.0f, out.settled_work_decos, false, nullptr, out.settled_move_idx);
-            for (uint32_t di : out.move_targets[out.settled_move_idx]) {
-                out.work_decos[di] = out.settled_work_decos[di];
-            }
-        }
-        ++out.settled_move_idx;
-    }
-    while (out.settled_text_idx < chart.set_text_events.size()) {
-        const auto& st = chart.set_text_events[out.settled_text_idx];
-        if (st.t_ns > t_ns) break;
-        // 6.742：被条件槽收编的 SetText 不走时间轴（原版 scnGame.cs:1790-1819），只在判定命中时铺。
-        if (!st.manual_only) {
-            for (uint32_t di : out.set_text_targets[out.settled_text_idx]) {
-                if (di < out.settled_work_decos.size() && out.settled_work_decos[di].kind == 1) {
-                    out.settled_work_decos[di].text_ptr = &st.text;
-                    out.work_decos[di].text_ptr = &st.text;
+    bool frame_depth_dirty = out.settled_depth_dirty;
+    if (out.manual_move_decos.empty()) {
+        while (out.settled_move_idx < chart.move_deco_events.size()) {
+            const auto& md = chart.move_deco_events[out.settled_move_idx];
+            if (md.t_ns > t_ns || md.t_ns + std::max<int64_t>(0, md.duration_ns) > t_ns) break;
+            if (!md.manual_only) {
+                if (md.mask & (1u << 8)) out.settled_depth_dirty = true;
+                apply_move_deco(out.settled_move_idx, 1.0f, out.settled_work_decos, false, nullptr, out.settled_move_idx);
+                for (uint32_t di : out.move_targets[out.settled_move_idx]) {
+                    out.work_decos[di] = out.settled_work_decos[di];
                 }
             }
+            ++out.settled_move_idx;
         }
-        ++out.settled_text_idx;
-    }
-    // 6.738：SetText 的 tag 手动重放 —— 铺在时间轴 settled 结果之上（每帧重铺；指针指向
-    //   chart.set_text_events[i].text，chart 存活期内稳定，不存在悬空）。
-    for (const auto& mt : out.manual_text) {
-        if (mt.text && mt.di < out.work_decos.size() && out.work_decos[mt.di].kind == 1) {
-            out.work_decos[mt.di].text_ptr = mt.text;
+        frame_depth_dirty = out.settled_depth_dirty;
+        if (out.settled_move_idx < chart.move_deco_events.size() &&
+            chart.move_deco_events[out.settled_move_idx].t_ns <= t_ns) {
+            static constexpr uint32_t kPropBits[13] = {
+                1u << 1, 1u << 2, 1u << 3, 1u << 4, 1u << 5, 1u << 6, 1u << 7,
+                1u << 9, 1u << 10, 1u << 11, 1u << 12, 1u << 18, 1u << 19
+            };
+            LastPropMap last_map;
+            for (size_t mi = out.settled_move_idx; mi < chart.move_deco_events.size(); ++mi) {
+                const auto& md = chart.move_deco_events[mi];
+                if (md.t_ns > t_ns) break;
+                if (md.manual_only) continue;
+                for (uint32_t di : out.move_targets[mi]) {
+                    auto [it, ins] = last_map.try_emplace(di, std::array<size_t, 13>{});
+                    if (ins) it->second.fill(0);
+                    for (size_t k = 0; k < 13; ++k) {
+                        if (md.mask & kPropBits[k]) it->second[k] = mi;
+                    }
+                }
+            }
+            for (size_t mi = out.settled_move_idx; mi < chart.move_deco_events.size(); ++mi) {
+                const auto& md = chart.move_deco_events[mi];
+                if (md.t_ns > t_ns) break;
+                if (md.manual_only) continue;
+                if (md.mask & (1u << 8)) frame_depth_dirty = true;
+                float u = eval_progress(t_ns, md.t_ns, md.duration_ns, md.ease);
+                apply_move_deco(mi, u, out.work_decos, true, &last_map, mi);
+            }
         }
-    }
-    bool frame_depth_dirty = out.settled_depth_dirty;
-    if (out.settled_move_idx < chart.move_deco_events.size() &&
-        chart.move_deco_events[out.settled_move_idx].t_ns <= t_ns) {
+    } else {
+        out.settled_work_decos = out.base_work_decos;
+        out.work_decos = out.base_work_decos;
+        out.dirty_decos.clear();
+        out.dirty_deco_mark.assign(out.work_decos.size(), 0);
+        out.settled_depth_dirty = false;
+        out.settled_move_idx = 0;
+        out.settled_text_idx = 0;
+        frame_depth_dirty = false;
+        struct MergedMD {
+            int64_t t0_ns = 0;
+            size_t mi = 0;
+        };
+        std::vector<MergedMD> merged;
+        for (size_t mi = 0; mi < chart.move_deco_events.size(); ++mi) {
+            const auto& md = chart.move_deco_events[mi];
+            if (md.t_ns > t_ns) break;
+            if (md.manual_only) continue;
+            merged.push_back({md.t_ns, mi});
+        }
+        for (const auto& mm : out.manual_move_decos) {
+            if (mm.src < 0 || static_cast<size_t>(mm.src) >= chart.move_deco_events.size() || mm.t0_ns > t_ns) continue;
+            merged.push_back({mm.t0_ns, static_cast<size_t>(mm.src)});
+        }
+        std::stable_sort(merged.begin(), merged.end(),
+                         [](const MergedMD& a, const MergedMD& b) { return a.t0_ns < b.t0_ns; });
         static constexpr uint32_t kPropBits[13] = {
             1u << 1, 1u << 2, 1u << 3, 1u << 4, 1u << 5, 1u << 6, 1u << 7,
             1u << 9, 1u << 10, 1u << 11, 1u << 12, 1u << 18, 1u << 19
         };
         LastPropMap last_map;
-        for (size_t mi = out.settled_move_idx; mi < chart.move_deco_events.size(); ++mi) {
-            const auto& md = chart.move_deco_events[mi];
-            if (md.t_ns > t_ns) break;
-            if (md.manual_only) continue;
-            for (uint32_t di : out.move_targets[mi]) {
+        for (size_t ord = 0; ord < merged.size(); ++ord) {
+            const auto& md = chart.move_deco_events[merged[ord].mi];
+            for (uint32_t di : out.move_targets[merged[ord].mi]) {
                 auto [it, ins] = last_map.try_emplace(di, std::array<size_t, 13>{});
                 if (ins) it->second.fill(0);
                 for (size_t k = 0; k < 13; ++k) {
-                    if (md.mask & kPropBits[k]) it->second[k] = mi;
+                    if (md.mask & kPropBits[k]) it->second[k] = ord;
                 }
             }
         }
-        for (size_t mi = out.settled_move_idx; mi < chart.move_deco_events.size(); ++mi) {
+        for (size_t ord = 0; ord < merged.size(); ++ord) {
+            const size_t mi = merged[ord].mi;
             const auto& md = chart.move_deco_events[mi];
-            if (md.t_ns > t_ns) break;
-            if (md.manual_only) continue;
             if (md.mask & (1u << 8)) frame_depth_dirty = true;
-            float u = eval_progress(t_ns, md.t_ns, md.duration_ns, md.ease);
-            apply_move_deco(mi, u, out.work_decos, true, &last_map, mi);
+            float u = eval_progress(t_ns, merged[ord].t0_ns, md.duration_ns, md.ease);
+            apply_move_deco(mi, u, out.work_decos, true, &last_map, ord);
         }
     }
-    if (!out.manual_move_decos.empty()) {
-        static constexpr uint32_t kPropBitsM[13] = {
-            1u << 1, 1u << 2, 1u << 3, 1u << 4, 1u << 5, 1u << 6, 1u << 7,
-            1u << 9, 1u << 10, 1u << 11, 1u << 12, 1u << 18, 1u << 19
-        };
-        LastPropMap manual_last;
-        for (size_t mmi = 0; mmi < out.manual_move_decos.size(); ++mmi) {
-            const auto& mm = out.manual_move_decos[mmi];
-            if (mm.src < 0 || static_cast<size_t>(mm.src) >= chart.move_deco_events.size() || mm.t0_ns > t_ns) continue;
-            const auto& md = chart.move_deco_events[static_cast<size_t>(mm.src)];
-            for (uint32_t di : out.move_targets[static_cast<size_t>(mm.src)]) {
-                auto [it, ins] = manual_last.try_emplace(di, std::array<size_t, 13>{});
-                if (ins) it->second.fill(0);
-                for (size_t k = 0; k < 13; ++k) {
-                    if (md.mask & kPropBitsM[k]) it->second[k] = mmi;
+    if (out.manual_text.empty()) {
+        while (out.settled_text_idx < chart.set_text_events.size()) {
+            const auto& st = chart.set_text_events[out.settled_text_idx];
+            if (st.t_ns > t_ns) break;
+            if (!st.manual_only) {
+                for (uint32_t di : out.set_text_targets[out.settled_text_idx]) {
+                    if (di < out.settled_work_decos.size() && out.settled_work_decos[di].kind == 1) {
+                        out.settled_work_decos[di].text_ptr = &st.text;
+                        out.work_decos[di].text_ptr = &st.text;
+                    }
                 }
             }
+            ++out.settled_text_idx;
         }
-        for (size_t mmi = 0; mmi < out.manual_move_decos.size(); ++mmi) {
-            const auto& mm = out.manual_move_decos[mmi];
-            if (mm.src < 0 || static_cast<size_t>(mm.src) >= chart.move_deco_events.size() || mm.t0_ns > t_ns) continue;
-            const auto& md = chart.move_deco_events[static_cast<size_t>(mm.src)];
-            if (md.mask & (1u << 8)) frame_depth_dirty = true;
-            float u = eval_progress(t_ns, mm.t0_ns, md.duration_ns, md.ease);
-            apply_move_deco(static_cast<size_t>(mm.src), u, out.work_decos, true, &manual_last, mmi);
+    } else {
+        struct MergedText {
+            int64_t t0_ns = 0;
+            uint32_t di = 0;
+            const std::string* text = nullptr;
+        };
+        std::vector<MergedText> merged_t;
+        for (size_t si = 0; si < chart.set_text_events.size(); ++si) {
+            const auto& st = chart.set_text_events[si];
+            if (st.t_ns > t_ns) break;
+            if (st.manual_only) continue;
+            for (uint32_t di : out.set_text_targets[si]) {
+                merged_t.push_back({st.t_ns, di, &st.text});
+            }
+        }
+        for (const auto& mt : out.manual_text) {
+            if (mt.t0_ns <= t_ns && mt.text) merged_t.push_back({mt.t0_ns, mt.di, mt.text});
+        }
+        std::stable_sort(merged_t.begin(), merged_t.end(),
+                         [](const MergedText& a, const MergedText& b) { return a.t0_ns < b.t0_ns; });
+        for (const auto& mt : merged_t) {
+            if (mt.di < out.work_decos.size() && out.work_decos[mt.di].kind == 1) {
+                if (!out.dirty_deco_mark[mt.di]) {
+                    out.dirty_deco_mark[mt.di] = 1;
+                    out.dirty_decos.push_back(mt.di);
+                }
+                out.work_decos[mt.di].text_ptr = mt.text;
+            }
         }
     }
 
@@ -759,28 +806,46 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 }
             }
         };
-        while (out.settled_obj_idx < chart.set_object_events.size()) {
-            const SetObjectEv& e = chart.set_object_events[out.settled_obj_idx];
-            if (e.t_ns > t_ns || e.t_ns + std::max<int64_t>(0, e.dur_ns) > t_ns) break;
-            if (!e.manual_only) apply_set_obj(out.settled_obj_idx, 1.0f, out.settled_obj_states);   // 6.742
-            ++out.settled_obj_idx;
-        }
-        out.obj_states = out.settled_obj_states;
-        for (size_t oi = out.settled_obj_idx; oi < chart.set_object_events.size(); ++oi) {
-            const SetObjectEv& e = chart.set_object_events[oi];
-            if (e.t_ns > t_ns) break;
-            if (e.manual_only) continue;   // 6.742：被条件槽收编，只由判定槽播
-            const float u = eval_progress(t_ns, e.t_ns, e.dur_ns, e.ease);
-            apply_set_obj(oi, u, out.obj_states);
-        }
-        // 6.738：SetObject 的 tag 手动重放 —— obj_states 每帧都从 settled 基线重算，
-        //   所以在时间轴前向扫描之后再叠一遍（u 从手动触发时刻算起）就是 DOTween 的"从当前值补到目标"。
-        for (const auto& mo : out.manual_objs) {
-            if (mo.src < 0) continue;
-            const size_t oi = static_cast<size_t>(mo.src);
-            if (oi >= chart.set_object_events.size()) continue;
-            const SetObjectEv& e = chart.set_object_events[oi];
-            apply_set_obj(oi, eval_progress(t_ns, mo.t0_ns, e.dur_ns, e.ease), out.obj_states);
+        if (out.manual_objs.empty()) {
+            while (out.settled_obj_idx < chart.set_object_events.size()) {
+                const SetObjectEv& e = chart.set_object_events[out.settled_obj_idx];
+                if (e.t_ns > t_ns || e.t_ns + std::max<int64_t>(0, e.dur_ns) > t_ns) break;
+                if (!e.manual_only) apply_set_obj(out.settled_obj_idx, 1.0f, out.settled_obj_states);   // 6.742
+                ++out.settled_obj_idx;
+            }
+            out.obj_states = out.settled_obj_states;
+            for (size_t oi = out.settled_obj_idx; oi < chart.set_object_events.size(); ++oi) {
+                const SetObjectEv& e = chart.set_object_events[oi];
+                if (e.t_ns > t_ns) break;
+                if (e.manual_only) continue;   // 6.742：被条件槽收编，只由判定槽播
+                const float u = eval_progress(t_ns, e.t_ns, e.dur_ns, e.ease);
+                apply_set_obj(oi, u, out.obj_states);
+            }
+        } else {
+            out.settled_obj_states = out.base_obj_states;
+            out.settled_obj_idx = 0;
+            out.obj_states = out.base_obj_states;
+            struct MergedObj {
+                int64_t t0_ns = 0;
+                size_t oi = 0;
+            };
+            std::vector<MergedObj> merged;
+            for (size_t oi = 0; oi < chart.set_object_events.size(); ++oi) {
+                const SetObjectEv& e = chart.set_object_events[oi];
+                if (e.t_ns > t_ns) break;
+                if (e.manual_only) continue;
+                merged.push_back({e.t_ns, oi});
+            }
+            for (const auto& mo : out.manual_objs) {
+                if (mo.src < 0 || static_cast<size_t>(mo.src) >= chart.set_object_events.size() || mo.t0_ns > t_ns) continue;
+                merged.push_back({mo.t0_ns, static_cast<size_t>(mo.src)});
+            }
+            std::stable_sort(merged.begin(), merged.end(),
+                             [](const MergedObj& a, const MergedObj& b) { return a.t0_ns < b.t0_ns; });
+            for (const auto& m : merged) {
+                const SetObjectEv& e = chart.set_object_events[m.oi];
+                apply_set_obj(m.oi, eval_progress(t_ns, m.t0_ns, e.dur_ns, e.ease), out.obj_states);
+            }
         }
     }
 
@@ -811,19 +876,35 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         if (e.has_congrats) out.custom_congrats_text = e.congrats_text;
         else if (e.has_perfect) out.custom_perfect_text = e.perfect_text;
     };
-    for (size_t hi = 0; hi < chart.hud_text_events.size(); ++hi) {
-        const HudTextEv& e = chart.hud_text_events[hi];
-        if (e.t_ns > t_ns) break;
-        if (e.manual_only) continue;   // 6.742：被条件槽收编，只由判定槽播
-        apply_hud_text(e, eval_progress(t_ns, e.t_ns, e.dur_ns, e.ease));
-    }
-    // 6.738：SetDefaultText 的 tag 手动重放（u 从手动触发时刻算起，叠在时间轴结果之后）
-    for (const auto& mh : out.manual_hud) {
-        if (mh.src < 0) continue;
-        const size_t hi = static_cast<size_t>(mh.src);
-        if (hi >= chart.hud_text_events.size()) continue;
-        const HudTextEv& e = chart.hud_text_events[hi];
-        apply_hud_text(e, eval_progress(t_ns, mh.t0_ns, e.dur_ns, e.ease));
+    if (out.manual_hud.empty()) {
+        for (size_t hi = 0; hi < chart.hud_text_events.size(); ++hi) {
+            const HudTextEv& e = chart.hud_text_events[hi];
+            if (e.t_ns > t_ns) break;
+            if (e.manual_only) continue;   // 6.742：被条件槽收编，只由判定槽播
+            apply_hud_text(e, eval_progress(t_ns, e.t_ns, e.dur_ns, e.ease));
+        }
+    } else {
+        struct MergedHud {
+            int64_t t0_ns = 0;
+            size_t hi = 0;
+        };
+        std::vector<MergedHud> merged;
+        for (size_t hi = 0; hi < chart.hud_text_events.size(); ++hi) {
+            const HudTextEv& e = chart.hud_text_events[hi];
+            if (e.t_ns > t_ns) break;
+            if (e.manual_only) continue;
+            merged.push_back({e.t_ns, hi});
+        }
+        for (const auto& mh : out.manual_hud) {
+            if (mh.src < 0 || static_cast<size_t>(mh.src) >= chart.hud_text_events.size() || mh.t0_ns > t_ns) continue;
+            merged.push_back({mh.t0_ns, static_cast<size_t>(mh.src)});
+        }
+        std::stable_sort(merged.begin(), merged.end(),
+                         [](const MergedHud& a, const MergedHud& b) { return a.t0_ns < b.t0_ns; });
+        for (const auto& m : merged) {
+            const HudTextEv& e = chart.hud_text_events[m.hi];
+            apply_hud_text(e, eval_progress(t_ns, m.t0_ns, e.dur_ns, e.ease));
+        }
     }
     static const char* kHudDbg = EngineConfig::get().raw("HYPERORBIT_HUDDBG");
     if (kHudDbg) {
@@ -1487,7 +1568,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 pd.x = 0.0f;
                 pd.y = 0.0f;
                 pd.rot = static_cast<float>(d.rot_deg * (3.14159265358979323846 / 180.0));
-                pd.depth = obj_depth;
+                pd.depth = chart.settings.legacy_tween ? 0 : obj_depth;
                 // 半宽真值（换算：1 内部单位 = tileSize 1.5 世界单位 = 165 px@1080p）
                 //   本体 = 0.7733 世界单位（white-planet-pixel ppu 1.2931）× 预制体 lsc 0.9
                 //   光晕 = 2.2 世界单位（bottomglow_E2 220²@ppu100）× lsc 1.0
@@ -2436,16 +2517,12 @@ static void fire_tagged_action(const Chart& chart, const TaggedAction& ta, int64
             if (si < st.set_text_targets.size() && si < chart.set_text_events.size()) {
                 const std::string* txt = &chart.set_text_events[si].text;
                 for (uint32_t di : st.set_text_targets[si]) {
-                    auto ex = std::find_if(st.manual_text.begin(), st.manual_text.end(),
-                                           [di](const VfxState::ManualTextRef& r) { return r.di == di; });
-                    if (ex == st.manual_text.end()) st.manual_text.push_back({di, txt});
-                    else ex->text = txt;
+                    st.manual_text.push_back({di, txt, t_ns});
                 }
             }
             continue;
         }
         if (ta.kind == TFX_HUD) {
-            st.manual_hud.clear();   // 后到覆盖（scrController.txtLevelName 只有一份）
             st.manual_hud.push_back({ta.src, t_ns});
             continue;
         }
@@ -2543,6 +2620,7 @@ static void fire_tagged_action(const Chart& chart, const TaggedAction& ta, int64
             if (chart.tiles.size() >= 2 && seq > static_cast<int32_t>(chart.tiles.size()) - 2)
                 seq = static_cast<int32_t>(chart.tiles.size()) - 2;
             if (seq > st.checkpoint_advance) st.checkpoint_advance = seq;
+            st.manual_cp_flashes.push_back(t_ns);
             continue;
         }
         // 6.739：PlaySound —— 音频层在 main 里，这里只记录"要播哪条"，不压 one_shots
@@ -2864,6 +2942,13 @@ void reset_runtime_fx(VfxState& st) {
     st.manual_bgs.clear();
     st.manual_recolors.clear();
     st.manual_filters.clear();
+    st.manual_cp_flashes.clear();
+    st.settled_move_track_idx = 0;
+    st.has_settled_tile_moves = false;
+    st.settled_tile_moves.clear();
+    st.settled_move_max_pad = 0.0;
+    st.settled_move_min_floor = INT32_MAX;
+    st.settled_move_max_floor = INT32_MIN;
     st.checkpoint_advance = -1;
     st.hitbox_states.clear();
     st.hitbox_frame = 0;

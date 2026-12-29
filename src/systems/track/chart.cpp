@@ -456,6 +456,15 @@ void build_tile_blocks(Chart& c) {
         if (b.maxx > gmxx) gmxx = b.maxx;
         if (b.maxy > gmxy) gmxy = b.maxy;
     }
+    for (const auto& reg : c.freeroam_regions) {
+        for (const auto& cell : reg.cells) {
+            if (cell.removed) continue;
+            if (cell.x < gmnx) gmnx = cell.x;
+            if (cell.y < gmny) gmny = cell.y;
+            if (cell.x > gmxx) gmxx = cell.x;
+            if (cell.y > gmxy) gmxy = cell.y;
+        }
+    }
     c.bbox_minx = gmnx;
     c.bbox_miny = gmny;
     c.bbox_maxx = gmxx;
@@ -552,7 +561,10 @@ bool load_or_build_chart(const std::string& adofai_path, Chart& out, double spee
     std::vector<SetSpeedEv> setspeeds;
     std::vector<MultiPlanetEv> multiplanets;
     std::vector<PauseEv> pauses;
-    std::vector<PauseEv> freeroams;
+    std::vector<FreeRoamEv> freeroams;
+    std::vector<FreeRoamTwirlEv> freeroam_twirls;
+    std::vector<FreeRoamRemoveEv> freeroam_removes;
+    std::vector<FreeRoamWarningEv> freeroam_warnings;
 std::vector<HoldEv> holds;
     std::vector<PosTrackEv> postracks;
     std::vector<ColorTrackEv> colortracks;
@@ -1268,9 +1280,6 @@ std::vector<HoldEv> holds;
                 }
             }
         } else if (key == "settings") {
-            bool has_legacy_cam_rel = false;
-            bool has_legacy_flash = false;
-            bool has_legacy_tween = false;
             bool has_set_scaling_ratio = false;
             double set_unscaled_size = 100.0;
             uint8_t set_bg_mode = 0;
@@ -1304,9 +1313,9 @@ std::vector<HoldEv> holds;
                     else if (key == "countdownTicks") out.settings.countdown_ticks = static_cast<int>(sc.read_int());
                     else if (key == "version") out.settings.version = static_cast<int>(sc.read_int());
                     else if (key == "relativeTo") { sc.read_string(val_str); out.settings.cam_relative_to = parse_rel_to(val_str); }
-                    else if (key == "legacyCamRelativeTo") { out.settings.legacy_cam_relative_to = sc.read_bool(); has_legacy_cam_rel = true; }
-                    else if (key == "legacyFlash") { out.settings.legacy_flash = sc.read_bool(); has_legacy_flash = true; }
-                    else if (key == "legacyTween") { out.settings.legacy_tween = sc.read_bool(); has_legacy_tween = true; }
+                    else if (key == "legacyCamRelativeTo") { out.settings.legacy_cam_relative_to = sc.read_bool(); }
+                    else if (key == "legacyFlash") { out.settings.legacy_flash = sc.read_bool(); }
+                    else if (key == "legacyTween") { out.settings.legacy_tween = sc.read_bool(); }
                     // HORB0077：MiscSettings 的行星位移缓动初值（LevelData.cs:331-335 → scnGame.cs:304-306）
                     else if (key == "planetEase") { sc.read_string(val_str); out.settings.planet_ease = parse_ease(val_str); }
                     else if (key == "planetEaseParts") out.settings.planet_ease_parts = static_cast<int32_t>(std::llround(sc.read_number()));
@@ -1466,12 +1475,12 @@ std::vector<HoldEv> holds;
                     else sc.skip_value();
                 }
             }
-            // SRC: ADOFAI/LevelData.cs:547-550, 826-829 —— version < 11 默认 legacyCamRelativeTo = true
-            if (!has_legacy_cam_rel && out.settings.version < 11) {
+            // SRC: ADOFAI/LevelData.cs:822-840 —— version < 4/11/14 无条件覆盖 legacy* 为 true
+            if (out.settings.version < 11) {
                 out.settings.legacy_cam_relative_to = true;
             }
-            if (!has_legacy_flash && out.settings.version < 4) out.settings.legacy_flash = true;
-            if (!has_legacy_tween && out.settings.version < 14) out.settings.legacy_tween = true;
+            if (out.settings.version < 4) out.settings.legacy_flash = true;
+            if (out.settings.version < 14) out.settings.legacy_tween = true;
             if (!has_set_scaling_ratio && set_bg_mode == 1) {
                 out.settings.bg_scaling_set = static_cast<float>(set_unscaled_size / 100.0);
             }
@@ -1556,7 +1565,13 @@ std::vector<HoldEv> holds;
                     // SetFrameRate（ffxSetFrameRatePlus.cs）：enabled + frameRate
                     uint8_t fps_en = 0;
                     double fps_val = 0.0;
-                    bool has_dur = false, has_fps_en = false, has_fps_val = false;
+                    uint8_t has_dur = false, has_fps_en = false, has_fps_val = false;
+                    double fr_sz_x = 4.0, fr_sz_y = 4.0;
+                    uint8_t fr_has_sz_x = 0, fr_has_sz_y = 0;
+                    double fr_out_time = 4.0;
+                    EaseType fr_out_ease = EaseType::InOutSine;
+                    uint8_t fr_out_cam = 1;
+                    uint8_t has_pcd_ticks = 0;
                     double sh_str = 100.0, ev_int = 100.0, bl_thresh = 50.0;
                     // 谱面 JSON 里根本没有 "intensity" 字段时，原版 event.intensity = 0（C# 字段默认值），
                     // ffxSetFilterPlus.StartEffect 在 duration==0 时直接 `SetFilter(filter, en, intensity)`，
@@ -1878,6 +1893,7 @@ std::vector<HoldEv> holds;
 
                     ho::events::ParseTemps T{
                         out, img_map, twirl_floors, setspeeds, multiplanets, pauses, freeroams,
+                        freeroam_twirls, freeroam_removes, freeroam_warnings,
                         holds, postracks, colortracks, hides, raw_cams, raw_flashes,
                         raw_shakes, raw_bgs, raw_setparticles, raw_emitparticles, raw_blooms, raw_fps,
                         raw_scale_planets, raw_scale_radii, raw_moves, raw_recolors, raw_filters, raw_screen_tiles,
@@ -1949,7 +1965,8 @@ std::vector<HoldEv> holds;
                         spc_sol0, spc_sol1, spc_size_lo, spc_size_hi, spc_vx0, spc_vx1,
                         spc_vy0, spc_vy1, spc_rad_v, spc_rate_v, spc_max_v, spc_sim_v,
                         spc_arc_v, spc_shape_v, spc_lrot_v, spc_lscale_v, spc_rotot_v, spc_rotot_lo,
-                        spc_rotot_hi, emit_count_v, spc_alpha, snd_game_sound, pt_rel_off, pt_rel_mode, pt_has_rel
+                        spc_rotot_hi, emit_count_v, spc_alpha, snd_game_sound, pt_rel_off, pt_rel_mode, pt_has_rel,
+                        fr_sz_x, fr_sz_y, fr_has_sz_x, fr_has_sz_y, fr_out_time, fr_out_ease, fr_out_cam, has_pcd_ticks
                     };
                     while (true) {
                         sc.skip_ws();
@@ -2189,7 +2206,12 @@ std::vector<HoldEv> holds;
                         else if (key == "duration") { dur_val = sc.read_number(); has_dur = true; }
                         // 6.648：Pause 的另两个字段（scnGame.cs:1149-1159）。angleCorrectionDir 原版是
                         //   TryGet<float>，但谱面里"Backward/Forward/None"与 -1/0/1 两种写法都有，都收。
-                        else if (key == "countdownTicks") pcd_ticks = static_cast<int32_t>(sc.read_number());
+                        else if (key == "countdownTicks") { pcd_ticks = static_cast<int32_t>(sc.read_number()); has_pcd_ticks = 1; }
+                        else if (key == "size") { sc.read_nullable_vec2(fr_sz_x, fr_sz_y, fr_has_sz_x, fr_has_sz_y); }
+                        else if (key == "outTime") { fr_out_time = sc.read_number(); }
+                        else if (key == "outEase") { sc.read_string(val_str); fr_out_ease = parse_ease(val_str); }
+                        else if (key == "outCam") { fr_out_cam = sc.read_bool() ? 1 : 0; }
+                        else if (key == "shape") { sc.read_string(val_str); }
                         else if (key == "angleCorrectionDir") {
                             if (sc.peek() == '"') {
                                 sc.read_string(val_str);
@@ -3171,11 +3193,15 @@ std::vector<HoldEv> holds;
                         //   必须被 SetConditionalEvents 判定槽引用（ffxKillPlayer.cs:15-28），见 KillPlayer.cpp
                         ho::events::store_kill_player(T);
                     } else if (et == "FreeRoam") {
+                        if (!has_dur) dur_val = 16.0;
+                        if (!has_pcd_ticks) pcd_ticks = 4;
                         ho::events::store_freeroam(T);
                     } else if (et == "FreeRoamTwirl") {
                         ho::events::store_freeroam_twirl(T);
                     } else if (et == "FreeRoamRemove") {
                         ho::events::store_freeroam_remove(T);
+                    } else if (et == "FreeRoamWarning") {
+                        ho::events::store_freeroam_warning(T);
                     } else if (et == "Bookmark") {
                         ho::events::store_bookmark(T);
                     } else if (et == "EditorComment") {
@@ -3246,6 +3272,7 @@ std::vector<HoldEv> holds;
                                           [max_fl](int32_t f) { return f < 0 || f > max_fl; }),
                            twirl_floors.end());
         drop_oor(setspeeds); drop_oor(multiplanets); drop_oor(pauses); drop_oor(freeroams);
+        drop_oor(freeroam_twirls); drop_oor(freeroam_removes); drop_oor(freeroam_warnings);
         drop_oor(holds); drop_oor(postracks); drop_oor(colortracks); drop_oor(hides);
         drop_oor(raw_cams); drop_oor(raw_flashes); drop_oor(raw_shakes); drop_oor(raw_bgs);
         drop_oor(raw_setparticles); drop_oor(raw_emitparticles); drop_oor(raw_blooms); drop_oor(raw_fps);
@@ -3355,8 +3382,7 @@ std::vector<HoldEv> holds;
                     if (pe.floor == fr.floor) { pe.duration_beats += frac; found = true; break; }
                 }
                 if (!found) {
-                    PauseEv np_ev = fr;
-                    np_ev.duration_beats = frac;
+                    PauseEv np_ev{fr.floor, frac, fr.countdown_ticks, fr.angle_correction, fr.snd_on, fr.snd_off};
                     extra_pauses.push_back(np_ev);
                 }
             }
@@ -3982,6 +4008,88 @@ std::vector<HoldEv> holds;
     }
 
     out.total_duration_ns = cur_t_ns;
+
+    // 6.758：构建 FreeRoam 2D 网格（scrLevelMaker.MakeFreeroamGrid / scnGame.cs:1161-1198 / scrController.UpdateFreeroam）
+    if (!freeroams.empty()) {
+        out.tile_freeroam_region.assign(out.tiles.size(), -1);
+        for (const auto& fr : freeroams) {
+            if (fr.floor < 0 || static_cast<size_t>(fr.floor) >= N || fr.duration_beats < 2.0) continue;
+            const size_t fl = static_cast<size_t>(fr.floor);
+            const Tile& tile = out.tiles[fl];
+            const Tile& nxt = out.tiles[fl + 1];
+            Chart::FreeRoamRegion reg{};
+            reg.floor = fr.floor;
+            reg.width = std::max<int32_t>(1, fr.width);
+            reg.height = std::max<int32_t>(1, fr.height);
+            reg.off_x = fr.off_x;
+            reg.off_y = fr.off_y;
+            reg.step = std::max(1e-4f, tile.radius_scale);
+            reg.duration_beats = fr.duration_beats;
+            reg.out_time = std::clamp(fr.out_time, 0.0, std::max(0.0, fr.duration_beats - 1.0));
+            reg.out_ease = (fr.out_ease == EaseType::Unset) ? EaseType::InOutSine : fr.out_ease;
+            reg.out_cam = fr.out_cam;
+
+            const double origin_x = tile.x + static_cast<double>(reg.off_x) * static_cast<double>(reg.step);
+            const double origin_y = tile.y + static_cast<double>(reg.off_y) * static_cast<double>(reg.step);
+            reg.cells.resize(static_cast<size_t>(reg.width) * static_cast<size_t>(reg.height));
+            for (int32_t gy = 0; gy < reg.height; ++gy) {
+                for (int32_t gx = 0; gx < reg.width; ++gx) {
+                    auto& cell = reg.cells[static_cast<size_t>(gy) * static_cast<size_t>(reg.width) + static_cast<size_t>(gx)];
+                    cell.gx = gx;
+                    cell.gy = gy;
+                    cell.x = static_cast<float>(origin_x + static_cast<double>(gx) * static_cast<double>(reg.step));
+                    cell.y = static_cast<float>(origin_y + static_cast<double>(gy) * static_cast<double>(reg.step));
+                }
+            }
+            for (const auto& tw : freeroam_twirls) {
+                if (tw.floor != fr.floor) continue;
+                if (tw.x >= 0 && tw.x < reg.width && tw.y >= 0 && tw.y < reg.height) {
+                    reg.cells[static_cast<size_t>(tw.y) * static_cast<size_t>(reg.width) + static_cast<size_t>(tw.x)].is_swirl = 1;
+                }
+            }
+            for (const auto& rm : freeroam_removes) {
+                if (rm.floor != fr.floor) continue;
+                for (int32_t dy = 0; dy < rm.sy; ++dy) {
+                    for (int32_t dx = 0; dx < rm.sx; ++dx) {
+                        const int32_t cx = rm.x + dx;
+                        const int32_t cy = rm.y + dy;
+                        if (cx >= 0 && cx < reg.width && cy >= 0 && cy < reg.height) {
+                            reg.cells[static_cast<size_t>(cy) * static_cast<size_t>(reg.width) + static_cast<size_t>(cx)].removed = 1;
+                        }
+                    }
+                }
+            }
+            for (const auto& wn : freeroam_warnings) {
+                if (wn.floor != fr.floor) continue;
+                if (wn.x >= 0 && wn.x < reg.width && wn.y >= 0 && wn.y < reg.height) {
+                    reg.cells[static_cast<size_t>(wn.y) * static_cast<size_t>(reg.width) + static_cast<size_t>(wn.x)].is_warning = 1;
+                }
+            }
+
+            const int32_t sgx = -reg.off_x;
+            const int32_t sgy = -reg.off_y;
+            if (sgx >= 0 && sgx < reg.width && sgy >= 0 && sgy < reg.height) {
+                const auto& scell = reg.cells[static_cast<size_t>(sgy) * static_cast<size_t>(reg.width) + static_cast<size_t>(sgx)];
+                if (!scell.removed) {
+                    reg.start_gx = sgx;
+                    reg.start_gy = sgy;
+                }
+            }
+
+            const double beat_s_fl = ho::time::beat_s(tile.bpm, pitch_mul);
+            reg.enter_ns = tile.t_ns;
+            reg.exit_end_ns = nxt.t_ns;
+            const int64_t early_ns = static_cast<int64_t>(std::llround(beat_s_fl * reg.out_time * 1e9));
+            reg.exit_start_ns = std::max<int64_t>(reg.enter_ns, reg.exit_end_ns - early_ns);
+            reg.exit_move_dur_ns = static_cast<int64_t>(std::llround(beat_s_fl * reg.out_time * 0.5 * 1e9));
+            const double exit_rad = static_cast<double>(tile.angle_deg) * (PI / 180.0);
+            reg.end_x = nxt.x - static_cast<double>(nxt.radius_scale) * std::cos(exit_rad);
+            reg.end_y = nxt.y - static_cast<double>(nxt.radius_scale) * std::sin(exit_rad);
+
+            out.tile_freeroam_region[fl] = static_cast<int32_t>(out.freeroam_regions.size());
+            out.freeroam_regions.push_back(std::move(reg));
+        }
+    }
 
     if (EngineConfig::get().tdbg) {
         for (size_t i = 0; i < out.tiles.size(); ++i)

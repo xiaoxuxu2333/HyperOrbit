@@ -14,16 +14,26 @@ void ev_hall_of_mirrors(EvCtx& c) {
     const Chart& chart = c.chart;
     VfxState& out = c.out;
     out.hall_of_mirrors = false;
+    int64_t best_t = INT64_MIN;
     for (const auto& hm : chart.hall_of_mirrors_events) {
         if (hm.manual_only) continue;   // 6.742
         if (hm.t_ns > c.t_ns) break;
-        out.hall_of_mirrors = (hm.enabled != 0);
+        if (hm.t_ns >= best_t) {
+            best_t = hm.t_ns;
+            out.hall_of_mirrors = (hm.enabled != 0);
+        }
+    }
+    for (const auto& o : out.one_shots) {
+        if (o.kind != TFX_HALL || o.t0 > c.t_ns) continue;
+        if (o.t0 >= best_t) {
+            best_t = o.t0;
+            out.hall_of_mirrors = (o.i[0] != 0);
+        }
     }
 }
 
 void os_hall_of_mirrors(const VfxState::OneShot& o, float prog, VfxState& out) {
-    (void)prog;
-    out.hall_of_mirrors = (o.i[0] != 0);
+    (void)o; (void)prog; (void)out;
 }
 
 void store_hall_of_mirrors(ParseTemps& T) {
@@ -32,8 +42,7 @@ void store_hall_of_mirrors(ParseTemps& T) {
     auto& ao_val = T.ao_val;
     auto& bl_en = T.bl_en;
     auto& ev_tag = T.ev_tag;
-                        raw_halls.push_back({floor, ao_val, bl_en, ev_tag});
-
+    raw_halls.push_back({floor, ao_val, bl_en, ev_tag});
 }
 
 }  // namespace ho::events

@@ -582,6 +582,16 @@ int main() {
             pin.fail_was_hold = app.flow->fail_was_hold();
             pin.fail_t_ns = static_cast<int64_t>(app.flow->fail_t_sec() * 1e9);
             pin.allow_overrun = true;
+            if (app.flow->freeroam_active()) {
+                pin.freeroam_active = true;
+                pin.freeroam_exiting = app.flow->freeroam_exiting();
+                pin.freeroam_region = app.flow->freeroam_region();
+                pin.freeroam_x = app.flow->freeroam_x();
+                pin.freeroam_y = app.flow->freeroam_y();
+                pin.freeroam_orbit_deg = app.flow->freeroam_orbit_deg(static_cast<double>(t_ns) * 1e-9);
+                pin.freeroam_cw = app.flow->freeroam_cw();
+                pin.freeroam_step_count = app.flow->freeroam_step_count();
+            }
             ap = eval_planet_play(chart, t_ns, pin);
         } else {
             ap = eval_autoplay(chart, t_ns);
@@ -610,7 +620,24 @@ int main() {
             const bool fail_frozen = app.play && app.flow &&
                 (app.flow->state() == ho::flow::State::kFail || app.flow->state() == ho::flow::State::kFail2);
             if (!fail_frozen) cam.set_hold_offset(ap.hold_off_x, ap.hold_off_y);
-            cam.update(chart, t_ns, sim_dt, ap.orbit_cx, ap.orbit_cy, ap.bpm, static_cast<int>(ap.cur_tile));
+            double cam_px = ap.orbit_cx;
+            double cam_py = ap.orbit_cy;
+            int cam_tile = static_cast<int>(ap.cur_tile);
+            if (app.play && app.flow && !app.flow->autoplay() && app.flow->freeroam_active()) {
+                const int ridx = app.flow->freeroam_region();
+                if (ridx >= 0 && static_cast<size_t>(ridx) < chart.freeroam_regions.size()) {
+                    const auto& reg = chart.freeroam_regions[static_cast<size_t>(ridx)];
+                    if (app.flow->freeroam_exiting() && reg.out_cam &&
+                        static_cast<size_t>(reg.floor + 1) < chart.tiles.size()) {
+                        cam_px = chart.tiles[static_cast<size_t>(reg.floor + 1)].x;
+                        cam_py = chart.tiles[static_cast<size_t>(reg.floor + 1)].y;
+                        cam_tile = -2000;
+                    } else {
+                        cam_tile = -1000 - app.flow->freeroam_step_count();
+                    }
+                }
+            }
+            cam.update(chart, t_ns, sim_dt, cam_px, cam_py, ap.bpm, cam_tile);
         }
         const double sim_dt = (!smoke_mode && audio.is_paused()) ? 0.0 : dt_sec;
         kv.update(chart, ap.cur_tile, t_ns, sim_dt, ap.bpm);
@@ -711,6 +738,18 @@ int main() {
             hud.flow_fail_seconds = app.flow->fail_seconds();
             hud.flow_fail_t_sec = app.flow->fail_t_sec();
             hud.flow_fail_was_hold = app.flow->fail_was_hold();
+            hud.flow_show_auto_status = app.flow->show_auto_status();
+            hud.flow_taps_on_floor = app.flow->taps_on_floor();
+            hud.flow_multitap_tile = app.flow->multitap_flash_tile();
+            hud.flow_multitap_flash_sec = app.flow->multitap_flash_sec();
+            hud.flow_freeroam_active = app.flow->freeroam_active();
+            hud.flow_freeroam_exiting = app.flow->freeroam_exiting();
+            hud.flow_freeroam_region = app.flow->freeroam_region();
+            hud.flow_freeroam_gx = app.flow->freeroam_gx();
+            hud.flow_freeroam_gy = app.flow->freeroam_gy();
+            hud.flow_freeroam_x = app.flow->freeroam_x();
+            hud.flow_freeroam_y = app.flow->freeroam_y();
+            hud.flow_freeroam_swirl_flipped = app.flow->freeroam_swirl_flipped();
             for (int i = 0; i < 9; ++i) hud.flow_margins[i] = fst.counts[i];
             // 进度条与砖号跟玩家实际打到的砖，不跟自动播放的时间轴；
             // 百分比用 flow 的 percent_complete（原版 currentSeqID 口径），和失败页同一个数

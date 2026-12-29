@@ -336,7 +336,7 @@ static void test_all_systems(const fs::path& tmp_dir) {
     const std::string chart_json = R"({
         "angleData": [0, 0, 0, 0, 0, 0, 999, 0, 0, 0, 0, 0],
         "settings": {
-            "version": 13,
+            "version": 14,
             "bpm": 120,
             "pitch": 100,
             "countdownTicks": 0,
@@ -3236,8 +3236,8 @@ static void test_event_parity_6757(const fs::path& tmp_dir) {
                    "MoveDecorations captured by SetConditionalEvents are manual_only");
         GATE_CHECK(c.checkpoints.size() == 1 && c.checkpoints[0].manual_only,
                    "Checkpoint captured by SetConditionalEvents is manual_only");
-        GATE_CHECK(c.scale_radius_events.size() == 1 && c.scale_radius_events[0].manual_only,
-                   "ScaleRadius captured by SetConditionalEvents is manual_only");
+        GATE_CHECK(c.scale_radius_events.size() == 1 && !c.scale_radius_events[0].manual_only,
+                   "ScaleRadius is static-only and not captured as manual_only");
         int sp_man = 0, sp_tl = 0;
         for (const auto& sp : c.scale_planet_events) {
             if (sp.manual_only) ++sp_man; else ++sp_tl;
@@ -3487,6 +3487,213 @@ static void test_event_parity_6757(const fs::path& tmp_dir) {
     }
 }
 
+static void test_event_parity_6758(const fs::path& tmp_dir) {
+    // 1. Chronological merge of manual replay + timeline across all 8 channels + TFX_CHECKPOINT flash
+    {
+        const fs::path p = tmp_dir / "parity_6758_merge.adofai";
+        const std::string json = R"({
+            "angleData": [0, 0, 0, 0, 0, 0, 0, 0],
+            "settings": { "version": 17, "bpm": 120.0, "countdownTicks": 0 },
+            "decorations": [
+                { "floor": 1, "eventType": "AddDecoration", "tag": "d1", "position": [0, 0] },
+                { "floor": 1, "eventType": "AddText", "tag": "t1", "decText": "init" },
+                { "floor": 1, "eventType": "AddObject", "tag": "o1", "objectType": "Floor", "trackColor": "111111" }
+            ],
+            "actions": [
+                { "floor": 1, "eventType": "SetConditionalEvents", "perfectTag": "man", "lossTag": "NONE", "onCheckpointTag": "NONE" },
+                { "floor": 1, "eventType": "Flash", "duration": 0, "plane": "Foreground", "startColor": "00ff00", "endColor": "00ff00", "startOpacity": 50, "endOpacity": 50, "eventTag": "man" },
+                { "floor": 1, "eventType": "HallOfMirrors", "enabled": true, "eventTag": "man" },
+                { "floor": 1, "eventType": "ScalePlanets", "duration": 0, "targetPlanet": "FirePlanet", "scale": 200, "eventTag": "man" },
+                { "floor": 1, "eventType": "MoveTrack", "duration": 0, "startTile": [2, "Start"], "endTile": [2, "Start"], "positionOffset": [5, 0], "eventTag": "man" },
+                { "floor": 1, "eventType": "RecolorTrack", "duration": 0, "startTile": [2, "Start"], "endTile": [2, "Start"], "trackColor": "00ff00", "eventTag": "man" },
+                { "floor": 1, "eventType": "MoveDecorations", "tag": "d1", "duration": 0, "positionOffset": [5, 0], "eventTag": "man" },
+                { "floor": 1, "eventType": "SetText", "tag": "t1", "decText": "manual", "eventTag": "man" },
+                { "floor": 1, "eventType": "SetDefaultText", "duration": 0, "levelTitleText": "ManualTitle", "eventTag": "man" },
+                { "floor": 1, "eventType": "SetObject", "tag": "o1", "trackColor": "00ff00", "eventTag": "man" },
+                { "floor": 1, "eventType": "Checkpoint", "tileOffset": 0, "eventTag": "man" },
+                { "floor": 3, "eventType": "Flash", "duration": 0, "plane": "Foreground", "startColor": "0000ff", "endColor": "0000ff", "startOpacity": 80, "endOpacity": 80 },
+                { "floor": 3, "eventType": "HallOfMirrors", "enabled": false },
+                { "floor": 3, "eventType": "ScalePlanets", "duration": 0, "targetPlanet": "FirePlanet", "scale": 300 },
+                { "floor": 3, "eventType": "MoveTrack", "duration": 0, "startTile": [2, "Start"], "endTile": [2, "Start"], "positionOffset": [9, 0] },
+                { "floor": 3, "eventType": "RecolorTrack", "duration": 0, "startTile": [2, "Start"], "endTile": [2, "Start"], "trackColor": "0000ff" },
+                { "floor": 3, "eventType": "MoveDecorations", "tag": "d1", "duration": 0, "positionOffset": [9, 0] },
+                { "floor": 3, "eventType": "SetText", "tag": "t1", "decText": "later_tl" },
+                { "floor": 3, "eventType": "SetDefaultText", "duration": 0, "levelTitleText": "LaterTL" },
+                { "floor": 3, "eventType": "SetObject", "tag": "o1", "trackColor": "0000ff" }
+            ]
+        })";
+        GATE_CHECK(write_text_file(p, json), "write parity_6758_merge.adofai");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c), "load parity_6758_merge");
+
+        VfxState st{};
+        const int64_t t1 = c.tiles[1].t_ns;
+        dispatch_cond_events(c, t1, st, true);
+        // At t1 + 50ms: manual events are active (and TFX_CHECKPOINT flashes white)
+        eval_vfx(c, t1 + 50000000LL, 0, c.tiles.size(), 0, 0, 10, 10, st);
+        GATE_CHECK(st.fg_flash[1] > 0.9f && std::abs(st.fg_flash[3] - 0.5f) < 1e-3f, "manual Flash active at t1+50ms");
+        GATE_CHECK(st.hall_of_mirrors, "manual HallOfMirrors active at t1+50ms");
+        GATE_NEAR(st.planet_scale[0], 2.0f, 1e-3, "manual ScalePlanets=2.0 at t1+50ms");
+        GATE_CHECK(st.extra_flash[3] > 0.1f, "manual TFX_CHECKPOINT produces extra_flash");
+
+        // At t3 + 50ms: later timeline events (floor 3) MUST win over earlier manual events (floor 1)!
+        const int64_t t3 = c.tiles[3].t_ns + 50000000LL;
+        eval_vfx(c, t3, 0, c.tiles.size(), 0, 0, 10, 10, st);
+        GATE_CHECK(st.fg_flash[2] > 0.9f && std::abs(st.fg_flash[3] - 0.8f) < 1e-3f, "later timeline Flash overrides earlier manual");
+        GATE_CHECK(!st.hall_of_mirrors, "later timeline HallOfMirrors overrides earlier manual");
+        GATE_NEAR(st.planet_scale[0], 3.0f, 1e-3, "later timeline ScalePlanets overrides earlier manual");
+        const TileMoveEval tm2 = eval_tile_move_vfx(st, 2, 1.0f, 1.0f);
+        GATE_NEAR(tm2.dx, 9.0, 1e-3, "later timeline MoveTrack overrides earlier manual");
+        GATE_CHECK(!st.active_recolors.empty() && st.active_recolors.back().color == 0xFFFF0000u,
+                   "later timeline RecolorTrack overrides earlier manual");
+        const VfxState::DecoWork* d1_w = nullptr;
+        const VfxState::DecoWork* t1_w = nullptr;
+        for (const auto& w : st.work_decos) {
+            if (w.tag == "d1") d1_w = &w;
+            if (w.tag == "t1") t1_w = &w;
+        }
+        GATE_CHECK(d1_w && std::abs(d1_w->pos_x - 9.0f) < 1e-3f,
+                   "later timeline MoveDecorations overrides earlier manual");
+        GATE_CHECK(t1_w && t1_w->text_ptr && *t1_w->text_ptr == "later_tl",
+                   "later timeline SetText overrides earlier manual");
+        GATE_CHECK(st.hud_title.text == "LaterTL", "later timeline SetDefaultText overrides earlier manual");
+        GATE_CHECK(st.obj_states.size() >= 3 && st.obj_states[2].color == 0xFFFF0000u,
+                   "later timeline SetObject overrides earlier manual");
+    }
+
+    // 2. Unconditional legacy* version overrides & AddObject(Planet) legacyTween depth
+    {
+        const fs::path p = tmp_dir / "parity_6758_legacy.adofai";
+        const std::string json = R"({
+            "angleData": [0, 0, 0],
+            "settings": { "version": 3, "bpm": 120.0, "legacyFlash": false, "legacyCamRelativeTo": false, "legacyTween": false },
+            "decorations": [
+                { "floor": 0, "eventType": "AddObject", "objectType": "Planet", "depth": 5 }
+            ]
+        })";
+        GATE_CHECK(write_text_file(p, json), "write parity_6758_legacy.adofai");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c), "load parity_6758_legacy");
+        GATE_CHECK(c.settings.legacy_flash && c.settings.legacy_cam_relative_to && c.settings.legacy_tween,
+                   "version < 4/11/14 unconditionally forces legacy* true");
+        VfxState st{};
+        eval_vfx(c, 0, 0, c.tiles.size(), 0, 0, 10, 10, st);
+        GATE_CHECK(st.obj_planets.size() == 1 && st.obj_planets[0].depth == 0,
+                   "AddObject(Planet) keeps depth=0 when legacyTween=true");
+    }
+
+    // 3. AutoPlayTiles (hitMarginLimit + showStatusText) & Multitap flash
+    {
+        const fs::path p = tmp_dir / "parity_6758_ap_mt.adofai";
+        const std::string json = R"({
+            "angleData": [0, 0, 0, 0, 0],
+            "settings": { "version": 17, "bpm": 120.0, "countdownTicks": 0 },
+            "actions": [
+                { "floor": 1, "eventType": "AutoPlayTiles", "enabled": true, "safetyTiles": true, "showStatusText": true },
+                { "floor": 2, "eventType": "AutoPlayTiles", "enabled": false, "safetyTiles": true, "showStatusText": false },
+                { "floor": 2, "eventType": "Multitap", "taps": 3 }
+            ]
+        })";
+        GATE_CHECK(write_text_file(p, json), "write parity_6758_ap_mt.adofai");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c), "load parity_6758_ap_mt");
+
+        ho::flow::Flow flow;
+        flow.attach(&c);
+        ho::flow::Settings fs_lim;
+        fs_lim.hit_margin_limit = 1; // NoMiss
+        flow.set_settings(fs_lim);
+        flow.begin();
+        GATE_CHECK(flow.show_auto_status(), "show_auto_status true on AutoPlayTiles(enabled+showStatusText)");
+        flow.tick(static_cast<double>(c.tiles[1].t_ns) * 1e-9 + 0.01, 0.01);
+        GATE_CHECK(flow.current_seq() == 1, "AutoPlayTiles auto-hits floor 1");
+        GATE_CHECK(!flow.curr_tile_safe(), "safetyTiles disabled when hit_margin_limit != 0");
+
+        const double t2 = static_cast<double>(c.tiles[2].t_ns) * 1e-9;
+        auto pr1 = flow.press(t2);
+        GATE_CHECK(pr1.counted && !pr1.advanced && flow.taps_on_floor() == 1, "Multitap 1st tap increments counter");
+        GATE_NEAR(flow.multitap_flash_sec(), t2, 1e-6, "Multitap 1st tap records flash timestamp");
+    }
+
+    // 4. Full FreeRoam (FreeRoam + FreeRoamTwirl + FreeRoamRemove + FreeRoamWarning)
+    {
+        const fs::path p = tmp_dir / "parity_6758_freeroam.adofai";
+        const std::string json = R"({
+            "angleData": [0, 0, 0, 0],
+            "settings": { "version": 17, "bpm": 120.0, "countdownTicks": 0 },
+            "actions": [
+                { "floor": 1, "eventType": "FreeRoam", "duration": 8, "size": [3, 3], "positionOffset": [-1, -1], "outTime": 2, "outEase": "OutQuad", "outCam": true },
+                { "floor": 1, "eventType": "FreeRoamTwirl", "position": [2, 1] },
+                { "floor": 1, "eventType": "FreeRoamRemove", "position": [0, 1], "size": [1, 1] },
+                { "floor": 1, "eventType": "FreeRoamWarning", "position": [1, 2] }
+            ]
+        })";
+        GATE_CHECK(write_text_file(p, json), "write parity_6758_freeroam.adofai");
+        Chart c;
+        GATE_CHECK(load_or_build_chart(p.string(), c), "load parity_6758_freeroam");
+        GATE_CHECK(c.freeroam_regions.size() == 1 && c.freeroam_region_for(1) == 0, "FreeRoamRegion built for floor 1");
+        const auto& reg = c.freeroam_regions[0];
+        GATE_CHECK(reg.cells.size() == 9 && reg.start_gx == 1 && reg.start_gy == 1, "FreeRoam 3x3 grid with start (1,1)");
+        GATE_CHECK(reg.cells[1 * 3 + 2].is_swirl && reg.cells[1 * 3 + 0].removed && reg.cells[2 * 3 + 1].is_warning,
+                   "FreeRoamTwirl / FreeRoamRemove / FreeRoamWarning applied to cells");
+
+        // AutoPlay check across FreeRoam & exit
+        const AutoPlayState ap_mid = eval_autoplay(c, reg.enter_ns + 500000000LL);
+        GATE_NEAR(ap_mid.pivot_x, c.tiles[1].x, 1e-4, "autoplay pivot stays on start grid cell");
+        const AutoPlayState ap_end = eval_autoplay(c, reg.exit_end_ns - 1000000LL);
+        GATE_CHECK(std::isfinite(ap_end.pivot_x) && std::isfinite(ap_end.p1_x), "autoplay FreeRoam exit is finite");
+
+        // Manual Flow play check
+        ho::flow::Flow flow;
+        flow.attach(&c);
+        flow.begin();
+        const double t1 = static_cast<double>(c.tiles[1].t_ns) * 1e-9;
+        auto hit1 = flow.press(t1);
+        GATE_CHECK(hit1.counted && hit1.advanced && flow.freeroam_active(), "entering floor 1 activates FreeRoam");
+        GATE_CHECK(flow.freeroam_gx() == 1 && flow.freeroam_gy() == 1, "FreeRoam starts at (1,1)");
+        flow.tick(t1 + 0.06, 0.06); // clear 0.05s lockInput
+
+        // Planet starts at start_deg = 180 deg, CCW/CW: wait until orbit_deg is near 0 deg (Right)
+        // Find t_right where card == 0 (+1, 0)
+        double t_right = t1 + 0.06;
+        for (int step = 0; step < 200; ++step) {
+            const double cand = t1 + 0.06 + step * 0.01;
+            const double deg = flow.freeroam_orbit_deg(cand);
+            if (deg < 20.0 || deg > 340.0) { t_right = cand; break; }
+        }
+        const bool cw_before = flow.freeroam_cw();
+        auto step_r = flow.press(t_right);
+        GATE_CHECK(step_r.counted && !step_r.advanced, "FreeRoam step right counted without leaving FreeRoam");
+        GATE_CHECK(flow.freeroam_gx() == 2 && flow.freeroam_gy() == 1, "FreeRoam moved to (2,1)");
+        GATE_CHECK(flow.freeroam_cw() != cw_before, "landing on FreeRoamTwirl flips chirality");
+
+        // Step out-of-bounds right (to (3,1)) -> skipDamage: does not advance, does not fail
+        double t_oob = t_right + 0.01;
+        for (int step = 0; step < 200; ++step) {
+            const double cand = t_right + 0.01 + step * 0.01;
+            const double deg = flow.freeroam_orbit_deg(cand);
+            if (deg < 20.0 || deg > 340.0) { t_oob = cand; break; }
+        }
+        auto step_oob = flow.press(t_oob);
+        GATE_CHECK(step_oob.handled && !step_oob.counted && !step_oob.advanced &&
+                   flow.state() == ho::flow::State::kPlayerControl,
+                   "out-of-bounds FreeRoam step does not advance or kill");
+        GATE_CHECK(flow.freeroam_gx() == 2 && flow.freeroam_gy() == 1, "FreeRoam stays at (2,1) after OOB step");
+
+        // Advance to exit_start_ns
+        const double t_exit_start = static_cast<double>(reg.exit_start_ns) * 1e-9 + 0.01;
+        flow.tick(t_exit_start, 0.01);
+        GATE_CHECK(flow.freeroam_exiting(), "FreeRoam enters exiting phase at exit_start_ns");
+
+        // Advance to exit_end_ns and hit next_tile (floor 2) to leave FreeRoam
+        const double t_exit_end = static_cast<double>(reg.exit_end_ns) * 1e-9;
+        flow.tick(t_exit_end, std::max(0.0, t_exit_end - t_exit_start));
+        auto hit2 = flow.press(t_exit_end);
+        GATE_CHECK(hit2.counted && hit2.advanced && !flow.freeroam_active() && flow.current_seq() == 2,
+                   "hitting floor 2 exits FreeRoam cleanly");
+    }
+}
+
 int main() {
     test_time_system();
     test_glitch_dynamic_time();
@@ -3503,6 +3710,7 @@ int main() {
     test_camera_full_parity(tmp_dir);
     test_planet_trail_system(tmp_dir);
     test_event_parity_6757(tmp_dir);
+    test_event_parity_6758(tmp_dir);
     std::error_code ec;
     fs::remove_all(tmp_dir, ec);
     if (g_fails > 0) {

@@ -18,50 +18,70 @@ void ev_flash(EvCtx& c) {
     VfxState& out = c.out;
     out.bg_flash[0] = out.bg_flash[1] = out.bg_flash[2] = out.bg_flash[3] = 0.0f;
     out.fg_flash[0] = out.fg_flash[1] = out.fg_flash[2] = out.fg_flash[3] = 0.0f;
-    for (const auto& fl : chart.flash_events) {
-        if (fl.t_ns > c.t_ns) break;
-        if (fl.manual_only) continue;
-        float u = eval_progress(c.t_ns, fl.t_ns, fl.duration_ns, fl.ease);
+    bool has_manual = false;
+    for (const auto& o : out.one_shots) {
+        if (o.kind == TFX_FLASH && o.t0 <= c.t_ns) { has_manual = true; break; }
+    }
+    auto apply_flash_item = [&](int64_t t0_ns, int64_t dur_ns, EaseType ease, uint32_t scol, uint32_t ecol,
+                                float sa, float ea, uint8_t plane) {
+        const float u = eval_progress(c.t_ns, t0_ns, dur_ns, ease);
         float sc[4], ec[4];
-        unpack_col(fl.start_color, sc);
-        unpack_col(fl.end_color, ec);
-        float sa = fl.start_opacity;
-        float ea = fl.end_opacity;
-        float r = sc[0] + (ec[0] - sc[0]) * u;
-        float g = sc[1] + (ec[1] - sc[1]) * u;
-        float b = sc[2] + (ec[2] - sc[2]) * u;
-        float a = std::clamp(sa + (ea - sa) * u, 0.0f, 1.0f);
-        float* dst = (fl.plane == 0) ? out.bg_flash : out.fg_flash;
+        unpack_col(scol, sc);
+        unpack_col(ecol, ec);
+        const float r = sc[0] + (ec[0] - sc[0]) * u;
+        const float g = sc[1] + (ec[1] - sc[1]) * u;
+        const float b = sc[2] + (ec[2] - sc[2]) * u;
+        const float a = std::clamp(sa + (ea - sa) * u, 0.0f, 1.0f);
+        float* dst = (plane == 0) ? out.bg_flash : out.fg_flash;
         dst[0] = r; dst[1] = g; dst[2] = b; dst[3] = a;
         if (chart.settings.legacy_flash) {
-            (fl.plane == 0 ? out.fg_flash[3] : out.bg_flash[3]) = 0.0f;
+            (plane == 0 ? out.fg_flash[3] : out.bg_flash[3]) = 0.0f;
         }
         if (EngineConfig::get().decodbg) {
             std::fprintf(stderr, "[Flash] t=%.3f dur=%.3f plane=%d sc=%08X ec=%08X op=%.2f->%.2f u=%.3f a=%.3f\n",
-                         static_cast<double>(fl.t_ns) / 1e9, static_cast<double>(fl.duration_ns) / 1e9,
-                         static_cast<int>(fl.plane), fl.start_color, fl.end_color,
-                         static_cast<double>(fl.start_opacity), static_cast<double>(fl.end_opacity),
+                         static_cast<double>(t0_ns) / 1e9, static_cast<double>(dur_ns) / 1e9,
+                         static_cast<int>(plane), scol, ecol,
+                         static_cast<double>(sa), static_cast<double>(ea),
                          static_cast<double>(u), static_cast<double>(a));
         }
+    };
+    if (!has_manual) {
+        for (const auto& fl : chart.flash_events) {
+            if (fl.t_ns > c.t_ns) break;
+            if (fl.manual_only) continue;
+            apply_flash_item(fl.t_ns, fl.duration_ns, fl.ease, fl.start_color, fl.end_color,
+                             fl.start_opacity, fl.end_opacity, fl.plane);
+        }
+        return;
+    }
+    struct MergedFlash {
+        int64_t t0_ns = 0, dur_ns = 0;
+        EaseType ease = EaseType::Linear;
+        uint32_t scol = 0xFFFFFFFFu, ecol = 0xFFFFFFFFu;
+        float sa = 0.0f, ea = 0.0f;
+        uint8_t plane = 1;
+    };
+    std::vector<MergedFlash> merged;
+    for (const auto& fl : chart.flash_events) {
+        if (fl.t_ns > c.t_ns) break;
+        if (fl.manual_only) continue;
+        merged.push_back({fl.t_ns, fl.duration_ns, fl.ease, fl.start_color, fl.end_color,
+                          fl.start_opacity, fl.end_opacity, fl.plane});
+    }
+    for (const auto& o : out.one_shots) {
+        if (o.kind != TFX_FLASH || o.t0 > c.t_ns) continue;
+        merged.push_back({o.t0, o.t1 - o.t0, o.ease, o.color, static_cast<uint32_t>(o.a),
+                          o.f[0], o.f[1], o.i[0]});
+    }
+    std::stable_sort(merged.begin(), merged.end(),
+                     [](const MergedFlash& a, const MergedFlash& b) { return a.t0_ns < b.t0_ns; });
+    for (const auto& m : merged) {
+        apply_flash_item(m.t0_ns, m.dur_ns, m.ease, m.scol, m.ecol, m.sa, m.ea, m.plane);
     }
 }
 
 void os_flash(const VfxState::OneShot& o, float prog, VfxState& out, bool legacy_flash) {
-    float sc[4], ec[4];
-    unpack_col(o.color, sc);
-    ec[0] = static_cast<float>(((o.a >> 0) & 0xFF)) / 255.0f;
-    ec[1] = static_cast<float>(((o.a >> 8) & 0xFF)) / 255.0f;
-    ec[2] = static_cast<float>(((o.a >> 16) & 0xFF)) / 255.0f;
-    ec[3] = static_cast<float>(((static_cast<uint32_t>(o.a) >> 24) & 0xFF)) / 255.0f;
-    float r = sc[0] + (ec[0] - sc[0]) * prog;
-    float g = sc[1] + (ec[1] - sc[1]) * prog;
-    float b = sc[2] + (ec[2] - sc[2]) * prog;
-    float a = std::clamp(o.f[0] + (o.f[1] - o.f[0]) * prog, 0.0f, 1.0f);
-    float* dst = (o.i[0] == 0) ? out.bg_flash : out.fg_flash;
-    dst[0] = r; dst[1] = g; dst[2] = b; dst[3] = a;
-    if (legacy_flash) {
-        (o.i[0] == 0 ? out.fg_flash[3] : out.bg_flash[3]) = 0.0f;
-    }
+    (void)o; (void)prog; (void)out; (void)legacy_flash;
 }
 
 void store_flash(ParseTemps& T) {

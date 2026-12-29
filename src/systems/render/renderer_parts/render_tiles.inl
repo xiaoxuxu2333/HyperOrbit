@@ -727,6 +727,7 @@ c.n_tiles = chart.tiles.size();
                 __builtin_prefetch(&chart.tiles[idx - static_cast<size_t>(pf_dist)], 0, 1);
             }
             const Tile& t = chart.tiles[idx];
+            if (!force_gen && !chart.freeroam_regions.empty() && chart.freeroam_region_for(idx) >= 0) return;
             // 中旋砖按原版 scrFloor.SetSpriteFromChar 处理：砖面直接换成 arrMidspin 那张图
             // （就是 midspinWhite.png 这个尖头砖形），不是先画普通砖再叠一层标记。
             // HYPERORBIT_MIDSPIN_OFF=1 可以不画。
@@ -950,7 +951,9 @@ c.n_tiles = chart.tiles.size();
                                            [](const TapEv& e, int32_t v) { return e.floor < v; });
                 if (tp != chart.taps.end() && tp->floor == static_cast<int32_t>(idx)) {
                     const bool passed_mt = (idx < ap.cur_tile) && (t.t_ns <= anim_now_ns);
-                    const int taps_left = passed_mt ? 0 : tp->taps;
+                    const int taps_so_far = (hud.flow_play && idx == hud.flow_multitap_tile)
+                        ? hud.flow_taps_on_floor : 0;
+                    const int taps_left = passed_mt ? 0 : std::max(0, static_cast<int>(tp->taps) - taps_so_far);
                     if (taps_left == 2) mt2_bit = 64;
                 }
             }
@@ -1012,6 +1015,16 @@ c.n_tiles = chart.tiles.size();
                 inst.r += (1.0f - inst.r) * tile_lift;
                 inst.g += (1.0f - inst.g) * tile_lift;
                 inst.b += (1.0f - inst.b) * tile_lift;
+            }
+            if (hud.flow_play && idx == hud.flow_multitap_tile && hud.flow_multitap_flash_sec > -1e8) {
+                const double fdur = 0.5 * ho::time::beat_s(chart.settings.bpm, ho::time::pitch_mul(chart.settings.song_pitch));
+                const double dt_f = hud.time_sec - hud.flow_multitap_flash_sec;
+                if (fdur > 1e-6 && dt_f >= 0.0 && dt_f < fdur) {
+                    const float fk = std::clamp(1.4f * static_cast<float>(1.0 - dt_f / fdur), 0.0f, 1.0f);
+                    inst.r += (1.0f - inst.r) * fk;
+                    inst.g += (1.0f - inst.g) * fk;
+                    inst.b += (1.0f - inst.b) * fk;
+                }
             }
             inst.a = a;
             if (force_gen) {
@@ -1846,7 +1859,8 @@ c.dbg_est = 0;
                     //   的 `par_ok` 早就显式排除了 tex_mode，缓存路径补齐同一口径）。
                     if (!tc_off && tile_cache_ready_ && tile_lod_simple && !icons_on && !tex_mode &&
                         (!color_anim || lut_color_ok) && !tile_vfx_active &&
-                        (!anim_on || (only_fade && vis_win_ok)) && !seg_mode) {
+                        (!anim_on || (only_fade && vis_win_ok)) && !seg_mode &&
+                        chart.freeroam_regions.empty()) {
                         // 紧凑数组在换谱后的第一帧就建好了（见 n_tiles 定义处），这里只确认可用
                         compact_ok = (tc_compact_n_ == n_tiles && tc_cx_.size() == n_tiles);
                         const size_t BLK_BIG = BS * SUB;   // 4096 砖一个大块（= 256KB 实例数据）
@@ -2354,6 +2368,108 @@ c.dbg_est = 0;
             float psc = pt.scale, pop = pt.opacity;
             apply_tile_anim(p_idx, px_d, py_d, psc, pop, pdrot, -1.0);
             c.portal_anim_drot = static_cast<float>(pdrot);
+        }
+
+        // 6.758：FreeRoam 2D 网格砖发射（scrLevelMaker.MakeFreeroamGrid / scrController.UpdateFreeroam）
+        if (!chart.freeroam_regions.empty() && !tiles_off && !budget_blocked) {
+            const double pitch_fr = ho::time::pitch_mul(chart.settings.song_pitch);
+            const double crot0 = ho::time::beat_s(chart.settings.bpm, pitch_fr);
+            const float bx_fr = (chart.settings.base_floor_w > 1e-4f) ? chart.settings.base_floor_w : 0.75f;
+            const float by_fr = (chart.settings.base_floor_h > 1e-4f) ? chart.settings.base_floor_h : 0.4125f;
+            const float sq = by_fr + 0.4f * (bx_fr - by_fr);
+            for (size_t ridx = 0; ridx < chart.freeroam_regions.size() && !budget_blocked; ++ridx) {
+                const auto& reg = chart.freeroam_regions[ridx];
+                if (reg.floor < 0 || static_cast<size_t>(reg.floor) >= n_tiles) continue;
+                const Tile& pt = chart.tiles[static_cast<size_t>(reg.floor)];
+                float base_col[4]{};
+                unpack_rgba(pt.track_color, base_col);
+                const bool play_in_reg = hud.flow_play && hud.flow_freeroam_active &&
+                                         hud.flow_freeroam_region == static_cast<int>(ridx);
+                const int occ_gx = play_in_reg ? hud.flow_freeroam_gx : reg.start_gx;
+                const int occ_gy = play_in_reg ? hud.flow_freeroam_gy : reg.start_gy;
+                const bool swirl_flip = play_in_reg ? hud.flow_freeroam_swirl_flipped : false;
+                const uint8_t parent_ccw = static_cast<uint8_t>((std::upper_bound(twirl_idx_.begin(), twirl_idx_.end(),
+                                                                                  static_cast<uint32_t>(reg.floor)) -
+                                                                 twirl_idx_.begin()) & 1u);
+                const uint8_t eff_ccw = parent_ccw ^ (swirl_flip ? 1u : 0u);
+                const bool is_exiting = (anim_now_ns >= reg.exit_start_ns);
+                const double since_exit_start = static_cast<double>(anim_now_ns - reg.exit_start_ns) * 1e-9;
+                const double since_exit_end = static_cast<double>(anim_now_ns - reg.exit_end_ns) * 1e-9;
+
+                for (const auto& cell : reg.cells) {
+                    if (cell.removed) continue;
+                    const bool is_occ = (cell.gx == occ_gx && cell.gy == occ_gy);
+                    double cx = static_cast<double>(cell.x);
+                    double cy = static_cast<double>(cell.y);
+                    float alpha = pt.opacity;
+                    if (is_exiting) {
+                        if (is_occ) {
+                            if (play_in_reg && hud.flow_freeroam_exiting) {
+                                cx = hud.flow_freeroam_x;
+                                cy = hud.flow_freeroam_y;
+                            } else if (reg.exit_move_dur_ns > 0) {
+                                const double u_m = std::clamp(
+                                    static_cast<double>(anim_now_ns - reg.exit_start_ns) /
+                                    static_cast<double>(reg.exit_move_dur_ns), 0.0, 1.0);
+                                const double k_m = static_cast<double>(eval_ease(reg.out_ease, u_m));
+                                cx = cx + (reg.end_x - cx) * k_m;
+                                cy = cy + (reg.end_y - cy) * k_m;
+                            } else {
+                                cx = reg.end_x;
+                                cy = reg.end_y;
+                            }
+                            if (since_exit_end > 0.0 && crot0 > 1e-6) {
+                                alpha *= static_cast<float>(std::clamp(1.0 - since_exit_end / crot0, 0.0, 1.0));
+                            }
+                        } else if (crot0 > 1e-6) {
+                            alpha *= static_cast<float>(std::clamp(1.0 - since_exit_start / crot0, 0.0, 1.0));
+                        }
+                    }
+                    if (alpha <= 0.001f) continue;
+                    if (std::abs(cx - cam_x) > cull_hx || std::abs(cy - cam_y) > cull_hy) continue;
+                    if (instances_.size() >= tile_budget) { budget_blocked = true; break; }
+
+                    InstanceData inst{};
+                    inst.x = static_cast<float>(cx);
+                    inst.y = static_cast<float>(cy);
+                    inst.rot_rad = 0.0f;
+                    inst.in_rot_rad = static_cast<float>(PI);
+                    inst.half_w = 0.95f * pt.scale * (sq / bx_fr) * reg.step;
+                    inst.half_h = 0.95f * pt.scale * (sq / by_fr) * reg.step;
+                    const bool lit = (anim_now_ns >= reg.enter_ns) && is_occ;
+                    inst.shape_type = -static_cast<float>(static_cast<int>(pt.track_style) + (lit ? 0 : 32));
+                    inst.corner_r = pt.scale * reg.step;
+                    inst.r = base_col[0];
+                    inst.g = base_col[1];
+                    inst.b = base_col[2];
+                    if (cell.is_warning) {
+                        inst.r = inst.r * 0.55f + 1.0f * 0.45f;
+                        inst.g = inst.g * 0.55f + 0.55f * 0.45f;
+                        inst.b = inst.b * 0.55f + 0.15f * 0.45f;
+                    }
+                    inst.a = alpha;
+                    inst.br = inst.r * 0.42f;
+                    inst.bg = inst.g * 0.42f;
+                    inst.bb = inst.b * 0.42f;
+                    inst.ba = alpha;
+                    instances_.push_back(inst);
+
+                    if (cell.is_swirl && icons_on) {
+                        const int sbs = BS_SWIRL_BLUE;
+                        const GpuTexture& gt = builtin_sprites_[sbs];
+                        if (gt.res && gt.orig_w > 0 && gt.orig_h > 0) {
+                            const float ihw = static_cast<float>(gt.orig_w) * pt.scale * reg.step / (3.0f * 340.0f);
+                            const float ihh = static_cast<float>(gt.orig_h) * pt.scale * reg.step / (3.0f * 340.0f);
+                            const BuiltinSpriteDraw sd{static_cast<int>(gt.srv_slot),
+                                                       static_cast<float>(cx), static_cast<float>(cy),
+                                                       eff_ccw ? -ihw : ihw, ihh, 0.0f,
+                                                       1.0f, 1.0f, 1.0f, alpha, 0};
+                            if (path_order_ok && !icon_on_top) icon_draws_.emplace_back(instances_.size(), sd);
+                            else world_sprites_.push_back(sd);
+                        }
+                    }
+                }
+            }
         }
 }
 
