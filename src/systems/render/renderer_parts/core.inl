@@ -493,8 +493,9 @@ bool D3D12Renderer::create_scene_rt() {
 
     // VideoBloom 亮部靶：高固定 198（VideoBloom.cs `num = 198/height`），宽按同比例。
     // 原版这里是两次硬件降采样（w→w/大量 像素平均），我们用一个 bright-pass 里 3×3 盒平均近似。
-    bloom_th_ = static_cast<UINT>(std::max<int64_t>(1, static_cast<int64_t>(height_) * 198 / 1080));
-    bloom_tw_ = static_cast<UINT>(std::max<int64_t>(1, static_cast<int64_t>(width_) * 198 / 1080));
+    const float bloom_scale = 198.0f / static_cast<float>(std::max(1, height_));
+    bloom_th_ = (height_ >= 2) ? 198u : 1u;
+    bloom_tw_ = static_cast<UINT>(std::max(1, static_cast<int>(bloom_scale * static_cast<float>(width_))));
     D3D12_RESOURCE_DESC brd = rd;
     brd.Width = bloom_tw_;
     brd.Height = bloom_th_;
@@ -525,8 +526,8 @@ bool D3D12Renderer::create_scene_rt() {
             UINT srv_slot;
             UINT w, h;
         };
-        bloom_pw_ = static_cast<UINT>(std::max(1, width_ / 2));
-        bloom_ph_ = static_cast<UINT>(std::max(1, height_ / 2));
+        bloom_pw_ = bloom_tw_;
+        bloom_ph_ = bloom_th_;
         const BloomChainTarget chain[4] = {
             {&bloom_med_rt_,  static_cast<UINT>(FRAME_COUNT + 8),  BLOOM_MED_SRV_SLOT,  bloom_tw_, bloom_th_},
             {&bloom_lrg_rt_,  static_cast<UINT>(FRAME_COUNT + 9),  BLOOM_LRG_SRV_SLOT,  bloom_tw_, bloom_th_},
@@ -1388,8 +1389,8 @@ bool D3D12Renderer::create_sprite_pipeline() {
         D3D12_ROOT_SIGNATURE_DESC brsd{};
         brsd.NumParameters = 4;
         brsd.pParameters = b_params;
-        brsd.NumStaticSamplers = 1;
-        brsd.pStaticSamplers = &samp[0];
+        brsd.NumStaticSamplers = 2;
+        brsd.pStaticSamplers = samp;
         brsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
 
         ID3DBlob* bsig_blob = nullptr;

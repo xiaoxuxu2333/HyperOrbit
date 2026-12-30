@@ -1203,17 +1203,17 @@ c.n_tiles = chart.tiles.size();
                     int cbs = BS_TWIRL;
                     float cr = 1.0f, cg = 1.0f, cb = 1.0f;
                     switch (custom_icon) {
-                    case FI_CHECKPOINT:        cbs = BS_CHECKPOINT; cr = 0.55f; cg = 1.00f; cb = 0.90f; break;
+                    case FI_CHECKPOINT:        cbs = BS_CHECKPOINT; break;
                     case FI_TWIRL:             cbs = BS_TWIRL; break;
                     case FI_SWIRL:             cbs = BS_SWIRL_BLUE; break;
                     case FI_SPEED_UP:          cbs = pick_speed_sprite(true,  false, custom_gray != 0 || passed, t.bpm, wall_sec); break;
                     case FI_DOUBLE_SPEED_UP:   cbs = pick_speed_sprite(true,  true,  custom_gray != 0 || passed, t.bpm, wall_sec); break;
                     case FI_SPEED_DOWN:        cbs = pick_speed_sprite(false, false, custom_gray != 0 || passed, t.bpm, wall_sec); break;
                     case FI_DOUBLE_SPEED_DOWN: cbs = pick_speed_sprite(false, true,  custom_gray != 0 || passed, t.bpm, wall_sec); break;
-                    case FI_TWO_PLANETS:       cbs = BS_TWO_PLANETS; cr = 0.65f; cg = 0.85f; cb = 1.00f; break;
-                    case FI_THREE_PLANETS:     cbs = BS_THREE_PLANETS; cr = 0.35f; cg = 1.00f; cb = 0.55f; break;
-                    case FI_CAMERA:            cbs = BS_CAMERA; cr = 1.00f; cg = 0.92f; cb = 0.45f; break;
-                    case FI_PAUSE:             cbs = BS_PAUSE; cr = 1.00f; cg = 0.85f; cb = 0.25f; break;
+                    case FI_TWO_PLANETS:       cbs = BS_TWO_PLANETS; break;
+                    case FI_THREE_PLANETS:     cbs = BS_THREE_PLANETS; break;
+                    case FI_CAMERA:            cbs = BS_CAMERA; break;
+                    case FI_PAUSE:             cbs = BS_PAUSE; break;
                     case FI_HOLD:              cbs = BS_HOLD; break;
                     case FI_MULTITAP:          cbs = BS_MULTITAP; break;
                     case FI_PORTAL:            cbs = BS_PORTAL_CAP; cr = 0.96f; cg = 0.96f; cb = 0.96f; break;
@@ -1233,12 +1233,12 @@ c.n_tiles = chart.tiles.size();
                 if ((t.icon_flags & ICON_SPEED_UP) && icnt < 4)      ilist[icnt++] = {2.0f, pick_speed_sprite(true,  spd_dbl, passed, t.bpm, wall_sec), 1.00f, 1.00f, 1.00f, 0.0f, 0};
                 if ((t.icon_flags & ICON_SPEED_DOWN) && icnt < 4)    ilist[icnt++] = {3.0f, pick_speed_sprite(false, spd_dbl, passed, t.bpm, wall_sec), 1.00f, 1.00f, 1.00f, 0.0f, 0};
                 if ((t.icon_flags & ICON_TWIRL) && icnt < 4)         ilist[icnt++] = {1.0f, swirl_bs, 1.00f, 1.00f, 1.00f, static_cast<float>(swirl_rot_deg), swirl_flip};
-                if ((t.icon_flags & ICON_THREE_PLANETS) && icnt < 4) ilist[icnt++] = {4.0f, BS_THREE_PLANETS, 0.35f, 1.00f, 0.55f, 0.0f, 0};
-                if ((t.icon_flags & ICON_TWO_PLANETS) && icnt < 4)   ilist[icnt++] = {5.0f, BS_TWO_PLANETS, 0.65f, 0.85f, 1.00f, 0.0f, 0};
+                if ((t.icon_flags & ICON_THREE_PLANETS) && icnt < 4) ilist[icnt++] = {4.0f, BS_THREE_PLANETS, 1.00f, 1.00f, 1.00f, 0.0f, 0};
+                if ((t.icon_flags & ICON_TWO_PLANETS) && icnt < 4)   ilist[icnt++] = {5.0f, BS_TWO_PLANETS, 1.00f, 1.00f, 1.00f, 0.0f, 0};
                 // MoveCamera is an editor-only tile icon in ADOFAI (hidden during gameplay)
-                if ((t.icon_flags & ICON_PAUSE) && icnt < 4)         ilist[icnt++] = {7.0f, BS_PAUSE, 1.00f, 0.85f, 0.25f, 0.0f, 0};
+                if ((t.icon_flags & ICON_PAUSE) && icnt < 4)         ilist[icnt++] = {7.0f, BS_PAUSE, 1.00f, 1.00f, 1.00f, 0.0f, 0};
                 if (t.hold_length >= 0 && icnt < 2) {
-                    ilist[icnt++] = {8.0f, (t.hold_length == 0 ? BS_HOLD_ARROW_SHORT : BS_HOLD_ARROW_LONG), 1.0f, 1.0f, 1.0f, 0.0f, 0};
+                    ilist[icnt++] = {8.0f, (t.hold_length == 0 ? BS_HOLD_ARROW_SHORT : BS_HOLD_ARROW_LONG), 1.0f, 1.0f, 1.0f, static_cast<float>(swirl_rot_deg), 0};
                 } else if (icnt == 0 && (t.hold_flags & 6) != 0) {
                     ilist[icnt++] = {9.0f, ((t.hold_flags & 2) ? BS_HOLD_RELEASE_SHORT : BS_HOLD_RELEASE_LONG), 1.0f, 1.0f, 1.0f, 0.0f, 0};
                 }

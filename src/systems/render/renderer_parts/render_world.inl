@@ -62,7 +62,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     if (bgsep && !hom_accum) cmd_->OMSetRenderTargets(1, &bg_rtv, FALSE, nullptr);
 
     // bgVideo 视频背景层（Unity VideoPlayer CameraFarPlane on BGStaticCam，VideoAspectRatio.FitHorizontally）
-    if (bg_vid_.visible && bg_vid_.has_frame && bg_vid_.tex.res && !hom_accum) {
+    if (bg_vid_.visible && bg_vid_.has_frame && bg_vid_.tex.res) {
         const float vid_aspect = static_cast<float>(bg_vid_.orig_w) /
                                  static_cast<float>(std::max<UINT>(1u, bg_vid_.orig_h));
         SpriteConstants sc{};
@@ -93,7 +93,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
     //   (2*ortho*aspect, 2*ortho)` —— 拉伸铺满相机视口、不保比例；imageColor 乘 sprite.color；
     //   lockRot 时随相机转，否则恒 identity。BURN 的 10 条全是 FitToScreen/scaling100/lockRot true。
     //   Unscaled / Tiled 各自需要 originalSize/PPU 口径，真值未取全前不落猜测实现。
-    if (vfx_.bg_img_id >= 0 && !hom_accum &&
+    if (vfx_.bg_img_id >= 0 &&
         !EngineConfig::get().raw("HYPERORBIT_NOBGIMG") &&
         static_cast<size_t>(vfx_.bg_img_id) < deco_textures_.size()) {
         const GpuTexture& bgt = deco_textures_[static_cast<size_t>(vfx_.bg_img_id)];
@@ -112,8 +112,10 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             const float iw = static_cast<float>(bgt.orig_w) / deco_ppu;
             const float ih = static_cast<float>(bgt.orig_h) / deco_ppu;
             const bool has_orig = (bgt.orig_w > 0 && bgt.orig_h > 0 && vfx_.bg_orig_w > 0.0f && vfx_.bg_orig_h > 0.0f);
-            const float scl_x = vfx_.bg_img_scaling * (has_orig ? (vfx_.bg_orig_w / static_cast<float>(bgt.orig_w)) : 1.0f);
-            const float scl_y = vfx_.bg_img_scaling * (has_orig ? (vfx_.bg_orig_h / static_cast<float>(bgt.orig_h)) : 1.0f);
+            const float tex_scl_x = has_orig ? (vfx_.bg_orig_w / static_cast<float>(bgt.orig_w)) : 1.0f;
+            const float tex_scl_y = has_orig ? (vfx_.bg_orig_h / static_cast<float>(bgt.orig_h)) : 1.0f;
+            const float scl_x = vfx_.bg_img_scaling * tex_scl_x;
+            const float scl_y = vfx_.bg_img_scaling * tex_scl_y;
             const int mode = static_cast<int>(vfx_.bg_img_mode);
             const bool loop = vfx_.bg_img_loop != 0;
             if (fw > 1e-6f && fh > 1e-6f && iw > 1e-6f && ih > 1e-6f) {
@@ -121,22 +123,19 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 float half_w = fw * scl_x, half_h = fh * scl_y;   // FitToScreen
                 float tile_x = 1.0f, tile_y = 1.0f;
                 float ux = 2.0f * fw * scl_x, uy = 2.0f * fh * scl_y;  // 一个重复单位（世界单位）
-                int cells = 1;                                     // 非平铺循环时的副本网格边长
+                // 非平铺 + loopBG：原版在 !tiled && looping 时均开 3×3 副本（scrCustomBackgroundSprite.cs:76-84, 245）
+                int cells = loop ? 3 : 1;
                 if (mode == 1) {
                     // Unscaled：size = imgSize（scrCustomBackgroundSprite.cs:80）
                     half_w = iw * 0.5f * scl_x;
                     half_h = ih * 0.5f * scl_y;
                     ux = iw * scl_x;
                     uy = ih * scl_y;
-                    // 非平铺 + loopBG：原版另开 8 个 loopSprites，位置 = loopCoords[i]*(imgSize)，
-                    //   即 3×3 邻格（scrCustomBackgroundSprite.cs:245-250 ToggleTiledAndLooping）
-                    cells = loop ? 3 : 1;
                 } else if (mode == 2) {
-                    // Tiled：num = ceil(视口/(imgSize*scl))，向上取偶；size = num*imgSize，
-                    //   looping 时 size = 3*vector2（scrCustomBackgroundSprite.cs:64-90）
+                    // Tiled：num = ceil(视口/(imgSize*textureScaleMultiplier))，向上取偶（不除以 scalingRatio，scrCustomBackgroundSprite.cs:65-75）
                     auto even_up = [](float v) { int n = static_cast<int>(std::ceil(v)); if (n % 2) n++; return std::max(1, n); };
-                    const int nx = even_up(2.0f * fw / (iw * std::max(1e-4f, std::abs(scl_x))));
-                    const int ny = even_up(2.0f * fh / (ih * std::max(1e-4f, std::abs(scl_y))));
+                    const int nx = even_up(2.0f * fw / (iw * std::max(1e-4f, std::abs(tex_scl_x))));
+                    const int ny = even_up(2.0f * fh / (ih * std::max(1e-4f, std::abs(tex_scl_y))));
                     const float w = static_cast<float>(nx) * iw;
                     const float h = static_cast<float>(ny) * ih;
                     half_w = w * 0.5f * scl_x;
@@ -146,6 +145,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                     tile_x = static_cast<float>(nx) * (loop ? 3.0f : 1.0f);
                     tile_y = static_cast<float>(ny) * (loop ? 3.0f : 1.0f);
                     if (loop) { half_w *= 3.0f; half_h *= 3.0f; }
+                    cells = 1;
                 }
                 // 循环背景的整格步进：原版 LateUpdate 里相机越过 ±num3/±num4 就把整组 sprite
                 //   平移一个重复单位（并改 parallax.posCamAtStart），视觉上等价于
@@ -305,7 +305,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
         return 0.0;
     };
 
-    if (vfx_.default_bg_visible && !hom_accum) {
+    if (vfx_.default_bg_visible) {
         constexpr float kPi = 3.14159265358979323846f;
         constexpr float kDegToRad = kPi / 180.0f;
         const float kUnitScale = (chart.settings.tile_size > 1e-4f) ? chart.settings.tile_size : 1.5f;   // 1 HO 单位 = tile_size Unity 世界单位
@@ -1234,8 +1234,8 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             if (s[0] == 'a' || s[0] == 'A' || s[0] == '0' || s[0] == 'b' || s[0] == 'B') return false;
             return true;
         }();
-        auto part_need_overlay = [](const ParticleItem& p) -> bool {
-            return (p.image_id >= 0) || (p.masking_type == 2 || p.masking_type == 3) || (p.blend_mode >= 4);
+        auto part_need_overlay = [](const ParticleItem&) -> bool {
+            return true;
         };
         int ov_part_tex_budget = 8;
         size_t ov_pi = p_begin;
@@ -1275,6 +1275,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 sc.rel_to = 0.0f;
                 sc.premul = static_cast<float>(p.blend_mode + (p_mask ? (static_cast<int>(p.masking_type) * 16) : 0));
                 sc.r = p.r; sc.g = p.g; sc.b = p.b; sc.a = p.a;
+                sc.uv_off_x = p.uv_ox; sc.uv_off_y = p.uv_oy;
                 int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
                 if (kGrabOpt && calc_screen_rect(sc.sp_x, sc.sp_y, p.size, p.size, p_cos, p_sin, false, x0, y0, x1, y1)) {
                     const bool need_grab = (p.blend_mode >= 1);
@@ -1332,7 +1333,13 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 sc.tile_x = p.uv_sx; sc.tile_y = p.uv_sy;
                 sc.rel_to = 0.0f; sc.premul = (p.blend_mode != 0) ? 1.0f : 0.0f;
                 sc.r = p.r; sc.g = p.g; sc.b = p.b; sc.a = p.a;
-                set_pso(get_sprite_inst_pso(p.blend_mode) == sprite_i_pso_add_ ? sprite_pso_add_ : sprite_pso_alpha_);
+                sc.uv_off_x = p.uv_ox; sc.uv_off_y = p.uv_oy;
+                ID3D12PipelineState* p_pso = sprite_pso_alpha_;
+                if (p.blend_mode == 1 && sprite_pso_add_) p_pso = sprite_pso_add_;
+                else if (p.blend_mode == 2 && sprite_pso_screen_) p_pso = sprite_pso_screen_;
+                else if (p.blend_mode == 3 && sprite_pso_mul_) p_pso = sprite_pso_mul_;
+                else if (p.blend_mode == 4 && sprite_pso_diff_) p_pso = sprite_pso_diff_;
+                set_pso(p_pso);
                 set_root(sprite_root_sig_);
                 cmd_->SetGraphicsRoot32BitConstants(0, sizeof(SpriteConstants) / 4, &sc, 0);
                 D3D12_GPU_DESCRIPTOR_HANDLE gh = spr_hbase;
@@ -1359,7 +1366,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                     batch_blend = eff_blend;
                     batch_start = sprite_i_used;
                 }
-                uint32_t fbits = 0u;
+                uint32_t fbits = (td.rel_to == 1 || td.rel_to == 5) ? 1u : 0u;
                 if (unify) {
                     fbits |= 2u;
                     if (ws.blend_mode == 1) fbits |= 4u;
@@ -1386,7 +1393,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 sc.half_w = ws.half_w; sc.half_h = ws.half_h;
                 sc.sp_cos = c_v; sc.sp_sin = s_v;
                 sc.tile_x = ws.tile_u; sc.tile_y = 1.0f;
-                sc.rel_to = 0.0f; sc.premul = (ws.blend_mode != 0) ? 1.0f : 0.0f;
+                sc.rel_to = (td.rel_to == 1 || td.rel_to == 5) ? 1.0f : 0.0f; sc.premul = (ws.blend_mode != 0) ? 1.0f : 0.0f;
                 sc.r = ws.r; sc.g = ws.g; sc.b = ws.b; sc.a = ws.a;
                 set_pso(sprite_pso_alpha_);
                 set_root(sprite_root_sig_);
@@ -1882,7 +1889,8 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 sc.tile_y = d.tile_y;
                 sc.rel_to = (d.rel_to == 1 || d.rel_to == 5) ? 1.0f : 0.0f;
                 sc.premul = static_cast<float>(d.blend_mode + (need_mask ? (static_cast<int>(d.masking_type) * 16) : 0)
-                                               + ((kBMGrab && d.blend_mode >= 1) ? 64 : 0));
+                                               + ((kBMGrab && d.blend_mode >= 1) ? 64 : 0)
+                                               + ((d.image_smoothing == 0) ? 128 : 0));
                 sc.r = pr; sc.g = pg; sc.b = pb; sc.a = pa;
 
                 if (kGrabOpt && !has_deco_filt) {

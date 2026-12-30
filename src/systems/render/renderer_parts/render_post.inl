@@ -368,7 +368,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         post_in_srv_ = true;
     }
 
-    const bool use_bloom_rt = (vfx_.bloom_intensity > 0.02f) && (bloom_rt_ != nullptr) &&
+    const bool use_bloom_rt = (vfx_.bloom_intensity > 1e-5f) && (bloom_rt_ != nullptr) &&
                               (bloom_tw_ > 1 && bloom_th_ > 1) &&
                               !EngineConfig::get().raw("HYPERORBIT_NOBLOOMRT");
     if (EngineConfig::get().raw("HYPERORBIT_BLDBG")) {
@@ -461,17 +461,18 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                 D3D12_RESOURCE_STATES& tgt_st = to_ping ? st_ping : st_pong;
                 bloom_to_state(tgt, tgt_st, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 const UINT tgt_rtv = static_cast<UINT>(FRAME_COUNT + 10 + (to_ping ? 0 : 1));
-                // 核尺度按"源"的 texel 换算成 UV：A 是 w×h，乒乓是半分辨率靶（P/Q）
+                const float num5 = ((i % 2) != 0) ? -1.0f : 1.0f;
                 const float tx = (src_sel == 0) ? (1.0f / static_cast<float>(bloom_tw_))
                                                 : (1.0f / static_cast<float>(bloom_pw_));
                 const float ty = (src_sel == 0) ? (1.0f / static_cast<float>(bloom_th_))
                                                 : (1.0f / static_cast<float>(bloom_ph_));
                 draw_bloom_pass(tgt, tgt_rtv, bloom_pw_, bloom_ph_, src_sel,
-                                bx * num4 * tx, by * num4 * ty, bz * num4 * tx, bw * num4 * ty, 0.0f, 4.0f);
+                                bx * num4 * num5 * tx, by * num4 * ty, bz * num4 * num5 * tx, bw * num4 * ty, 0.0f, 4.0f);
                 bloom_to_state(tgt, tgt_st, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
                 num4 *= 1.4142135f;
                 src_sel = to_ping ? 1 : 2;
             }
+            const float last_num5 = ((iters % 2) != 0) ? -1.0f : 1.0f;
             const float tx = (src_sel == 0) ? (1.0f / static_cast<float>(bloom_tw_))
                                             : (1.0f / static_cast<float>(bloom_pw_));
             const float ty = (src_sel == 0) ? (1.0f / static_cast<float>(bloom_th_))
@@ -479,7 +480,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             // pass1：分数复合，输出降回 w×h（B / D）
             bloom_to_state(dst, dst_st, D3D12_RESOURCE_STATE_RENDER_TARGET);
             draw_bloom_pass(dst, dst_rtv, dst_w, dst_h, src_sel,
-                            bx * num4 * tx, by * num4 * ty, bz * num4 * tx, bw * num4 * ty, frac, 4.1f);
+                            bx * num4 * last_num5 * tx, by * num4 * ty, bz * num4 * last_num5 * tx, bw * num4 * ty, frac, 4.1f);
         };
         run_level(1.0f, bloom_med_rt_, st_med, static_cast<UINT>(FRAME_COUNT + 8), bloom_tw_, bloom_th_);
         if (bloom_lrg_rt_ && kBloomLargeAmt > 0.0f)
@@ -514,7 +515,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     //   复合趟（post.hlsl 的 bh_alpha_in<−0.5 分支）按 btsh_2 的 o = lerp(t1, t0, m) 采样 t1 = gBloomPong。
     //   四趟落靶顺序：V(源)→ping、H(ping)→pong、V(pong,amt×2)→ping、H(ping)→pong，
     //   末趟正好落在 pong = t29，与复合趟采样口一致。
-    auto run_bh_blur = [&](const PostConstants& base) {
+    auto run_bh_blur = [&](PostConstants& base) {
         if (base.bh_on < 0.5f || base.bh_alpha_in >= -0.5f) return;
         if (!bloom_ping_rt_ || !bloom_pong_rt_ || !post_pso_half_) return;
         if (width_ < 2 || height_ < 2) return;
@@ -534,8 +535,13 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         };
         const float fw = static_cast<float>(std::max(1, width_));
         const float fh = static_cast<float>(std::max(1, height_));
-        const float bpw = static_cast<float>(std::max<UINT>(1, bloom_pw_));
-        const float bph = static_cast<float>(std::max<UINT>(1, bloom_ph_));
+        const int ff = std::max(1, vfx_.bh_fast);
+        const UINT bh_w = std::max<UINT>(1, std::min<UINT>(bloom_pw_, static_cast<UINT>(std::max(1, width_ / ff))));
+        const UINT bh_h = std::max<UINT>(1, std::min<UINT>(bloom_ph_, static_cast<UINT>(std::max(1, height_ / ff))));
+        const float bpw = static_cast<float>(bh_w);
+        const float bph = static_cast<float>(bh_h);
+        const float uv_sc = static_cast<float>(bh_w) / static_cast<float>(std::max<UINT>(1, bloom_pw_));
+        base.bh_alpha = uv_sc;
         struct BhPass { int rtv_off; float mode; int src_sel; float amt_scale; };
         const BhPass bh_passes[4] = {
             {10, 5.1f, 0, 1.0f}, {11, 5.0f, 1, 1.0f}, {10, 5.1f, 2, 2.0f}, {11, 5.0f, 1, 2.0f},
@@ -559,6 +565,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             bhpb.copy_mode = bp.mode;
             bhpb.bloom_src_sel = static_cast<float>(bp.src_sel);
             bhpb.bh_size = base.bh_size * bp.amt_scale;
+            bhpb.bh_alpha = uv_sc;
             bhpb.inv_w = 1.0f / fw;
             bhpb.inv_h = 1.0f / fh;
             bind_post_cb(bhpb);
@@ -803,7 +810,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             if (vfx_.chroma_on) chain.emplace_back(kChroma2Id, 1.0f);
             if (vfx_.blur_movie > 0.5f && vfx_.blur_radius > 0.0f)
                 chain.emplace_back(kBlurMovieId, vfx_.blur_radius);
-            if (vfx_.bloom_intensity > 0.02f && bloom_rt_ != nullptr && bloom_tw_ > 1 && bloom_th_ > 1)
+            if (vfx_.bloom_intensity > 1e-5f && bloom_rt_ != nullptr && bloom_tw_ > 1 && bloom_th_ > 1)
                 chain.emplace_back(kBloomId, vfx_.bloom_intensity);
             if (vfx_.screen_tile_x != 1.0f || vfx_.screen_tile_y != 1.0f) {
                 chain.emplace_back(kScreenTileId, 1.0f);
@@ -1011,7 +1018,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                         p.bloom_r = vfx_.bloom_color[0];
                         p.bloom_g = vfx_.bloom_color[1];
                         p.bloom_b = vfx_.bloom_color[2];
-                        p.bloom_on = (vfx_.bloom_intensity > 0.02f && bloom_rt_ != nullptr &&
+                        p.bloom_on = (vfx_.bloom_intensity > 1e-5f && bloom_rt_ != nullptr &&
                                       bloom_tw_ > 1 && bloom_th_ > 1 && !kNoBloomRt) ? 1.0f : 0.0f;
                         p.bloom_legacy = (kBloomLegEnv != nullptr && kBloomLegEnv[0] == '1') ? 1.0f : 0.0f;
                         p.bloom_blend_mode = (kBloomBlendEnv != nullptr && kBloomBlendEnv[0] == '1') ? 1.0f : 0.0f;

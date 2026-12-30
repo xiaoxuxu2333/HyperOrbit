@@ -744,6 +744,7 @@ int main() {
             hud.flow_fail_t_sec = app.flow->fail_t_sec();
             hud.flow_fail_was_hold = app.flow->fail_was_hold();
             hud.flow_show_auto_status = app.flow->show_auto_status();
+            hud.flow_no_fail = app.flow->no_fail();
             hud.flow_taps_on_floor = app.flow->taps_on_floor();
             hud.flow_multitap_tile = app.flow->multitap_flash_tile();
             hud.flow_multitap_flash_sec = app.flow->multitap_flash_sec();

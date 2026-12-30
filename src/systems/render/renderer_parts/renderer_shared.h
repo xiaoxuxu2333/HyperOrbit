@@ -680,6 +680,7 @@ struct SpriteConstants {
     float tile_x, tile_y;
     float rel_to, premul;
     float r, g, b, a;
+    float uv_off_x, uv_off_y;
 };
 
 // ---------------- 精灵实例化（批量）----------------

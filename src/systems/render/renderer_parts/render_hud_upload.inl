@@ -898,10 +898,33 @@ c.hud_inst_begin = instances_.size();
                              tile_base, tile_extra, tile_phys_end, tile_direct ? 1 : 0);
         }
 
-        if (hud.flow_play && hud.flow_show_auto_status && hud.flow_state == 4) {
+        if (hud.flow_play && hud.total_tiles > 1) {
+            const float pb_w = W * 0.36f;
+            const float pb_h = 6.0f;
+            const float pb_x = (W - pb_w) * 0.5f;
+            const float pb_y = H * 0.035f;
+            const float frac = static_cast<float>(std::clamp(hud.progress_pct / 100.0, 0.0, 1.0));
+            draw_rect(pb_x, pb_y, pb_w, pb_h, 3.0f, 0.0f, 0.0f, 0.0f, 0.45f, 1.0f, 1.0f, 1.0f, 0.20f);
+            if (frac > 0.001f) {
+                draw_rect(pb_x, pb_y, pb_w * frac, pb_h, 3.0f, 1.0f, 1.0f, 1.0f, 0.90f, 1.0f, 1.0f, 1.0f, 0.0f);
+            }
+            for (const auto& cp : chart.checkpoints) {
+                const float cf = std::clamp(static_cast<float>(cp.floor) / static_cast<float>(hud.total_tiles - 1), 0.0f, 1.0f);
+                draw_rect(pb_x + pb_w * cf - 2.0f, pb_y - 2.0f, 4.0f, pb_h + 4.0f, 1.0f,
+                          1.0f, 0.85f, 0.25f, 0.95f, 0.0f, 0.0f, 0.0f, 0.0f);
+            }
+        }
+        if (hud.flow_play && hud.flow_state == 4 && (hud.flow_show_auto_status || hud.flow_no_fail)) {
             const float ach = hud_font_ready_ ? hud_font_tiers_[2].cell_h : 18.0f;
             const float acw = hud_font_ready_ ? hud_font_tiers_[2].cell_w : (ach * (hud_w / std::max(1.0f, hud_h)));
-            draw_text(W * 0.5f, H * 0.08f, "AUTOPLAY", acw, ach, acw, 1.0f, 0.65f, 0.0f, 0.95f, true);
+            float sy = H * 0.08f;
+            if (hud.flow_show_auto_status) {
+                draw_text(W * 0.5f, sy, "AUTOPLAY", acw, ach, acw, 1.0f, 0.65f, 0.0f, 0.95f, true);
+                sy += ach + 6.0f;
+            }
+            if (hud.flow_no_fail) {
+                draw_text(W * 0.5f, sy, "NO FAIL", acw, ach, acw, 0.55f, 0.85f, 1.0f, 0.95f, true);
+            }
         }
 
         // 6.660 流程结算叠加层：只在 --play 且进入 Fail/Fail2/Won 时画。

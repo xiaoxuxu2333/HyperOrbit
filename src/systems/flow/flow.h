@@ -180,6 +180,7 @@ public:
     double multitap_flash_sec() const { return multitap_flash_sec_; }
     std::size_t multitap_flash_tile() const { return multitap_flash_tile_; }
     bool show_auto_status() const;
+    bool no_fail() const { return set_.no_fail; }
     bool curr_tile_safe() const;
     // 6.758: FreeRoam 运行态只读查询
     bool freeroam_active() const { return fr_active_; }

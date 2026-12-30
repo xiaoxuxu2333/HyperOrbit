@@ -109,6 +109,7 @@ struct HudStats {
     double flow_fail_t_sec = 0.0;
     bool flow_fail_was_hold = false;
     bool flow_show_auto_status = false;
+    bool flow_no_fail = false;
     int flow_taps_on_floor = 0;
     size_t flow_multitap_tile = 0;
     double flow_multitap_flash_sec = -1e9;
@@ -721,6 +722,7 @@ private:
         BuiltinSpriteDraw d;
         int32_t depth = 0;
         int32_t seq = 0;
+        uint8_t rel_to = 0;
     };
     std::vector<DepthSpriteDraw> bg_text_draws_;
     std::vector<DepthSpriteDraw> fg_text_draws_;

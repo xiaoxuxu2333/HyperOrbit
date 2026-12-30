@@ -50,7 +50,7 @@ src\
 | 5 | 输入 | `systems\input\keyviewer.*` + `systems\input\keymap.*` + `systems\input\async_input.*`（6.729：RawInput 独立线程 + QPC 时间戳）+ `systems\input\win32_window.cpp` | 玩法层已全量对齐（6.661+6.662+6.728+6.729）：任意键主键、8 target、RawInput 异步线程 + QPC 纳秒时间戳（`HYPERORBIT_ASYNC_INPUT=0` 退回 `GetMessageTime()`）、`INPUT_OFFSET`/`VISUAL_OFFSET` |
 | 6 | 判定 | `systems\judge\judge.h`（6.659：窗口公式 + 权重，纯算术零依赖） | 已归位：9 档窗口/权重/难度/速通只此一处，`sys_gate` 直接单测 |
 | 7 | 流程 | `systems\flow\flow.{h,cpp}`（状态机/判定接线/失败条/结算）+ `main.cpp`（入口与主循环）+ `app_state.h` / `app_render.cpp` / `app_bench.cpp`（6.666 拆出的跨 TU 状态与离线任务） | 八态已装（6.660）+ 玩法层与 `Checkpoint` 时间线（6.729 `entryTimeAfterExtraBeats` + 淡入）对齐；**未做**：暂停菜单、选歌、cutscene、多行星 coop |
-| 8 | 渲染 | `systems\render\` | 已归位 |
+| 8 | 渲染 | `systems\render\` | 已全量对齐收口（6.786–6.796）：文字对齐/Camera 空间、HOM 背景恢复、无贴图粒子混排与 UV 偏移、AlphaMask 羽化与点采样、Bloom 198px 高度与乒乓翻转、CustomBackground 平铺/3×3 循环、Hold 多球/命中环/Unfill 回退、FloorIcon/HoldArrow、Countdown/HitText/NoFail/进度条 |
 | 9 | 相机 | `systems\camera\` + `render_pc.inl` 的矩阵喂参 | 已归位 |
 | 10 | 后处理 | `systems\post\`（链装配）+ `src\filters\`（求值体，**不在 systems 下**，6.562） | 已归位：84 个滤镜 TU 有求值代码，其余 `FilterType` 只解析不生效 |
 | 11 | 音频 | `systems\audio\` | 已归位：音乐 + 打击音 + 混音总线（6.653）；DSP 时钟重构（6.728）+ `RDConstants.hitSoundOffsets`（8 条真值）/负 `offset_ms`/检查点前滚/负前奏 `--render`（6.729） |

@@ -111,6 +111,10 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                 const double dir_chir = (st.chir >= 0) ? -1.0 : 1.0;
                 double ang_moved = (dir_chir < 0.0) ? wrap360_d(entry_deg - exit_eff_deg) : wrap360_d(exit_eff_deg - entry_deg);
                 if (ang_moved < 1e-3) ang_moved = 360.0;
+                if (st.planets > 2) {
+                    ang_moved -= 180.0 - 360.0 / static_cast<double>(st.planets);
+                    if (ang_moved < 1e-3) ang_moved += 360.0;
+                }
                 const double total_deg = ang_moved + static_cast<double>(st.hold_length) * 360.0;
                 const double angle_len = total_deg * (PI / 180.0);
 
@@ -136,10 +140,10 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     hold_verts_.push_back({static_cast<float>(cx + (r_frac + hw) * ca), static_cast<float>(cy + (r_frac + hw) * sa), 1.0f, v_uv, al});
                 }
 
-                float comp = 0.0f;
-                if (now_ns >= tl.t_ns) comp = 1.0f;
-                else if (now_ns > st.t_ns && tl.t_ns > st.t_ns) {
-                    double u_lin = std::clamp(static_cast<double>(now_ns - st.t_ns) / static_cast<double>(tl.t_ns - st.t_ns), 0.0, 1.0);
+                auto eval_hold_comp = [&](int64_t t_q) -> float {
+                    if (t_q >= tl.t_ns) return 1.0f;
+                    if (t_q <= st.t_ns || tl.t_ns <= st.t_ns) return 0.0f;
+                    double u_lin = std::clamp(static_cast<double>(t_q - st.t_ns) / static_cast<double>(tl.t_ns - st.t_ns), 0.0, 1.0);
                     double u_e = u_lin;
                     if (st.planet_ease != static_cast<uint8_t>(EaseType::Linear) && st.planet_ease_parts > 0) {
                         const double parts = static_cast<double>(st.planet_ease_parts);
@@ -151,7 +155,18 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                             : eval_ease(static_cast<EaseType>(st.planet_ease), frac_e);
                         u_e = (static_cast<double>(loops) + part_seg) / parts;
                     }
-                    comp = static_cast<float>(u_e);
+                    return static_cast<float>(u_e);
+                };
+                float comp = eval_hold_comp(now_ns);
+                if (hud.flow_play && hud.flow_fail_was_hold && hud.flow_fail_t_sec > 0.0) {
+                    const int64_t fail_ns = static_cast<int64_t>(hud.flow_fail_t_sec * 1e9);
+                    if (fail_ns > st.t_ns && fail_ns < tl.t_ns && now_ns >= fail_ns) {
+                        const float comp_fail = eval_hold_comp(fail_ns);
+                        const double uf_age = std::max(0.0, hud.time_sec - hud.flow_fail_t_sec);
+                        const float uf_u = static_cast<float>(std::clamp(uf_age / 0.8, 0.0, 1.0));
+                        const float uf_e = 1.0f - (1.0f - uf_u) * (1.0f - uf_u) * (1.0f - uf_u);
+                        comp = comp_fail * (1.0f - uf_e);
+                    }
                 }
                 const int horb = st.planet_next();
                 const float fr = (horb == 0) ? 1.0f : ((horb == 2) ? 0.30f : 0.0f);
@@ -159,7 +174,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                 const float fb = (horb == 1) ? 1.0f : 0.0f;
                 hold_draws_.push_back({voff, static_cast<uint32_t>((num_segs + 1) * 2), comp, static_cast<float>(angle_len), fr, fg, fb, 1.0f});
 
-                // landingAnimation（showHoldTiming）：尾砖收缩白环（scrHoldRenderer.cs:350-380）
+                // landingAnimation（showHoldTiming）：尾砖收缩白环 + 命中后 0.4s 扩散淡出（scrHoldRenderer.cs:126-169, 350-380）
                 if ((st.hold_flags & 1) != 0 && builtin_sprites_[BS_PLANET_RING].res && comp > 0.0f && comp < 1.0f) {
                     const float early_frac = static_cast<float>(std::min(1.0, (2.0 * PI) / std::max(angle_len, 1e-5)));
                     const float p = std::clamp(comp / early_frac - (1.0f / early_frac - 1.0f), 0.0f, 1.0f);
@@ -168,6 +183,17 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     const GpuTexture& rg = builtin_sprites_[BS_PLANET_RING];
                     world_sprites_.push_back({static_cast<int>(rg.srv_slot), static_cast<float>(tx), static_cast<float>(ty),
                                               rad_tiles, rad_tiles, 0.0f, 1.0f, 1.0f, 1.0f, alp, 0});
+                } else if ((st.hold_flags & 1) != 0 && builtin_sprites_[BS_PLANET_RING].res && now_ns >= tl.t_ns) {
+                    const double hit_age = static_cast<double>(now_ns - tl.t_ns) * 1e-9;
+                    if (hit_age >= 0.0 && hit_age < 0.4) {
+                        const float u = static_cast<float>(hit_age / 0.4);
+                        const float e = 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u);
+                        const float rad_tiles = (0.3f + (1.8f - 0.3f) * e) / 1.5f;
+                        const float alp = 1.0f - u;
+                        const GpuTexture& rg = builtin_sprites_[BS_PLANET_RING];
+                        world_sprites_.push_back({static_cast<int>(rg.srv_slot), static_cast<float>(tx), static_cast<float>(ty),
+                                                  rad_tiles, rad_tiles, 0.0f, 1.0f, 1.0f, 1.0f, alp, 0});
+                    }
                 }
             }
         }
@@ -764,7 +790,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     const float my = 0.5f * (tp.y0 + tp.y1);
                     const float dx = tp.x1 - tp.x0;
                     const float dy = tp.y1 - tp.y0;
-                    const float hl = 0.5f * std::hypot(dx, dy);
+                    const float hl = 0.5f * std::sqrt(dx * dx + dy * dy);
                     if (std::abs(mx - cam.world_x) > cull_r + hl + pad ||
                         std::abs(my - cam.world_y) > cull_r + hl + pad) {
                         continue;
@@ -1015,7 +1041,9 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     chart.hide_judge_state[static_cast<size_t>(ph.tile)]) continue;
                 const Tile& pt = chart.tiles[ph.tile];
                 const TileMoveEval jmv = eval_tile_move_at(chart, static_cast<int32_t>(ph.tile), pt.t_ns);
-                push_popup(static_cast<float>(pt.x + jmv.dx), static_cast<float>(pt.y + jmv.dy), hud.time_sec, pgr);
+                static constexpr uint8_t kMarginToPopup[9] = {8, 7, 6, 5, 0, 1, 2, 3, 4};
+                const uint8_t pop_gr = (ph.margin >= 0 && ph.margin < 9) ? kMarginToPopup[ph.margin] : 0;
+                push_popup(static_cast<float>(pt.x + jmv.dx), static_cast<float>(pt.y + jmv.dy), hud.time_sec, pop_gr);
             }
             player_hits_.clear();
             if (last_play_gr >= 0) last_grade_ = static_cast<uint8_t>(last_play_gr);
@@ -1388,21 +1416,29 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             const double world_w = (static_cast<double>(base_px) / std::max(1.0, px_per_unit)) *
                                    (static_cast<double>(tw) / static_cast<double>(th)) *
                                    std::fabs(static_cast<double>(ti.scale_x)) * lock_mul;
-            const double off = (ti.align == 1) ? -world_w * 0.5 : (ti.align == 2 ? -world_w : 0.0);
-            const float eff_rot = (ti.rel_to != 1 && ti.rel_to != 5 && ti.lock_rot != 0)
-                                      ? (ti.rot_deg + static_cast<float>(cam.rot_deg))
-                                      : ti.rot_deg;
+            const double off = (ti.align == 0) ? world_w * 0.5 : (ti.align == 2 ? -world_w * 0.5 : 0.0);
+            float eff_rot = (ti.rel_to != 1 && ti.rel_to != 5 && ti.lock_rot != 0)
+                                ? (ti.rot_deg + static_cast<float>(cam.rot_deg))
+                                : ti.rot_deg;
             const double rr = static_cast<double>(eff_rot) * (PI / 180.0);
             const double ox = std::cos(rr) * off, oy = std::sin(rr) * off;
+            double sp_x = ti.x + ox, sp_y = ti.y + oy;
+            if (cam.cam_inverted && (ti.rel_to == 1 || ti.rel_to == 5)) {
+                sp_x = -sp_x;
+                sp_y = -sp_y;
+                eff_rot += 180.0f;
+            }
+            const double draw_rr = static_cast<double>(eff_rot) * (PI / 180.0);
             DepthSpriteDraw dsd{};
             const float dr = has_col ? 1.0f : ti.r;
             const float dg = has_col ? 1.0f : ti.g;
             const float db = has_col ? 1.0f : ti.b;
-            dsd.d = {slot, static_cast<float>(ti.x + ox), static_cast<float>(ti.y + oy),
+            dsd.d = {slot, static_cast<float>(sp_x), static_cast<float>(sp_y),
                      static_cast<float>(world_w * 0.5), static_cast<float>(world_h * 0.5),
-                     static_cast<float>(rr), dr, dg, db, ti.a, 0};
+                     static_cast<float>(draw_rr), dr, dg, db, ti.a, 0};
             dsd.depth = ti.depth;
             dsd.seq = ti.seq;
+            dsd.rel_to = ti.rel_to;
             if (ti.depth >= 0) bg_text_draws_.push_back(dsd);
             else fg_text_draws_.push_back(dsd);
         }
@@ -1428,14 +1464,23 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
         // 一屏上"完美"和"PERFECT"两套说法打架；这里统一改走真字体纹理。
         {
             const double t_hC = prof ? prof_now_ms() : 0.0;
-            static const char* kPopupText[5] = {"完美！", "稍慢！", "太慢！", "太慢！！", "失误……"};
-            // 颜色：档 0 取原版 colourPerfect —— 从录屏 ov36.png 的文字像素采样到 (247,236,182)，
-            // 是偏黄的奶白，不是绿；掉档沿用同一套暖色阶梯（绿→黄→橙→红只留给 Timing Scale 色带）。
-            static const float kPopupCol[5][3] = {{0.97f, 0.92f, 0.71f},
-                                                  {1.00f, 0.84f, 0.45f},
-                                                  {1.00f, 0.66f, 0.30f},
-                                                  {1.00f, 0.44f, 0.26f},
-                                                  {0.95f, 0.34f, 0.34f}};
+            // 0..4 兼容自动播放 5 档（0=Perfect, 1=LatePerfect, 2=VeryLate, 3=TooLate, 4=FailMiss/TooLate），
+            // 5..8 对应手玩早按档位（5=EarlyPerfect/PerfectMinus, 6=VeryEarly/EarlyPerfect, 7=VeryEarly, 8=TooEarly）。
+            static const char* kPopupText[9] = {
+                "完美！", "稍慢！", "太慢！", "太慢！！", "失误……",
+                "稍快！", "太快！", "太快！！", "太早……"
+            };
+            static const float kPopupCol[9][3] = {
+                {0.97f, 0.92f, 0.71f}, // 0 Perfect / XPerfect
+                {1.00f, 0.84f, 0.45f}, // 1 LatePerfect
+                {1.00f, 0.66f, 0.30f}, // 2 VeryLate
+                {1.00f, 0.44f, 0.26f}, // 3 TooLate (VeryLate+)
+                {0.95f, 0.34f, 0.34f}, // 4 FailMiss / TooLate
+                {0.62f, 0.96f, 0.68f}, // 5 PerfectMinus / EarlyPerfect
+                {0.40f, 0.82f, 1.00f}, // 6 EarlyPerfect
+                {0.35f, 0.62f, 1.00f}, // 7 VeryEarly
+                {0.95f, 0.34f, 0.34f}  // 8 TooEarly
+            };
             const double prot = cam.rot_deg * (PI / 180.0);
             const double pcam_cos = std::cos(prot);
             const double pcam_sin = std::sin(prot);
@@ -1447,8 +1492,8 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             const float lift_base = -std::max(18.0f, ppu_pop_natural * 0.55f);
             const double inv_ppu_real = 1.0 / std::max(1e-9, px_per_unit);
             const float rot_f = static_cast<float>(prot);
-            int slot_tab[5][301];
-            UINT tw_tab[5][301], th_tab[5][301];
+            int slot_tab[9][301];
+            UINT tw_tab[9][301], th_tab[9][301];
             std::memset(slot_tab, 0xFF, sizeof(slot_tab));
             c.popup_rot_rad = rot_f;
             c.popup_runs.clear();
@@ -1463,16 +1508,20 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             float cache_lift_wx = 0.0f, cache_lift_wy = 0.0f;
             float cache_a = 0.0f, cache_r = 0.0f, cache_gc = 0.0f, cache_b = 0.0f;
             auto eval_tg = [&](double t_i, uint8_t g) {
+                if (g >= 9) g = 0;
                 if (t_i == cache_t && g == cache_g) return;
                 cache_t = t_i;
                 cache_g = g;
                 cache_valid = false;
                 const double age = std::max(0.0, hud.time_sec - t_i);
-                const float alpha = static_cast<float>(std::clamp(1.0 - (age - 0.5) / 0.7, 0.0, 1.0));
+                const double ft = std::clamp((age - 0.5) / 0.7, 0.0, 1.0);
+                const float alpha = static_cast<float>((1.0 - ft) * (1.0 - ft));
                 if (alpha <= 0.02f) return;
                 const double u = std::clamp(age / kJudgeLife, 0.0, 1.0);
-                const float pop_scale = (u < 0.14) ? (0.75f + 0.35f * static_cast<float>(u / 0.14))
-                                                   : ((u < 0.28) ? (1.10f - 0.10f * static_cast<float>((u - 0.14) / 0.14)) : 1.0f);
+                const float uf = static_cast<float>(u);
+                const float pop_scale = (uf < 0.35f)
+                    ? (1.0f + 0.25f * std::exp(-8.0f * uf) * std::sin(uf * 20.0f))
+                    : 1.0f;
                 const float sz = sz_base * pop_scale;
                 const float sz_show = sz * 1.25f;
                 const int rpx_raw = static_cast<int>(sz * 0.65f + 0.5f) * 2;
@@ -1489,7 +1538,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     th = th_tab[g][rpx];
                 }
                 if (slot >= 0 && th > 0) {
-                    const float lift = lift_base - 26.0f * (1.0f - static_cast<float>((1.0 - u) * (1.0 - u)));
+                    const float lift = lift_base;
                     const double lift_w = static_cast<double>(lift) * inv_ppu_real;
                     cache_lift_wx = static_cast<float>(lift_w * pcam_sin);
                     cache_lift_wy = static_cast<float>(-lift_w * pcam_cos);
@@ -1572,7 +1621,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     const uint64_t c_lo = b_lo >> 8;
                     const uint64_t c_hi = ((b_hi - 1u) >> 8) + 1u;
                     if (bt.single_g != 255) {
-                        const uint8_t g = (bt.single_g <= 4) ? bt.single_g : 0;
+                        const uint8_t g = (bt.single_g < 9) ? bt.single_g : 0;
                         eval_tg(bt.t, g);
                         if (!cache_valid) continue;
                         for (uint64_t c_idx = c_hi; c_idx-- > c_lo;) {
@@ -1614,7 +1663,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     h_cur = h_lo;
                     if (h_hi <= h_lo) continue;
                     if (bt.single_g != 255) {
-                        const uint8_t g = (bt.single_g <= 4) ? bt.single_g : 0;
+                        const uint8_t g = (bt.single_g < 9) ? bt.single_g : 0;
                         eval_tg(bt.t, g);
                         const uint32_t k_lo = static_cast<uint32_t>(nh - h_hi);
                         const uint32_t k_hi = static_cast<uint32_t>(nh - h_lo);
@@ -1684,25 +1733,38 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             }
             if (prof) g_prof.h_title += prof_now_ms() - t_hD;
         }
-    }
-
-    // ---- 2.9：粒子装饰 ----
-c.t_hE = prof ? prof_now_ms() : 0.0;
-    if (!vfx_.particles.empty()) {
-        for (const auto& p : vfx_.particles) {
-            if (p.image_id >= 0 || p.masking_type == 2 || p.masking_type == 3 || p.blend_mode >= 4) continue;   // 有贴图或带遮罩/可编程混合的已经在上面按 sprite 画过了
-            if (instances_.size() + tile_span + 1 >= inst_cap_) break;
-            InstanceData pi{};
-            pi.x = p.x;
-            pi.y = p.y;
-            pi.half_w = p.size;
-            pi.half_h = p.size;
-            pi.shape_type = 1.0f;
-            pi.corner_r = p.size;
-            pi.r = p.r; pi.g = p.g; pi.b = p.b; pi.a = p.a;
-            instances_.push_back(pi);
+        // 倒计时文字（scrCountdown.cs:22-94）：Get Ready / 3 / 2 / 1 / Go!
+        if (!chart.tiles.empty() && chart.settings.countdown_ticks > 0 && chart.tiles[0].t_ns > 0) {
+            const int ticks = chart.settings.countdown_ticks;
+            const int64_t countdown_ns = chart.tiles[0].t_ns;
+            const int64_t tick_ns = std::max<int64_t>(1, countdown_ns / ticks);
+            if (anim_now_ns >= 0 && anim_now_ns < countdown_ns + tick_ns) {
+                std::string cd_text;
+                float cd_alpha = 1.0f;
+                if (anim_now_ns < countdown_ns) {
+                    const int rem = static_cast<int>((countdown_ns - anim_now_ns - 1) / tick_ns) + 1;
+                    cd_text = (rem == ticks && ticks >= 4) ? "Get Ready" : std::to_string(rem);
+                } else {
+                    cd_text = "Go!";
+                    const float u = static_cast<float>(anim_now_ns - countdown_ns) / static_cast<float>(tick_ns);
+                    cd_alpha = std::clamp(1.0f - u, 0.0f, 1.0f);
+                }
+                if (cd_alpha > 0.02f) {
+                    const float cd_sz = std::max(18.0f, 64.0f * static_cast<float>(px_per_unit) / 108.0f);
+                    const float cpx = static_cast<float>(width_) * 0.5f;
+                    const float cpy = static_cast<float>(height_) * 0.32f;
+                    double swx = 0.0, swy = 0.0, cwx = 0.0, cwy = 0.0;
+                    px_to_world(cpx + 1.0f, cpy + 1.0f, swx, swy);
+                    emit_text(swx, swy, cd_sz, cd_text, static_cast<float>(cam.rot_deg), 1, 0.0f, 0.0f, 0.0f, cd_alpha * 0.75f);
+                    px_to_world(cpx, cpy, cwx, cwy);
+                    emit_text(cwx, cwy, cd_sz, cd_text, static_cast<float>(cam.rot_deg), 1, 1.0f, 1.0f, 1.0f, cd_alpha);
+                }
+            }
         }
     }
+
+    // ---- 2.9：粒子装饰（全部走 render_world.inl::draw_decos 按 depth/seq 混排与混合模式绘制）----
+c.t_hE = prof ? prof_now_ms() : 0.0;
     // ---- AddObject-Planet 副本（台账 6.492）----
     //   SRC scrObjectDecoration.cs:157-168 本体与光晕同 sortingOrder=-depth、同在 Bg 层 ⇒ 都在砖之上；
     //   两者都进 overlay_sprites_（overlay 批次按贴图槽分段，光晕槽与本体槽不同，

@@ -14,6 +14,7 @@ cbuffer SpriteCB : register(b0) {
     float rel_to;
     float premul;
     float4 tint;
+    float2 uv_off;
 };
 
 Texture2D gTex : register(t0);
@@ -65,7 +66,7 @@ SpriteVSOut SpriteVS(uint vid : SV_VertexID) {
     }
     SpriteVSOut o;
     o.pos = float4(cam_space * view_scale, 0.0, 1.0);
-    o.uv = (c * float2(0.5, -0.5) + 0.5) * tile_uv;
+    o.uv = (c * float2(0.5, -0.5) + 0.5) * tile_uv + uv_off;
     return o;
 }
 
@@ -88,9 +89,9 @@ float4 SpritePSPoint(SpriteVSOut i) : SV_TARGET {
 }
 
 float4 SpriteMaskWritePS(SpriteVSOut i) : SV_TARGET {
-    float a = SampleSprite(i.uv).a;
-    if (a < 0.2) discard;
-    return float4(1.0, 0.0, 0.0, 1.0);
+    float a = SampleSprite(i.uv).a * tint.a;
+    if (a <= 0.001) discard;
+    return float4(a, 0.0, 0.0, 1.0);
 }
 
 float4 SpriteBlendPS(SpriteVSOut i) : SV_TARGET {
@@ -98,13 +99,18 @@ float4 SpriteBlendPS(SpriteVSOut i) : SV_TARGET {
     int packed = int(premul + 0.5);
     int bmode = packed & 15;
     int grab_src = (packed >> 6) & 1;   // 实验：HYPERORBIT_BMGRAB=1 时 src 用 grab（= 当前屏幕）代替贴图
+    int pt_samp = (packed >> 7) & 1;    // imageSmoothing == 0 时走点采样
     int mmode = packed & 48;
+    float mask_a = 1.0;
     if (mmode == 32) {
-        if (gMask.Load(int3(pxy, 0)).r < 0.5) discard;
+        mask_a = gMask.Load(int3(pxy, 0)).r;
+        if (mask_a <= 0.001) discard;
     } else if (mmode == 48) {
-        if (gMask.Load(int3(pxy, 0)).r >= 0.5) discard;
+        mask_a = 1.0 - gMask.Load(int3(pxy, 0)).r;
+        if (mask_a <= 0.001) discard;
     }
-    float4 s = SampleSprite(i.uv) * tint;
+    float4 s = ((pt_samp != 0) ? gTex.Sample(gSampPoint, i.uv) : SampleSprite(i.uv)) * tint;
+    s.a *= mask_a;
     if (bmode == 0) return s;
     float3 b = gGrab.Load(int3(pxy, 0)).rgb;
     if (grab_src != 0) s = float4(b, 1.0) * tint;
