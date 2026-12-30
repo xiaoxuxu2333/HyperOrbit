@@ -1606,6 +1606,12 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             };
             auto emit_run_slice = [&](uint32_t k_lo, uint32_t k_hi) {
                 if (!cache_valid || k_hi <= k_lo) return;
+                const size_t cnt = static_cast<size_t>(k_hi - k_lo);
+                if (hud.flow_play && cache_g == 0) {
+                    c.popup_runs.push_back({k_lo, k_hi, cache_slot, cache_hw * 1.06f, cache_hh * 1.06f,
+                                            cache_lift_wx, cache_lift_wy, 1.0f, 0.90f, 0.35f, cache_a * 0.65f});
+                    c.popup_sprite_total += cnt;
+                }
                 if (!c.popup_runs.empty()) {
                     auto& prev = c.popup_runs.back();
                     if (prev.k_end == k_lo &&
@@ -1621,7 +1627,6 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                     c.popup_runs.push_back({k_lo, k_hi, cache_slot, cache_hw, cache_hh,
                                             cache_lift_wx, cache_lift_wy, cache_r, cache_gc, cache_b, cache_a});
                 }
-                const size_t cnt = static_cast<size_t>(k_hi - k_lo);
                 c.popup_sprite_total += cnt;
                 pg_onscr += static_cast<int>(cnt);
                 pg_draw += static_cast<int>(cnt);

@@ -22,24 +22,53 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
     gpu_mark(GS_POST_BEGIN);   // 6.677：后处理入口（need_post=false 时与 GS_POST_END 相邻，post≈0）
     if (need_post) {
     if (cam.cam_disabled && scene_rt_) {
-        D3D12_RESOURCE_BARRIER b[2]{};
-        b[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        b[0].Transition.pResource = scene_rt_;
-        b[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
-        b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
-        b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        b[1].Transition.pResource = backbuffers_[frame_idx];
-        b[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
-        b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-        cmd_->ResourceBarrier(2, b);
-        cmd_->CopyResource(backbuffers_[frame_idx], scene_rt_);
-        b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
-        b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-        b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-        b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-        cmd_->ResourceBarrier(2, b);
+        if (scene_format_ == DXGI_FORMAT_R8G8B8A8_UNORM) {
+            D3D12_RESOURCE_BARRIER b[2]{};
+            b[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b[0].Transition.pResource = scene_rt_;
+            b[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b[1].Transition.pResource = backbuffers_[frame_idx];
+            b[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+            cmd_->ResourceBarrier(2, b);
+            cmd_->CopyResource(backbuffers_[frame_idx], scene_rt_);
+            b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+            b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            cmd_->ResourceBarrier(2, b);
+        } else if (post_pso_ && post_cb_upload_ && post_cb_mapped_) {
+            D3D12_RESOURCE_BARRIER b{};
+            b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b.Transition.pResource = scene_rt_;
+            b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            b.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            cmd_->ResourceBarrier(1, &b);
+            cmd_->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+            cmd_->RSSetViewports(1, &vp);
+            cmd_->RSSetScissorRects(1, &scissor);
+            set_pso(post_pso_);
+            set_root(post_root_sig_);
+            cmd_->SetDescriptorHeaps(1, heaps);
+            PostConstants pcd{};
+            pcd.inv_w = fc.inv_w; pcd.inv_h = fc.inv_h;
+            pcd.copy_mode = 1.0f;
+            const size_t off = (static_cast<size_t>(frame_idx) * post_cb_cap_ + c.post_cb_slot) * POST_CB_BYTES;
+            ++c.post_cb_slot;
+            std::memcpy(post_cb_mapped_ + off, &pcd, sizeof(PostConstants));
+            cmd_->SetGraphicsRootConstantBufferView(0, post_cb_upload_->GetGPUVirtualAddress() + off);
+            cmd_->SetGraphicsRootDescriptorTable(1, srv_heap_->GetGPUDescriptorHandleForHeapStart());
+            set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            cmd_->DrawInstanced(3, 1, 0, 0);
+            b.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            b.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            cmd_->ResourceBarrier(1, &b);
+        }
         cmd_->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
         gpu_mark(GS_POST_END);
         return;
@@ -682,16 +711,8 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
         for (size_t i = 0; i < static_cast<size_t>(FilterType::Count); ++i) {
             if (i >= static_cast<size_t>(FilterType::GenFirst)) continue;
             if (seq_known(i)) continue;
-            // 这两个不是"滤镜趟"，而是**末段**才该做的事：
-            //   ExtraRotation = 采背景层时的 uv 变形（6.379，BGMovingCam 上的组件）
-            //   WideScreenH/V = 上下/左右黑边，原版在 bloom **之后**才裁（6.53-D 录屏实证）
-            //   所以链上各趟一律不带，只在最后一趟合成时按 vfx_ 原值给。
-            if (i == static_cast<size_t>(FilterType::ExtraRotation) ||
-                i == static_cast<size_t>(FilterType::WideScreenH) ||
-                i == static_cast<size_t>(FilterType::WideScreenV) ||
-                i == static_cast<size_t>(FilterType::WideScreenCircle) ||
-                i == static_cast<size_t>(FilterType::WideScreenHV) ||
-                i == static_cast<size_t>(FilterType::Vignette)) continue;
+            // ExtraRotation = 采背景层时的 uv 变形（BGMovingCam 上的组件），只在背景合成时生效。
+            if (i == static_cast<size_t>(FilterType::ExtraRotation)) continue;
             // 中性值：Fisheye 恒等 = 0.5、Waves 关闭 = -1、LightWater 关闭 = -1（与 need_post 同一口径），其余 0
             float neutral = 0.0f;
             if (i == static_cast<size_t>(FilterType::Fisheye)) neutral = 0.5f;
@@ -795,6 +816,12 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                     on = (std::fabs(vfx_.radial_blur) > 0.0001f);
                 } else if (d.id == static_cast<size_t>(FilterType::RadialBlur16)) {
                     on = (std::fabs(vfx_.radial16_blur) > 0.0001f);
+                } else if (d.id == static_cast<size_t>(FilterType::WideScreenCircle)) {
+                    on = (vfx_.vig_on && vfx_.vig_kind == 1.0f);
+                } else if (d.id == static_cast<size_t>(FilterType::WideScreenHV)) {
+                    on = (vfx_.vig_on && vfx_.vig_kind == 2.0f);
+                } else if (d.id == static_cast<size_t>(FilterType::Vignette)) {
+                    on = (std::abs(val - neutral) > 1e-6f) || (vfx_.vig_on && vfx_.vig_kind != 1.0f && vfx_.vig_kind != 2.0f);
                 } else if (int gk = g2_kind_of(d.id); gk != 0) {
                     on = (vfx_.g2_on && vfx_.g2_kind == gk);
                 } else if (int ek = edge_kind_of(d.id); ek != 0) {
@@ -936,11 +963,7 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             static const float kShowBloomVal = kShowBloomEnv ? std::strtof(kShowBloomEnv, nullptr) : 0.0f;
 
             const bool tail_identity =
-                !vfx_.vigh_on && !vfx_.vig_on &&
-                vfx_.filter_val[static_cast<size_t>(FilterType::WideScreenH)] == 0.0f &&
-                vfx_.filter_val[static_cast<size_t>(FilterType::WideScreenV)] == 0.0f &&
-                !vfx_.ws_v_on &&
-                vfx_.filter_val[static_cast<size_t>(FilterType::Vignette)] == 0.0f &&
+                !vfx_.vigh_on &&
                 hom_flash_pack == 0.0f &&
                 !vfx_.er_on &&
                 !kSeqDumpEnv && !kSeqModeEnv &&
@@ -956,19 +979,6 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
             set_topo(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
             auto fill_tail_fields = [&](PostConstants& pt) {
-                pt.ws_flags += vfx_.filter_val[static_cast<size_t>(FilterType::WideScreenH)]
-                             + (vfx_.ws_v_on ? 2.0f : 0.0f);
-                const float sh = (vfx_.ws_h_size >= 0.0f) ? (vfx_.ws_h_size + 1.0f) : 0.0f;
-                const float sv = (vfx_.ws_v_size >= 0.0f) ? (vfx_.ws_v_size + 1.0f) : 0.0f;
-                const float smh = (vfx_.ws_h_smooth > 0.0f) ? vfx_.ws_h_smooth : 0.0f;
-                const float smv = (vfx_.ws_v_smooth > 0.0f) ? vfx_.ws_v_smooth : 0.0f;
-                pt.ws_h = sh + 1000.0f * smh;
-                pt.ws_v = sv + 1000.0f * smv;
-                pt.vig_on = vfx_.vig_on ? 1.0f : 0.0f;
-                pt.vig_size = vfx_.vig_size;
-                pt.vig_smooth = vfx_.vig_smooth;
-                pt.vig_kind = vfx_.vig_kind;
-                pt.vignette = vfx_.filter_val[static_cast<size_t>(FilterType::Vignette)];
                 pt.flash_pack = hom_flash_pack;
             };
 
@@ -1133,6 +1143,12 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                         one.arcade_on = false;
                         one.arcade_on_leg = false;
                         one.arcade_on_adv = false;
+                        if (it.first != static_cast<size_t>(FilterType::WideScreenCircle) &&
+                            it.first != static_cast<size_t>(FilterType::WideScreenHV) &&
+                            it.first != static_cast<size_t>(FilterType::Vignette)) {
+                            one.vig_on = false;
+                            one.vigh_on = false;
+                        }
                         for (size_t g = 0; g < VfxState::kGenFilterCap; ++g) {
                             if (it.first != static_cast<size_t>(FilterType::GenFirst) + g) {
                                 one.gen[g].on = false;

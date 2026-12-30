@@ -37,7 +37,7 @@
 // 6.682：逐趟槽位不是"随便给 10 个"，而是**按链表的物理上限取**——一条链最多把
 //   kPostSeqDefs 每支各放一趟（顺序链按 id 去重），所以 kGpuSeqMax 只要 ≥ 该表条目数就不可能截断；
 //   render_post.inl 里有 static_assert 盯着两者的大小关系，加滤镜时它先炸，不会静默丢趟。
-inline constexpr unsigned kGpuSeqMax = 104;
+inline constexpr unsigned kGpuSeqMax = 112;
 
 enum GpuSeg : unsigned {
     GS_START = 0,        // 帧开始（cmd->Reset 之后、任何绘制之前）

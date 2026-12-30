@@ -125,6 +125,11 @@ inline constexpr PostSeqDef kPostSeqDefs[] = {
     {static_cast<size_t>(FilterType::EdgeGolden),            "", nullptr},
     {static_cast<size_t>(FilterType::EdgeSobel),             "", nullptr},
     {static_cast<size_t>(FilterType::EdgeSigmoid),           "", nullptr},
+    {static_cast<size_t>(FilterType::WideScreenH),           "", nullptr},
+    {static_cast<size_t>(FilterType::WideScreenV),           "", &VfxState::ws_v_on},
+    {static_cast<size_t>(FilterType::WideScreenCircle),      "", nullptr},
+    {static_cast<size_t>(FilterType::WideScreenHV),          "", nullptr},
+    {static_cast<size_t>(FilterType::Vignette),              "", nullptr},
 };
 
 // 单个滤镜的中性值（"这一趟不跑它"时要归到的值，不是 0）

@@ -300,7 +300,7 @@ bool D3D12Renderer::init(HWND hwnd, int width, int height) {
     create_rtvs();
     {
         const char* e = EngineConfig::get().raw("HYPERORBIT_SCENEHDR");
-        if (e != nullptr && e[0] == '1') scene_format_ = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        scene_format_ = (e != nullptr && e[0] == '0') ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R16G16B16A16_FLOAT;
     }
     if (!create_scene_rt()) return false;
 

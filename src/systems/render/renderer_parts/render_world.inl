@@ -1258,7 +1258,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             const float p_cos = std::cos(p.rot);
             const float p_sin = std::sin(p.rot);
             const bool p_mask = (p.masking_type == 2 || p.masking_type == 3);
-            const bool p_prog = (p.blend_mode >= 4 || ((p.blend_mode == 2 || p.blend_mode == 3) && p.a < 0.995f) || p_mask)
+            const bool p_prog = (p.blend_mode >= 2 || p_mask)
                                 && sprite_pso_blend_ && grab_rt_ && mask_rt_ &&
                                 (need_post || scene_format_ == DXGI_FORMAT_R8G8B8A8_UNORM);
             if (p_prog) {
@@ -1819,7 +1819,7 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 const char* s = EngineConfig::get().raw("HYPERORBIT_BMPROG");
                 return s && *s == '1';
             }();
-            const bool use_prog = (d.blend_mode >= 4 || ((d.blend_mode == 2 || d.blend_mode == 3) && pa < 0.995f) || ((kBMGrab || kBMPProg) && d.blend_mode >= 1) || need_mask) && sprite_pso_blend_ && grab_rt_ && mask_rt_ &&
+            const bool use_prog = (d.blend_mode >= 2 || ((kBMGrab || kBMPProg) && d.blend_mode >= 1) || need_mask) && sprite_pso_blend_ && grab_rt_ && mask_rt_ &&
                                   (need_post || scene_format_ == DXGI_FORMAT_R8G8B8A8_UNORM);
             if (d.blend_mode != 0 && kBMDbg) {
                 const char* nm3 = (static_cast<size_t>(d.image_id) < chart.image_names.size())
