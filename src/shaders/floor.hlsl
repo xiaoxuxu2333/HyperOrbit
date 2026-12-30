@@ -807,6 +807,9 @@ float4 PSMain(PSIn i) : SV_TARGET {
 
         float2 p = i.local;
         float r = length(p);
+        float r_pad = 0.13 * (0.20 + 0.80 * max(life0, life1)) * 1.9 + aa;
+        if (r < min(r0, r1) - r_pad || r > max(r0, r1) + r_pad) discard;
+
         float ang = (r > 1e-6) ? atan2(p.y, p.x) : 0.0;
         bool near_pos = (ang >= 0.0);
         bool is_end1 = (sgn > 0.0) ? near_pos : !near_pos;
@@ -821,7 +824,7 @@ float4 PSMain(PSIn i) : SV_TARGET {
             float slope = (r1 - r0) / max(r_arc * max(2.0 * H, 1e-4), 1e-4);
             dist = abs(r - r_arc) * rsqrt(1.0 + slope * slope);
         } else {
-            if (cap_on < 0.5) return float4(0.0, 0.0, 0.0, 0.0);
+            if (cap_on < 0.5) discard;
             s = is_end1 ? 1.0 : 0.0;
             float re = is_end1 ? r1 : r0;
             float end_ang = near_pos ? H : -H;
@@ -829,10 +832,10 @@ float4 PSMain(PSIn i) : SV_TARGET {
         }
 
         float life = lerp(life0, life1, s);
-        if (life <= 0.004) return float4(0.0, 0.0, 0.0, 0.0);
+        if (life <= 0.004) discard;
         float r_core = 0.13 * (0.20 + 0.80 * life);
         float r_max = r_core * 1.9;
-        if (dist >= r_max + aa) return float4(0.0, 0.0, 0.0, 0.0);
+        if (dist >= r_max + aa) discard;
         float d = dist - r_core;
         float core = 1.0 - smoothstep(-aa, aa, d);
         float edge_fade = 1.0 - smoothstep(r_core, r_max, dist);
@@ -849,17 +852,19 @@ float4 PSMain(PSIn i) : SV_TARGET {
         float cap0 = i.uvoff.x;
         float cap1 = i.uvoff.y;
         float2 p = i.local;
-        if (p.x < -hl - 1.5e-4 && cap0 < 0.5) return float4(0.0, 0.0, 0.0, 0.0);
-        if (p.x > hl + 1.5e-4 && cap1 < 0.5) return float4(0.0, 0.0, 0.0, 0.0);
+        float r_pad = 0.13 * (0.20 + 0.80 * max(life0, life1)) * 1.9 + aa;
+        if (abs(p.y) >= r_pad) discard;
+        if (p.x < -hl - 1.5e-4 && cap0 < 0.5) discard;
+        if (p.x > hl + 1.5e-4 && cap1 < 0.5) discard;
         float cx = clamp(p.x, -hl, hl);
         float s = (hl > 1e-6) ? saturate((cx + hl) / (2.0 * hl)) : 0.5;
         float dist = length(float2(p.x - cx, p.y));
 
         float life = lerp(life0, life1, s);
-        if (life <= 0.004) return float4(0.0, 0.0, 0.0, 0.0);
+        if (life <= 0.004) discard;
         float r_core = 0.13 * (0.20 + 0.80 * life);
         float r_max = r_core * 1.9;
-        if (dist >= r_max + aa) return float4(0.0, 0.0, 0.0, 0.0);
+        if (dist >= r_max + aa) discard;
         float d = dist - r_core;
         float core = 1.0 - smoothstep(-aa, aa, d);
         float edge_fade = 1.0 - smoothstep(r_core, r_max, dist);

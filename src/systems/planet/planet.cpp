@@ -559,7 +559,9 @@ struct JoinTracker {
         const State& st = s[pid % 3];
         if (!st.has_end) return false;
         if (std::abs(t0 - st.end_t) >= 1e-4) return false;
-        return std::hypot(sx - st.end_x, sy - st.end_y) < 1e-3;
+        const double dx = sx - st.end_x;
+        const double dy = sy - st.end_y;
+        return (dx * dx + dy * dy) < 1e-6;
     }
 
     void record(uint8_t pid, double ex, double ey, double t1) {
@@ -578,8 +580,8 @@ void emit_seg_prim(std::vector<TrailPrimitive>& out, JoinTracker& tracker, uint8
     if (life0 <= 0.004f && life1 <= 0.004f) return;
     const double dx = x1 - x0;
     const double dy = y1 - y0;
-    const double dist = std::hypot(dx, dy);
-    if (dist <= 1e-4 || dist > 3.5) return;
+    const double dist2 = dx * dx + dy * dy;
+    if (dist2 <= 1e-8 || dist2 > 12.25) return;
 
     const bool cap0 = outer_cap0 && !tracker.is_continuous(pid, x0, y0, t0_s);
     TrailPrimitive tp;
@@ -686,8 +688,9 @@ void emit_sampled_curve(std::vector<TrailPrimitive>& out, JoinTracker& tracker,
         const bool is_last = (i == steps);
         for (uint8_t pid = 0; pid < 3; ++pid) {
             if ((emit_mask & (1u << pid)) == 0 || (ap1.active_mask & (1u << pid)) == 0) continue;
-            const double d = std::hypot(cur_x[pid] - prev_x[pid], cur_y[pid] - prev_y[pid]);
-            if (!is_last && d < 0.015) continue;
+            const double ddx = cur_x[pid] - prev_x[pid];
+            const double ddy = cur_y[pid] - prev_y[pid];
+            if (!is_last && (ddx * ddx + ddy * ddy) < 0.015 * 0.015) continue;
             emit_seg_prim(out, tracker, pid, prev_x[pid], prev_y[pid], cur_x[pid], cur_y[pid],
                           prev_life[pid], cur_life, prev_t[pid], t1, true, true);
             prev_x[pid] = cur_x[pid];
