@@ -1,4 +1,4 @@
-    if (fmod(ws_flags, 4.0) > 1.5 && IsFinalPass(copy_mode)) {
+    if (fmod(ws_flags, 4.0) > 1.5) {
         float sm_v = floor(ws_v / 1000.0);
         float size_v = ws_v - sm_v * 1000.0 - 1.0;
         float Xv = (size_v > 0.0) ? (size_v * 0.01) : 0.0;

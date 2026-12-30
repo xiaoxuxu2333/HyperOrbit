@@ -163,6 +163,8 @@ def main():
     ap.add_argument("--limit", type=int, default=0, help="Max charts to run")
     ap.add_argument("--release", action="store_true", help="Use build/HyperOrbit.exe")
     ap.add_argument("--lock-timex", action="store_true", help="Lock _TimeX phase from ground-truth dump")
+    ap.add_argument("--only-baseline-diff", action="store_true", help="Only run charts whose baseline status is DIFF")
+    ap.add_argument("--list-diff", action="store_true", help="Print all DIFF charts sorted by meanD descending")
     ap.add_argument("--update-baseline", action="store_true", help="Write tests/filter_gate_baseline.json")
     args = ap.parse_args()
 
@@ -186,6 +188,8 @@ def main():
     baseline = {}
     if os.path.exists(BASELINE_PATH) and not args.update_baseline:
         baseline = json.load(open(BASELINE_PATH, "r", encoding="utf-8"))
+    if args.only_baseline_diff and baseline:
+        stems = [s for s in stems if baseline.get(s, {}).get("status") == "DIFF"]
 
     t0 = time.time()
     results = {}
@@ -208,6 +212,13 @@ def main():
 
     dt = time.time() - t0
     print(f"FILTER_GATE summary ({len(stems)} charts, {dt:.1f}s): {counts}")
+
+    if args.list_diff:
+        diffs = [(v["meanD"], v["gt8"], k) for k, v in results.items() if v.get("status") == "DIFF"]
+        diffs.sort(reverse=True)
+        print(f"DIFF_LIST ({len(diffs)}):")
+        for md, g8, k in diffs:
+            print(f"  {md:7.2f} {g8:6.2f}% {k}")
 
     if args.update_baseline:
         with open(BASELINE_PATH, "w", encoding="utf-8", newline="\n") as f:

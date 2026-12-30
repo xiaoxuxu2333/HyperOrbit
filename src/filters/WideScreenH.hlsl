@@ -1,4 +1,4 @@
-    if (fmod(ws_flags, 2.0) > 0.5 && IsFinalPass(copy_mode)) {
+    if (fmod(ws_flags, 2.0) > 0.5) {
         float sm_h = floor(ws_h / 1000.0);
         float size_h = ws_h - sm_h * 1000.0 - 1.0;
         // 2026-12-17：组件缺省（谱里不给 filterProperties）时 Size 原样进 shader，A=0

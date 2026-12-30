@@ -817,11 +817,11 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                 } else if (d.id == static_cast<size_t>(FilterType::RadialBlur16)) {
                     on = (std::fabs(vfx_.radial16_blur) > 0.0001f);
                 } else if (d.id == static_cast<size_t>(FilterType::WideScreenCircle)) {
-                    on = (vfx_.vig_on && vfx_.vig_kind == 1.0f);
+                    on = vfx_.vig_on;
                 } else if (d.id == static_cast<size_t>(FilterType::WideScreenHV)) {
-                    on = (vfx_.vig_on && vfx_.vig_kind == 2.0f);
+                    on = vfx_.vigh_on;
                 } else if (d.id == static_cast<size_t>(FilterType::Vignette)) {
-                    on = (std::abs(val - neutral) > 1e-6f) || (vfx_.vig_on && vfx_.vig_kind != 1.0f && vfx_.vig_kind != 2.0f);
+                    on = (std::abs(val - neutral) > 1e-6f);
                 } else if (int gk = g2_kind_of(d.id); gk != 0) {
                     on = (vfx_.g2_on && vfx_.g2_kind == gk);
                 } else if (int ek = edge_kind_of(d.id); ek != 0) {
@@ -1207,10 +1207,14 @@ void D3D12Renderer::record_post(FrameCtx& c, const Chart& chart, const CameraSta
                             one.scroll_y = 0.0f;
                         }
                         if (pass > 0 || mode != 0) one.er_on = false;
-                        one.filter_val[static_cast<size_t>(FilterType::WideScreenH)] = 0.0f;
-                        one.filter_val[static_cast<size_t>(FilterType::WideScreenV)] = 0.0f;
-                        one.ws_v_on = false;
-                        one.vig_on = false;
+                        if (it.first != static_cast<size_t>(FilterType::WideScreenH))
+                            one.filter_val[static_cast<size_t>(FilterType::WideScreenH)] = 0.0f;
+                        if (it.first != static_cast<size_t>(FilterType::WideScreenV)) {
+                            one.filter_val[static_cast<size_t>(FilterType::WideScreenV)] = 0.0f;
+                            one.ws_v_on = false;
+                        }
+                        if (it.first != static_cast<size_t>(FilterType::WideScreenCircle))
+                            one.vig_on = false;
                         if (it.first != kBlurMovieId && (pass > 0 || mode != 0)) one.blur_fast = 0.0f;
                     }
                     p = build_pc(0.0f, one);

@@ -25,7 +25,7 @@ void apply_Rain(FilterTemps& F) {
                     out.rain_dirx = ap(fe.cp_smooth >= 0.0f, fe.cp_smooth / 100.0f, 0.12f, out.rain_dirx);
                     out.rain_size = ap(fe.cp_radius >= 0.0f, fe.cp_radius / 100.0f, 1.5f, out.rain_size);
                     out.rain_dist = 0.05f;
-                    out.rain_sflash = 0.0f;
+                    out.rain_sflash = 1.0f;
                 } else {
                     out.rain_intensity = 0.5f * (fe.intensity / 100.0f);   // _Value2 = 0.5·fI
                     out.rain_fade = 1.0f;

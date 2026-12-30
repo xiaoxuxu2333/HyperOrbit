@@ -58,10 +58,11 @@
                 float r = length(p);
                 float r1x = gp3 * gen_time;
                 float mask = saturate(cos(2.0 * r1x + a + cos(a * 6.0)) * 0.68 + (r * gp0 * 40.0 - 3.0));
+                float a2 = a - r * gp0;
                 float acc = 0.0;
-                for (int k = 0; k < 3; ++k) {
+                for (int k = 3; k < 6; ++k) {
                     float fk = float(k);
-                    float2 q = p + 0.2 * cos(float2(a * fk + r1x, a * fk + r1x));
+                    float2 q = p + 0.2 * cos(p + fk + a2 * fk + r1x);
                     float2 g = abs(q) * 10.0;
                     float2 f = frac(g) - 0.5;
                     float2 cell = floor(g);
@@ -69,12 +70,12 @@
                     for (int ix = -1; ix <= 1; ++ix) {
                         for (int iy = -1; iy <= 1; ++iy) {
                             float2 off = float2(ix, iy);
-                            float2 h2 = sin(cell + off + r1x);
+                            float2 h2 = cos(cell + off + gen_time);
                             float h = h2.x + h2.y;
                             dmin = min(dmin, length(f + h * 0.3 - off));
                         }
                     }
-                    float2 m2 = sin(q * float2(14.234, 16.233999));
+                    float2 m2 = cos(q * float2(14.234, 16.233999));
                     acc += dmin * ((m2.x + m2.y) * 0.4 + 0.7);
                 }
                 float3 aura = acc * float3(gc0_r, gc0_g, gc0_b) * mask;
@@ -826,14 +827,14 @@
                 float2 w2 = sin((s_y + s_x * 0.01) * t4.zw);
                 float2 k2 = cos(t4.z * float2(0.01, 0.02));
                 float4 r3 = t4.z * float4(0.005, 0.001, 0.001, 0.005) + uv_u.xyxy;
-                float2 sc2 = sin(r3.xz) * k2;
+                float2 sc2 = float2(sin(r3.x), cos(r3.y)) * k2;
                 float3 s_a = SceneColAt(float2(sc2.x * 5.0, 1.0 - sc2.y * 5.0));
-                float3 s_b = SceneColAt(float2(cos(r3.y), 1.0 - cos(r3.w)));
+                float3 s_b = SceneColAt(float2(sin(r3.z), 1.0 - cos(r3.w)));
                 float4 r5_off = sin(-float4(t4.w * 0.05, t4.z * 0.035, t4.z * 0.1, t4.z * 0.1));
                 float4 r4 = uv_u.xyxy + r5_off;
                 float r1w = sin(r4.y * 5.0);
                 float r1x_s = sin(t4.w * 0.1);
-                float c_p = sin(uv_u.x + sin(-t4.w * 0.04) * t4.z * s_b.x * 0.09 * r1w + r1x_s);
+                float c_p = sin((uv_u.x + sin(-t4.w * 0.04)) * (t4.z * s_b.x * 0.09) * r1w + r1x_s);
                 float p_g = abs(sin(t4.z * (uv_u.x - 0.5) * sin(uv_u.y + 0.5))) * s_b.x * 0.5;
                 float p_b = w2.y * abs(c_p) * s_a.x * 0.5 + p_g;
                 float r1z_s = sin(r4.w);
@@ -1824,27 +1825,27 @@
                 float4 r4 = tS * float4(0.8, 0.01, 1.2, 0.2);
                 r2uv.y = r0.y * 3.0 + r4.x;
                 r3uv.y = r2uv.y * 0.65 + tS;
-                float s1 = gRain.SampleLevel(gNoiseSamp, r2uv, 0.0).x;
-                float s2 = gRain.SampleLevel(gNoiseSamp, r3uv, 0.0).x;
+                float s1 = gRain.SampleLevel(gNoiseSamp, float2(r2uv.x, 1.0 - r2uv.y), 0.0).x;
+                float s2 = gRain.SampleLevel(gNoiseSamp, float2(r3uv.x, 1.0 - r3uv.y), 0.0).x;
                 float2 r6uv = float2(r3uv.x * 0.65 + 0.1, r3uv.y * 0.65 + r4.z);
                 float iy = gp1 * 0.25;
                 float acc = (iy * s2) * 0.5 + (iy * s1) * 0.3;
-                float s3 = gRain.SampleLevel(gNoiseSamp, r6uv, 0.0).x;
+                float s3 = gRain.SampleLevel(gNoiseSamp, float2(r6uv.x, 1.0 - r6uv.y), 0.0).x;
                 acc += (iy * s3) * 0.7;
                 float2 r3b = float2(r6uv.x * 0.5 + 0.1, r6uv.y * 0.5 + r4.z);
-                float s4 = gRain.SampleLevel(gNoiseSamp, r3b, 0.0).x;
+                float s4 = gRain.SampleLevel(gNoiseSamp, float2(r3b.x, 1.0 - r3b.y), 0.0).x;
                 float2 r5uv = float2(r3b.x * 0.4 + 0.1, r3b.y * 0.4 + r4.z);
-                float s5 = gRain.SampleLevel(gNoiseSamp, r5uv, 0.0).x;
+                float s5 = gRain.SampleLevel(gNoiseSamp, float2(r5uv.x, 1.0 - r5uv.y), 0.0).x;
                 acc += (iy * s4) * 0.9 + (iy * s5) * 0.9;
                 float3 cD = SceneColAt(clamp(r1xy + acc * gp5, 0.0, 1.0)) + acc;
                 float3 c0 = SceneColAt(r1xy);
                 float3 r2c = c0 + gp0 * (cD - c0);
-                float st = gRain.SampleLevel(gNoiseSamp, float2(r1xy.x * 0.001 + r4.w, r4.y), 0.0).y;
+                float st = gRain.SampleLevel(gNoiseSamp, float2(r1xy.x * 0.001 + r4.w, 1.0 - r4.y), 0.0).y;
                 r2c += 2.0 * (iy * st) * gp6;
                 float fi = floor(tS * 32.0);
                 float du = r1xy.x * 2.0 + fi * 0.0625 - (tS * gp2) * 0.55;
                 float dv = tS * 0.15 + fi * (1.0 / 18.0) + r1z;
-                float dropZ = gRain.SampleLevel(gNoiseSamp, float2(du, dv), 0.0).z;
+                float dropZ = gRain.SampleLevel(gNoiseSamp, float2(du, 1.0 - dv), 0.0).z;
                 float2 invR = float2(inv_w, inv_h);
                 float4 eA = float4(SceneColAt(clamp(r1xy + float2(-3.0,  3.0) * invR, 0.0, 1.0)), 1.0);
                 float4 eB = float4(SceneColAt(clamp(r1xy + float2( 3.0,  3.0) * invR, 0.0, 1.0)), 1.0);
