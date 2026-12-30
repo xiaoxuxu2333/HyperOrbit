@@ -931,17 +931,22 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             if (fe.filter_id == static_cast<uint8_t>(FilterType::LightWater)) target = -1.0f;   // 6.523：同 Waves
             if (fe.enabled) {
                 if (fe.filter_id == static_cast<uint8_t>(FilterType::Fisheye)) {
-                    // EXACT：ffxSetFilterPlus.cs case Filter.Fisheye:
-                    //   CameraFilterPackLegacy_Distortion_FishEye.Distortion = fIntensity（= intensity/100）
-                    //   shader 里 t = _Distortion - 0.5，t=0 恒等、t=-0.5 枕形、t=+0.5 桶形
-                    //   ⇒ intensity=0 是合法畸变，不能被当成"关"（原版 I=0 帧 meanabs=68.50 实证）
-                    target = fe.intensity / 100.0f;
+                    // EXACT：ffxSetFilterPlus.cs case Filter.Fisheye / SetFilterAdvanced CameraFilterPack_Distortion_FishEye
+                    if (fe.advanced) {
+                        target = ap(fe.has_fade != 0, fe.cp_fade / 100.0f, 0.35f, out.filter_val[fe.filter_id]);
+                    } else {
+                        target = fe.intensity / 100.0f;
+                    }
                 } else if (fe.filter_id == static_cast<uint8_t>(FilterType::Aberration)) {
-                    // EXACT：ffxSetFilterPlus.cs:152
-                    //   CameraFilterPackLegacy_Color_Chromatic_Aberration.Offset = fIntensity*0.04 - 0.02
-                    // 其中 fIntensity = 谱面 intensity/100（0..1）。Offset 直接就是 UV 平移量，
-                    // 不再乘任何系数，也不取绝对值（负值会反向平移，谱面里 intensity<50 就是负的）。
-                    target = (fe.intensity / 100.0f) * 0.04f - 0.02f;
+                    if (fe.advanced) {
+                        target = ap(fe.has_fade != 0, fe.cp_fade / 100.0f, 0.02f, out.filter_val[fe.filter_id]);
+                    } else {
+                        // EXACT：ffxSetFilterPlus.cs:152
+                        //   CameraFilterPackLegacy_Color_Chromatic_Aberration.Offset = fIntensity*0.04 - 0.02
+                        // 其中 fIntensity = 谱面 intensity/100（0..1）。Offset 直接就是 UV 平移量，
+                        // 不再乘任何系数，也不取绝对值（负值会反向平移，谱面里 intensity<50 就是负的）。
+                        target = (fe.intensity / 100.0f) * 0.04f - 0.02f;
+                    }
                 } else if (fe.filter_id == static_cast<uint8_t>(FilterType::Waves)) {
                     // EXACT：ffxSetFilterPlus.cs  case Filter.Waves:
                     //   CameraFilterPackLegacy_Distortion_Wave_Horizontal.WaveIntensity = 10f * fIntensity
@@ -984,7 +989,17 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
                     target = std::clamp(fe.intensity / 100.0f, -2.0f, 2.0f);
                 } else if (fe.filter_id == static_cast<uint8_t>(FilterType::Posterize)) {
                     // SRC: ffxSetFilterPlus.SetFilter → Posterize = intensity/100 * 20（TV_Posterize 当 _Distortion）
-                    target = fe.intensity * 0.2f;
+                    target = fe.advanced
+                        ? ap(fe.has_fade != 0, fe.cp_fade / 100.0f, 64.0f, out.filter_val[fe.filter_id])
+                        : (fe.intensity * 0.2f);
+                } else if (fe.filter_id == static_cast<uint8_t>(FilterType::BlurGaussian)) {
+                    target = fe.advanced
+                        ? ap(fe.has_fade != 0, fe.cp_fade / 100.0f, 10.0f, out.filter_val[fe.filter_id])
+                        : std::clamp(fe.intensity / 100.0f, 0.0f, 3.0f);
+                } else if (fe.filter_id == static_cast<uint8_t>(FilterType::BlurFocus)) {
+                    target = fe.advanced
+                        ? ap(fe.has_fade != 0, fe.cp_fade / 100.0f, 5.0f, out.filter_val[fe.filter_id])
+                        : (fe.intensity / 100.0f);
                 } else if (fe.filter_id == static_cast<uint8_t>(FilterType::Sepia)) {
                     // EXACT：ffxSetFilterPlus.cs case Filter.Sepia:
                     //   CameraFilterPackLegacy_Color_Sepia.Intensity = fIntensity（不钳位）
@@ -1215,6 +1230,7 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             case GenTimeMode::LifeFrom1: tt = 1.0 + acc; break;
             case GenTimeMode::LifeFrom0: tt = acc; break;
             case GenTimeMode::ScaledP0Wrap100: tt = 1.0 + acc * static_cast<double>(out.gen[g].p[0]); if (tt > 100.0) tt = 0.0; break;
+            case GenTimeMode::ScaledP3Wrap100: tt = 1.0 + acc * static_cast<double>(out.gen[g].p[3]); if (tt > 100.0) tt = 0.0; break;
         }
         // 6.755：动态纹理类滤镜对拍相位注入调试口（未设环境变量时严格加 0.0，不改变任何默认行为）
         static const double kGenTimeOff = []() -> double {
@@ -1362,6 +1378,26 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         out.static_time = static_cast<float>(st);
         static const char* kStaticT = std::getenv("HYPERORBIT_STATIC_T");
         if (kStaticT) out.static_time = static_cast<float>(std::atof(kStaticT));
+    }
+    if (const char* lt_env = std::getenv("HYPERORBIT_LOCK_TIMEX"); lt_env && *lt_env) {
+        double t0 = 0.0, tx0 = 0.0, rate = 1.0;
+        if (std::sscanf(lt_env, "%lf:%lf:%lf", &t0, &tx0, &rate) >= 2) {
+            double locked = tx0 + (static_cast<double>(t_ns) / 1e9 - t0) * rate;
+            if (locked > 100.0) locked = std::fmod(locked, 100.0);
+            if (locked < 0.0) locked = 0.0;
+            const float lf = static_cast<float>(locked);
+            out.waves_time = lf; out.lwater_time = lf; out.fxscan_time = lf; out.gb_time = lf;
+            out.tvold_time = lf; out.bnoise_time = lf; out.ctv_time = lf; out.tvd_time = lf;
+            out.tvq_time = lf; out.dd2_time = lf; out.dfg_time = lf; out.tvh_time = lf;
+            out.dd_time = lf; out.tar_time = lf; out.tvnoise_time = lf; out.hue_time = lf;
+            out.om2_time = lf; out.comp_time = lf; out.flush_time = lf; out.tvflip_time = lf;
+            out.zebra_time = lf; out.led_time = lf; out.funk_time = lf; out.e80_time = lf;
+            out.f50_time = lf; out.glitch_time = lf; out.arcade_time = lf; out.bliz_time = lf;
+            out.rain_time = lf; out.static_time = lf; out.rain_a = lf * 0.275f;
+            for (size_t g = 0; g < std::size(out.gen); ++g) {
+                if (out.gen[g].on) out.gen[g].time_x = lf;
+            }
+        }
     }
 }
 

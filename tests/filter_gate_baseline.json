@@ -1,0 +1,2151 @@
+{
+  "CameraFilterPackLegacy_AAA_WaterDrop": {
+    "frames": 7,
+    "gt8": 13.5784,
+    "max": 255,
+    "meanD": 13.1885,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_Atmosphere_Rain": {
+    "frames": 7,
+    "gt8": 39.5263,
+    "max": 255,
+    "meanD": 26.2055,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_Atmosphere_Snow_8bits": {
+    "frames": 7,
+    "gt8": 55.0585,
+    "max": 255,
+    "meanD": 53.1609,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_Blizzard": {
+    "frames": 7,
+    "gt8": 18.5857,
+    "max": 146,
+    "meanD": 11.4183,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_Blur_Blurry": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0022,
+    "status": "PASS_A"
+  },
+  "CameraFilterPackLegacy_Blur_Focus__CameraFilterPackLegacy_Blur_Focus_bf_long": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0023,
+    "status": "PASS_A"
+  },
+  "CameraFilterPackLegacy_Blur_Focus__CameraFilterPackLegacy_Blur_Focus_blurfocus": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0028,
+    "status": "PASS_A"
+  },
+  "CameraFilterPackLegacy_Blur_GaussianBlur": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0371,
+    "status": "PASS_A"
+  },
+  "CameraFilterPackLegacy_Color_Chromatic_Aberration": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.002,
+    "status": "PASS_A"
+  },
+  "CameraFilterPackLegacy_Color_Contrast": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.002,
+    "status": "PASS_A"
+  },
+  "CameraFilterPackLegacy_Color_GrayScale": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPackLegacy_Color_Invert": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPackLegacy_Color_Sepia": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0011,
+    "status": "PASS_A"
+  },
+  "CameraFilterPackLegacy_Distortion_FishEye": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0039,
+    "status": "PASS_A"
+  },
+  "CameraFilterPackLegacy_Distortion_FishEye+CameraFilterPack_FX_EarthQuake": {
+    "frames": 7,
+    "gt8": 12.0917,
+    "max": 255,
+    "meanD": 10.2375,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_Distortion_Wave_Horizontal": {
+    "frames": 7,
+    "gt8": 4.1541,
+    "max": 255,
+    "meanD": 3.8807,
+    "status": "NEAR"
+  },
+  "CameraFilterPackLegacy_Drawing_Paper": {
+    "frames": 7,
+    "gt8": 6.9369,
+    "max": 239,
+    "meanD": 6.3098,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_Edge_BlackLine": {
+    "frames": 7,
+    "gt8": 0.002,
+    "max": 255,
+    "meanD": 0.004,
+    "status": "NEAR"
+  },
+  "CameraFilterPackLegacy_Edge_Neon": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 3,
+    "meanD": 0.0058,
+    "status": "PASS_A"
+  },
+  "CameraFilterPackLegacy_FX_8bits_gb": {
+    "frames": 7,
+    "gt8": 18.7851,
+    "max": 165,
+    "meanD": 7.1941,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_FX_Funk__funk": {
+    "frames": 7,
+    "gt8": 89.8287,
+    "max": 255,
+    "meanD": 43.9541,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_FX_Funk__funk_g": {
+    "frames": 7,
+    "gt8": 97.2575,
+    "max": 255,
+    "meanD": 124.3553,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_FX_Glitch1": {
+    "frames": 7,
+    "gt8": 15.1567,
+    "max": 255,
+    "meanD": 12.6565,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_FX_Hexagon_Black": {
+    "frames": 7,
+    "gt8": 1.1705,
+    "max": 49,
+    "meanD": 0.927,
+    "status": "NEAR"
+  },
+  "CameraFilterPackLegacy_FX_superDot": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0015,
+    "status": "PASS_A"
+  },
+  "CameraFilterPackLegacy_Film_Grain": {
+    "frames": 7,
+    "gt8": 49.3426,
+    "max": 82,
+    "meanD": 21.2324,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_Light_Water2": {
+    "frames": 7,
+    "gt8": 28.5388,
+    "max": 255,
+    "meanD": 31.4781,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_Noise_TV": {
+    "frames": 7,
+    "gt8": 73.7744,
+    "max": 245,
+    "meanD": 45.4516,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_Oculus_NightVision1": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.003,
+    "status": "PASS_A"
+  },
+  "CameraFilterPackLegacy_Pixel_Pixelisation": {
+    "frames": 7,
+    "gt8": 0.0029,
+    "max": 255,
+    "meanD": 0.0074,
+    "status": "NEAR"
+  },
+  "CameraFilterPackLegacy_Pixelisation_OilPaint": {
+    "frames": 7,
+    "gt8": 0.0044,
+    "max": 255,
+    "meanD": 0.0063,
+    "status": "NEAR"
+  },
+  "CameraFilterPackLegacy_Real_VHS": {
+    "frames": 7,
+    "gt8": 27.0077,
+    "max": 237,
+    "meanD": 13.4348,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_Sharpen_Sharpen": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 5,
+    "meanD": 0.0006,
+    "status": "PASS_A"
+  },
+  "CameraFilterPackLegacy_TV_50": {
+    "frames": 7,
+    "gt8": 26.1641,
+    "max": 231,
+    "meanD": 15.6359,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_TV_80__eightiestv": {
+    "frames": 7,
+    "gt8": 22.2905,
+    "max": 199,
+    "meanD": 8.4173,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_TV_80__eightiestv_g": {
+    "frames": 7,
+    "gt8": 1.3278,
+    "max": 242,
+    "meanD": 2.8121,
+    "status": "NEAR"
+  },
+  "CameraFilterPackLegacy_TV_ARCADE": {
+    "frames": 7,
+    "gt8": 16.0416,
+    "max": 171,
+    "meanD": 7.6772,
+    "status": "DIFF"
+  },
+  "CameraFilterPackLegacy_TV_CompressionFX": {
+    "frames": 7,
+    "gt8": 3.6545,
+    "max": 255,
+    "meanD": 3.9336,
+    "status": "NEAR"
+  },
+  "CameraFilterPackLegacy_TV_LED": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 17,
+    "meanD": 2.8931,
+    "status": "NEAR"
+  },
+  "CameraFilterPackLegacy_TV_Posterize": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 0,
+    "meanD": 0.0,
+    "status": "PASS_A"
+  },
+  "CameraFilterPackLegacy_TV_Video3D": {
+    "frames": 7,
+    "gt8": 6.5544,
+    "max": 230,
+    "meanD": 6.1344,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_AAA_SuperComputer": {
+    "frames": 7,
+    "gt8": 86.4806,
+    "max": 255,
+    "meanD": 49.4844,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_AAA_SuperComputer__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_AAA_SuperHexagon__nz": {
+    "frames": 7,
+    "gt8": 86.0483,
+    "max": 255,
+    "meanD": 96.5475,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_AAA_WaterDrop": {
+    "frames": 7,
+    "gt8": 13.5784,
+    "max": 255,
+    "meanD": 13.1885,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Alien_Vision__nz": {
+    "frames": 7,
+    "gt8": 38.398,
+    "max": 95,
+    "meanD": 7.614,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Atmosphere_Rain": {
+    "frames": 7,
+    "gt8": 36.4891,
+    "max": 255,
+    "meanD": 23.8915,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Atmosphere_Rain_Pro__nz": {
+    "frames": 7,
+    "gt8": 7.3759,
+    "max": 255,
+    "meanD": 8.3365,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Atmosphere_Snow_8bits": {
+    "frames": 7,
+    "gt8": 52.1286,
+    "max": 255,
+    "meanD": 50.6675,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Blizzard": {
+    "frames": 7,
+    "gt8": 18.5858,
+    "max": 146,
+    "meanD": 11.4183,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Blur_Bloom__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0016,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Blur_BlurHole": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Blur_BlurHole__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Blur_Blurry": {
+    "frames": 7,
+    "gt8": 9.5155,
+    "max": 155,
+    "meanD": 4.4213,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Blur_DitherOffset__nz": {
+    "frames": 7,
+    "gt8": 6.4577,
+    "max": 96,
+    "meanD": 2.3982,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Blur_Dithering2x2": {
+    "frames": 7,
+    "gt8": 8.3146,
+    "max": 85,
+    "meanD": 3.8114,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Blur_Focus": {
+    "frames": 7,
+    "gt8": 40.9672,
+    "max": 214,
+    "meanD": 26.4038,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Blur_GaussianBlur": {
+    "frames": 7,
+    "gt8": 32.0306,
+    "max": 245,
+    "meanD": 13.6736,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Blur_Movie": {
+    "frames": 7,
+    "gt8": 8.4346,
+    "max": 95,
+    "meanD": 3.8722,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Blur_Movie__nz": {
+    "frames": 7,
+    "gt8": 3.2353,
+    "max": 72,
+    "meanD": 2.4388,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Blur_Noise": {
+    "frames": 7,
+    "gt8": 10.57,
+    "max": 127,
+    "meanD": 4.6255,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Blur_Radial": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0022,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Blur_Radial_Fast": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0021,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Blur_Radial_Fast__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Blur_Radial__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Blur_Regular__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.002,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Blur_Steam__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.001,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Blur_Tilt_Shift_Hole__nz": {
+    "frames": 7,
+    "gt8": 56.922,
+    "max": 154,
+    "meanD": 26.5648,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Blur_Tilt_Shift_V__nz": {
+    "frames": 7,
+    "gt8": 29.8253,
+    "max": 119,
+    "meanD": 13.8619,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Blur_Tilt_Shift__nz": {
+    "frames": 7,
+    "gt8": 35.735,
+    "max": 149,
+    "meanD": 16.3452,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Color_BrightContrastSaturation": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 3,
+    "meanD": 0.0002,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Color_BrightContrastSaturation__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 0,
+    "meanD": 0.0,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Color_Chromatic_Aberration": {
+    "frames": 7,
+    "gt8": 25.2603,
+    "max": 255,
+    "meanD": 11.0154,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Color_Contrast": {
+    "frames": 7,
+    "gt8": 7.3211,
+    "max": 71,
+    "meanD": 2.9884,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Color_GrayScale": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Color_Invert": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Color_Noise": {
+    "frames": 7,
+    "gt8": 3.916,
+    "max": 26,
+    "meanD": 8.4828,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Color_RGB": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0011,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Color_Sepia": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0011,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Color_Switching__cs_mode3": {
+    "frames": 7,
+    "gt8": 14.8526,
+    "max": 255,
+    "meanD": 20.4932,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Color_Switching__std": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Color_YUV": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0005,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Colors_Adjust_ColorRGB": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0014,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Colors_Adjust_FullColors": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Colors_BleachBypass": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0016,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Colors_Brightness__cbright": {
+    "frames": 7,
+    "gt8": 89.75,
+    "max": 128,
+    "meanD": 99.6065,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Colors_Brightness__cbright_100": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Colors_Brightness__cbright_150": {
+    "frames": 7,
+    "gt8": 89.75,
+    "max": 128,
+    "meanD": 99.6065,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Colors_Brightness__cbright_50": {
+    "frames": 7,
+    "gt8": 80.3273,
+    "max": 128,
+    "meanD": 55.651,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Colors_Brightness__std": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Colors_DarkColor": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 4,
+    "meanD": 0.0002,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Colors_HSV": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Colors_HUE_Rotate": {
+    "frames": 7,
+    "gt8": 22.0851,
+    "max": 255,
+    "meanD": 22.9531,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Colors_HUE_Rotate__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0339,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Colors_NewPosterize": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 5,
+    "meanD": 0.0016,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Colors_RgbClamp__rgbclamp4": {
+    "frames": 7,
+    "gt8": 76.4932,
+    "max": 255,
+    "meanD": 74.051,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Colors_RgbClamp__rgbclamp4_id": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Colors_RgbClamp__std": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0015,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Colors_Threshold": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 0,
+    "meanD": 0.0,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Distortion_Aspiration__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0027,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Distortion_BigFace": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0019,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Distortion_BlackHole__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0016,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Distortion_Dissipation": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0013,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Distortion_Dream": {
+    "frames": 7,
+    "gt8": 7.6379,
+    "max": 255,
+    "meanD": 9.8531,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Distortion_Dream2": {
+    "frames": 7,
+    "gt8": 19.9921,
+    "max": 255,
+    "meanD": 19.6815,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Distortion_FishEye": {
+    "frames": 7,
+    "gt8": 69.9323,
+    "max": 255,
+    "meanD": 83.8804,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Distortion_Flag": {
+    "frames": 7,
+    "gt8": 43.396,
+    "max": 255,
+    "meanD": 47.0374,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Distortion_Flush": {
+    "frames": 7,
+    "gt8": 8.3223,
+    "max": 255,
+    "meanD": 6.8901,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Distortion_Half_Sphere": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Distortion_Heat": {
+    "frames": 7,
+    "gt8": 0.0215,
+    "max": 66,
+    "meanD": 0.0141,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Distortion_Lens": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0042,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Distortion_Noise__nz": {
+    "frames": 7,
+    "gt8": 2.5799,
+    "max": 255,
+    "meanD": 3.1264,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Distortion_ShockWave__nz": {
+    "frames": 7,
+    "gt8": 8.9684,
+    "max": 255,
+    "meanD": 9.1853,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Distortion_Twist": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0004,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Distortion_Twist_Square__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0035,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Distortion_Water_Drop__nz": {
+    "frames": 7,
+    "gt8": 15.4337,
+    "max": 255,
+    "meanD": 15.4385,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Distortion_Wave_Horizontal": {
+    "frames": 7,
+    "gt8": 7.2939,
+    "max": 255,
+    "meanD": 8.3235,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Drawing_BluePrint__nz": {
+    "frames": 7,
+    "gt8": 6.6187,
+    "max": 172,
+    "meanD": 4.1663,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Drawing_CellShading2__nz": {
+    "frames": 7,
+    "gt8": 0.0001,
+    "max": 134,
+    "meanD": 0.0008,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Drawing_CellShading__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 0,
+    "meanD": 0.0,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Drawing_Comics": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 8,
+    "meanD": 0.0015,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Drawing_Crosshatch__nz": {
+    "frames": 7,
+    "gt8": 6.2576,
+    "max": 255,
+    "meanD": 6.9128,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Drawing_Curve": {
+    "frames": 7,
+    "gt8": 0.0027,
+    "max": 84,
+    "meanD": 0.0055,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Drawing_EnhancedComics__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 8,
+    "meanD": 0.0001,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Drawing_Halftone": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Drawing_Laplacian": {
+    "frames": 7,
+    "gt8": 0.6264,
+    "max": 255,
+    "meanD": 0.9518,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Drawing_Laplacian__nz": {
+    "frames": 7,
+    "gt8": 0.6264,
+    "max": 255,
+    "meanD": 0.9518,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Drawing_Lines": {
+    "frames": 7,
+    "gt8": 0.0014,
+    "max": 255,
+    "meanD": 0.0034,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Drawing_Manga2__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0026,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Drawing_Manga3__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 3,
+    "meanD": 0.0034,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Drawing_Manga4__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 4,
+    "meanD": 0.0033,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Drawing_Manga5__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 4,
+    "meanD": 0.0035,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Drawing_Manga_Color__nz": {
+    "frames": 7,
+    "gt8": 0.0101,
+    "max": 56,
+    "meanD": 0.0096,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Drawing_Manga_FlashWhite__nz": {
+    "frames": 7,
+    "gt8": 68.2764,
+    "max": 254,
+    "meanD": 47.3873,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Drawing_Manga_Flash_Color__nz": {
+    "frames": 7,
+    "gt8": 55.4239,
+    "max": 254,
+    "meanD": 35.6364,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Drawing_Manga_Flash__nz": {
+    "frames": 7,
+    "gt8": 60.6253,
+    "max": 248,
+    "meanD": 34.2011,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Drawing_Manga__nz": {
+    "frames": 7,
+    "gt8": 0.0357,
+    "max": 180,
+    "meanD": 0.0366,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Drawing_NewCellShading__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0003,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Drawing_Paper": {
+    "frames": 7,
+    "gt8": 7.1719,
+    "max": 239,
+    "meanD": 3.7303,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Drawing_Paper2__nz": {
+    "frames": 7,
+    "gt8": 0.1216,
+    "max": 253,
+    "meanD": 0.5735,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Drawing_Paper3__nz": {
+    "frames": 7,
+    "gt8": 7.9289,
+    "max": 219,
+    "meanD": 5.715,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Drawing_Toon": {
+    "frames": 7,
+    "gt8": 1.1726,
+    "max": 31,
+    "meanD": 0.7256,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_EXTRA_Rotation": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 3,
+    "meanD": 0.015,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Edge_BlackLine": {
+    "frames": 7,
+    "gt8": 0.002,
+    "max": 255,
+    "meanD": 0.004,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Edge_Edge_filter": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Edge_Golden": {
+    "frames": 7,
+    "gt8": 0.1452,
+    "max": 51,
+    "meanD": 0.0352,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Edge_Neon": {
+    "frames": 7,
+    "gt8": 33.6007,
+    "max": 255,
+    "meanD": 57.5391,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Edge_Sigmoid": {
+    "frames": 7,
+    "gt8": 0.4764,
+    "max": 43,
+    "meanD": 0.241,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Edge_Sobel": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 7,
+    "meanD": 0.012,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_EyesVision_1__nz": {
+    "frames": 7,
+    "gt8": 56.5305,
+    "max": 255,
+    "meanD": 34.6957,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_EyesVision_2__nz": {
+    "frames": 7,
+    "gt8": 49.5946,
+    "max": 255,
+    "meanD": 34.5607,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_8bits__nz": {
+    "frames": 7,
+    "gt8": 2.452,
+    "max": 255,
+    "meanD": 1.3942,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_FX_8bits_gb": {
+    "frames": 7,
+    "gt8": 15.5743,
+    "max": 165,
+    "meanD": 5.7387,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_8bits_gb__nz": {
+    "frames": 7,
+    "gt8": 15.5743,
+    "max": 165,
+    "meanD": 5.7387,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_Ascii__nz": {
+    "frames": 7,
+    "gt8": 11.5044,
+    "max": 255,
+    "meanD": 17.8641,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_DarkMatter__nz": {
+    "frames": 7,
+    "gt8": 38.7019,
+    "max": 236,
+    "meanD": 35.2897,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_DigitalMatrixDistortion__nz": {
+    "frames": 7,
+    "gt8": 6.6704,
+    "max": 255,
+    "meanD": 6.8989,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_DigitalMatrix__nz": {
+    "frames": 7,
+    "gt8": 26.9546,
+    "max": 255,
+    "meanD": 28.1031,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_Dot_Circle": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 0,
+    "meanD": 0.0,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_FX_Drunk2__nz": {
+    "frames": 7,
+    "gt8": 8.2906,
+    "max": 156,
+    "meanD": 3.4993,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_FX_Drunk__nz": {
+    "frames": 7,
+    "gt8": 7.7288,
+    "max": 102,
+    "meanD": 3.0207,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_FX_EarthQuake__camerafilterpack_fx_earthquake_1": {
+    "frames": 7,
+    "gt8": 12.7927,
+    "max": 255,
+    "meanD": 13.1257,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_EarthQuake__nz": {
+    "frames": 7,
+    "gt8": 55.2826,
+    "max": 255,
+    "meanD": 62.5456,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_EarthQuake__probe_p0_earthquake": {
+    "frames": 7,
+    "gt8": 50.7913,
+    "max": 255,
+    "meanD": 56.2252,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_EarthQuake__std": {
+    "frames": 7,
+    "gt8": 11.0013,
+    "max": 255,
+    "meanD": 9.2521,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_Funk": {
+    "frames": 7,
+    "gt8": 89.8287,
+    "max": 255,
+    "meanD": 43.9541,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_Glitch1": {
+    "frames": 7,
+    "gt8": 15.1567,
+    "max": 255,
+    "meanD": 12.6565,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_Glitch2__gl2_F": {
+    "frames": 7,
+    "gt8": 11.3889,
+    "max": 236,
+    "meanD": 6.2665,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_Glitch2__gl2_Z": {
+    "frames": 7,
+    "gt8": 11.6667,
+    "max": 255,
+    "meanD": 17.0678,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_Glitch2__std": {
+    "frames": 7,
+    "gt8": 11.3889,
+    "max": 236,
+    "meanD": 6.2665,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_Glitch3__nz": {
+    "frames": 7,
+    "gt8": 73.6904,
+    "max": 255,
+    "meanD": 54.9876,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_Grid": {
+    "frames": 7,
+    "gt8": 0.016,
+    "max": 154,
+    "meanD": 0.0228,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_FX_Hexagon_Black": {
+    "frames": 7,
+    "gt8": 50.3769,
+    "max": 255,
+    "meanD": 62.7049,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_Hexagon__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0133,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_FX_Hypno__nz": {
+    "frames": 7,
+    "gt8": 64.3903,
+    "max": 255,
+    "meanD": 33.3,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_InverChromiLum": {
+    "frames": 7,
+    "gt8": 86.0004,
+    "max": 255,
+    "meanD": 87.3523,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_InverChromiLum__nz": {
+    "frames": 7,
+    "gt8": 0.0038,
+    "max": 255,
+    "meanD": 0.0071,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_FX_Mirror": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0041,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_FX_Plasma__nz": {
+    "frames": 7,
+    "gt8": 78.4935,
+    "max": 206,
+    "meanD": 28.4004,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_Psycho__nz": {
+    "frames": 7,
+    "gt8": 70.9636,
+    "max": 255,
+    "meanD": 175.4825,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_Scan": {
+    "frames": 7,
+    "gt8": 1.2136,
+    "max": 255,
+    "meanD": 1.4809,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_FX_Screens__nz": {
+    "frames": 7,
+    "gt8": 21.6025,
+    "max": 234,
+    "meanD": 16.0445,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_FX_Spot": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_FX_ZebraColor": {
+    "frames": 7,
+    "gt8": 1.4839,
+    "max": 238,
+    "meanD": 0.9534,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_FX_superDot": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0015,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Film_ColorPerfection": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 3,
+    "meanD": 0.0025,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Film_Grain": {
+    "frames": 7,
+    "gt8": 0.0011,
+    "max": 21,
+    "meanD": 3.3788,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_FlipScreen": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Fly_Vision__cv_dist10": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 6,
+    "meanD": 1.5497,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Fly_Vision__cv_dist50": {
+    "frames": 7,
+    "gt8": 21.0788,
+    "max": 27,
+    "meanD": 7.7487,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Fly_Vision__cv_fade20": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 14,
+    "meanD": 3.0958,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Fly_Vision__cv_fade80": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 14,
+    "meanD": 5.4301,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Fly_Vision__cv_v4_0": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 14,
+    "meanD": 3.8747,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Fly_Vision__fly_dist100": {
+    "frames": 7,
+    "gt8": 80.5074,
+    "max": 255,
+    "meanD": 101.4463,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Fly_Vision__fly_fade0": {
+    "frames": 7,
+    "gt8": 23.5042,
+    "max": 255,
+    "meanD": 24.3883,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Fly_Vision__fly_fade100": {
+    "frames": 7,
+    "gt8": 47.6506,
+    "max": 255,
+    "meanD": 53.0881,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Fly_Vision__fly_hold": {
+    "frames": 7,
+    "gt8": 36.3535,
+    "max": 255,
+    "meanD": 37.8353,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Fly_Vision__nz": {
+    "frames": 7,
+    "gt8": 4.8464,
+    "max": 255,
+    "meanD": 2.8807,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Fly_Vision__std": {
+    "frames": 7,
+    "gt8": 36.3535,
+    "max": 255,
+    "meanD": 37.8353,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Fly_Vision__uv_ctrl": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Fly_Vision__uv_fly_off": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 7,
+    "meanD": 0.0049,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Fly_Vision__uv_fly_on": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 14,
+    "meanD": 3.8747,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Glitch_Mozaic__nz": {
+    "frames": 7,
+    "gt8": 3.0574,
+    "max": 128,
+    "meanD": 3.8549,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Glow_Glow": {
+    "frames": 7,
+    "gt8": 4.9363,
+    "max": 124,
+    "meanD": 3.8638,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Glow_Glow_Color": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 10,
+    "meanD": 0.1985,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Gradients_Ansi": {
+    "frames": 7,
+    "gt8": 0.0454,
+    "max": 255,
+    "meanD": 0.1158,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Gradients_Desert": {
+    "frames": 7,
+    "gt8": 0.0038,
+    "max": 39,
+    "meanD": 0.0017,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Gradients_ElectricGradient": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0013,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Gradients_FireGradient": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 7,
+    "meanD": 0.0004,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Gradients_Hue": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 6,
+    "meanD": 0.0037,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Gradients_NeonGradient": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 4,
+    "meanD": 0.0023,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Gradients_NeonGradient__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Gradients_Rainbow__nz": {
+    "frames": 7,
+    "gt8": 0.0417,
+    "max": 76,
+    "meanD": 0.0134,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Gradients_Stripe": {
+    "frames": 7,
+    "gt8": 0.0454,
+    "max": 51,
+    "meanD": 0.0232,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Gradients_Tech": {
+    "frames": 7,
+    "gt8": 0.0006,
+    "max": 95,
+    "meanD": 0.0003,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Gradients_Therma": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 8,
+    "meanD": 0.0012,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Gradients_Therma__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Light_Rainbow2__nz": {
+    "frames": 7,
+    "gt8": 10.5233,
+    "max": 42,
+    "meanD": 3.3498,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Light_Rainbow__nz": {
+    "frames": 7,
+    "gt8": 72.2734,
+    "max": 89,
+    "meanD": 12.6766,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Light_Water2": {
+    "frames": 7,
+    "gt8": 28.5388,
+    "max": 255,
+    "meanD": 31.4781,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Light_Water__nz": {
+    "frames": 7,
+    "gt8": 59.3096,
+    "max": 255,
+    "meanD": 39.8363,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_NightVisionFX__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 0,
+    "meanD": 0.0,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_NightVision_4__nz": {
+    "frames": 7,
+    "gt8": 2.4981,
+    "max": 84,
+    "meanD": 1.7976,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Noise_TV": {
+    "frames": 7,
+    "gt8": 73.7764,
+    "max": 244,
+    "meanD": 45.4543,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Noise_TV_2__nz": {
+    "frames": 7,
+    "gt8": 89.1047,
+    "max": 249,
+    "meanD": 73.9354,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Noise_TV_3": {
+    "frames": 7,
+    "gt8": 87.1153,
+    "max": 251,
+    "meanD": 76.5046,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Noise_TV_3__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Oculus_NightVision1": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.003,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Oculus_NightVision2__nz": {
+    "frames": 7,
+    "gt8": 49.5521,
+    "max": 226,
+    "meanD": 11.1706,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Oculus_NightVision3__nz": {
+    "frames": 7,
+    "gt8": 47.2675,
+    "max": 255,
+    "meanD": 16.3123,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Oculus_NightVision5__nz": {
+    "frames": 7,
+    "gt8": 12.9956,
+    "max": 97,
+    "meanD": 2.2398,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Oculus_ThermaVision__nz": {
+    "frames": 7,
+    "gt8": 0.0417,
+    "max": 254,
+    "meanD": 0.0365,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_OldFilm_Cutting1__nz": {
+    "frames": 7,
+    "gt8": 26.0909,
+    "max": 255,
+    "meanD": 18.001,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_OldFilm_Cutting2__nz": {
+    "frames": 7,
+    "gt8": 31.0052,
+    "max": 255,
+    "meanD": 20.8875,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Pixel_Pixelisation": {
+    "frames": 7,
+    "gt8": 0.0781,
+    "max": 255,
+    "meanD": 0.11,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Pixelisation_Dot__nz": {
+    "frames": 7,
+    "gt8": 0.0227,
+    "max": 115,
+    "meanD": 0.018,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Pixelisation_OilPaint": {
+    "frames": 7,
+    "gt8": 0.0022,
+    "max": 255,
+    "meanD": 0.0041,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Pixelisation_OilPaintHQ__nz": {
+    "frames": 7,
+    "gt8": 0.0163,
+    "max": 143,
+    "meanD": 0.1243,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Real_VHS": {
+    "frames": 7,
+    "gt8": 27.3353,
+    "max": 237,
+    "meanD": 13.2918,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Retro_Loading__nz": {
+    "frames": 7,
+    "gt8": 12.4759,
+    "max": 255,
+    "meanD": 19.3035,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Sharpen_Sharpen": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 5,
+    "meanD": 0.0006,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Special_Bubble__nz": {
+    "frames": 7,
+    "gt8": 18.1341,
+    "max": 255,
+    "meanD": 17.7583,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_50": {
+    "frames": 7,
+    "gt8": 36.9169,
+    "max": 247,
+    "meanD": 25.4285,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_80": {
+    "frames": 7,
+    "gt8": 22.2905,
+    "max": 199,
+    "meanD": 8.4173,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_ARCADE": {
+    "frames": 7,
+    "gt8": 54.9309,
+    "max": 254,
+    "meanD": 35.949,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_ARCADE_2__nz": {
+    "frames": 7,
+    "gt8": 16.9899,
+    "max": 242,
+    "meanD": 8.1394,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_ARCADE_3__nz": {
+    "frames": 7,
+    "gt8": 16.2142,
+    "max": 242,
+    "meanD": 7.7759,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_ARCADE_Fast__nz": {
+    "frames": 7,
+    "gt8": 12.5949,
+    "max": 244,
+    "meanD": 6.5336,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_ARCADE__nz": {
+    "frames": 7,
+    "gt8": 26.5703,
+    "max": 255,
+    "meanD": 17.2206,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_Artefact": {
+    "frames": 7,
+    "gt8": 6.0684,
+    "max": 235,
+    "meanD": 6.7868,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_BrokenGlass2__nz": {
+    "frames": 7,
+    "gt8": 7.5013,
+    "max": 255,
+    "meanD": 9.8405,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_BrokenGlass__nz": {
+    "frames": 7,
+    "gt8": 3.9042,
+    "max": 255,
+    "meanD": 2.4682,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_TV_Chromatical": {
+    "frames": 7,
+    "gt8": 8.3199,
+    "max": 255,
+    "meanD": 4.6862,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_TV_Chromatical2": {
+    "frames": 7,
+    "gt8": 24.8948,
+    "max": 255,
+    "meanD": 15.6489,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_Chromatical2__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_TV_CompressionFX": {
+    "frames": 7,
+    "gt8": 3.0278,
+    "max": 255,
+    "meanD": 3.1553,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_TV_Distorted": {
+    "frames": 7,
+    "gt8": 9.0708,
+    "max": 255,
+    "meanD": 6.5407,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_Horror__nz": {
+    "frames": 7,
+    "gt8": 23.8904,
+    "max": 255,
+    "meanD": 15.9384,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_LED": {
+    "frames": 7,
+    "gt8": 79.6145,
+    "max": 255,
+    "meanD": 33.9938,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_Noise": {
+    "frames": 7,
+    "gt8": 59.1937,
+    "max": 255,
+    "meanD": 36.809,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_Old": {
+    "frames": 7,
+    "gt8": 20.9781,
+    "max": 205,
+    "meanD": 11.893,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_Old_Movie_2": {
+    "frames": 7,
+    "gt8": 25.6515,
+    "max": 236,
+    "meanD": 15.0479,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_Old_Movie_2__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_TV_Old_Movie__nz": {
+    "frames": 7,
+    "gt8": 20.1287,
+    "max": 255,
+    "meanD": 13.361,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_PlanetMars": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 7,
+    "meanD": 0.0014,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_TV_PlanetMars__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0006,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_TV_Posterize": {
+    "frames": 7,
+    "gt8": 14.0515,
+    "max": 60,
+    "meanD": 10.0659,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_Rgb": {
+    "frames": 7,
+    "gt8": 7.9061,
+    "max": 255,
+    "meanD": 2.055,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_TV_Tiles__nz": {
+    "frames": 7,
+    "gt8": 6.0732,
+    "max": 204,
+    "meanD": 3.9088,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_TV_VHS": {
+    "frames": 7,
+    "gt8": 49.1957,
+    "max": 255,
+    "meanD": 65.9081,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_VHS_Rewind__nz": {
+    "frames": 7,
+    "gt8": 19.2748,
+    "max": 255,
+    "meanD": 8.3863,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_Vcr__nz": {
+    "frames": 7,
+    "gt8": 54.3765,
+    "max": 232,
+    "meanD": 37.2567,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_Video3D": {
+    "frames": 7,
+    "gt8": 0.0018,
+    "max": 80,
+    "meanD": 0.0075,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_TV_Videoflip": {
+    "frames": 7,
+    "gt8": 66.2898,
+    "max": 255,
+    "meanD": 77.3546,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_Vintage__nz": {
+    "frames": 7,
+    "gt8": 18.5233,
+    "max": 172,
+    "meanD": 7.1458,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_TV_WideScreenCircle": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0016,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_TV_WideScreenHV": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0013,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_TV_WideScreenHorizontal": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0016,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_TV_WideScreenVertical": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0014,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_TV_WideScreenVertical__nz": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 0,
+    "meanD": 0.0,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_VHS_Tracking__nz": {
+    "frames": 7,
+    "gt8": 21.6261,
+    "max": 255,
+    "meanD": 28.681,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Vision_AuraDistortion__nz": {
+    "frames": 7,
+    "gt8": 14.4186,
+    "max": 255,
+    "meanD": 14.9513,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Vision_Aura__nz": {
+    "frames": 7,
+    "gt8": 39.7952,
+    "max": 253,
+    "meanD": 25.6667,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Vision_Crystal__nz": {
+    "frames": 7,
+    "gt8": 3.584,
+    "max": 248,
+    "meanD": 2.285,
+    "status": "NEAR"
+  },
+  "CameraFilterPack_Vision_Drost__nz": {
+    "frames": 7,
+    "gt8": 48.1869,
+    "max": 255,
+    "meanD": 50.9648,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Vision_Plasma__nz": {
+    "frames": 7,
+    "gt8": 50.3763,
+    "max": 252,
+    "meanD": 39.3544,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Vision_Psycho__nz": {
+    "frames": 7,
+    "gt8": 74.6651,
+    "max": 255,
+    "meanD": 82.6364,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Vision_Rainbow__nz": {
+    "frames": 7,
+    "gt8": 84.4093,
+    "max": 252,
+    "meanD": 49.6462,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Vision_Tunnel": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0016,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack_Vision_Warp2__nz": {
+    "frames": 7,
+    "gt8": 21.4456,
+    "max": 255,
+    "meanD": 22.4892,
+    "status": "DIFF"
+  },
+  "CameraFilterPack_Vision_Warp__nz": {
+    "frames": 7,
+    "gt8": 24.6006,
+    "max": 255,
+    "meanD": 31.3452,
+    "status": "DIFF"
+  },
+  "CameraFilterPack__Colors_Adjust_FullColors": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 0,
+    "meanD": 0.0,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack__Distortion_Dissipation__diss0": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0013,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack__Distortion_Dissipation__diss2": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0013,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack__EXTRA_Rotation__er_65": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack__EXTRA_Rotation__er_bg_65": {
+    "frames": 7,
+    "gt8": 3.7141,
+    "max": 255,
+    "meanD": 2.4134,
+    "status": "NEAR"
+  },
+  "CameraFilterPack__EXTRA_Rotation__er_bg_id": {
+    "frames": 7,
+    "gt8": 3.5581,
+    "max": 255,
+    "meanD": 2.3646,
+    "status": "NEAR"
+  },
+  "CameraFilterPack__EXTRA_Rotation__er_id": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "CameraFilterPack__Gradients_ElectricGradient": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0013,
+    "status": "PASS_A"
+  },
+  "CameraMotionBlur__motionblur": {
+    "frames": 7,
+    "gt8": 5.1761,
+    "max": 199,
+    "meanD": 3.3383,
+    "status": "NEAR"
+  },
+  "CameraMotionBlur__motionblur_fast": {
+    "frames": 7,
+    "gt8": 3.3832,
+    "max": 234,
+    "meanD": 1.9169,
+    "status": "NEAR"
+  },
+  "CameraMotionBlur__motionblur_fast6": {
+    "frames": 7,
+    "gt8": 19.4534,
+    "max": 255,
+    "meanD": 12.3269,
+    "status": "DIFF"
+  },
+  "FallingPetals__petals": {
+    "frames": 7,
+    "gt8": 0.0521,
+    "max": 255,
+    "meanD": 0.0491,
+    "status": "NEAR"
+  },
+  "FallingPetals__petalsinstant": {
+    "frames": 7,
+    "gt8": 0.4101,
+    "max": 255,
+    "meanD": 0.5371,
+    "status": "NEAR"
+  },
+  "NoFilter__funk_clean": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 1,
+    "meanD": 0.0018,
+    "status": "PASS_A"
+  },
+  "NoFilter__motionblur_off6": {
+    "frames": 7,
+    "gt8": 19.4278,
+    "max": 255,
+    "meanD": 12.077,
+    "status": "DIFF"
+  },
+  "PolarScreen": {
+    "frames": 7,
+    "gt8": 0.0,
+    "max": 2,
+    "meanD": 0.0012,
+    "status": "PASS_A"
+  }
+}

@@ -21,7 +21,7 @@ void apply_Rain(FilterTemps& F) {
                     // CameraFilterPack_Atmosphere_Rain_Pro（atmosphere_rain_pro_1.dxbc）：
                     //   Intensity 乘子为 0.25（Legacy 为 0.50），且支持 Fade / DirectionX / Size / Speed
                     out.rain_fade = ap(fe.cp_fade >= 0.0f, fe.cp_fade / 100.0f, 1.0f, out.rain_fade);
-                    out.rain_intensity = 0.25f * (fe.intensity / 100.0f);
+                    out.rain_intensity = ap(fe.cp_factor >= 0.0f, fe.cp_factor / 100.0f, 0.5f, out.rain_intensity);
                     out.rain_dirx = ap(fe.cp_smooth >= 0.0f, fe.cp_smooth / 100.0f, 0.12f, out.rain_dirx);
                     out.rain_size = ap(fe.cp_radius >= 0.0f, fe.cp_radius / 100.0f, 1.5f, out.rain_size);
                     out.rain_dist = 0.05f;

@@ -13,6 +13,7 @@ enum class GenTimeMode : uint8_t {
     LifeFrom1,          // TimeX = 1.0 + sum(dt);
     LifeFrom0,          // TimeX = sum(dt);
     ScaledP0Wrap100,    // TimeX = 1.0 + sum(dt * p[0]); if (TimeX > 100) TimeX = 0;
+    ScaledP3Wrap100,    // TimeX = 1.0 + sum(dt * p[3]); if (TimeX > 100) TimeX = 0;
 };
 
 struct GenFilterMeta {
@@ -173,9 +174,8 @@ static constexpr GenFilterMeta kGenMeta[] = {
     {{0.5f, 0.5f, 0.5f, 0.25f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
     // SRC: CameraFilterPack_FlipScreen (.ctor: FlipX=0, FlipY=0)；UpdateState: flipX||flipY 才 enable
     {{0.0f, 0.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
-    // SRC: CameraFilterPack Light_Water 旧版 (.ctor: TimeX=1, Alpha=0.07, Distance=10, Size=4)
-    //   时间口径：TimeX += dt·Speed(0.4)，>100 归 0（本实现按 LifeFrom1Wrap100，未乘 Speed ⇒ 遗留）
-    {{0.07f, 10.0f, 4.0f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::LifeFrom1Wrap100, 0},
+    // SRC: CameraFilterPack Light_Water 旧版 (.ctor: TimeX=1, Alpha=0.07, Distance=10, Size=4, Speed=0.4)
+    {{0.07f, 10.0f, 4.0f, 0.4f}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::ScaledP3Wrap100, 0},
     // SRC: ADOFAI/PolarScreen (globalgamemanagers.assets path_id=8)
     {{}, {0xFFFFFFFFu, 0xFFFFFFFFu}, GenTimeMode::None, 0},
     // SRC: CameraFilterPack_Color_Adjust_Levels (.ctor: levelMinimum=0, levelMiddle=0.5, levelMaximum=1, minOutput=0, maxOutput=1)

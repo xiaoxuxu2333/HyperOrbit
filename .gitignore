@@ -51,3 +51,6 @@ __pycache__/
 *.pyc
 .vscode/
 .vs/
+
+# Large offline ground-truth filter dumps
+tests/charts/filter_dump/

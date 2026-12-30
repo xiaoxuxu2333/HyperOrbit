@@ -11,7 +11,17 @@ void apply_Neon(FilterTemps& F) {
     auto& out = F.out;
     auto& filter_from_adv = F.filter_from_adv;   // 数组引用
 
-            out.neon_on = (fe.enabled != 0);
+            if (fe.enabled) {
+                out.neon_on = true;
+                if (fe.advanced) {
+                    out.filter_val[fe.filter_id] = F.ap(fe.has_fade != 0, fe.cp_fade / 100.0f, 7.5f, out.filter_val[fe.filter_id]);
+                } else {
+                    out.filter_val[fe.filter_id] = 7.5f;
+                }
+            } else {
+                out.neon_on = false;
+                out.filter_val[fe.filter_id] = 0.0f;
+            }
             filter_from_adv[fe.filter_id] = fe.advanced;
             return;
 }

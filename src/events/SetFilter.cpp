@@ -213,7 +213,7 @@ void store_set_filter(ParseTemps& T) {
                                                //   参数位恢复成纯数值、照旧钳到 ≥0 ⇒ 白名单已删除。
                                                std::max(0.0, cp_zoomfade),
                                                std::max(0.0, cp_zoomspeed),
-                                               static_cast<uint8_t>(f_type == FilterType::Aberration && (cp_aber >= 0.0 || et == "SetFilterAdvanced") ? 1 : 0),
+                                               static_cast<uint8_t>(f_type == FilterType::Aberration && (cp_aber >= 0.0 || cp_zoomfade >= 0.0 || cp_zoomspeed >= 0.0) ? 1 : 0),
                                                // Noise_TV 的 Fade 允许负值：floor 6718 用的是 -100
                                                // （-1 = 满雪花，0 = 无效果，+100 = 反向）。不能 clamp 到 0。
                                                (f_type == FilterType::TVArtefact ? av_c : tv_fade),

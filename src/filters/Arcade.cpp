@@ -44,7 +44,11 @@ void apply_Arcade(FilterTemps& F) {
             //   故此前「arcade_d = intensity/100」是错的：谱面 intensity=0 时 d=0 ⇒ 整支被当成
             //   恒等，raw 矩阵把 Arcade 判成"空跑"。原版是恒定 0.3、与谱面强度无关。
             //   副作用：三档 intensity（0/50/100）在原版应给出**逐位相同**的画面，这正好当验证判据。
-            out.arcade_d = 0.3f;
+            if (fe.advanced) {
+                out.arcade_d = F.ap(fe.cp_fade >= 0.0f, fe.cp_fade / 100.0f, 1.0f, out.arcade_d);
+            } else {
+                out.arcade_d = 0.3f;
+            }
             if (fe.enabled) out.arcade_t0_ns = fe.t_ns;
             return;
 }

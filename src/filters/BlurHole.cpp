@@ -39,6 +39,7 @@ void apply_BlurHole(FilterTemps& F) {
                 float tabi = fe.cp_hole ? -static_cast<float>(fe.cp_hole)
                                         : ap(fe.has_zoomfade && fe.cp_zoomfade >= 0.0f,
                                              fe.cp_zoomfade / 100.0f, 0.0f, out.bh_alpha_in);
+                out.bh_fast = (fe.cp_fast > 0) ? fe.cp_fast : 8;
                 if (!out.bh_on) {
                     out.bh_size = tsz; out.bh_radius = trad; out.bh_spot = tspot;
                     out.bh_cx = tcx; out.bh_cy = tcy; out.bh_alpha = tab; out.bh_alpha_in = tabi;

@@ -626,6 +626,7 @@ float np_green = 1.0f;
     float bh_alpha = 1.0f;
     bool default_bg_visible = false;   // TutorialBackground 可见性（scnGame / ffxCustomBackgroundPlus）
     float bh_alpha_in = 0.0f;
+    int32_t bh_fast = 8;
     // CameraFilterPack_TV_Old_Movie_2（CameraFilterPack_TV_Old_Movie_2_1.asm）
     bool om2_on = false;
     float om2_fps = 15.0f;

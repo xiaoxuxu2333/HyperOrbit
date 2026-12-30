@@ -33,6 +33,15 @@ static PostConstants build_pc_impl(
     const auto& fc = c.fc;
     PostConstants pc{};
     pc.time_sec = static_cast<float>(hud.eff_wall_sec());
+    if (const char* lt_env = std::getenv("HYPERORBIT_LOCK_TIMEX"); lt_env && *lt_env) {
+        double t0 = 0.0, tx0 = 0.0, rate = 1.0;
+        if (std::sscanf(lt_env, "%lf:%lf:%lf", &t0, &tx0, &rate) >= 2) {
+            double locked = tx0 + (hud.time_sec - t0) * rate;
+            if (locked > 100.0) locked = std::fmod(locked, 100.0);
+            if (locked < 0.0) locked = 0.0;
+            pc.time_sec = static_cast<float>(locked);
+        }
+    }
     pc.inv_w = fc.inv_w;
     pc.inv_h = fc.inv_h;
     // 6.62 调试：bloom 强度增益反解开关（默认 1.0，只用于确定原版等效 w）
@@ -218,8 +227,8 @@ static PostConstants build_pc_impl(
         std::fprintf(stderr, "[Cnoise] t=%.3f on=%.0f raw=%.1f v=%.4f\n",
                      hud.time_sec, static_cast<double>(pc.cnoise_on),
                      static_cast<double>(v.cnoise_val), static_cast<double>(pc.cnoise_val));
-    pc.neon_on     = v.neon_on ? 1.0f : 0.0f;
-    pc.led_on      = v.led_on ? 1.0f : 0.0f;
+    pc.neon_on     = v.neon_on ? (1000.0f + std::max(0.001f, v.filter_val[static_cast<size_t>(FilterType::Neon)])) : 0.0f;
+    pc.led_on      = v.led_on ? std::clamp(v.filter_val[static_cast<size_t>(FilterType::LED)], 0.0f, 1.0f) : 0.0f;
     pc.led_size    = v.led_size;
     pc.led_time    = v.led_time;
     // 6.362：Blizzard —— 不看 fIntensity（原版三个字段恒 1.0），只有开关与 _TimeX

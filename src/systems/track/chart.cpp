@@ -2641,6 +2641,40 @@ std::vector<HoldEv> holds;
                                 double f1 = grab2("filter_Fade");
                                 if (f1 > -9000.0) cp_fade = f1;
                             }
+                            if (f_type == FilterType::HexagonBlack) {
+                                double v = grab2("filter_Value");
+                                if (v > -9000.0) cp_fade = v;
+                            }
+                            if (f_type == FilterType::Fisheye) {
+                                double d = grab2("filter_Distortion");
+                                if (d > -9000.0) cp_fade = d;
+                            }
+                            if (f_type == FilterType::Neon) {
+                                double w = grab2("filter_EdgeWeight");
+                                if (w > -9000.0) cp_fade = w;
+                            }
+                            if (f_type == FilterType::LED) {
+                                double sz = grab2("filter_Size");
+                                if (sz > -9000.0) cp_fade = sz;
+                                double fd = grab2("filter_Fade");
+                                if (fd > -9000.0) cp_zoomfade = fd;
+                            }
+                            if (f_type == FilterType::BlurFocus) {
+                                double sz = grab2("filter__Size");
+                                if (sz > -9000.0) cp_fade = sz;
+                            }
+                            if (f_type == FilterType::BlurGaussian) {
+                                double sz = grab2("filter_Size");
+                                if (sz > -9000.0) cp_fade = sz;
+                            }
+                            if (f_type == FilterType::Aberration) {
+                                double off = grab2("filter_Offset");
+                                if (off > -9000.0) cp_fade = off;
+                            }
+                            if (f_type == FilterType::Posterize) {
+                                double p = grab2("filter_Posterize");
+                                if (p > -9000.0) cp_fade = p;
+                            }
                             // 6.412：Distortion_Dream2 的 filter_Distortion / filter_Speed（%，运行时 /100；组件 ctor D=6←600、Speed=5←500）
                             if (f_type == FilterType::DistortionDream2) {
                                 double d2 = grab2("filter_Distortion");
@@ -2653,8 +2687,15 @@ std::vector<HoldEv> holds;
                                 double d = grab2("filter_Distortion");
                                 if (d > -1e8) cp_fade = d;
                             }
+                            if (f_type == FilterType::Rain) {
+                                double ri = grab2("filter_Intensity");
+                                if (ri > -9000.0) fp_factor = ri;
+                            }
                             if (f_type == FilterType::PlanetMars) {
-                                cp_fade = grab2("filter_Fade");
+                                if (f_type != FilterType::LED) {
+                                double fv = grab2("filter_Fade");
+                                if (fv > -9000.0) cp_fade = fv;
+                            }
                                 tv_dist = grab2("filter_Distortion");
                             }
                             if (f_type == FilterType::BrightContrastSat) {
@@ -2704,6 +2745,7 @@ std::vector<HoldEv> holds;
                                 if (px_v < -9000.0) px_v = 50.0;
                                 if (py_v < -9000.0) py_v = 50.0;
                                 fp_radius = amt * std::max(1.0, std::floor(ff + 0.5));
+                                fp_fast = static_cast<int32_t>(std::max(1.0, std::floor(ff + 0.5)));
                                 fp_factor = sz;
                                 cp_aber = sm;
                                 cp_movx = px_v / 100.0;
@@ -2722,6 +2764,7 @@ std::vector<HoldEv> holds;
                                 if (sz < -9000.0) sz = 50.0;
                                 if (pos_v < -9000.0) pos_v = 50.0;
                                 fp_radius = amt * std::max(1.0, std::floor(ff + 0.5));
+                                fp_fast = static_cast<int32_t>(std::max(1.0, std::floor(ff + 0.5)));
                                 fp_factor = sz;
                                 cp_aber = sm;
                                 cp_movx = pos_v / 100.0;

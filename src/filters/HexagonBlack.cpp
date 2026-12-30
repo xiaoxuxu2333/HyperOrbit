@@ -15,8 +15,12 @@ void apply_HexagonBlack(FilterTemps& F) {
     auto& out = F.out;
 
     if (fe.enabled) {
-        // EXACT：Mathf.Max(0.2f, fIntensity)，fIntensity = 谱面 intensity / 100
-        out.hb_value = std::max(0.2f, fe.intensity / 100.0f);
+        if (fe.advanced) {
+            out.hb_value = F.ap(fe.has_fade != 0, fe.cp_fade / 100.0f, 1.0f, out.hb_value);
+        } else {
+            // EXACT：Mathf.Max(0.2f, fIntensity)，fIntensity = 谱面 intensity / 100
+            out.hb_value = std::max(0.2f, fe.intensity / 100.0f);
+        }
         out.hb_on = true;
         out.filter_val[fe.filter_id] = out.hb_value;
     } else {

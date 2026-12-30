@@ -17,10 +17,15 @@ void apply_LED(FilterTemps& F) {
                 if (led_on_t < 0) led_on_t = fe.t_ns;
                 // Mathf.RoundToInt(5·fI)，fI = intensity/100；Unity 的 RoundToInt 是 round-half-to-even
                 // （I=50 ⇒ 2.5 → 2，与原版网格周期实测 2 px 一致），所以用 nearbyint 而不是 floor(x+0.5)
-                float sz = std::nearbyint(0.05f * fe.intensity);
+                float sz = fe.advanced
+                    ? F.ap(fe.has_fade != 0, fe.cp_fade, 5.0f, out.led_size)
+                    : std::nearbyint(0.05f * fe.intensity);
+                float fade = fe.advanced
+                    ? F.ap(fe.has_zoomfade != 0, fe.cp_zoomfade / 100.0f, 0.0f, out.filter_val[fe.filter_id])
+                    : 1.0f;
                 out.led_on = true;
                 out.led_size = sz;
-                out.filter_val[fe.filter_id] = sz;
+                out.filter_val[fe.filter_id] = fade;
             } else {
                 if (led_on_t >= 0) { led_acc_ns += fe.t_ns - led_on_t; led_on_t = -1; }
                 out.led_on = false;

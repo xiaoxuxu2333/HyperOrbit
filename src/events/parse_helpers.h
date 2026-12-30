@@ -305,6 +305,10 @@ inline constexpr GenPropSpec kGenPropSpecs[] = {
     {FilterType::TVBrokenGlass2, 5, 0, "filter_Bullet_6"},
     {FilterType::TVBrokenGlass2, 6, 0, "filter_Bullet_7"},
     {FilterType::TVBrokenGlass2, 7, 0, "filter_Bullet_8"},
+    {FilterType::TVBrokenGlass2, 8, 0, "filter_Bullet_9"},
+    {FilterType::TVBrokenGlass2, 9, 0, "filter_Bullet_10"},
+    {FilterType::TVBrokenGlass2, 10, 0, "filter_Bullet_11"},
+    {FilterType::TVBrokenGlass2, 11, 0, "filter_Bullet_12"},
     {FilterType::TVHorror, 0, 0, "filter_Fade"},
     {FilterType::TVHorror, 1, 0, "filter_Distortion"},
     // 6.531：g8 缺失项（gen 通道）。槽位=asm 用法反推（真值见 impl_spec_twist_flip_water.md §1.4/§3.4/§4.4）
@@ -323,6 +327,7 @@ inline constexpr GenPropSpec kGenPropSpecs[] = {
     {FilterType::LightWaterOld, 0, 0, "filter_Alpha"},
     {FilterType::LightWaterOld, 1, 0, "filter_Distance"},
     {FilterType::LightWaterOld, 2, 0, "filter_Size"},
+    {FilterType::LightWaterOld, 3, 0, "filter_Speed"},
     // 6.613：主程序集单纹理 t0 Batch 1（7 支）
     {FilterType::ColorAdjustLevels, 0, 0, "filter_levelMinimum"},
     {FilterType::ColorAdjustLevels, 1, 0, "filter_levelMiddle"},

@@ -890,8 +890,10 @@ float3 BloomChainSrc(float2 u) {
 float3 BhSrcAt(float2 u) {
     const float2 c = clamp(u, 0.0, 1.0);
     if (bloom_src_sel < 0.5) return SceneColAt(c);
-    if (bloom_src_sel < 1.5) return gBloomPing.SampleLevel(gSamp, c, 0.0).rgb;
-    return gBloomPong.SampleLevel(gSamp, c, 0.0).rgb;
+    const float sc = (bh_alpha > 0.001 && bh_alpha < 0.999) ? bh_alpha : 1.0;
+    const float2 sc_uv = clamp(u, 0.002, 0.998) * sc;
+    if (bloom_src_sel < 1.5) return gBloomPing.SampleLevel(gSamp, sc_uv, 0.0).rgb;
+    return gBloomPong.SampleLevel(gSamp, sc_uv, 0.0).rgb;
 }
 
 // 6.686：Blur_Movie 的核心（原版 11x11 双环 = 100 tap），从巨型 PostPS 里抽成独立函数。
@@ -1461,14 +1463,14 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             col.b = c0.b + chroma_fade * (bb - c0.b);
         }
         if (dd2_on > 0.5 && copy_mode < 7.1) {
-            float T = dd2_time;
-            float su = i.uv.x * dd2_speed + dd2_dist * T;
-            float sv = i.uv.y * dd2_speed + dd2_dist * T;
-            float aa = 1.0 + 0.5 * cos(su);
-            float db = 1.0 + 0.5 * sin(sv);
-            float rx = aa + cos(db);
-            float ry = sin(aa) + db;
-            float2 uv2 = float2(i.uv.x + 0.02 * rx, i.uv.y + 0.02 * ry) * 0.9;
+            float T = dd2_time; float v = 1.0 - i.uv.y;
+            float su = i.uv.x * dd2_dist + dd2_speed * T;
+            float sv = v * dd2_dist + dd2_speed * T;
+            float aa = 1.0 + 0.5 * sin(su);
+            float db = 1.0 + 0.5 * cos(sv);
+            float rx = aa + sin(db);
+            float ry = cos(aa) + db;
+            float2 uv2 = float2((i.uv.x + 0.02 * rx) * 0.9, 1.0 - (v + 0.02 * ry) * 0.9);
             col = PostColAt(uv2);
         }
         // 6.251：结构改按「分段实测反解」定稿。
@@ -1602,7 +1604,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   8 点 = 3×3 去中心；gx = 左列(1,2,1) - 右列(1,2,1)；gy = 上行(1,2,1) - 下行(1,2,1)
     //   o = sqrt(gx² + gy²)（逐通道）⇒ 输出整屏只剩边缘，原画面被替换
     if (neon_on > 0.5) {
-        float ns = 1.0 / (100.0 * 7.5);
+        float nw = max(neon_on - 1000.0, 0.001);
+        float ns = 1.0 / (100.0 * nw);
         float2 nuv = float2(ns, ns);
         float3 ntl = SceneColAt(uv + float2(-nuv.x,  nuv.y));
         float3 ntc = SceneColAt(uv + float2( 0.0,    nuv.y));
@@ -1622,7 +1625,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   网格按**像素**对齐：cellOrg = floor(pos/sz)*sz，整格取 cellOrg 处的颜色（子像素不做平均）
     //   子格三段 (off.x < sz/3 只留 R；< 2sz/3 只留 G；其余只留 B)
     //   o = (c + gated) - 0.2 + 0.2*alpha，alpha = 0.5*min(1, sin(6*y_px + 5.6*_TimeX) + 1.25)
-    if (led_on > 0.5) {
+    if (led_on > 1e-4) {
         float2 lres = float2(1.0 / inv_w, 1.0 / inv_h);
         // 6.604：按 temp\evidence\shaders\tv_led_1.asm 修正三处实错：
         //   ① Unity Y-up：lposc.y = (1 - uv.y) * res.y，采样前再翻回 D3D Y-down；
@@ -1647,7 +1650,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         }
         float lphase = 6.0 * lposc.y + 5.6 * led_time;
         float lalpha = 0.5 * min(1.0, sin(lphase) + 1.25);
-        col = (lc + gated) - 0.2 + lalpha * 0.2;
+        col = lerp(col, (lc + gated) - 0.2 + lalpha * 0.2, led_on);
     }
 
     // CameraFilterPack_Light_Water2（6.532 真值换源：light_water2_1.dxbc 的 94 条反汇编，
@@ -2142,7 +2145,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float bzDx = bzX0 - bzY0;                                       // 38
         float bzZ39 = bzA0 * bzDx;                                      // 39
         float bzY40 = bzZ39 * 0.03125 + bzT + bzY;                      // 40（r0.x = T + v0.y，29 行）
-        float4 bzSA = gSnow.SampleLevel(gNoiseSamp, float2(bzDx, bzY40) * bzS, 0.0);   // 41-42
+        float4 bzSA = gSnow.SampleLevel(gNoiseSamp, float2(bzDx * bzS, 1.0 - bzY40 * bzS), 0.0);   // 41-42
         // 43-55
         float bzQx = bzT * 0.5;                                         // 43
         float bzQz = bzT * 0.333333;                                    // 43
@@ -2153,7 +2156,7 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float bzZ54 = sin(bzT * 0.0625 + bzX2) * 0.125 + bzQx;          // 52-54
         float bzR2x = bzX2 - bzZ54;                                     // 55
         // 59-62
-        float4 bzSB = gSnow.SampleLevel(gNoiseSamp, float2(bzR2x, bzT * 0.5 + bzY) * bzS, 0.0);
+        float4 bzSB = gSnow.SampleLevel(gNoiseSamp, float2(bzR2x * bzS, 1.0 - (bzT * 0.5 + bzY) * bzS), 0.0);
         float bzAcc = bzDx + bzSB.y;                                    // 62（+ r2.y = 采样 .y）
         // 63-79
         float bzY4  = uv.x * 0.5 + bzTb;                                // 65
@@ -2163,12 +2166,12 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float bzY2  = sin(bzT * 0.055556 + bzY4) * 0.083333 + bzQz;     // 71-73
         float bzR3y = bzY * 0.5 + bzQz;                                 // 74
         float bzR3x = bzY4 - bzY2;                                      // 77
-        float4 bzSC = gSnow.SampleLevel(gNoiseSamp, float2(bzR3x, bzR3y) * bzS, 0.0);   // 78-79
+        float4 bzSC = gSnow.SampleLevel(gNoiseSamp, float2(bzR3x * bzS, 1.0 - bzR3y * bzS), 0.0);   // 78-79
         // 80-84
         float bzR2x80 = bzW3 - bzR2x2;                                  // 80
         float bzY81 = bzA1 * bzR2x80;                                   // 81
         float bzR2y82 = bzY81 * 0.015625 + (bzT + 2.0 * bzY);           // 82（76：r0.x = T + 2Y）
-        float4 bzSD = gSnow.SampleLevel(gNoiseSamp, float2(bzR2x80, bzR2y82) * bzS, 0.0);  // 83-84
+        float4 bzSD = gSnow.SampleLevel(gNoiseSamp, float2(bzR2x80 * bzS, 1.0 - bzR2y82 * bzS), 0.0);  // 83-84
         // 85-91
         float bzA = max(bzS2 * bzSD.z, 0.0);                            // 85-86（取 .z 通道）
         bzA = bzA + bzAcc;                                              // 87
@@ -2203,24 +2206,24 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
         float q2x = q1x * 0.65 + 0.1;                            // 36
         float q1y = rq.y * 3.0 + r3x;                            // 39
         float q2y = q1y * 0.65 + rnA;                            // 40
-        float rnAcc = gRain.SampleLevel(gNoiseSamp, float2(q1x, q1y), 0.0).x * rnI * 0.3;   // 41-48
-        rnAcc += gRain.SampleLevel(gNoiseSamp, float2(q2x, q2y), 0.0).x * rnI * 0.5;        // 43-48（46-47 行只有一次 ×0.5）
+        float rnAcc = gRain.SampleLevel(gNoiseSamp, float2(q1x, 1.0 - q1y), 0.0).x * rnI * 0.3;   // 41-48
+        rnAcc += gRain.SampleLevel(gNoiseSamp, float2(q2x, 1.0 - q2y), 0.0).x * rnI * 0.5;        // 43-48（46-47 行只有一次 ×0.5）
         float q3x = q2x * 0.65 + 0.1;                            // 44
         float q3y = q2y * 0.65 + r3y;                            // 45
-        rnAcc += gRain.SampleLevel(gNoiseSamp, float2(q3x, q3y), 0.0).x * rnI * 0.7;        // 49-53
+        rnAcc += gRain.SampleLevel(gNoiseSamp, float2(q3x, 1.0 - q3y), 0.0).x * rnI * 0.7;        // 49-53
         float q4x = q3x * 0.5 + 0.1;                             // 50
         float q4y = q3y * 0.5 + r3y;                             // 51
-        rnAcc += gRain.SampleLevel(gNoiseSamp, float2(q4x, q4y), 0.0).x * rnI * 0.9;        // 54/60-61
+        rnAcc += gRain.SampleLevel(gNoiseSamp, float2(q4x, 1.0 - q4y), 0.0).x * rnI * 0.9;        // 54/60-61
         float q5x = q4x * 0.4 + 0.1;                             // 55
         float q5y = q4y * 0.4 + r3y;                             // 56
-        rnAcc += gRain.SampleLevel(gNoiseSamp, float2(q5x, q5y), 0.0).x * rnI * 0.9;        // 58-59/62
-        float3 srcD = SceneColAt(clamp(uv + rnAcc * rnD, 0.0, 1.0));                         // 63-64
+        rnAcc += gRain.SampleLevel(gNoiseSamp, float2(q5x, 1.0 - q5y), 0.0).x * rnI * 0.9;        // 58-59/62
+        float3 srcD = SceneColAt(clamp(uv + float2(rnAcc * rnD, -rnAcc * rnD), 0.0, 1.0));   // 63-64
         float3 src0 = SceneColAt(uv);                                                        // 66
         float3 rnMix = src0 + rnF * (rnAcc + srcD - src0);                                   // 67-68
         // 6.367b：const 项也必须乘 Intensity（asm 71 行 `mul r2.x, r2.y, cb0[2].z` ⇒ const = tex.y·Intensity，
         //   72 行再乘 StormFlashOnOff=1）。I=100 段 r3z=0.99 恰好落在雨贴图 y=0 行的低值区（const≈0）没暴露；
         //   I=50 段 r3z≈0.62 落在高绿行（tex.y 均值 0.2295），const 单项就有 13.17 级，漏乘 Intensity 会放大 4×。
-        float rnConst = gRain.SampleLevel(gNoiseSamp, float2(uv.x * 0.001 + r3z, 0.0), 0.0).y * rnI * rnF;   // 57/70-72
+        float rnConst = gRain.SampleLevel(gNoiseSamp, float2(uv.x * 0.001 + r3z, 1.0), 0.0).y * rnI * rnF;   // 57/70-72
         rnMix += 0.9 * rnConst;                                                              // 73
         rnMix -= src0;                                                                       // 74
         col = src0 + rnF * rnMix;                                                            // 75
@@ -2278,7 +2281,8 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
             float t = saturate((d - bh_radius) / (-max(bh_spot, 1e-4)));
             float m = t * t * (3.0 - 2.0 * t);          // smoothstep(t)
             float3 t0 = SceneColAt(uv);                  // _MainTex：源原图
-            float3 t1 = gBloomPong.SampleLevel(gSamp, uv, 0.0).rgb;   // _MainTex2：模糊后的整幅
+            const float bh_sc = (bh_alpha > 0.001 && bh_alpha < 0.999) ? bh_alpha : 1.0;
+            float3 t1 = gBloomPong.SampleLevel(gSamp, clamp(uv, 0.002, 0.998) * bh_sc, 0.0).rgb;   // _MainTex2：模糊后的整幅
             col = m * (t0 - t1) + t1;
         } else {
             // 6.762：EXACT CameraFilterPack/BlurHole（temp\evidence\shaders\blurhole_1.asm）
@@ -2332,13 +2336,14 @@ float4 PostPS(PostVSOut i) : SV_TARGET {
     //   取样源走 SceneColAt（链源 / 单段模式的 gScene），旧两段路径另有 PostColAt 版（copy_mode 6.5..7.1）。
     if (dd2_on > 0.5 && copy_mode < 0.5) {
         float T = dd2_time;
+        float v = 1.0 - i.uv.y;
         float su = i.uv.x * dd2_speed + dd2_dist * T;
-        float sv = i.uv.y * dd2_speed + dd2_dist * T;
-        float aa = 1.0 + 0.5 * cos(su);
-        float db = 1.0 + 0.5 * sin(sv);
-        float rx = aa + cos(db);
-        float ry = sin(aa) + db;
-        float2 uv2 = float2(i.uv.x + 0.02 * rx, i.uv.y + 0.02 * ry) * 0.9;
+        float sv = v * dd2_speed + dd2_dist * T;
+        float aa = 1.0 + 0.5 * sin(su);
+        float db = 1.0 + 0.5 * cos(sv);
+        float rx = aa + sin(db);
+        float ry = cos(aa) + db;
+        float2 uv2 = float2((i.uv.x + 0.02 * rx) * 0.9, 1.0 - (v + 0.02 * ry) * 0.9);
         col = SceneColAt(uv2);
     }
     // B) CameraFilterPackLegacy/Color_Chromatic_Aberration（SetFilter("Aberration")）

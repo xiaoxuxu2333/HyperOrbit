@@ -8,7 +8,8 @@ param(
     [switch]$Release,
     [switch]$NoBuild,
     [switch]$Perf,
-    [switch]$Stress
+    [switch]$Stress,
+    [switch]$FilterGate
 )
 
 $ErrorActionPreference = 'Stop'
@@ -67,6 +68,13 @@ try {
         if ($Stress) { $perfArgs.Stress = $true }
         & '.\tests\perf_check.ps1' @perfArgs
         if ($LASTEXITCODE -ne 0) { throw 'perf_check failed: 帧时/结构量回退（看超限项名字定位）' }
+    }
+
+    if ($FilterGate) {
+        $fgArgs = @('tests\filter_gate.py')
+        if ($Release) { $fgArgs += '--release' }
+        python @fgArgs
+        if ($LASTEXITCODE -ne 0) { throw 'filter_gate failed' }
     }
 
     $exe = if ($Release) { 'build\HyperOrbit.exe' } else { 'build\HyperOrbit_fast.exe' }

@@ -122,7 +122,7 @@ FilterType parse_filter_type(std::string_view s) {
     if (has("FX_DigitalMatrix")) return FilterType::FXDigitalMatrix;
     if (has("FX_Drunk2")) return FilterType::FXDrunk2;
     if (has("FX_Drunk")) return FilterType::FXDrunk;
-    if (has("FX_Hexagon_Black")) return FilterType::FXHexagonBlack;
+    if (has("FX_Hexagon_Black")) return FilterType::HexagonBlack;
     if (has("FX_Hexagon")) return FilterType::FXHexagon;
     if (has("FX_Hypno")) return FilterType::FXHypno;
     if (has("FX_InverChromiLum")) return FilterType::FXInverChromiLum;
