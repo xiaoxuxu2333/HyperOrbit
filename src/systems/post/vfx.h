@@ -653,6 +653,11 @@ float np_green = 1.0f;
     float g2_fade = 0.0f;
     int g2_kind = 0;
 
+    // FallingPetals（SetFilter "Petals" / "PetalsInstant"）
+    bool  petals_on = false;
+    float petals_t0 = 0.0f;
+    float petals_start_time = 6.0f;
+
     // 批量通用滤镜状态（FilterType::GenFirst..Count-1 共用）
     static constexpr size_t kGenFilterCap = 128;
     struct GenFilterSlot {
@@ -798,6 +803,9 @@ struct VfxState : VfxPostScalars {
         std::vector<ParticleMode> modes;      // 触发时刻的 Start/Stop/Clear（无 targetMode 时为空）
         std::vector<Decoration::ParticleShapeEv> shapes;
         std::vector<Decoration::ParticleShapeEv> arcmodes;
+        std::vector<Decoration::ParticleShapeEv> lockrots;
+        std::vector<Decoration::ParticleShapeEv> lockscales;
+        std::vector<Decoration::ParticleColEv> cols;
         std::vector<Decoration::ParticleColOverEv> colovers;
     };
     std::vector<ManualPtwRef> manual_ptwens;  // 每个装饰只留最后一次覆盖（原版同名 tween 后到 Kill 前者）

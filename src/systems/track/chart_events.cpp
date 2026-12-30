@@ -25,8 +25,9 @@ static void dump_bloom_events(const Chart& c);   // 定义在文件末尾（HYPE
 //   2) Chart::particle_set_events 的逐事件副本（tag 手动重放用）。
 //   SRC: ffxSetParticlePlus.cs:128-241 —— 每个出现过的参数各自一条 DOTween，起点=事件时刻当前值，
 //   终点=to，时长=duration，缓动=eventEase。顺序必须稳定（p_twens 依赖 t0 升序 + 同刻按字段顺序）。
-static void ho_particle_twens(const RawSetParticleEv& sp, double t0, double dur, std::vector<ParticleTween>& dst) {
+static void ho_particle_twens(const RawSetParticleEv& sp, double t0, double dur, float tile_size, std::vector<ParticleTween>& dst) {
     auto push = [&](uint8_t f, float to) { dst.push_back({t0, dur, f, sp.ease, to}); };
+    const float inv_ts = 1.0f / std::max(0.1f, tile_size);
     if (sp.has_rate) push(PF_RATE, static_cast<float>(std::llround(sp.rate)));   // :286 GetInt
     if (sp.has_life) {
         push(PF_LIFE, static_cast<float>(sp.life));
@@ -45,26 +46,16 @@ static void ho_particle_twens(const RawSetParticleEv& sp, double t0, double dur,
         dst.push_back({t0, 0.0, PF_SOL0, sp.ease, static_cast<float>(sp.sol0 / 100.0)});
         dst.push_back({t0, 0.0, PF_SOL1, sp.ease, static_cast<float>(sp.sol1 / 100.0)});
     }
-    if (sp.has_vel) {
-        push(PF_VX_MEAN, static_cast<float>(0.5 * (sp.vx0 + sp.vx1)));
-        push(PF_VX_HALF, static_cast<float>(0.5 * std::fabs(sp.vx1 - sp.vx0)));
-        push(PF_VY_MEAN, static_cast<float>(0.5 * (sp.vy0 + sp.vy1)));
-        push(PF_VY_HALF, static_cast<float>(0.5 * std::fabs(sp.vy1 - sp.vy0)));
+    if (sp.has_vel) {    // ffxSetParticlePlus.cs:167-174 未乘 tileSize，按砖单位 ÷ tile_size
+        push(PF_VX_MEAN, static_cast<float>(0.5 * (sp.vx0 + sp.vx1)) * inv_ts);
+        push(PF_VX_HALF, static_cast<float>(0.5 * std::fabs(sp.vx1 - sp.vx0)) * inv_ts);
+        push(PF_VY_MEAN, static_cast<float>(0.5 * (sp.vy0 + sp.vy1)) * inv_ts);
+        push(PF_VY_HALF, static_cast<float>(0.5 * std::fabs(sp.vy1 - sp.vy0)) * inv_ts);
     }
-    if (sp.has_radius) push(PF_SPREAD, static_cast<float>(sp.radius));
+    if (sp.has_radius) push(PF_SPREAD, static_cast<float>(sp.radius) * inv_ts);   // :285 未乘 tileSize
     if (sp.has_max) push(PF_MAX, static_cast<float>(sp.maxp));
     if (sp.has_sim) push(PF_SIM, static_cast<float>(sp.sim));   // :287 直接写，不除 100（原版就不一致）
     if (sp.has_arc) push(PF_ARC, static_cast<float>(sp.arc));
-    if (sp.has_color) {
-        auto ub = [](uint32_t c) { return static_cast<float>((c >> 16) & 0xFF); };
-        auto ug = [](uint32_t c) { return static_cast<float>((c >> 8) & 0xFF); };
-        auto ur = [](uint32_t c) { return static_cast<float>(c & 0xFF); };
-        auto ua = [](uint32_t c) { return static_cast<float>((c >> 24) & 0xFF); };
-        push(PF_C_R, ur(sp.color) / 255.0f);
-        push(PF_C_G, ug(sp.color) / 255.0f);
-        push(PF_C_B, ub(sp.color) / 255.0f);
-        push(PF_C_A, ua(sp.color) / 255.0f);
-    }
     if (sp.has_rotot) {
         push(PF_ROTOT_LO, static_cast<float>(sp.rotot_lo));
         push(PF_ROTOT_HI, static_cast<float>(sp.rotot_hi));
@@ -441,10 +432,11 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
             ev.has_arcmode = sp.has_arcmode; ev.arc_mode = sp.arc_mode;
             ev.has_lockrot = sp.has_lockrot; ev.lock_rot = sp.lock_rot;
             ev.has_lockscale = sp.has_lockscale; ev.lock_scale = sp.lock_scale;
+            ev.has_col = sp.has_color;
+            ev.col_grad = sp.col_grad;
             ev.has_col_over = sp.has_col_over;
-            ev.alpha_keys = sp.alpha_keys;
-            ev.color_keys = sp.color_keys;
-            ho_particle_twens(sp, static_cast<double>(t_ns) / 1e9, static_cast<double>(dur_ns) / 1e9, ev.twens);
+            ev.col_over_grad = sp.col_over_grad;
+            ho_particle_twens(sp, static_cast<double>(t_ns) / 1e9, static_cast<double>(dur_ns) / 1e9, out.settings.tile_size, ev.twens);
             out.particle_set_events.push_back(std::move(ev));
         }
         for (const auto& ep : raw_emitparticles) {
@@ -472,6 +464,9 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
             d.p_bursts.clear();
             d.p_shape_evs.clear();
             d.p_arcmode_evs.clear();
+            d.p_lockrot_evs.clear();
+            d.p_lockscale_evs.clear();
+            d.p_col_evs.clear();
             d.p_colover_evs.clear();
             for (const auto& sp : raw_setparticles) {
                 if (!sp.active) continue;   // scnGame.cs:1015 active:false 的事件原版不执行
@@ -491,15 +486,19 @@ void chart_build_runtime_events(Chart& out, const ChartRawEvents& raws, double p
                 }
                 // SRC: :128-241 —— 每个出现过的参数各自一条 DOTween（起点=事件时刻当前值，终点=to）
                 //   6.739：算法抽到 ho_particle_twens，与 Chart::particle_set_events 共用一份
-                ho_particle_twens(sp, t0, static_cast<double>(dur_ns) / 1e9, d.p_twens);
+                ho_particle_twens(sp, t0, static_cast<double>(dur_ns) / 1e9, out.settings.tile_size, d.p_twens);
                 if (sp.has_shape) { d.p_shape = sp.shape; d.p_shape_evs.push_back({t0, sp.shape}); }
                 if (sp.has_arcmode) { d.p_arc_mode = sp.arc_mode; d.p_arcmode_evs.push_back({t0, sp.arc_mode}); }
-                if (sp.has_col_over) d.p_colover_evs.push_back({t0, sp.alpha_keys, sp.color_keys});
-                if (sp.has_lockrot) d.lock_rot = sp.lock_rot;
-                if (sp.has_lockscale) d.lock_scale = sp.lock_scale;
+                if (sp.has_color) d.p_col_evs.push_back({t0, sp.col_grad});
+                if (sp.has_col_over) d.p_colover_evs.push_back({t0, sp.col_over_grad});
+                if (sp.has_lockrot) d.p_lockrot_evs.push_back({t0, sp.lock_rot});
+                if (sp.has_lockscale) d.p_lockscale_evs.push_back({t0, sp.lock_scale});
             }
             std::stable_sort(d.p_shape_evs.begin(), d.p_shape_evs.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
             std::stable_sort(d.p_arcmode_evs.begin(), d.p_arcmode_evs.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+            std::stable_sort(d.p_lockrot_evs.begin(), d.p_lockrot_evs.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+            std::stable_sort(d.p_lockscale_evs.begin(), d.p_lockscale_evs.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+            std::stable_sort(d.p_col_evs.begin(), d.p_col_evs.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
             std::stable_sort(d.p_colover_evs.begin(), d.p_colover_evs.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
             // SRC: ffxEmitParticlePlus.cs:19 —— 到点就喷 count 颗
             for (const auto& ep : raw_emitparticles) {

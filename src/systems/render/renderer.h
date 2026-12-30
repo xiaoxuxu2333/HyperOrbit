@@ -314,6 +314,9 @@ private:
         //   从 resources.assets 的 Material「Default-Particle」取出；着色器是
         //   Legacy Shaders/Particles/Alpha Blended Premultiply）
         BS_PLANET_PARTICLE,
+        BS_PETAL_1,
+        BS_PETAL_2,
+        BS_PETAL_3,
         BS_COUNT
     };
 
@@ -1039,6 +1042,8 @@ private:
     int last_ring_piv_ = -1;
     double ring_rot_deg_ = 0.0;
     double last_ring_time_ = -1.0;
+    double core_last_chosen_end_[3] = {-1e9, -1e9, -1e9};
+    int core_prev_piv_ = -1;
 
     // 判定弹字（"完美!"）的存储：三个平行数组 + 头部游标，逻辑区间是 [popup_head_, size)。
     // 原来是 std::deque<JudgePopup>，30 万条存活时每帧扫描要在块之间追指针；

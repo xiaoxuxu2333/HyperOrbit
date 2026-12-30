@@ -1190,7 +1190,10 @@ void D3D12Renderer::ensure_builtin_sprites(UINT frame_idx) {
         L"tile_snail_double_light_new1_outline.png",
         L"tile_snail_double_light_gray.png",
         L"..\\textures\\portal_particle_2.png",
-        L"..\\textures\\default_particle.png"   // BS_PLANET_PARTICLE：行星 Core/Sparks 粒子的软点
+        L"..\\textures\\default_particle.png",   // BS_PLANET_PARTICLE：行星 Core/Sparks 粒子的软点
+        L"..\\textures\\Rotating_Petals_1.png",
+        L"..\\textures\\Rotating_Petals_2.png",
+        L"..\\textures\\Rotating_Petals_3.png"
     };
     int loaded = 0;
     for (int i = 0; i < BS_COUNT; ++i) {

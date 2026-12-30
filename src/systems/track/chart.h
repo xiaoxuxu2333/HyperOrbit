@@ -240,6 +240,9 @@ enum class FilterType : uint8_t {
     //   而 ffxSetFilterPlus.cs:178 直传谱面 intensity（0..100）⇒ 满强度步长 100 px，方块极明显。
     //   不接受 TimeX（asm 只读 cb0[3]/cb0[4]），但组件 Update 里 _Value 会跟 ChangeValue 联动，见 TU 注释。
     OilPaint,
+    // FallingPetals（SetFilter "Petals" / "PetalsInstant"：纯 CPU 粒子，不走 post）
+    Petals,
+    PetalsInstant,
     // ---- 批量通用通道（GenFirst..Count-1 统一走 VfxState::gen[] + PostConstants::gp[]）----
     GenFirst,
     DistortionAspiration,
@@ -1129,6 +1132,16 @@ struct ParticleAlphaKey {
 struct ParticleColorKey {
     float t = 0.0f, r = 1.0f, g = 1.0f, b = 1.0f;
 };
+// SRC: SerializedMinMaxGradient.cs:54-71
+//   0=Color, 1=Gradient, 2=TwoColors, 3=TwoGradients, 4=RandomColor
+struct ParticleGradient {
+    uint8_t mode = 0;
+    uint8_t enabled = 0;
+    uint32_t color1 = 0xFFFFFFFFu;
+    uint32_t color2 = 0xFFFFFFFFu;
+    std::vector<ParticleAlphaKey> a1, a2;
+    std::vector<ParticleColorKey> c1, c2;
+};
 
 // SRC: scrDecoration.cs:619-645 (Decode) + scrObjectDecoration.cs:217-300 (Apply)
 //   AddObject 的三类对象：Floor / Planet / PlayerBubble。事件字段名与源码 ev["..."] 一一对应。
@@ -1215,6 +1228,7 @@ struct Decoration {
     //   startSize = particleSize*0.01（世界单位=直径）、shape.radius = shapeRadius*tileSize、
     //   velocity = v*tileSize、simulationSpeed = 发/100；本渲染器 1 世界单位 = 1 个砖间距。
     float p_rate = 10.0f;      // 每秒发射数（schema default emissionRate=[10,10]）
+    float p_rate_lo = 10.0f, p_rate_hi = 10.0f; // emissionRate 的随机区间
     // S3-6：缺键默认值取 LevelEditorProperties.json（LevelEvent.Decode 会把缺失键补成 schema default）：
     //   particleLifetime=[10,10]s、particleSize=[100,100]%（store 时 ×0.01 → 1.0 世界单位）、autoPlay=true。
     float p_life = 10.0f;      // 寿命（秒）
@@ -1260,12 +1274,16 @@ struct Decoration {
     std::vector<ParticleMode> p_modes;     // Start/Stop/Clear 时间线
     std::vector<ParticleBurst> p_bursts;   // EmitParticle 爆发
     std::vector<ParticleTween> p_twens;    // 参数补间
-    std::vector<ParticleAlphaKey> p_alpha; // colorOverLifetime 的 alpha 曲线
-    std::vector<ParticleColorKey> p_col_over; // colorOverLifetime 的 color 曲线
+    ParticleGradient p_col_grad;
+    ParticleGradient p_col_over_grad;
     struct ParticleShapeEv { double t = 0.0; uint8_t val = 0; };
-    struct ParticleColOverEv { double t = 0.0; std::vector<ParticleAlphaKey> alpha; std::vector<ParticleColorKey> col; };
+    struct ParticleColEv { double t = 0.0; ParticleGradient grad; };
+    struct ParticleColOverEv { double t = 0.0; ParticleGradient grad; };
     std::vector<ParticleShapeEv> p_shape_evs;
     std::vector<ParticleShapeEv> p_arcmode_evs;
+    std::vector<ParticleShapeEv> p_lockrot_evs;
+    std::vector<ParticleShapeEv> p_lockscale_evs;
+    std::vector<ParticleColEv> p_col_evs;
     std::vector<ParticleColOverEv> p_colover_evs;
 };
 
@@ -1521,9 +1539,10 @@ struct ParticleSetEv {
     uint8_t has_arcmode = 0, arc_mode = 0;
     uint8_t has_lockrot = 0, lock_rot = 0;
     uint8_t has_lockscale = 0, lock_scale = 0;
+    uint8_t has_col = 0;
     uint8_t has_col_over = 0;
-    std::vector<ParticleAlphaKey> alpha_keys;
-    std::vector<ParticleColorKey> color_keys;
+    ParticleGradient col_grad;
+    ParticleGradient col_over_grad;
     std::vector<ParticleTween> twens;
     int32_t floor = -1;    // 6.742：见 SetTextEvent 的同名字段
     bool manual_only = false;

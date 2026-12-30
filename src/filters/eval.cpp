@@ -64,6 +64,9 @@ void eval_all(const std::vector<FilterEvent>& events, int64_t t_ns, int target_p
     out.gneon_on = false;
     out.gneon_switch = 1.0f;
     out.gneon_fade = 0.0f;
+    out.petals_on = false;
+    out.petals_t0 = 0.0f;
+    out.petals_start_time = 6.0f;
     int64_t tv_t0_ns = 0;
     bool tv_seen = false;
     int64_t hue_t0_ns = 0;
@@ -247,6 +250,10 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
             }
             if (fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::BrightContrastSat)) {
                 out.bcs_on = false;
+            }
+            if (!fe.advanced && fe.filter_id != static_cast<uint8_t>(FilterType::Petals) &&
+                fe.filter_id != static_cast<uint8_t>(FilterType::PetalsInstant)) {
+                out.petals_on = false;
             }
             if (fe.filter_id != static_cast<uint8_t>(FilterType::Arcade)) {
                 if (fe.advanced) out.arcade_on_adv = false;
@@ -910,6 +917,17 @@ int64_t tvo_on_t = -1;  // 6.416：TV_Old 首次被添加的时刻（T = 1 + 自
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::HexagonBlack)) {
             ho::filters::apply_HexagonBlack(F);
+            continue;
+        }
+        if (fe.filter_id == static_cast<uint8_t>(FilterType::Petals) ||
+            fe.filter_id == static_cast<uint8_t>(FilterType::PetalsInstant)) {
+            if (fe.enabled) {
+                out.petals_on = true;
+                out.petals_t0 = static_cast<float>(fe.t_ns) * 1e-9f;
+                out.petals_start_time = (fe.filter_id == static_cast<uint8_t>(FilterType::PetalsInstant)) ? 28.0f : 6.0f;
+            } else {
+                out.petals_on = false;
+            }
             continue;
         }
         if (fe.filter_id == static_cast<uint8_t>(FilterType::OilPaint)) {

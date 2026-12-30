@@ -11,7 +11,6 @@ void store_add_particle(DecoTemps& T) {
     auto& img_fn = T.img_fn;
     auto& sol0 = T.sol0;
     auto& sol1 = T.sol1;
-    auto& par_alpha = T.par_alpha;
                         // 粒子发射器：按 rate / burst 确定性发射，randomSeed / lifetime 区间 / shape / 曲线走 d.p_*
                         d.kind = 2;
                         if (d.tag.empty()) d.tag = "NO TAG";   // scrDecoration.cs:729-737
@@ -26,11 +25,6 @@ void store_add_particle(DecoTemps& T) {
                         d.p_size_hi = d.p_size_hi * 0.01f;
                         d.p_size_end = d.p_size * d.p_sol1;
                         if (d.p_size_end < 0.001f) d.p_size_end = 0.001f;
-                        // color 渐变里的平均 alpha 写进颜色 A 通道（原来默认 255 会让粒子整块纯白）
-                        if (par_alpha >= 0.0f) {
-                            uint32_t aa = static_cast<uint32_t>(std::min(255.0f, std::max(0.0f, par_alpha * 255.0f)) + 0.5f);
-                            d.color = (d.color & 0x00FFFFFFu) | (aa << 24);
-                        }
                         out.decorations.push_back(std::move(d));
 
 }

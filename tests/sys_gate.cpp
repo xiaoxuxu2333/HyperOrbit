@@ -3694,6 +3694,122 @@ static void test_event_parity_6758(const fs::path& tmp_dir) {
     }
 }
 
+static void test_particle_parity(const fs::path& tmp_dir) {
+    fs::create_directories(tmp_dir);
+    const fs::path p_chart = tmp_dir / "particle_parity.adofai";
+    // BPM=60 -> 1 beat = 1.0s, countdown_ticks=0 -> tile[0].t_ns = 0, tile[k].t_ns = k * 1e9
+    write_text_file(p_chart, R"({
+        "pathData": "RRRRRRRRRRRR",
+        "settings": { "version": 15, "bpm": 60, "countdownTicks": 0, "separateCountdownTime": false, "tileSize": 1.5 },
+        "actions": [
+            { "floor": 1, "eventType": "EmitParticle", "tag": "emit_only", "count": 4 },
+            { "floor": 1, "eventType": "EmitParticle", "tag": "rate_zero", "count": 3 },
+            { "floor": 2, "eventType": "SetParticle", "tag": "multi_seg", "targetMode": "Stop" },
+            { "floor": 3, "eventType": "SetParticle", "tag": "multi_seg", "targetMode": "Start" },
+            { "floor": 2, "eventType": "SetParticle", "tag": "sp_unit", "duration": 0, "shapeRadius": 3.0, "velocity": [[3,0],[3,0]], "color": {"mode":"Color","color1":"00ff00"}, "lockRotation": true, "lockScale": true },
+            { "floor": 4, "eventType": "SetFilter", "filter": "Petals", "enabled": true },
+            { "floor": 5, "eventType": "SetFilter", "filter": "PetalsInstant", "enabled": true },
+            { "floor": 6, "eventType": "SetFilter", "filter": "Invert", "enabled": true, "disableOthers": true }
+        ],
+        "decorations": [
+            {
+                "floor": 0, "eventType": "AddParticle", "tag": "cont",
+                "autoPlay": true, "loop": true, "emissionRate": [2, 2], "particleLifetime": [5, 5],
+                "particleSize": [100, 100], "velocity": [[2, 0], [2, 0]], "shapeRadius": 0, "simulationSpeed": 100,
+                "color": {"mode":"Color","color1":"ffffff"},
+                "colorOverLifetime": {
+                    "mode": "Gradient",
+                    "gradient1": {
+                        "alphaKeys": [{"time":0.0,"alpha":1.0},{"time":1.0,"alpha":0.0}],
+                        "colorKeys": [{"time":0.0,"color":"FF0000"},{"time":1.0,"color":"0000FF"}]
+                    }
+                }
+            },
+            {
+                "floor": 0, "eventType": "AddParticle", "tag": "emit_only",
+                "autoPlay": false, "loop": true, "emissionRate": [0, 0], "particleLifetime": [5, 5],
+                "particleSize": [100, 100], "shapeRadius": 0
+            },
+            {
+                "floor": 0, "eventType": "AddParticle", "tag": "rate_zero",
+                "autoPlay": true, "loop": true, "emissionRate": [0, 0], "particleLifetime": [5, 5],
+                "particleSize": [100, 100], "shapeRadius": 0
+            },
+            {
+                "floor": 0, "eventType": "AddParticle", "tag": "sim_nonloop",
+                "autoPlay": true, "loop": false, "playDuration": 1.0, "emissionRate": [10, 10],
+                "particleLifetime": [5, 5], "particleSize": [100, 100], "shapeRadius": 0, "simulationSpeed": 200
+            },
+            {
+                "floor": 0, "eventType": "AddParticle", "tag": "multi_seg",
+                "autoPlay": true, "loop": true, "emissionRate": [2, 2], "particleLifetime": [5, 5],
+                "particleSize": [100, 100], "shapeRadius": 0
+            },
+            {
+                "floor": 0, "eventType": "AddParticle", "tag": "sp_unit",
+                "autoPlay": true, "loop": true, "emissionRate": [1, 1], "particleLifetime": [5, 5],
+                "particleSize": [100, 100], "shapeRadius": 0, "velocity": [[0,0],[0,0]]
+            }
+        ]
+    })");
+    Chart c;
+    GATE_CHECK(load_or_build_chart(p_chart.string(), c), "particle_parity chart loaded");
+    GATE_CHECK(c.decorations.size() == 6, "6 particle decorations loaded");
+    GATE_CHECK(c.decorations[0].p_col_over_grad.enabled == 1 &&
+               c.decorations[0].p_col_over_grad.a1.size() == 2 &&
+               c.decorations[0].p_col_over_grad.c1.size() == 2,
+               "nested gradient1 colorOverLifetime parsed");
+    GATE_CHECK(c.decorations[5].lock_rot == 0 && !c.decorations[5].p_lockrot_evs.empty(),
+               "SetParticle lockRotation stored as timeline event");
+
+    VfxState st;
+    auto count_tag = [&](const char* tag) {
+        int n = 0;
+        for (const auto& p : st.particles) if (p.tag == tag) ++n;
+        return n;
+    };
+    // t = 1.2s
+    eval_vfx(c, 1200000000LL, 0, c.tiles.size(), 0.0, 0.0, 8.0, 4.5, st);
+    double max_x_12 = -1e9;
+    float r_12 = 0.0f, b_12 = 0.0f, a_12 = 0.0f;
+    for (const auto& p : st.particles) {
+        if (p.tag == "cont" && p.x > max_x_12) { max_x_12 = p.x; r_12 = p.r; b_12 = p.b; a_12 = p.a; }
+    }
+    GATE_CHECK(count_tag("emit_only") == 4, "autoPlay:false EmitParticle emits 4");
+    GATE_CHECK(count_tag("rate_zero") == 3, "emissionRate:0 EmitParticle emits 3");
+    // simSpd=200 -> eff_rate=20/s, playDuration=1.0 -> stops at 0.5s real -> ~10-11 particles
+    const int n_sim = count_tag("sim_nonloop");
+    GATE_CHECK(n_sim >= 10 && n_sim <= 12, "simulationSpeed scales rate and non-loop playDuration");
+    GATE_CHECK(r_12 > 0.4f && a_12 < 0.99f, "colorOverLifetime red->blue and alpha fade applied");
+
+    // t = 1.5s: continuous particles must advance in x
+    eval_vfx(c, 1500000000LL, 0, c.tiles.size(), 0.0, 0.0, 8.0, 4.5, st);
+    double max_x_15 = -1e9;
+    for (const auto& p : st.particles) {
+        if (p.tag == "cont" && p.x > max_x_15) max_x_15 = p.x;
+    }
+    GATE_CHECK(max_x_15 > max_x_12 + 0.4, "continuous particle advances over time (not frozen)");
+
+    // t = 3.2s: multi_seg Start(0..2) + Stop(2..3) + Start(3..3.2) keeps alive particles from [0..2]
+    eval_vfx(c, 3200000000LL, 0, c.tiles.size(), 0.0, 0.0, 8.0, 4.5, st);
+    GATE_CHECK(count_tag("multi_seg") >= 4, "multi-segment Start->Stop->Start retains alive particles");
+
+    // SetParticle instant color (00ff00) + velocity/tileSize
+    bool sp_green = false;
+    for (const auto& p : st.particles) {
+        if (p.tag == "sp_unit" && p.g > 0.9f && p.r < 0.1f) sp_green = true;
+    }
+    GATE_CHECK(sp_green, "SetParticle instant color applied");
+
+    // FallingPetals filter states (floor 4 @ 3.0s, floor 5 @ 4.0s, floor 6 @ 5.0s)
+    eval_vfx(c, 3500000000LL, 0, c.tiles.size(), 0.0, 0.0, 8.0, 4.5, st);
+    GATE_CHECK(st.petals_on && std::fabs(st.petals_start_time - 6.0f) < 0.01f, "Petals enabled with startTime=6");
+    eval_vfx(c, 4500000000LL, 0, c.tiles.size(), 0.0, 0.0, 8.0, 4.5, st);
+    GATE_CHECK(st.petals_on && std::fabs(st.petals_start_time - 28.0f) < 0.01f, "PetalsInstant enabled with startTime=28");
+    eval_vfx(c, 5500000000LL, 0, c.tiles.size(), 0.0, 0.0, 8.0, 4.5, st);
+    GATE_CHECK(!st.petals_on, "Petals cleared by disableOthers");
+}
+
 int main() {
     test_time_system();
     test_glitch_dynamic_time();
@@ -3711,6 +3827,7 @@ int main() {
     test_planet_trail_system(tmp_dir);
     test_event_parity_6757(tmp_dir);
     test_event_parity_6758(tmp_dir);
+    test_particle_parity(tmp_dir);
     std::error_code ec;
     fs::remove_all(tmp_dir, ec);
     if (g_fails > 0) {

@@ -363,5 +363,7 @@ if (has("Blur")) return FilterType::Blur;
     //   我方面只有 intensity 一个旋钮 ⇒ 约定：intensity = filter_X/Y 的百分比
     //   （100 = 组件 .ctor 默认 0.008）。见台账 6.374。
     if (has("EarthQuake")) return FilterType::EarthQuake;
+    if (s == "PetalsInstant") return FilterType::PetalsInstant;
+    if (s == "Petals") return FilterType::Petals;
     return FilterType::None;
 }

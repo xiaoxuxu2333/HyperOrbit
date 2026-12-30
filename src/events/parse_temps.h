@@ -445,8 +445,8 @@ struct ParseTemps {
     double& spc_life_lo;
     double& spc_life_hi;
     uint8_t& spc_col_over;
-    std::vector<ParticleAlphaKey>& spc_alpha_keys;
-    std::vector<ParticleColorKey>& spc_col_keys;
+    ParticleGradient& spc_col_grad;
+    ParticleGradient& spc_col_over_grad;
     double& spc_life_v;
     double& spc_size_v;
     double& spc_sol0;

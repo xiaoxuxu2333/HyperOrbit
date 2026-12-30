@@ -1091,7 +1091,7 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
         }
         // ---- 粒子装饰（AddParticle）：按时间确定性地撒点，无状态 ----
         if (d.kind == 2) {
-            if (!d.visible || d.opacity <= 0.1f || d.p_rate <= 0.0f || d.p_life <= 0.0f) continue;
+            if (!d.visible) continue;
             const Decoration& dc = chart.decorations[orig_di];
             double ax = 0.0, ay = 0.0;
             TileMoveEval fm{};
@@ -1114,14 +1114,18 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 ax = green_x;
                 ay = green_y;
             }
+            const double cam_rad = cam_rot_deg * 0.017453292519943295;
+            const double cam_cs = std::cos(cam_rad), cam_sn = std::sin(cam_rad);
             double rx = 0.0, ry = 0.0;
             if (d.rel_to == 1 || d.rel_to == 5) {
                 // relativeTo: Camera / CameraAspect（scrDecoration.cs:392-400、scrParallax.cs:84-89）
                 const double aspect_inv = (d.rel_to == 5 && half_w > 1e-9) ? (half_h / half_w) : 1.0;
                 const double sx = (d.pos_x + d.pivot_x + d.crop_pivot_x) * aspect_inv / 20.0 + 0.5;
                 const double sy = (d.pos_y + d.pivot_y + d.crop_pivot_y) / 20.0 + 0.5;
-                rx = cam_x + (sx - 0.5) * 2.0 * half_w + d.parallax_ox;
-                ry = cam_y + (sy - 0.5) * 2.0 * half_h + d.parallax_oy;
+                const double lx_c = (sx - 0.5) * 2.0 * half_w;
+                const double ly_c = (sy - 0.5) * 2.0 * half_h;
+                rx = cam_x + (cam_cs * lx_c - cam_sn * ly_c) + d.parallax_ox;
+                ry = cam_y + (cam_sn * lx_c + cam_cs * ly_c) + d.parallax_oy;
             } else {
                 const double pxf = d.parallax_x / 100.0;
                 const double pyf = d.parallax_y / 100.0;
@@ -1130,19 +1134,22 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
             }
             float col[4];
             unpack_col(d.color, col);
-            const double t0 = static_cast<double>(d.p_start);
-            if (now_sec < t0) continue;   // 还没被 SetParticle 点火的发射器不发粒子
             // 6.739：tag 手动重放的补间 / 模式与本装饰的烘焙表合并成一份视图（烘焙数据不动）。
-            //   原版 runManually 是往同一个 DOTween 序列里追一条，这里用「合并 + 按 t0 稳定排序」等价。
             const std::vector<ParticleTween>* tws = &dc.p_twens;
             const std::vector<ParticleMode>* pms = &dc.p_modes;
             const std::vector<Decoration::ParticleShapeEv>* sh_evs = &dc.p_shape_evs;
             const std::vector<Decoration::ParticleShapeEv>* am_evs = &dc.p_arcmode_evs;
+            const std::vector<Decoration::ParticleShapeEv>* lr_evs = &dc.p_lockrot_evs;
+            const std::vector<Decoration::ParticleShapeEv>* ls_evs = &dc.p_lockscale_evs;
+            const std::vector<Decoration::ParticleColEv>* col_evs = &dc.p_col_evs;
             const std::vector<Decoration::ParticleColOverEv>* co_evs = &dc.p_colover_evs;
             std::vector<ParticleTween> tws_merge;
             std::vector<ParticleMode> pms_merge;
             std::vector<Decoration::ParticleShapeEv> sh_merge;
             std::vector<Decoration::ParticleShapeEv> am_merge;
+            std::vector<Decoration::ParticleShapeEv> lr_merge;
+            std::vector<Decoration::ParticleShapeEv> ls_merge;
+            std::vector<Decoration::ParticleColEv> col_merge;
             std::vector<Decoration::ParticleColOverEv> co_merge;
             for (const auto& mr : out.manual_ptwens) {
                 if (mr.di != orig_di) continue;
@@ -1170,6 +1177,24 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     std::stable_sort(am_merge.begin(), am_merge.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
                     am_evs = &am_merge;
                 }
+                if (!mr.lockrots.empty()) {
+                    lr_merge = dc.p_lockrot_evs;
+                    lr_merge.insert(lr_merge.end(), mr.lockrots.begin(), mr.lockrots.end());
+                    std::stable_sort(lr_merge.begin(), lr_merge.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+                    lr_evs = &lr_merge;
+                }
+                if (!mr.lockscales.empty()) {
+                    ls_merge = dc.p_lockscale_evs;
+                    ls_merge.insert(ls_merge.end(), mr.lockscales.begin(), mr.lockscales.end());
+                    std::stable_sort(ls_merge.begin(), ls_merge.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+                    ls_evs = &ls_merge;
+                }
+                if (!mr.cols.empty()) {
+                    col_merge = dc.p_col_evs;
+                    col_merge.insert(col_merge.end(), mr.cols.begin(), mr.cols.end());
+                    std::stable_sort(col_merge.begin(), col_merge.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+                    col_evs = &col_merge;
+                }
                 if (!mr.colovers.empty()) {
                     co_merge = dc.p_colover_evs;
                     co_merge.insert(co_merge.end(), mr.colovers.begin(), mr.colovers.end());
@@ -1178,9 +1203,6 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 }
                 break;
             }
-            // ---- HORB0078：SetParticle 的参数补间 + 三态开关 + EmitParticle 爆发 ----
-            // SRC: ffxSetParticlePlus.cs:128-241 —— 每个参数各自一条 DOTween，起点=事件时刻的当前值。
-            //   求值方式：从 AddParticle 的初值出发，按时间顺序把 ≤ t 的段落走一遍（上一段末值即下一段起点）。
             auto tw_at = [&](uint8_t field, double base, double t) -> double {
                 double v = base;
                 for (const auto& tw : *tws) {
@@ -1192,45 +1214,101 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 }
                 return v;
             };
-            // targetMode 三态时间线（Start 播放 / Stop 停发 / Clear 停发并清屏）
-            bool on = d.p_auto != 0;
-            double since = (d.p_auto != 0) ? 0.0 : 1.0e18;
-            double off_at = 1.0e18;
+            // targetMode 三态多段区间（Start 播放 / Stop 停发 / Clear 停发并清屏）
+            std::vector<std::pair<double, double>> emit_segs;
+            bool on = (d.p_auto != 0);
+            double seg_start = on ? 0.0 : 1.0e18;
             double clear_at = -1.0e18;
             for (const auto& m : *pms) {
                 if (m.t > now_sec) break;
                 if (m.mode == 0) {
-                    if (!on) { on = true; since = m.t; off_at = 1.0e18; }
+                    if (!on) { on = true; seg_start = m.t; }
                 } else if (m.mode == 1) {
-                    if (on) { on = false; off_at = m.t; }
+                    if (on) { on = false; if (m.t >= seg_start) emit_segs.emplace_back(seg_start, m.t); }
                 } else {
-                    on = false; off_at = m.t; clear_at = m.t;
+                    on = false;
+                    clear_at = m.t;
+                    emit_segs.clear();
                 }
             }
-            if (now_sec < t0) continue;
-            // World space 发射器：需要按 birth 时刻重放该装饰的位置与旋转
-            // 6.415 诊断：列出此刻真正在发射的粒子发射器（本轮 68s 粒子贡献 +43 mean 的来源定位）
-            static const bool kPartDbg = EngineConfig::get().raw("HYPERORBIT_PARTDBG") != nullptr;
-            if (kPartDbg) {
-                std::fprintf(stderr, "[Part] '%.*s' fl=%d vis=%d op=%.1f t0=%.2f on=%d since=%.2f rate=%.1f life=%.3f sz=%.1f sol=%.2f spread=%.1f a=%.3f max=%.0f sim=%.2f\n",
-                             static_cast<int>(d.tag.size()), d.tag.data(), static_cast<int>(d.floor), static_cast<int>(d.visible), d.opacity,
-                             t0, on ? 1 : 0, since, tw_at(PF_RATE, d.p_rate, now_sec), tw_at(PF_LIFE, d.p_life, now_sec),
-                             tw_at(PF_SIZE_LO, dc.p_size_lo, now_sec), tw_at(PF_SOL1, dc.p_sol1, now_sec), tw_at(PF_SPREAD, d.p_spread, now_sec),
-                             col[3], tw_at(PF_MAX, dc.p_max, now_sec), tw_at(PF_SIM, dc.p_sim, now_sec));
-                std::fprintf(stderr, "[PartCol] '%.*s' rgb=%.2f/%.2f/%.2f\n",
-                             static_cast<int>(d.tag.size()), d.tag.data(),
-                             static_cast<double>(col[0]), static_cast<double>(col[1]), static_cast<double>(col[2]));
-            }
-            const float sz_big = std::max(d.p_size, d.p_size_end);
+            if (on && now_sec >= seg_start) emit_segs.emplace_back(seg_start, now_sec);
+            for (auto& sg : emit_segs) sg.first = std::max(sg.first, clear_at);
+            emit_segs.erase(std::remove_if(emit_segs.begin(), emit_segs.end(),
+                                           [](const auto& sg) { return sg.second < sg.first; }),
+                            emit_segs.end());
+
             bool has_size_tw = false;
-            bool has_life_or_sim_tw = false;
+            bool has_rate_or_sim_tw = false;
             for (const auto& tw : *tws) {
                 if (tw.field == PF_SIZE_LO || tw.field == PF_SIZE_HI) has_size_tw = true;
-                if (tw.field == PF_LIFE || tw.field == PF_SIM) has_life_or_sim_tw = true;
+                if (tw.field == PF_RATE || tw.field == PF_SIM) has_rate_or_sim_tw = true;
             }
-            if (sz_big <= 0.002f && !has_size_tw) continue;   // 直径 <0.2% 砖距 = 亚像素，原版也看不见
+            const float sz_big = std::max(d.p_size, d.p_size_end);
+            if (sz_big <= 0.002f && !has_size_tw) continue;
             const int max_p = std::max(1, static_cast<int>(tw_at(PF_MAX, dc.p_max, now_sec)));
-            int emitted_this = 0;
+            const double ts = std::max(0.1, static_cast<double>(chart.settings.tile_size));
+            const double r_spd = 5.0 / ts;
+            const double cz = (chart.settings.cam_zoom > 1.0) ? (chart.settings.cam_zoom / 100.0) : 1.0;
+            const double ortho_orig = half_h * ts;
+            const double lock_scale_base = ortho_orig * 0.2 / cz;
+            static const char* kSkipImg = EngineConfig::get().raw("HYPERORBIT_SKIPIMG");
+            const bool has_skip_img = (kSkipImg && *kSkipImg && static_cast<size_t>(d.image_id) < chart.image_names.size() &&
+                                       chart.image_names[static_cast<size_t>(d.image_id)].find(kSkipImg) != std::string::npos);
+            if (has_skip_img) continue;
+
+            auto sample_alpha_keys = [](const std::vector<ParticleAlphaKey>& keys, float u) -> float {
+                if (keys.empty()) return 1.0f;
+                if (u <= keys.front().t) return keys.front().a;
+                for (size_t i = 1; i < keys.size(); ++i) {
+                    if (u <= keys[i].t) {
+                        const float span = std::max(1e-6f, keys[i].t - keys[i - 1].t);
+                        return keys[i - 1].a + (keys[i].a - keys[i - 1].a) * ((u - keys[i - 1].t) / span);
+                    }
+                }
+                return keys.back().a;
+            };
+            auto sample_color_keys = [](const std::vector<ParticleColorKey>& keys, float u, float& r, float& g, float& b) {
+                if (keys.empty()) { r = g = b = 1.0f; return; }
+                if (u <= keys.front().t) { r = keys.front().r; g = keys.front().g; b = keys.front().b; return; }
+                for (size_t i = 1; i < keys.size(); ++i) {
+                    if (u <= keys[i].t) {
+                        const float span = std::max(1e-6f, keys[i].t - keys[i - 1].t);
+                        const float f = (u - keys[i - 1].t) / span;
+                        r = keys[i - 1].r + (keys[i].r - keys[i - 1].r) * f;
+                        g = keys[i - 1].g + (keys[i].g - keys[i - 1].g) * f;
+                        b = keys[i - 1].b + (keys[i].b - keys[i - 1].b) * f;
+                        return;
+                    }
+                }
+                r = keys.back().r; g = keys.back().g; b = keys.back().b;
+            };
+            auto eval_grad = [&](const ParticleGradient& grad, float u, float rnd_pick, float& r, float& g, float& b, float& a) {
+                float c1[4], c2[4];
+                unpack_col(grad.color1, c1);
+                unpack_col(grad.color2, c2);
+                if (grad.mode == 0) {
+                    r = c1[0]; g = c1[1]; b = c1[2]; a = c1[3];
+                } else if (grad.mode == 2) {
+                    r = c1[0] + (c2[0] - c1[0]) * rnd_pick;
+                    g = c1[1] + (c2[1] - c1[1]) * rnd_pick;
+                    b = c1[2] + (c2[2] - c1[2]) * rnd_pick;
+                    a = c1[3] + (c2[3] - c1[3]) * rnd_pick;
+                } else if (grad.mode == 1 || grad.mode == 4) {
+                    const float t_s = (grad.mode == 4) ? rnd_pick : u;
+                    sample_color_keys(grad.c1, t_s, r, g, b);
+                    a = sample_alpha_keys(grad.a1, t_s);
+                } else {
+                    float r1 = 1.0f, g1 = 1.0f, b1 = 1.0f, a1 = 1.0f;
+                    float r2 = 1.0f, g2 = 1.0f, b2 = 1.0f, a2 = 1.0f;
+                    sample_color_keys(grad.c1, u, r1, g1, b1); a1 = sample_alpha_keys(grad.a1, u);
+                    sample_color_keys(grad.c2, u, r2, g2, b2); a2 = sample_alpha_keys(grad.a2, u);
+                    r = r1 + (r2 - r1) * rnd_pick;
+                    g = g1 + (g2 - g1) * rnd_pick;
+                    b = b1 + (b2 - b1) * rnd_pick;
+                    a = a1 + (a2 - a1) * rnd_pick;
+                }
+            };
+
             struct BirthEval {
                 bool valid = false;
                 uint8_t shape = 0;
@@ -1240,24 +1318,22 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 float u = 0.0f;
                 double spread = 0.0;
                 double arc_rad = 0.0;
-                double eff_t = 0.0;
+                double d0_cur = 0.0, d1_cur = 0.0;
                 double vxm = 0.0, vxh = 0.0, vym = 0.0, vyh = 0.0;
                 double emit_rx = 0.0, emit_ry = 0.0;
+                double emit_sx = 100.0, emit_sy = 100.0;
+                double cam_scale_mul = 1.0;
                 double cs = 1.0, sn = 0.0;
                 double rlo = 0.0, rhi = 0.0;
                 double size_lo = 0.0, size_hi = 0.0;
                 double curve = 1.0;
-                float r_base = 1.0f, g_base = 1.0f, b_base = 1.0f, a_base = 1.0f;
+                const ParticleGradient* start_grad = nullptr;
+                const ParticleGradient* over_grad = nullptr;
+                float emitter_u = 0.0f;
                 double grav_dy = 0.0;
             };
-            const double ts = std::max(0.1, static_cast<double>(chart.settings.tile_size));
-            const double r_spd = 5.0 / ts;
-            const float op_norm = std::clamp(d.opacity / 100.0f, 0.0f, 1.0f);
-            static const char* kSkipImg = EngineConfig::get().raw("HYPERORBIT_SKIPIMG");
-            const bool has_skip_img = (kSkipImg && *kSkipImg && static_cast<size_t>(d.image_id) < chart.image_names.size() &&
-                                       chart.image_names[static_cast<size_t>(d.image_id)].find(kSkipImg) != std::string::npos);
 
-            auto eval_birth = [&](double birth, double life_rnd = 0.5) -> BirthEval {
+            auto eval_birth = [&](double birth, double seg_a, double life_rnd) -> BirthEval {
                 BirthEval be{};
                 const double sim = std::max(0.0, tw_at(PF_SIM, dc.p_sim, birth)) * static_cast<double>(chart.settings.song_pitch);
                 const double life_lo = tw_at(PF_LIFE_LO, dc.p_life_lo, birth);
@@ -1281,52 +1357,104 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 if (be.shape != 1) {
                     be.arc_rad = std::clamp(tw_at(PF_ARC, dc.p_arc, birth), 0.0, 360.0) * (3.14159265358979323846 / 180.0);
                 }
-                const double d0_cur = tw_at(PF_DRAG0, dc.p_drag0, birth);
-                const double d1_cur = tw_at(PF_DRAG1, dc.p_drag1, birth);
-                const double d_avg = std::max(0.0, d0_cur + 0.5 * (d1_cur - d0_cur) * static_cast<double>(u));
-                be.eff_t = (d_avg > 1e-5) ? ((1.0 - std::exp(-d_avg * age)) / d_avg) : age;
+                be.d0_cur = tw_at(PF_DRAG0, dc.p_drag0, birth);
+                be.d1_cur = tw_at(PF_DRAG1, dc.p_drag1, birth);
                 be.vxm = tw_at(PF_VX_MEAN, d.p_vx, birth);
                 be.vxh = tw_at(PF_VX_HALF, d.p_vx2, birth);
                 be.vym = tw_at(PF_VY_MEAN, d.p_vy, birth);
                 be.vyh = tw_at(PF_VY_HALF, d.p_vy2, birth);
                 be.emit_rx = rx;
                 be.emit_ry = ry;
-                double emit_rot_deg = static_cast<double>(d.rot_deg) + fm.drot_deg;
+                be.emit_sx = static_cast<double>(d.scale_x);
+                be.emit_sy = static_cast<double>(d.scale_y);
+                const double t_lock = (dc.p_sim_space == 1) ? birth : now_sec;
+                uint8_t cur_lr = dc.lock_rot;
+                for (const auto& lr : *lr_evs) { if (lr.t > t_lock) break; cur_lr = lr.val; }
+                uint8_t cur_ls = dc.lock_scale;
+                for (const auto& ls : *ls_evs) { if (ls.t > t_lock) break; cur_ls = ls.val; }
+                be.cam_scale_mul = (cur_ls != 0) ? (lock_scale_base * static_cast<double>(d.scale_mul)) : static_cast<double>(d.scale_mul);
+                double emit_rot_deg = static_cast<double>(d.rot_deg) + fm.drot_deg + (cur_lr != 0 ? cam_rot_deg : 0.0);
                 if (dc.p_sim_space == 1) {
                     const int64_t b_ns = static_cast<int64_t>(birth * 1e9);
                     VfxState::DecoWork bw = out.base_work_decos[si];
-                    for (uint32_t mi : out.deco_move_events[si]) {
-                        const auto& md = chart.move_deco_events[mi];
-                        if (md.t_ns > b_ns) break;
-                        const float mu = eval_progress(b_ns, md.t_ns, md.duration_ns, md.ease);
-                        const bool r_used = (md.mask & (1u << 20)) != 0;
-                        const bool r_last = r_used && md.rel_to == 6;
-                        if (r_used && md.rel_to != 6) bw.rel_to = md.rel_to;
-                        const float pmul = (bw.rel_to == 1) ? chart.settings.tile_size : 1.0f;
-                        if (md.mask & (1u << 1)) { const float x0 = bw.pos_x; const float bx = r_last ? x0 : dc.pos_x; bw.pos_x = x0 + (bx + md.pos_x * pmul - x0) * mu; }
-                        if (md.mask & (1u << 2)) { const float y0 = bw.pos_y; const float by = r_last ? y0 : dc.pos_y; bw.pos_y = y0 + (by + md.pos_y * pmul - y0) * mu; }
-                        if (md.mask & (1u << 3)) { const float r0 = bw.rot_deg; bw.rot_deg = r0 + (dc.rot_deg + md.rot_deg - r0) * mu; }
-                        if (md.mask & (1u << 9)) { const double p0 = bw.parallax_x; bw.parallax_x = static_cast<float>(p0 + (md.parallax_x - p0) * mu); }
-                        if (md.mask & (1u << 10)) { const double p0 = bw.parallax_y; bw.parallax_y = static_cast<float>(p0 + (md.parallax_y - p0) * mu); }
-                        if (md.mask & (1u << 11)) { const double p0 = bw.parallax_ox; bw.parallax_ox = static_cast<float>(p0 + (md.parallax_ox - p0) * mu); }
-                        if (md.mask & (1u << 12)) { const double p0 = bw.parallax_oy; bw.parallax_oy = static_cast<float>(p0 + (md.parallax_oy - p0) * mu); }
-                        if (md.mask & (1u << 18)) { const float q0 = bw.pivot_x; bw.pivot_x = q0 + (md.pivot_x - q0) * mu; }
-                        if (md.mask & (1u << 19)) { const float q0 = bw.pivot_y; bw.pivot_y = q0 + (md.pivot_y - q0) * mu; }
-                        if (md.mask & (1u << 22)) bw.crop_pivot_x = md.crop_pivot_x;
-                        if (md.mask & (1u << 23)) bw.crop_pivot_y = md.crop_pivot_y;
+                    if (out.manual_move_decos.empty()) {
+                        for (uint32_t mi : out.deco_move_events[si]) {
+                            const auto& md = chart.move_deco_events[mi];
+                            if (md.t_ns > b_ns) break;
+                            if (md.manual_only) continue;
+                            const float mu = eval_progress(b_ns, md.t_ns, md.duration_ns, md.ease);
+                            const bool r_used = (md.mask & (1u << 20)) != 0;
+                            const bool r_last = r_used && md.rel_to == 6;
+                            if (r_used && md.rel_to != 6) bw.rel_to = md.rel_to;
+                            const float pmul = (bw.rel_to == 1 || bw.rel_to == 5) ? chart.settings.tile_size : 1.0f;
+                            if (md.mask & (1u << 1)) { const float x0 = bw.pos_x; const float bx = r_last ? x0 : dc.pos_x; bw.pos_x = x0 + (bx + md.pos_x * pmul - x0) * mu; }
+                            if (md.mask & (1u << 2)) { const float y0 = bw.pos_y; const float by = r_last ? y0 : dc.pos_y; bw.pos_y = y0 + (by + md.pos_y * pmul - y0) * mu; }
+                            if (md.mask & (1u << 3)) { const float r0 = bw.rot_deg; bw.rot_deg = r0 + (dc.rot_deg + md.rot_deg - r0) * mu; }
+                            if (md.mask & (1u << 4)) { const float s0 = bw.scale_x; bw.scale_x = s0 + (md.scale_x - s0) * mu; }
+                            if (md.mask & (1u << 5)) { const float s0 = bw.scale_y; bw.scale_y = s0 + (md.scale_y - s0) * mu; }
+                            if (md.mask & (1u << 9)) { const double p0 = bw.parallax_x; bw.parallax_x = static_cast<float>(p0 + (md.parallax_x - p0) * mu); }
+                            if (md.mask & (1u << 10)) { const double p0 = bw.parallax_y; bw.parallax_y = static_cast<float>(p0 + (md.parallax_y - p0) * mu); }
+                            if (md.mask & (1u << 11)) { const double p0 = bw.parallax_ox; bw.parallax_ox = static_cast<float>(p0 + (md.parallax_ox - p0) * mu); }
+                            if (md.mask & (1u << 12)) { const double p0 = bw.parallax_oy; bw.parallax_oy = static_cast<float>(p0 + (md.parallax_oy - p0) * mu); }
+                            if (md.mask & (1u << 18)) { const float q0 = bw.pivot_x; bw.pivot_x = q0 + (md.pivot_x - q0) * mu; }
+                            if (md.mask & (1u << 19)) { const float q0 = bw.pivot_y; bw.pivot_y = q0 + (md.pivot_y - q0) * mu; }
+                            if (md.mask & (1u << 22)) bw.crop_pivot_x = md.crop_pivot_x;
+                            if (md.mask & (1u << 23)) bw.crop_pivot_y = md.crop_pivot_y;
+                        }
+                    } else {
+                        struct BWEv { int64_t t0_ns; uint32_t mi; };
+                        std::vector<BWEv> bwevs;
+                        for (uint32_t mi : out.deco_move_events[si]) {
+                            const auto& md = chart.move_deco_events[mi];
+                            if (md.t_ns <= b_ns && !md.manual_only) bwevs.push_back({md.t_ns, mi});
+                        }
+                        for (const auto& mm : out.manual_move_decos) {
+                            if (mm.src < 0 || static_cast<size_t>(mm.src) >= chart.move_deco_events.size() || mm.t0_ns > b_ns) continue;
+                            const auto& tg = out.move_targets[static_cast<size_t>(mm.src)];
+                            if (std::binary_search(tg.begin(), tg.end(), static_cast<uint32_t>(orig_di))) {
+                                bwevs.push_back({mm.t0_ns, static_cast<uint32_t>(mm.src)});
+                            }
+                        }
+                        std::stable_sort(bwevs.begin(), bwevs.end(), [](const BWEv& a, const BWEv& b) { return a.t0_ns < b.t0_ns; });
+                        for (const auto& be_ev : bwevs) {
+                            const auto& md = chart.move_deco_events[be_ev.mi];
+                            const float mu = eval_progress(b_ns, be_ev.t0_ns, md.duration_ns, md.ease);
+                            const bool r_used = (md.mask & (1u << 20)) != 0;
+                            const bool r_last = r_used && md.rel_to == 6;
+                            if (r_used && md.rel_to != 6) bw.rel_to = md.rel_to;
+                            const float pmul = (bw.rel_to == 1 || bw.rel_to == 5) ? chart.settings.tile_size : 1.0f;
+                            if (md.mask & (1u << 1)) { const float x0 = bw.pos_x; const float bx = r_last ? x0 : dc.pos_x; bw.pos_x = x0 + (bx + md.pos_x * pmul - x0) * mu; }
+                            if (md.mask & (1u << 2)) { const float y0 = bw.pos_y; const float by = r_last ? y0 : dc.pos_y; bw.pos_y = y0 + (by + md.pos_y * pmul - y0) * mu; }
+                            if (md.mask & (1u << 3)) { const float r0 = bw.rot_deg; bw.rot_deg = r0 + (dc.rot_deg + md.rot_deg - r0) * mu; }
+                            if (md.mask & (1u << 4)) { const float s0 = bw.scale_x; bw.scale_x = s0 + (md.scale_x - s0) * mu; }
+                            if (md.mask & (1u << 5)) { const float s0 = bw.scale_y; bw.scale_y = s0 + (md.scale_y - s0) * mu; }
+                            if (md.mask & (1u << 9)) { const double p0 = bw.parallax_x; bw.parallax_x = static_cast<float>(p0 + (md.parallax_x - p0) * mu); }
+                            if (md.mask & (1u << 10)) { const double p0 = bw.parallax_y; bw.parallax_y = static_cast<float>(p0 + (md.parallax_y - p0) * mu); }
+                            if (md.mask & (1u << 11)) { const double p0 = bw.parallax_ox; bw.parallax_ox = static_cast<float>(p0 + (md.parallax_ox - p0) * mu); }
+                            if (md.mask & (1u << 12)) { const double p0 = bw.parallax_oy; bw.parallax_oy = static_cast<float>(p0 + (md.parallax_oy - p0) * mu); }
+                            if (md.mask & (1u << 18)) { const float q0 = bw.pivot_x; bw.pivot_x = q0 + (md.pivot_x - q0) * mu; }
+                            if (md.mask & (1u << 19)) { const float q0 = bw.pivot_y; bw.pivot_y = q0 + (md.pivot_y - q0) * mu; }
+                            if (md.mask & (1u << 22)) bw.crop_pivot_x = md.crop_pivot_x;
+                            if (md.mask & (1u << 23)) bw.crop_pivot_y = md.crop_pivot_y;
+                        }
                     }
                     const double bpxf = bw.parallax_x / 100.0;
                     const double bpyf = bw.parallax_y / 100.0;
-                    if (bw.rel_to == 1) {
-                        const double bsx = (bw.pos_x + bw.pivot_x + bw.crop_pivot_x) / 20.0 + 0.5;
+                    if (bw.rel_to == 1 || bw.rel_to == 5) {
+                        const double aspect_inv = (bw.rel_to == 5 && half_w > 1e-9) ? (half_h / half_w) : 1.0;
+                        const double bsx = (bw.pos_x + bw.pivot_x + bw.crop_pivot_x) * aspect_inv / 20.0 + 0.5;
                         const double bsy = (bw.pos_y + bw.pivot_y + bw.crop_pivot_y) / 20.0 + 0.5;
-                        be.emit_rx = cam_x + (bsx - 0.5) * 2.0 * half_w + bw.parallax_ox;
-                        be.emit_ry = cam_y + (bsy - 0.5) * 2.0 * half_h + bw.parallax_oy;
+                        const double blx_c = (bsx - 0.5) * 2.0 * half_w;
+                        const double bly_c = (bsy - 0.5) * 2.0 * half_h;
+                        be.emit_rx = cam_x + (cam_cs * blx_c - cam_sn * bly_c) + bw.parallax_ox;
+                        be.emit_ry = cam_y + (cam_sn * blx_c + cam_cs * bly_c) + bw.parallax_oy;
                     } else {
                         be.emit_rx = cam_x * bpxf + (ax + bw.pos_x) * (1.0 - bpxf) + bw.parallax_ox;
                         be.emit_ry = cam_y * bpyf + (ay + bw.pos_y) * (1.0 - bpyf) + bw.parallax_oy;
                     }
-                    emit_rot_deg = static_cast<double>(bw.rot_deg) + fm.drot_deg;
+                    emit_rot_deg = static_cast<double>(bw.rot_deg) + fm.drot_deg + (cur_lr != 0 ? cam_rot_deg : 0.0);
+                    be.emit_sx = static_cast<double>(bw.scale_x);
+                    be.emit_sy = static_cast<double>(bw.scale_y);
                 }
                 const double pr = emit_rot_deg * 0.017453292519943295;
                 be.cs = std::cos(pr);
@@ -1338,78 +1466,59 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 const double sol0 = tw_at(PF_SOL0, dc.p_sol0, birth);
                 const double sol1 = tw_at(PF_SOL1, dc.p_sol1, birth);
                 be.curve = sol0 + (sol1 - sol0) * static_cast<double>(u);
-                be.r_base = static_cast<float>(tw_at(PF_C_R, col[0], birth));
-                be.g_base = static_cast<float>(tw_at(PF_C_G, col[1], birth));
-                be.b_base = static_cast<float>(tw_at(PF_C_B, col[2], birth));
-                const std::vector<ParticleColorKey>* pcol_ptr = &dc.p_col_over;
-                const std::vector<ParticleAlphaKey>* palp_ptr = &dc.p_alpha;
+                be.start_grad = dc.p_col_grad.enabled ? &dc.p_col_grad : nullptr;
+                for (const auto& ce : *col_evs) {
+                    if (ce.t > birth) break;
+                    be.start_grad = &ce.grad;
+                }
+                be.over_grad = dc.p_col_over_grad.enabled ? &dc.p_col_over_grad : nullptr;
                 for (const auto& ce : *co_evs) {
                     if (ce.t > birth) break;
-                    pcol_ptr = &ce.col;
-                    palp_ptr = &ce.alpha;
+                    be.over_grad = &ce.grad;
                 }
-                if (!pcol_ptr->empty()) {
-                    float cr_o = pcol_ptr->back().r, cg_o = pcol_ptr->back().g, cb_o = pcol_ptr->back().b;
-                    if (u <= pcol_ptr->front().t) {
-                        cr_o = pcol_ptr->front().r; cg_o = pcol_ptr->front().g; cb_o = pcol_ptr->front().b;
-                    } else {
-                        for (size_t i = 1; i < pcol_ptr->size(); ++i) {
-                            const auto& k0 = (*pcol_ptr)[i - 1];
-                            const auto& k1 = (*pcol_ptr)[i];
-                            if (u <= k1.t) {
-                                const float span = std::max(1e-6f, k1.t - k0.t);
-                                const float f = (u - k0.t) / span;
-                                cr_o = k0.r + (k1.r - k0.r) * f;
-                                cg_o = k0.g + (k1.g - k0.g) * f;
-                                cb_o = k0.b + (k1.b - k0.b) * f;
-                                break;
-                            }
-                        }
-                    }
-                    be.r_base *= cr_o; be.g_base *= cg_o; be.b_base *= cb_o;
-                }
-                float a_over = 1.0f;
-                if (!palp_ptr->empty()) {
-                    a_over = palp_ptr->back().a;
-                    if (u <= palp_ptr->front().t) a_over = palp_ptr->front().a;
-                    else {
-                        for (size_t i = 1; i < palp_ptr->size(); ++i) {
-                            const auto& k0 = (*palp_ptr)[i - 1];
-                            const auto& k1 = (*palp_ptr)[i];
-                            if (u <= k1.t) {
-                                const float span = std::max(1e-6f, k1.t - k0.t);
-                                a_over = k0.a + (k1.a - k0.a) * ((u - k0.t) / span);
-                                break;
-                            }
-                        }
-                    }
-                }
-                be.a_base = static_cast<float>(tw_at(PF_C_A, col[3], birth)) * op_norm * a_over;
+                const double pd = std::max(0.01, static_cast<double>(dc.p_play_dur));
+                be.emitter_u = static_cast<float>(std::fmod(std::max(0.0, (birth - seg_a) * sim) / pd, 1.0));
                 be.grav_dy = 0.5 * d.p_gravity * age * age;
                 return be;
             };
 
-            int seq = 0;
-            auto spawn_from = [&](const BirthEval& be, uint32_t seed) {
+            int emitted_this = 0;
+            auto spawn_from = [&](const BirthEval& be, uint32_t seed, int seq, int burst_k, int burst_n) {
                 if (emitted_this >= max_p) return;
-                if (be.a_base <= 0.001f || has_skip_img) return;
                 uint32_t h = seed * 2654435761u ^ (static_cast<uint32_t>(seq) * 2246822519u);
                 auto rnd = [&](int k) {
                     uint32_t v = h + static_cast<uint32_t>(k) * 374761393u;
                     v = (v ^ (v >> 13)) * 1274126177u;
                     return static_cast<double>((v ^ (v >> 16)) & 0xFFFF) / 65535.0;
                 };
+                float r_p = col[0], g_p = col[1], b_p = col[2], a_p = col[3];
+                if (be.start_grad) {
+                    eval_grad(*be.start_grad, be.emitter_u, static_cast<float>(rnd(13)), r_p, g_p, b_p, a_p);
+                }
+                if (be.over_grad && be.over_grad->enabled) {
+                    float or_ = 1.0f, og = 1.0f, ob = 1.0f, oa = 1.0f;
+                    eval_grad(*be.over_grad, be.u, static_cast<float>(rnd(14)), or_, og, ob, oa);
+                    r_p *= or_; g_p *= og; b_p *= ob; a_p *= oa;
+                }
+                if (a_p <= 0.001f) return;
+
+                const double scx = std::fabs(be.emit_sx) / 100.0 * be.cam_scale_mul;
+                const double scy = std::fabs(be.emit_sy) / 100.0 * be.cam_scale_mul;
                 double sx = 0.0, sy = 0.0;
                 double radial_vx = 0.0, radial_vy = 0.0;
                 if (be.shape == 1) {
-                    const double hx = std::fabs(static_cast<double>(d.scale_x)) / 100.0 * 0.5;
-                    const double hy = std::fabs(static_cast<double>(d.scale_y)) / 100.0 * 0.5;
+                    const double hx = scx * 0.5 / ts;
+                    const double hy = scy * 0.5 / ts;
                     sx = (rnd(1) * 2.0 - 1.0) * hx;
                     sy = (rnd(2) * 2.0 - 1.0) * hy;
                 } else {
                     double ang = 0.0;
                     if (be.arc_mode == 1) {
-                        ang = 0.0;
+                        if (burst_n > 0) {
+                            ang = (static_cast<double>(burst_k) / static_cast<double>(burst_n) - 0.5) * be.arc_rad;
+                        } else {
+                            ang = 0.0;
+                        }
                     } else if (be.arc_mode == 2) {
                         ang = (std::fmod(static_cast<double>(seq) * 0.61803398875, 1.0) - 0.5) * be.arc_rad;
                     } else if (be.arc_mode == 3) {
@@ -1421,23 +1530,46 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                     }
                     const double rad = std::sqrt(rnd(5)) * be.spread;
                     const double cang = std::cos(ang), sang = std::sin(ang);
-                    const double scx = std::fabs(static_cast<double>(d.scale_x)) / 100.0;
-                    const double scy = std::fabs(static_cast<double>(d.scale_y)) / 100.0;
                     sx = cang * rad * scx;
                     sy = sang * rad * scy;
                     radial_vx = cang * r_spd;
                     radial_vy = sang * r_spd;
                 }
-                const double vx = be.vxm + (rnd(3) * 2.0 - 1.0) * be.vxh + radial_vx;
-                const double vy = be.vym + (rnd(4) * 2.0 - 1.0) * be.vyh + radial_vy;
-                const double lx = sx + vx * be.eff_t + ((d.rel_to == 0) ? static_cast<double>(d.pivot_x + d.crop_pivot_x) : 0.0);
-                const double ly = sy + vy * be.eff_t + ((d.rel_to == 0) ? static_cast<double>(d.pivot_y + d.crop_pivot_y) : 0.0);
-                const double size0 = be.size_lo + (be.size_hi - be.size_lo) * rnd(7);
+                const double size0 = (be.size_lo + (be.size_hi - be.size_lo) * rnd(7)) * be.cam_scale_mul;
                 const double size_world = size0 * be.curve;
                 if (size_world <= 0.0) return;
                 float half_tiles = static_cast<float>((size_world / ts) * 0.5);
-                if (half_tiles > 24.0f) half_tiles = 24.0f;
+                const float max_half_screen = 0.5f * static_cast<float>(half_h);
+                if (half_tiles > max_half_screen) half_tiles = max_half_screen;
                 if (half_tiles < 0.001f) return;
+
+                double vx = be.vxm + (rnd(3) * 2.0 - 1.0) * be.vxh + radial_vx;
+                double vy = be.vym + (rnd(4) * 2.0 - 1.0) * be.vyh + radial_vy;
+                double dx = 0.0, dy = 0.0;
+                if (std::fabs(be.d0_cur) > 1e-6 || std::fabs(be.d1_cur) > 1e-6) {
+                    constexpr int kDragSteps = 8;
+                    const double step_t = be.age / static_cast<double>(kDragSteps);
+                    for (int ds = 0; ds < kDragSteps; ++ds) {
+                        const double u_mid = (static_cast<double>(ds) + 0.5) / static_cast<double>(kDragSteps);
+                        const double drag_k = be.d0_cur + (be.d1_cur - be.d0_cur) * u_mid;
+                        const double v_mag = std::hypot(vx, vy);
+                        const double damp = drag_k * size_world * v_mag * step_t;
+                        const double factor = std::clamp(1.0 - damp, 0.0, 4.0);
+                        vx *= factor;
+                        vy *= factor;
+                        if (!std::isfinite(vx) || !std::isfinite(vy) || std::hypot(vx, vy) > 1000.0) {
+                            vx = std::clamp(vx, -1000.0, 1000.0);
+                            vy = std::clamp(vy, -1000.0, 1000.0);
+                        }
+                        dx += vx * step_t;
+                        dy += vy * step_t;
+                    }
+                } else {
+                    dx = vx * be.age;
+                    dy = vy * be.age;
+                }
+                const double lx = sx + dx + ((d.rel_to == 0) ? static_cast<double>(d.pivot_x + d.crop_pivot_x) : 0.0);
+                const double ly = sy + dy + ((d.rel_to == 0) ? static_cast<double>(d.pivot_y + d.crop_pivot_y) : 0.0);
                 ParticleItem pi{};
                 pi.x = static_cast<float>(be.emit_rx + be.cs * lx - be.sn * ly);
                 pi.y = static_cast<float>(be.emit_ry + be.sn * lx + be.cs * ly + be.grav_dy);
@@ -1445,10 +1577,10 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 const double rotot = be.rlo + (be.rhi - be.rlo) * rnd(9);
                 pi.rot = static_cast<float>(srot + rotot * be.age);
                 pi.size = half_tiles;
-                pi.r = be.r_base;
-                pi.g = be.g_base;
-                pi.b = be.b_base;
-                pi.a = be.a_base;
+                pi.r = r_p;
+                pi.g = g_p;
+                pi.b = b_p;
+                pi.a = a_p;
                 pi.image_id = d.image_id;
                 pi.depth = d.depth;
                 pi.seq = cur_seq;
@@ -1469,39 +1601,70 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                 ++emitted_this;
                 out.particles.push_back(pi);
             };
-            // ---- 连续发射（rate），只在「开」的时间窗内出生；Stop 后已出生的粒子继续存活到 life 结束 ----
+
+            // ---- 合并连续发射与 EmitParticle 爆发，按 birth 升序生成并执行 maxParticles ----
             const uint32_t base_seed = (dc.p_seed != 0u) ? dc.p_seed : (static_cast<uint32_t>(d.floor) * 7u + 1u);
-            auto seq_life_rnd = [&](uint32_t seed_base, int s) -> double {
-                uint32_t v = (seed_base * 2654435761u ^ (static_cast<uint32_t>(s) * 2246822519u)) + 12u * 374761393u;
+            auto seq_rnd = [&](uint32_t seed_base, int s, uint32_t salt) -> double {
+                uint32_t v = (seed_base * 2654435761u ^ (static_cast<uint32_t>(s) * 2246822519u)) + salt * 374761393u;
                 v = (v ^ (v >> 13)) * 1274126177u;
                 return static_cast<double>((v ^ (v >> 16)) & 0xFFFF) / 65535.0;
             };
+            struct CandBirth {
+                double birth;
+                double seg_a;
+                uint32_t seed;
+                int seq;
+                int burst_k;
+                int burst_n;
+            };
+            std::vector<CandBirth> cands;
             const double max_life = std::max(0.01, static_cast<double>(std::max(dc.p_life_lo, dc.p_life_hi)));
-            const double const_sim = std::max(0.0, static_cast<double>(dc.p_sim)) * static_cast<double>(chart.settings.song_pitch);
-            const double const_max_age_real = (!has_life_or_sim_tw && const_sim > 1e-9)
-                                                  ? (max_life / const_sim)
-                                                  : 1.0e18;
-            if (on || (off_at < 1.0e17 && (now_sec - off_at) <= max_life && clear_at < off_at)) {
-                const double win_a = std::max(since, clear_at);
-                double win_b = std::min(now_sec, off_at);
-                if (!dc.p_loop) win_b = std::min(win_b, since + static_cast<double>(dc.p_play_dur));
-                if (win_b >= win_a) {
-                    double birth = win_b;
-                    int seq_idx = 0;
-                    while (birth >= win_a && emitted_this < max_p) {
-                        if ((now_sec - birth) > const_max_age_real) break;
-                        const double rate = tw_at(PF_RATE, d.p_rate, birth);
-                        if (rate <= 1e-6) break;
-                        seq = seq_idx;
-                        const BirthEval be = eval_birth(birth, seq_life_rnd(base_seed, seq));
-                        if (be.valid) spawn_from(be, base_seed);
-                        birth -= 1.0 / rate;
-                        ++seq_idx;
+            for (size_t seg_idx = 0; seg_idx < emit_segs.size(); ++seg_idx) {
+                const double seg_a = emit_segs[seg_idx].first;
+                const double seg_b = emit_segs[seg_idx].second;
+                const uint32_t seg_seed = base_seed ^ static_cast<uint32_t>(seg_idx * 1315423911u);
+                if (!has_rate_or_sim_tw) {
+                    const double sim = std::max(0.0, static_cast<double>(dc.p_sim)) * static_cast<double>(chart.settings.song_pitch);
+                    const double rate_val = (dc.p_rate_hi > dc.p_rate_lo + 1e-6f)
+                        ? (static_cast<double>(dc.p_rate_lo) + static_cast<double>(dc.p_rate_hi - dc.p_rate_lo) * seq_rnd(seg_seed, 0, 15u))
+                        : static_cast<double>(d.p_rate);
+                    const double eff_rate = std::max(0.0, rate_val) * sim;
+                    if (eff_rate > 1e-6) {
+                        double seg_end = seg_b;
+                        if (!dc.p_loop) seg_end = std::min(seg_end, seg_a + static_cast<double>(dc.p_play_dur) / sim);
+                        if (seg_end >= seg_a) {
+                            const double max_real_age = (sim > 1e-9) ? (max_life / sim) : 1.0e18;
+                            const int64_t k_start = static_cast<int64_t>(std::max(0.0, std::ceil((now_sec - max_real_age - seg_a) * eff_rate)));
+                            const int64_t k_end = static_cast<int64_t>(std::floor((seg_end - seg_a) * eff_rate));
+                            for (int64_t k = k_start; k <= k_end; ++k) {
+                                const double b = seg_a + static_cast<double>(k) / eff_rate;
+                                cands.push_back({b, seg_a, seg_seed, static_cast<int>(k & 0x7FFFFFFF), 0, 0});
+                            }
+                        }
+                    }
+                } else {
+                    constexpr double kStep = 0.01;
+                    double sim_t = 0.0, acc = 0.0;
+                    int64_t k_next = 0;
+                    for (double t_cur = seg_a; t_cur < seg_b; t_cur += kStep) {
+                        const double t_next = std::min(seg_b, t_cur + kStep);
+                        const double dt = t_next - t_cur;
+                        const double t_mid = 0.5 * (t_cur + t_next);
+                        const double sim = std::max(0.0, tw_at(PF_SIM, dc.p_sim, t_mid)) * static_cast<double>(chart.settings.song_pitch);
+                        if (!dc.p_loop && sim_t >= static_cast<double>(dc.p_play_dur)) break;
+                        const double rate = std::max(0.0, tw_at(PF_RATE, d.p_rate, t_mid));
+                        const double d_acc = rate * sim * dt;
+                        while (acc + d_acc >= static_cast<double>(k_next) + 1.0) {
+                            const double frac = (static_cast<double>(k_next) + 1.0 - acc) / std::max(1e-12, d_acc);
+                            const double b = t_cur + frac * dt;
+                            cands.push_back({b, seg_a, seg_seed, static_cast<int>(k_next & 0x7FFFFFFF), 0, 0});
+                            ++k_next;
+                        }
+                        sim_t += sim * dt;
+                        acc += d_acc;
                     }
                 }
             }
-            // ---- EmitParticle 爆发（SRC: ffxEmitParticlePlus.cs:19 particleSystem.Emit(count)）----
-            //   6.739：tag 重放的爆发并进同一条有序时间线（原版每次重放就 Emit 一次，故可叠加）
             const std::vector<ParticleBurst>* bst = &dc.p_bursts;
             std::vector<ParticleBurst> bst_merge;
             bool has_manual_burst = false;
@@ -1513,26 +1676,20 @@ void eval_vfx(const Chart& chart, int64_t t_ns, size_t vis_start, size_t vis_end
                                  [](const ParticleBurst& x, const ParticleBurst& y) { return x.t < y.t; });
                 bst = &bst_merge;
             }
-            seq = 100000;
+            int b_seq = 100000;
             for (const auto& b : *bst) {
                 if (b.t > now_sec) break;
-                if (b.t <= clear_at) { seq += b.count; continue; }
-                const size_t before = out.particles.size();
+                if (b.t <= clear_at) { b_seq += b.count; continue; }
                 for (int32_t k = 0; k < b.count; ++k) {
-                    if (emitted_this >= max_p) {
-                        seq += (b.count - k);
-                        break;
-                    }
                     const uint32_t bseed = (dc.p_seed != 0u) ? (dc.p_seed ^ 0x9E37u) : (0x9E37u + static_cast<uint32_t>(k));
-                    const BirthEval be = eval_birth(b.t, seq_life_rnd(bseed, seq));
-                    if (be.valid) spawn_from(be, bseed);
-                    ++seq;
+                    cands.push_back({b.t, b.t, bseed, b_seq++, k, b.count});
                 }
-                if (kPartDbg) {
-                    std::fprintf(stderr, "[BurstRun] tag='%.*s' t=%.3f now=%.3f want=%d added=%zu\n",
-                                 static_cast<int>(d.tag.size()), d.tag.data(), b.t, now_sec,
-                                 static_cast<int>(b.count), out.particles.size() - before);
-                }
+            }
+            std::stable_sort(cands.begin(), cands.end(), [](const CandBirth& a, const CandBirth& b) { return a.birth < b.birth; });
+            for (const auto& cb : cands) {
+                if (emitted_this >= max_p) break;
+                const BirthEval be = eval_birth(cb.birth, cb.seg_a, seq_rnd(cb.seed, cb.seq, 12u));
+                if (be.valid) spawn_from(be, cb.seed, cb.seq, cb.burst_k, cb.burst_n);
             }
             continue;
         }
@@ -2559,9 +2716,6 @@ static void fire_tagged_action(const Chart& chart, const TaggedAction& ta, int64
                 slot.di = di;
                 slot.twens.reserve(slot.twens.size() + ev.twens.size());
                 for (auto tw : ev.twens) {
-                    slot.twens.erase(std::remove_if(slot.twens.begin(), slot.twens.end(),
-                                                    [&tw](const ParticleTween& x) { return x.field == tw.field; }),
-                                     slot.twens.end());
                     tw.t0 += shift;
                     slot.twens.push_back(tw);
                 }
@@ -2576,8 +2730,20 @@ static void fire_tagged_action(const Chart& chart, const TaggedAction& ta, int64
                     slot.arcmodes.push_back({t_trig, ev.arc_mode});
                     std::stable_sort(slot.arcmodes.begin(), slot.arcmodes.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
                 }
+                if (ev.has_lockrot) {
+                    slot.lockrots.push_back({t_trig, ev.lock_rot});
+                    std::stable_sort(slot.lockrots.begin(), slot.lockrots.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+                }
+                if (ev.has_lockscale) {
+                    slot.lockscales.push_back({t_trig, ev.lock_scale});
+                    std::stable_sort(slot.lockscales.begin(), slot.lockscales.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+                }
+                if (ev.has_col) {
+                    slot.cols.push_back({t_trig, ev.col_grad});
+                    std::stable_sort(slot.cols.begin(), slot.cols.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
+                }
                 if (ev.has_col_over) {
-                    slot.colovers.push_back({t_trig, ev.alpha_keys, ev.color_keys});
+                    slot.colovers.push_back({t_trig, ev.col_over_grad});
                     std::stable_sort(slot.colovers.begin(), slot.colovers.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
                 }
                 if (ex_idx < st.manual_ptwens.size()) st.manual_ptwens[ex_idx] = std::move(slot);

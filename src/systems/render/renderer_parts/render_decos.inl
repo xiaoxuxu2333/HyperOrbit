@@ -536,7 +536,7 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             const double t = std::max(0.0, u / kT);
             return (1.0 - t) * (1.0 - t) * (1.0 + 2.0 * t);
         };
-        auto planet_particles = [&](double cxp, double cyp, float pscale, float cr, float cg, float cb, bool chosen) {
+        auto planet_particles = [&](double cxp, double cyp, float pscale, float cr, float cg, float cb, bool chosen, int pid) {
             if (no_planet || !builtin_sprites_[BS_PLANET_PARTICLE].res) return;
             const int pslot = static_cast<int>(builtin_sprites_[BS_PLANET_PARTICLE].srv_slot);
             const double tnow = hud.time_sec;
@@ -547,11 +547,13 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
                                               static_cast<float>(halfw), static_cast<float>(halfw), 0.0f,
                                               r, g, b, a, 0});
             };
-            if (chosen) {   // ---- Core ----
+            const bool core_residual = (!chosen && pid >= 0 && pid < 3 && (tnow - core_last_chosen_end_[pid]) >= 0.0 && (tnow - core_last_chosen_end_[pid]) < 0.48);
+            if (chosen || core_residual) {   // ---- Core ----
                 constexpr double kLife = 0.94, kRate = 500.0;
                 const double r_spawn = 0.27 * w2t;
                 const double half0 = 0.5 * 0.14 * w2t;
-                const int64_t k_end = static_cast<int64_t>(std::floor(tnow * kRate));
+                const double birth_cap = chosen ? tnow : core_last_chosen_end_[pid];
+                const int64_t k_end = static_cast<int64_t>(std::floor(birth_cap * kRate));
                 // k 允许为负：预制体里 Core 是 `prewarm=true`，倒计时阶段（t<0）本来就有一整簇
                 //   已经铺开的粒子，按"负龄"发射即可复现（循环次数用 life*rate 上界卡住）。
                 for (int64_t k = k_end, guard = 0; guard < 600; --k, ++guard) {
@@ -608,6 +610,15 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
         const bool seek_frame = (hud.seek_epoch != last_seek_epoch_);
         last_seek_epoch_ = hud.seek_epoch;
         const int piv = static_cast<int>(ap.p0_id) % 3;
+        if (seek_frame || hud.time_sec < last_trail_time_) {
+            core_last_chosen_end_[0] = core_last_chosen_end_[1] = core_last_chosen_end_[2] = -1e9;
+            core_prev_piv_ = piv;
+        } else if (core_prev_piv_ >= 0 && core_prev_piv_ != piv && core_prev_piv_ < 3) {
+            core_last_chosen_end_[core_prev_piv_] = hud.time_sec;
+            core_prev_piv_ = piv;
+        } else {
+            core_prev_piv_ = piv;
+        }
         // 6.292：scrRing 状态推进（源码口径见 renderer.h 的 ring_scale_ 注释）
         //   scalePercent 0.1 s 线性补间、整圈 30°/s 自转；chosen = 站砖那颗。
         {
@@ -810,16 +821,16 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
         if (!entered_portal && !ap.planets_dead) {
             if (ap.active_mask & 1u) {
                 add_planet(fire_x, fire_y, vfx_.planet_scale[0], 1.00f, 0.00f, 0.00f, BS_OBJ_PLANET_R, 0);
-                planet_particles(fire_x, fire_y, vfx_.planet_scale[0], 1.00f, 0.00f, 0.00f, piv == 0);
+                planet_particles(fire_x, fire_y, vfx_.planet_scale[0], 1.00f, 0.00f, 0.00f, piv == 0, 0);
             }
             if (ap.active_mask & 2u) {
                 add_planet(ice_x, ice_y, vfx_.planet_scale[1], 0.00f, 0.00f, 1.00f, BS_OBJ_PLANET_B, 1);
-                planet_particles(ice_x, ice_y, vfx_.planet_scale[1], 0.00f, 0.00f, 1.00f, piv == 1);
+                planet_particles(ice_x, ice_y, vfx_.planet_scale[1], 0.00f, 0.00f, 1.00f, piv == 1, 1);
             }
             if (ap.active_mask & 4u) {
                 // 绿球真值色 (0.3,0.7,0)：PlanetarySystem.cs:373 `planetGreen.SetColor(new PlanetColor(new Color(0.3f,0.7f,0f,1f)))`
                 add_planet(grn_x, grn_y, vfx_.planet_scale[2], 0.30f, 0.70f, 0.00f, BS_OBJ_PLANET_W, 2);
-                planet_particles(grn_x, grn_y, vfx_.planet_scale[2], 0.30f, 0.70f, 0.00f, piv == 2);
+                planet_particles(grn_x, grn_y, vfx_.planet_scale[2], 0.30f, 0.70f, 0.00f, piv == 2, 2);
             }
         }
         auto hermite_val_int = [](double u, double T, double v0, double m0, double v1, double m1,
@@ -969,6 +980,45 @@ void D3D12Renderer::build_decos(FrameCtx& c, const Chart& chart, const CameraSta
             for (int p = 0; p < 3; ++p) {
                 if ((ap.active_mask & (1u << p)) == 0) continue;
                 emit_death_explosion(px_arr[p], py_arr[p], p, static_cast<double>(ap.explode_age), ap.explode_size);
+            }
+        }
+        // FallingPetals（SetFilter "Petals" / "PetalsInstant"：petals1/petals2/petals3 粒子）
+        if (vfx_.petals_on) {
+            const int petal_slots[3] = {
+                builtin_sprites_[BS_PETAL_1].res ? static_cast<int>(builtin_sprites_[BS_PETAL_1].srv_slot) : -1,
+                builtin_sprites_[BS_PETAL_2].res ? static_cast<int>(builtin_sprites_[BS_PETAL_2].srv_slot) : -1,
+                builtin_sprites_[BS_PETAL_3].res ? static_cast<int>(builtin_sprites_[BS_PETAL_3].srv_slot) : -1
+            };
+            const double petal_rates[3] = {1.0, 3.0, 2.0};
+            constexpr double kPetalSim = 0.3;
+            const double elapsed_real = std::max(0.0, (hud.time_sec - static_cast<double>(vfx_.petals_t0)) + static_cast<double>(vfx_.petals_start_time));
+            const double ts_p = std::max(0.1, static_cast<double>(chart.settings.tile_size));
+            const double p_scale = units_half_h / 5.0;
+            const double cam_rad_p = cam.rot_deg * (PI / 180.0);
+            const double c_p = std::cos(cam_rad_p), s_p = std::sin(cam_rad_p);
+            for (int sys = 0; sys < 3; ++sys) {
+                if (petal_slots[sys] < 0) continue;
+                const double eff_rate = petal_rates[sys] * kPetalSim;
+                const int64_t k_end = static_cast<int64_t>(std::floor(elapsed_real * eff_rate));
+                const int64_t k_start = static_cast<int64_t>(std::max(0.0, std::ceil((elapsed_real - 60.0 / kPetalSim) * eff_rate)));
+                for (int64_t k = k_start; k <= k_end; ++k) {
+                    const double age_real = elapsed_real - static_cast<double>(k) / eff_rate;
+                    if (age_real < 0.0) continue;
+                    const double age = age_real * kPetalSim;
+                    const int64_t seed = k + static_cast<int64_t>(sys) * 1000000;
+                    const double life = 30.0 + 30.0 * hash01(seed, 51);
+                    if (age > life) continue;
+                    const double spd = (1.0 + 4.0 * hash01(seed, 52)) * p_scale / ts_p;
+                    const double grav = 9.81 * 0.1 * (p_scale / 10.0) / ts_p;
+                    const double lx = (hash01(seed, 53) - 0.5) * 2.0 * (units_half_w * 1.4);
+                    const double ly = units_half_h * 1.15 - spd * age - 0.5 * grav * age * age;
+                    if (ly < -units_half_h * 1.35) continue;
+                    const float hw = static_cast<float>(0.5 * (0.5 + 1.5 * hash01(seed, 54)) * p_scale / ts_p);
+                    const float rot = static_cast<float>(6.2831853 * hash01(seed, 55) + 0.78539818 * age);
+                    const float wx = static_cast<float>(cam.world_x + c_p * lx - s_p * ly);
+                    const float wy = static_cast<float>(cam.world_y + s_p * lx + c_p * ly);
+                    overlay_sprites_.push_back({petal_slots[sys], wx, wy, hw, hw, rot, 1.0f, 1.0f, 1.0f, 1.0f, 0});
+                }
             }
         }
 

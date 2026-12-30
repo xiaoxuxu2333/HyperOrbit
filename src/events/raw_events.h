@@ -249,8 +249,8 @@ struct RawSetParticleEv {
     double drag0 = 0.0, drag1 = 0.0;
     double life_lo = 1.0, life_hi = 1.0;
     uint8_t has_col_over = 0;
-    std::vector<ParticleAlphaKey> alpha_keys;
-    std::vector<ParticleColorKey> color_keys;
+    ParticleGradient col_grad;
+    ParticleGradient col_over_grad;
     uint32_t color = 0xFFFFFFFFu;
     double life = 1.0, size = 10.0, sol0 = 100.0, sol1 = 100.0;
     double size_lo = 10.0, size_hi = 10.0;   // particleSize 随机区间（原版 MinMaxCurve）

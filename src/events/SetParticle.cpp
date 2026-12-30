@@ -35,8 +35,8 @@ void store_set_particle(ParseTemps& T) {
     auto& spc_life_lo = T.spc_life_lo;
     auto& spc_life_hi = T.spc_life_hi;
     auto& spc_col_over = T.spc_col_over;
-    auto& spc_alpha_keys = T.spc_alpha_keys;
-    auto& spc_col_keys = T.spc_col_keys;
+    auto& spc_col_grad = T.spc_col_grad;
+    auto& spc_col_over_grad = T.spc_col_over_grad;
     auto& spc_life_v = T.spc_life_v;
     auto& spc_size_v = T.spc_size_v;
     auto& spc_sol0 = T.spc_sol0;
@@ -77,13 +77,13 @@ void store_set_particle(ParseTemps& T) {
                         sp.angle_offset = ao_val;
                         sp.ease = (cam_ease == EaseType::Unset) ? EaseType::Linear : cam_ease;
                         sp.has_color = spc_col; sp.color = (ev_col & 0x00FFFFFFu) | (static_cast<uint32_t>(std::lround(std::clamp(spc_alpha, 0.0f, 1.0f) * 255.0f)) << 24);
+                        sp.col_grad = std::move(spc_col_grad);
                         sp.has_life = spc_life; sp.life = spc_life_v;
                         sp.life_lo = spc_life_lo; sp.life_hi = spc_life_hi;
                         sp.has_arcmode = spc_arcmode; sp.arc_mode = spc_arcmode_v;
                         sp.has_drag = spc_drag; sp.drag0 = spc_drag0; sp.drag1 = spc_drag1;
                         sp.has_col_over = spc_col_over;
-                        sp.alpha_keys = std::move(spc_alpha_keys);
-                        sp.color_keys = std::move(spc_col_keys);
+                        sp.col_over_grad = std::move(spc_col_over_grad);
                         sp.has_size = spc_size; sp.size = spc_size_v;
                         sp.size_lo = spc_size_lo; sp.size_hi = spc_size_hi;
                         sp.has_sol = spc_sol; sp.sol0 = spc_sol0; sp.sol1 = spc_sol1;

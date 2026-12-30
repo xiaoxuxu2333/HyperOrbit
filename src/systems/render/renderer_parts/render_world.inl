@@ -1252,8 +1252,8 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
                 if (tid < 0) return;
                 p_slot = deco_textures_[tid].srv_slot;
             } else {
-                if (!builtin_sprites_[BS_PLANET_BODY].res) return;
-                p_slot = builtin_sprites_[BS_PLANET_BODY].srv_slot;
+                if (!builtin_sprites_[BS_TILE_CEMENT].res) return;
+                p_slot = builtin_sprites_[BS_TILE_CEMENT].srv_slot;
             }
             const float p_cos = std::cos(p.rot);
             const float p_sin = std::sin(p.rot);
@@ -1407,6 +1407,87 @@ c.heaps[0] = srv_heap_;   // 原 heaps[] = { srv_heap_ }
             }
         };
         auto emit_obj_planet_overlay = [&](const ObjPlanetDraw& op) {
+            if (builtin_sprites_[BS_PLANET_PARTICLE].res && op.a > 0.002f) {
+                const int pslot = static_cast<int>(builtin_sprites_[BS_PLANET_PARTICLE].srv_slot);
+                const double pscale = static_cast<double>(op.body_half) / 0.2320;
+                const double w2t = 0.6 * pscale;
+                const double tnow = hud.time_sec;
+                const float cr = (op.tex == 1) ? 1.0f : (op.tex == 2) ? 0.0f : (op.tex == 3) ? 1.0f : op.r;
+                const float cg = (op.tex == 1) ? 0.0f : (op.tex == 2) ? 0.0f : (op.tex == 3) ? 0.902f : op.g;
+                const float cb = (op.tex == 1) ? 0.0f : (op.tex == 2) ? 1.0f : (op.tex == 3) ? 0.004f : op.b;
+                auto h32 = [](uint32_t x) -> uint32_t {
+                    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+                    return x;
+                };
+                auto h01 = [&](int64_t k, uint32_t salt) -> double {
+                    const uint64_t m = static_cast<uint64_t>(k) * 0x9E3779B97F4A7C15ull + salt * 0xBF58476D1CE4E5B9ull;
+                    return static_cast<double>(h32(static_cast<uint32_t>(m >> 32) ^ static_cast<uint32_t>(m)) & 0xFFFFFFu) / 16777216.0;
+                };
+                auto sz_c = [](double u) {
+                    constexpr double kT = 0.5039370059967041;
+                    if (u >= kT) return 0.0;
+                    const double t = std::max(0.0, u / kT);
+                    return (1.0 - t) * (1.0 - t) * (1.0 + 2.0 * t);
+                };
+                {
+                    constexpr double kLife = 0.94, kRate = 500.0;
+                    const double r_spawn = 0.27 * w2t;
+                    const double half0 = 0.5 * 0.14 * w2t;
+                    const int64_t k_end = static_cast<int64_t>(std::floor(tnow * kRate));
+                    for (int64_t k = k_end, guard = 0; guard < 250; --k, ++guard) {
+                        const double age = tnow - static_cast<double>(k) / kRate;
+                        if (age < 0.0) continue;
+                        if (age > kLife) break;
+                        const double u = age / kLife;
+                        const double hw = half0 * sz_c(u);
+                        if (hw <= 0.0004) continue;
+                        const double z = 2.0 * h01(k, 1) - 1.0;
+                        const double phi = 6.283185307179586 * h01(k, 2);
+                        const double rr = r_spawn * std::cbrt(h01(k, 3));
+                        const double sr = std::sqrt(std::max(0.0, 1.0 - z * z));
+                        const bool second = h01(k, 4) >= 0.5;
+                        const double shade = (second ? 0.6 : 1.0) * (1.0 - 0.4 * u);
+                        const float pa = static_cast<float>((second ? 0.6 : 0.4) * (1.0 - u)) * op.a;
+                        if (pa <= 0.002f) continue;
+                        emit_text_overlay({{pslot, static_cast<float>(op.x + rr * sr * std::cos(phi)),
+                                            static_cast<float>(op.y + rr * sr * std::sin(phi)),
+                                            static_cast<float>(hw), static_cast<float>(hw), 0.0f,
+                                            static_cast<float>(cr * cr * shade),
+                                            static_cast<float>(cg * cg * shade),
+                                            static_cast<float>(cb * cb * shade), pa, 0}, op.depth, op.seq});
+                    }
+                }
+                {
+                    constexpr double kLife = 0.53, kRate = 10.0;
+                    const double r_spawn = 0.25 * w2t;
+                    const double half0 = 0.5 * 0.10 * w2t;
+                    const double spd = 1.84 * w2t;
+                    const int64_t k_end = static_cast<int64_t>(std::floor(tnow * kRate));
+                    for (int64_t k = k_end, guard = 0; guard < 12; --k, ++guard) {
+                        const double age = tnow - static_cast<double>(k) / kRate;
+                        if (age < 0.0) continue;
+                        if (age > kLife) break;
+                        const double u = age / kLife;
+                        const double hw = half0 * sz_c(u);
+                        if (hw <= 0.0004) continue;
+                        const double sz = 2.0 * h01(k, 11) - 1.0;
+                        const double sphi = 6.283185307179586 * h01(k, 12);
+                        const double ssr = std::sqrt(std::max(0.0, 1.0 - sz * sz));
+                        const double dz = 2.0 * h01(k, 13) - 1.0;
+                        const double dphi = 6.283185307179586 * h01(k, 14);
+                        const double dsr = std::sqrt(std::max(0.0, 1.0 - dz * dz));
+                        const double travel = spd * age;
+                        const float pa = static_cast<float>(1.0 - u) * op.a;
+                        if (pa <= 0.002f) continue;
+                        emit_text_overlay({{pslot, static_cast<float>(op.x + ssr * std::cos(sphi) * r_spawn + dsr * std::cos(dphi) * travel),
+                                            static_cast<float>(op.y + ssr * std::sin(sphi) * r_spawn + dsr * std::sin(dphi) * travel),
+                                            static_cast<float>(hw), static_cast<float>(hw), 0.0f,
+                                            static_cast<float>(1.0 + (0.6117 - 1.0) * u),
+                                            static_cast<float>(0.8196 - 0.8196 * u),
+                                            static_cast<float>(0.6823 - 0.6823 * u), pa, 0}, op.depth, op.seq});
+                    }
+                }
+            }
             if (op.tail_a > 0.002f && builtin_sprites_[BS_GLOW].res) {
                 emit_text_overlay({{static_cast<int>(builtin_sprites_[BS_GLOW].srv_slot),
                                    op.x, op.y, op.glow_half * 0.85f, op.glow_half * 0.85f, 0.0f,

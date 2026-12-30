@@ -618,6 +618,130 @@ std::vector<HoldEv> holds;
         return false;
     }
 
+    auto read_grad_obj = [&](FastScanner& gsc, ParticleGradient& out_grad) -> bool {
+        gsc.skip_ws_only();
+        if (gsc.peek() == '"') {
+            std::string v;
+            gsc.read_string(v);
+            out_grad = ParticleGradient{};
+            out_grad.mode = 0;
+            out_grad.enabled = 1;
+            out_grad.color1 = parse_hex_color(v.data(), v.size(), 0xFFFFFFFFu);
+            return true;
+        }
+        if (gsc.peek() != '{') { gsc.skip_value(); return false; }
+        gsc.next();
+        out_grad = ParticleGradient{};
+        out_grad.enabled = 1;
+        bool has_mode = false;
+        auto read_key_arr = [&](bool is_alpha, std::vector<ParticleAlphaKey>& adst, std::vector<ParticleColorKey>& cdst) {
+            gsc.skip_ws();
+            if (gsc.peek() != '[') { gsc.skip_value(); return; }
+            gsc.next();
+            while (true) {
+                gsc.skip_ws();
+                int c2 = gsc.peek();
+                if (c2 < 0) break;
+                if (c2 == ']') { gsc.next(); break; }
+                if (c2 == ',') { gsc.next(); continue; }
+                if (c2 != '{') { gsc.skip_value(); continue; }
+                gsc.next();
+                double kt = 0.0, ka = 1.0;
+                std::string kc;
+                while (true) {
+                    gsc.skip_ws();
+                    int c3 = gsc.peek();
+                    if (c3 < 0) break;
+                    if (c3 == '}') { gsc.next(); break; }
+                    if (c3 == ',') { gsc.next(); continue; }
+                    std::string k3;
+                    if (!gsc.read_string(k3)) break;
+                    gsc.skip_ws();
+                    if (gsc.peek() == ':') gsc.next();
+                    gsc.skip_ws();
+                    if (k3 == "time") kt = gsc.read_number();
+                    else if (k3 == "alpha") ka = gsc.read_number();
+                    else if (k3 == "color") { if (gsc.peek() == '"') gsc.read_string(kc); else gsc.skip_value(); }
+                    else gsc.skip_value();
+                }
+                if (is_alpha) {
+                    adst.push_back({static_cast<float>(kt), static_cast<float>(ka)});
+                } else if (!kc.empty()) {
+                    uint32_t c8 = parse_hex_color(kc.data(), kc.size(), 0xFFFFFFFFu);
+                    cdst.push_back({static_cast<float>(kt),
+                                    static_cast<float>(c8 & 0xFF) / 255.0f,
+                                    static_cast<float>((c8 >> 8) & 0xFF) / 255.0f,
+                                    static_cast<float>((c8 >> 16) & 0xFF) / 255.0f});
+                }
+            }
+        };
+        auto read_single_grad = [&](std::vector<ParticleAlphaKey>& adst, std::vector<ParticleColorKey>& cdst) {
+            gsc.skip_ws();
+            if (gsc.peek() != '{') { gsc.skip_value(); return; }
+            gsc.next();
+            while (true) {
+                gsc.skip_ws();
+                int c = gsc.peek();
+                if (c < 0) break;
+                if (c == '}') { gsc.next(); break; }
+                if (c == ',') { gsc.next(); continue; }
+                std::string k2;
+                if (!gsc.read_string(k2)) break;
+                gsc.skip_ws();
+                if (gsc.peek() == ':') gsc.next();
+                gsc.skip_ws();
+                if (k2 == "alphaKeys") read_key_arr(true, adst, cdst);
+                else if (k2 == "colorKeys") read_key_arr(false, adst, cdst);
+                else gsc.skip_value();
+            }
+        };
+        while (true) {
+            gsc.skip_ws();
+            int ch = gsc.peek();
+            if (ch < 0) break;
+            if (ch == '}') { gsc.next(); break; }
+            if (ch == ',') { gsc.next(); continue; }
+            std::string k2;
+            if (!gsc.read_string(k2)) break;
+            gsc.skip_ws();
+            if (gsc.peek() == ':') gsc.next();
+            gsc.skip_ws();
+            if (k2 == "mode" && gsc.peek() == '"') {
+                std::string mv; gsc.read_string(mv);
+                has_mode = true;
+                if (mv == "Gradient") out_grad.mode = 1;
+                else if (mv == "TwoColors") out_grad.mode = 2;
+                else if (mv == "TwoGradients") out_grad.mode = 3;
+                else if (mv == "RandomColor") out_grad.mode = 4;
+                else out_grad.mode = 0;
+            } else if (k2 == "color1" && gsc.peek() == '"') {
+                std::string v; gsc.read_string(v);
+                out_grad.color1 = parse_hex_color(v.data(), v.size(), out_grad.color1);
+            } else if (k2 == "color2" && gsc.peek() == '"') {
+                std::string v; gsc.read_string(v);
+                out_grad.color2 = parse_hex_color(v.data(), v.size(), out_grad.color2);
+            } else if (k2 == "gradient1") {
+                read_single_grad(out_grad.a1, out_grad.c1);
+            } else if (k2 == "gradient2") {
+                read_single_grad(out_grad.a2, out_grad.c2);
+            } else if (k2 == "alphaKeys") {
+                read_key_arr(true, out_grad.a1, out_grad.c1);
+            } else if (k2 == "colorKeys") {
+                read_key_arr(false, out_grad.a1, out_grad.c1);
+            } else gsc.skip_value();
+        }
+        if (!has_mode && (!out_grad.a1.empty() || !out_grad.c1.empty())) out_grad.mode = 1;
+        auto sort_a = [](std::vector<ParticleAlphaKey>& v) {
+            if (v.size() > 1) std::stable_sort(v.begin(), v.end(), [](const ParticleAlphaKey& a, const ParticleAlphaKey& b) { return a.t < b.t; });
+        };
+        auto sort_c = [](std::vector<ParticleColorKey>& v) {
+            if (v.size() > 1) std::stable_sort(v.begin(), v.end(), [](const ParticleColorKey& a, const ParticleColorKey& b) { return a.t < b.t; });
+        };
+        sort_a(out_grad.a1); sort_a(out_grad.a2);
+        sort_c(out_grad.c1); sort_c(out_grad.c2);
+        return true;
+    };
+
     // 6.757：装饰对象解析器（供顶层 decorations 与 actions 中的 AddDecoration/AddText/AddParticle/AddObject 共用）
     auto parse_deco_obj = [&](FastScanner& dsc, bool from_actions) {
         Decoration d{};
@@ -671,11 +795,6 @@ std::vector<HoldEv> holds;
             }
             lo = hi = dsc.read_number();
         };
-        auto scalar_avg = [&]() -> double {
-            double lo = 0.0, hi = 0.0;
-            scalar_pair(lo, hi);
-            return 0.5 * (lo + hi);
-        };
         auto dec_read_vrange = [&](double& ax, double& ay, double& bx, double& by) -> bool {
             dsc.skip_ws_only();
             if (dsc.peek() != '[') { dsc.skip_value(); return false; }
@@ -699,88 +818,6 @@ std::vector<HoldEv> holds;
             int g = 0;
             while (dsc.peek() >= 0 && g < 4096) { if (dsc.next() == ']') break; ++g; }
             return g1 && g2;
-        };
-        auto dec_read_col_over_keys = [&](std::vector<ParticleAlphaKey>& adst, std::vector<ParticleColorKey>& cdst) {
-            dsc.skip_ws_only();
-            if (dsc.peek() != '{') { dsc.skip_value(); return; }
-            dsc.next();
-            while (true) {
-                dsc.skip_ws();
-                int c = dsc.peek();
-                if (c < 0) break;
-                if (c == '}') { dsc.next(); break; }
-                if (c == ',') { dsc.next(); continue; }
-                std::string k2;
-                if (!dsc.read_string(k2)) break;
-                dsc.skip_ws();
-                if (dsc.peek() == ':') dsc.next();
-                dsc.skip_ws();
-                if (k2 == "alphaKeys" && dsc.peek() == '[') {
-                    dsc.next();
-                    while (true) {
-                        dsc.skip_ws();
-                        int c2 = dsc.peek();
-                        if (c2 < 0) break;
-                        if (c2 == ']') { dsc.next(); break; }
-                        if (c2 == ',') { dsc.next(); continue; }
-                        if (c2 != '{') { dsc.skip_value(); continue; }
-                        dsc.next();
-                        double kt = 0.0, ka = 1.0;
-                        while (true) {
-                            dsc.skip_ws();
-                            int c3 = dsc.peek();
-                            if (c3 < 0) break;
-                            if (c3 == '}') { dsc.next(); break; }
-                            if (c3 == ',') { dsc.next(); continue; }
-                            std::string k3;
-                            if (!dsc.read_string(k3)) break;
-                            dsc.skip_ws();
-                            if (dsc.peek() == ':') dsc.next();
-                            dsc.skip_ws();
-                            if (k3 == "time") kt = dsc.read_number();
-                            else if (k3 == "alpha") ka = dsc.read_number();
-                            else dsc.skip_value();
-                        }
-                        if (adst.size() < 8) adst.push_back({static_cast<float>(kt), static_cast<float>(ka)});
-                    }
-                } else if (k2 == "colorKeys" && dsc.peek() == '[') {
-                    dsc.next();
-                    while (true) {
-                        dsc.skip_ws();
-                        int c2 = dsc.peek();
-                        if (c2 < 0) break;
-                        if (c2 == ']') { dsc.next(); break; }
-                        if (c2 == ',') { dsc.next(); continue; }
-                        if (c2 != '{') { dsc.skip_value(); continue; }
-                        dsc.next();
-                        double kt = 0.0; std::string kc;
-                        while (true) {
-                            dsc.skip_ws();
-                            int c3 = dsc.peek();
-                            if (c3 < 0) break;
-                            if (c3 == '}') { dsc.next(); break; }
-                            if (c3 == ',') { dsc.next(); continue; }
-                            std::string k3;
-                            if (!dsc.read_string(k3)) break;
-                            dsc.skip_ws();
-                            if (dsc.peek() == ':') dsc.next();
-                            dsc.skip_ws();
-                            if (k3 == "time") kt = dsc.read_number();
-                            else if (k3 == "color") { if (dsc.peek() == '"') dsc.read_string(kc); else dsc.skip_value(); }
-                            else dsc.skip_value();
-                        }
-                        if (cdst.size() < 8 && !kc.empty()) {
-                            uint32_t c8 = parse_hex_color(kc.data(), kc.size(), 0xFFFFFFFFu);
-                            cdst.push_back({static_cast<float>(kt),
-                                            static_cast<float>(c8 & 0xFF) / 255.0f,
-                                            static_cast<float>((c8 >> 8) & 0xFF) / 255.0f,
-                                            static_cast<float>((c8 >> 16) & 0xFF) / 255.0f});
-                        }
-                    }
-                } else dsc.skip_value();
-            }
-            if (adst.size() > 1) std::stable_sort(adst.begin(), adst.end(), [](const ParticleAlphaKey& a, const ParticleAlphaKey& b) { return a.t < b.t; });
-            if (cdst.size() > 1) std::stable_sort(cdst.begin(), cdst.end(), [](const ParticleColorKey& a, const ParticleColorKey& b) { return a.t < b.t; });
         };
 
         ho::events::DecoTemps D{
@@ -1002,7 +1039,13 @@ std::vector<HoldEv> holds;
                 d.sync_floor_depth = static_cast<uint8_t>(dsc.read_bool());
                 d.obj.sync_floor_depth = d.sync_floor_depth;
             }
-            else if (dkey == "emissionRate") d.p_rate = static_cast<float>(scalar_avg());
+            else if (dkey == "emissionRate") {
+                double lo = 10.0, hi = 10.0;
+                scalar_pair(lo, hi);
+                d.p_rate_lo = static_cast<float>(lo);
+                d.p_rate_hi = static_cast<float>(hi);
+                d.p_rate = static_cast<float>(0.5 * (lo + hi));
+            }
             else if (dkey == "particleLifetime") {
                 double lo = 1.0, hi = 1.0;
                 scalar_pair(lo, hi);
@@ -1083,90 +1126,19 @@ std::vector<HoldEv> holds;
                 } else dsc.skip_value();
                 sol0 = a; sol1 = b;
             }
-            else if (dkey == "colorOverLifetime") dec_read_col_over_keys(d.p_alpha, d.p_col_over);
+            else if (dkey == "colorOverLifetime") read_grad_obj(dsc, d.p_col_over_grad);
             else if (dkey == "depth") { has_depth = true; d.depth = static_cast<int32_t>(dsc.read_int()); }
             else if (dkey == "color") {
                 if (dsc.peek() == '"') {
                     dsc.read_string(dval);
                     d.color = parse_hex_color(dval.data(), dval.size(), d.color);
+                    d.p_col_grad = ParticleGradient{};
+                    d.p_col_grad.mode = 0;
+                    d.p_col_grad.enabled = 1;
+                    d.p_col_grad.color1 = d.color;
                 } else if (dsc.peek() == '{') {
-                    auto read_key_arrays = [&]() {
-                        std::vector<GradAlphaKey> akeys;
-                        std::vector<GradColorKey> ckeys;
-                        while (true) {
-                            dsc.skip_ws();
-                            int ch = dsc.peek();
-                            if (ch < 0) break;
-                            if (ch == '}') { dsc.next(); break; }
-                            if (ch == ',') { dsc.next(); continue; }
-                            std::string k2;
-                            if (!dsc.read_string(k2)) break;
-                            dsc.skip_ws();
-                            if (dsc.peek() == ':') dsc.next();
-                            dsc.skip_ws();
-                            if ((k2 == "alphaKeys" || k2 == "colorKeys") && dsc.peek() == '[') {
-                                dsc.next();
-                                while (true) {
-                                    dsc.skip_ws();
-                                    int c2 = dsc.peek();
-                                    if (c2 < 0) break;
-                                    if (c2 == ']') { dsc.next(); break; }
-                                    if (c2 == ',') { dsc.next(); continue; }
-                                    if (c2 != '{') { dsc.skip_value(); continue; }
-                                    dsc.next();
-                                    double kt = 0.0;
-                                    double av = -1.0; std::string cv;
-                                    while (true) {
-                                        dsc.skip_ws();
-                                        int c3 = dsc.peek();
-                                        if (c3 < 0) break;
-                                        if (c3 == '}') { dsc.next(); break; }
-                                        if (c3 == ',') { dsc.next(); continue; }
-                                        std::string k3;
-                                        if (!dsc.read_string(k3)) break;
-                                        dsc.skip_ws();
-                                        if (dsc.peek() == ':') dsc.next();
-                                        dsc.skip_ws();
-                                        if (k3 == "time") kt = dsc.read_number();
-                                        else if (k3 == "alpha") av = dsc.read_number();
-                                        else if (k3 == "color") { if (dsc.peek() == '"') dsc.read_string(cv); else dsc.skip_value(); }
-                                        else dsc.skip_value();
-                                    }
-                                    if (av >= 0.0) akeys.push_back({kt, av});
-                                    if (!cv.empty()) {
-                                        uint32_t c8 = parse_hex_color(cv.data(), cv.size(), 0xFFFFFFFFu);
-                                        ckeys.push_back({kt, static_cast<double>(c8 & 0xFF), static_cast<double>((c8 >> 8) & 0xFF), static_cast<double>((c8 >> 16) & 0xFF)});
-                                    }
-                                }
-                            } else if (k2 == "color1" && dsc.peek() == '"') {
-                                std::string v; dsc.read_string(v);
-                                d.color = parse_hex_color(v.data(), v.size(), d.color);
-                            } else dsc.skip_value();
-                        }
-                        integrate_color_keys(ckeys, d.color);
-                        if (!akeys.empty()) par_alpha = static_cast<float>(integrate_alpha_keys(akeys));
-                    };
-                    dsc.next();
-                    while (true) {
-                        dsc.skip_ws();
-                        int ch = dsc.peek();
-                        if (ch < 0) break;
-                        if (ch == '}') { dsc.next(); break; }
-                        if (ch == ',') { dsc.next(); continue; }
-                        std::string k2;
-                        if (!dsc.read_string(k2)) break;
-                        dsc.skip_ws();
-                        if (dsc.peek() == ':') dsc.next();
-                        dsc.skip_ws();
-                        if (k2 == "color1" && dsc.peek() == '"') {
-                            std::string v; dsc.read_string(v);
-                            d.color = parse_hex_color(v.data(), v.size(), d.color);
-                        } else if (k2 == "gradient1" && dsc.peek() == '{') {
-                            dsc.next(); read_key_arrays();
-                        } else if ((k2 == "alphaKeys" || k2 == "colorKeys") && dsc.peek() == '[') {
-                            read_key_arrays();
-                        } else dsc.skip_value();
-                    }
+                    read_grad_obj(dsc, d.p_col_grad);
+                    d.color = d.p_col_grad.color1;
                 } else {
                     dsc.skip_value();
                 }
@@ -1766,8 +1738,8 @@ std::vector<HoldEv> holds;
                     [[maybe_unused]] uint32_t spc_color = 0xFFFFFFFFu;
                     double spc_life_v = 1.0, spc_life_lo = 1.0, spc_life_hi = 1.0, spc_size_v = 10.0, spc_sol0 = 100.0, spc_sol1 = 100.0;
                     double spc_drag0 = 0.0, spc_drag1 = 0.0;
-                    std::vector<ParticleAlphaKey> spc_alpha_keys;
-                    std::vector<ParticleColorKey> spc_col_keys;
+                    ParticleGradient spc_col_grad;
+                    ParticleGradient spc_col_over_grad;
                     double spc_size_lo = 10.0, spc_size_hi = 10.0;
                     double spc_vx0 = 0.0, spc_vx1 = 0.0, spc_vy0 = 0.0, spc_vy1 = 0.0;
                     double spc_rad_v = 1.0, spc_rate_v = 10.0, spc_max_v = 1000.0, spc_sim_v = 100.0, spc_arc_v = 360.0;
@@ -1810,86 +1782,6 @@ std::vector<HoldEv> holds;
                     // MinMaxGradient：取 color1 与 gradient1 里 colorKeys/alphaKeys 的平均值
                     // （SRC: ffxSetParticlePlus.cs:274 `evnt.GetMinMaxGradient("color")`）
                     float spc_alpha = 1.0f;
-                    auto read_gradient = [&](uint32_t& col_out, float& alpha_out) -> bool {
-                        sc.skip_ws_only();
-                        if (sc.peek() != '{') { sc.skip_value(); return false; }
-                        sc.next();
-                        std::vector<GradAlphaKey> akeys;
-                        std::vector<GradColorKey> ckeys;
-                        std::function<void()> read_key_arrays;
-                        read_key_arrays = [&]() {
-                            // 已在 '[' 之前
-                            if (sc.peek() != '[') { sc.skip_value(); return; }
-                            sc.next();
-                            while (true) {
-                                sc.skip_ws();
-                                int c2 = sc.peek();
-                                if (c2 < 0) break;
-                                if (c2 == ']') { sc.next(); break; }
-                                if (c2 == ',') { sc.next(); continue; }
-                                if (c2 != '{') { sc.skip_value(); continue; }
-                                sc.next();
-                                double kt = 0.0;
-                                double av = -1.0; std::string cv;
-                                while (true) {
-                                    sc.skip_ws();
-                                    int c3 = sc.peek();
-                                    if (c3 < 0) break;
-                                    if (c3 == '}') { sc.next(); break; }
-                                    if (c3 == ',') { sc.next(); continue; }
-                                    std::string k3;
-                                    if (!sc.read_string(k3)) break;
-                                    sc.skip_ws();
-                                    if (sc.peek() == ':') sc.next();
-                                    sc.skip_ws();
-                                    if (k3 == "time") kt = sc.read_number();
-                                    else if (k3 == "alpha") av = sc.read_number();
-                                    else if (k3 == "color") { if (sc.peek() == '"') sc.read_string(cv); else sc.skip_value(); }
-                                    else sc.skip_value();
-                                }
-                                if (av >= 0.0) akeys.push_back({kt, av});
-                                if (!cv.empty()) {
-                                    uint32_t c8 = parse_hex_color(cv.data(), cv.size(), 0xFFFFFFFFu);
-                                    ckeys.push_back({kt, static_cast<double>(c8 & 0xFF), static_cast<double>((c8 >> 8) & 0xFF), static_cast<double>((c8 >> 16) & 0xFF)});
-                                }
-                            }
-                        };
-                        while (true) {
-                            sc.skip_ws();
-                            int ch = sc.peek();
-                            if (ch < 0) break;
-                            if (ch == '}') { sc.next(); break; }
-                            if (ch == ',') { sc.next(); continue; }
-                            std::string k2;
-                            if (!sc.read_string(k2)) break;
-                            sc.skip_ws();
-                            if (sc.peek() == ':') sc.next();
-                            sc.skip_ws();
-                            if (k2 == "color1" && sc.peek() == '"') { std::string v; sc.read_string(v); col_out = parse_hex_color(v.data(), v.size(), col_out); }
-                            else if (k2 == "gradient1" && sc.peek() == '{') {
-                                sc.next();
-                                while (true) {
-                                    sc.skip_ws();
-                                    int c3 = sc.peek();
-                                    if (c3 < 0) break;
-                                    if (c3 == '}') { sc.next(); break; }
-                                    if (c3 == ',') { sc.next(); continue; }
-                                    std::string k3;
-                                    if (!sc.read_string(k3)) break;
-                                    sc.skip_ws();
-                                    if (sc.peek() == ':') sc.next();
-                                    sc.skip_ws();
-                                    if (k3 == "alphaKeys" || k3 == "colorKeys") read_key_arrays();
-                                    else sc.skip_value();
-                                }
-                            }
-                            else if ((k2 == "alphaKeys" || k2 == "colorKeys") && sc.peek() == '[') read_key_arrays();
-                            else sc.skip_value();
-                        }
-                        integrate_color_keys(ckeys, col_out);
-                        if (!akeys.empty()) alpha_out = static_cast<float>(integrate_alpha_keys(akeys));
-                        return true;
-                    };
 
                     ho::events::ParseTemps T{
                         out, img_map, twirl_floors, setspeeds, multiplanets, pauses, freeroams,
@@ -1961,7 +1853,7 @@ std::vector<HoldEv> holds;
                         spc_vel, spc_rad, spc_rate, spc_max, spc_sim, spc_arc,
                         spc_shape, spc_lrot, spc_lscale, spc_rotot,
                         spc_arcmode, spc_arcmode_v, spc_drag, spc_drag0, spc_drag1,
-                        spc_life_lo, spc_life_hi, spc_col_over, spc_alpha_keys, spc_col_keys, spc_life_v, spc_size_v,
+                        spc_life_lo, spc_life_hi, spc_col_over, spc_col_grad, spc_col_over_grad, spc_life_v, spc_size_v,
                         spc_sol0, spc_sol1, spc_size_lo, spc_size_hi, spc_vx0, spc_vx1,
                         spc_vy0, spc_vy1, spc_rad_v, spc_rate_v, spc_max_v, spc_sim_v,
                         spc_arc_v, spc_shape_v, spc_lrot_v, spc_lscale_v, spc_rotot_v, spc_rotot_lo,
@@ -2021,89 +1913,7 @@ std::vector<HoldEv> holds;
                             if (read_fpair(a, b)) { spc_drag = 1; spc_drag0 = a / 100.0; spc_drag1 = b / 100.0; }
                         }
                         else if (key == "colorOverLifetime") {
-                            if (sc.peek() == '{') {
-                                sc.next();
-                                spc_col_over = 1;
-                                spc_alpha_keys.clear();
-                                spc_col_keys.clear();
-                                while (true) {
-                                    sc.skip_ws();
-                                    int c = sc.peek();
-                                    if (c < 0) break;
-                                    if (c == '}') { sc.next(); break; }
-                                    if (c == ',') { sc.next(); continue; }
-                                    std::string k2;
-                                    if (!sc.read_string(k2)) break;
-                                    sc.skip_ws();
-                                    if (sc.peek() == ':') sc.next();
-                                    sc.skip_ws();
-                                    if (k2 == "alphaKeys" && sc.peek() == '[') {
-                                        sc.next();
-                                        while (true) {
-                                            sc.skip_ws();
-                                            int c2 = sc.peek();
-                                            if (c2 < 0) break;
-                                            if (c2 == ']') { sc.next(); break; }
-                                            if (c2 == ',') { sc.next(); continue; }
-                                            if (c2 != '{') { sc.skip_value(); continue; }
-                                            sc.next();
-                                            double kt = 0.0, ka = 1.0;
-                                            while (true) {
-                                                sc.skip_ws();
-                                                int c3 = sc.peek();
-                                                if (c3 < 0) break;
-                                                if (c3 == '}') { sc.next(); break; }
-                                                if (c3 == ',') { sc.next(); continue; }
-                                                std::string k3;
-                                                if (!sc.read_string(k3)) break;
-                                                sc.skip_ws();
-                                                if (sc.peek() == ':') sc.next();
-                                                sc.skip_ws();
-                                                if (k3 == "time") kt = sc.read_number();
-                                                else if (k3 == "alpha") ka = sc.read_number();
-                                                else sc.skip_value();
-                                            }
-                                            spc_alpha_keys.push_back({static_cast<float>(kt), static_cast<float>(ka)});
-                                        }
-                                    } else if (k2 == "colorKeys" && sc.peek() == '[') {
-                                        sc.next();
-                                        while (true) {
-                                            sc.skip_ws();
-                                            int c2 = sc.peek();
-                                            if (c2 < 0) break;
-                                            if (c2 == ']') { sc.next(); break; }
-                                            if (c2 == ',') { sc.next(); continue; }
-                                            if (c2 != '{') { sc.skip_value(); continue; }
-                                            sc.next();
-                                            double kt = 0.0; std::string kc;
-                                            while (true) {
-                                                sc.skip_ws();
-                                                int c3 = sc.peek();
-                                                if (c3 < 0) break;
-                                                if (c3 == '}') { sc.next(); break; }
-                                                if (c3 == ',') { sc.next(); continue; }
-                                                std::string k3;
-                                                if (!sc.read_string(k3)) break;
-                                                sc.skip_ws();
-                                                if (sc.peek() == ':') sc.next();
-                                                sc.skip_ws();
-                                                if (k3 == "time") kt = sc.read_number();
-                                                else if (k3 == "color") { if (sc.peek() == '"') sc.read_string(kc); else sc.skip_value(); }
-                                                else sc.skip_value();
-                                            }
-                                            if (!kc.empty()) {
-                                                uint32_t c8 = parse_hex_color(kc.data(), kc.size(), 0xFFFFFFFFu);
-                                                spc_col_keys.push_back({static_cast<float>(kt),
-                                                                        static_cast<float>(c8 & 0xFF) / 255.0f,
-                                                                        static_cast<float>((c8 >> 8) & 0xFF) / 255.0f,
-                                                                        static_cast<float>((c8 >> 16) & 0xFF) / 255.0f});
-                                            }
-                                        }
-                                    } else sc.skip_value();
-                                }
-                                if (spc_alpha_keys.size() > 1) std::stable_sort(spc_alpha_keys.begin(), spc_alpha_keys.end(), [](const ParticleAlphaKey& a, const ParticleAlphaKey& b) { return a.t < b.t; });
-                                if (spc_col_keys.size() > 1) std::stable_sort(spc_col_keys.begin(), spc_col_keys.end(), [](const ParticleColorKey& a, const ParticleColorKey& b) { return a.t < b.t; });
-                            } else sc.skip_value();
+                            if (read_grad_obj(sc, spc_col_over_grad)) spc_col_over = 1;
                         }
                         else if (key == "sizeOverLifetime") {
                             double a = 100.0, b = 100.0;
@@ -2284,10 +2094,15 @@ std::vector<HoldEv> holds;
                         else if (key == "color") {
                             if (sc.peek() == '{') {
                                 // SetParticle 的 color 是 Unity MinMaxGradient 对象（不是字符串）
-                                uint32_t gc = ev_col;
-                                if (read_gradient(gc, spc_alpha)) { ev_col = gc; spc_col = 1; }
+                                if (read_grad_obj(sc, spc_col_grad)) {
+                                    ev_col = spc_col_grad.color1;
+                                    spc_col = 1;
+                                }
                             } else {
                                 sc.read_string(val_str); ev_col = parse_hex_color(val_str.data(), val_str.size(), ev_col); md_mask |= (1u << 6);
+                                spc_col_grad = ParticleGradient{};
+                                spc_col_grad.mode = 0; spc_col_grad.enabled = 1; spc_col_grad.color1 = ev_col;
+                                spc_col = 1;
                             }
                         }
                         else if (key == "bgImage") {
